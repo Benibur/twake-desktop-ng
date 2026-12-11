@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Barre système — Twake Desktop</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<style>
+  .panel {
+    position: absolute; width: 380px; background: #fff; border-radius: 10px; overflow: hidden; z-index: 30;
+    box-shadow: 0 16px 40px rgba(0,0,0,.4), 0 0 0 1px rgba(0,0,0,.12); display: flex; flex-direction: column; font-size: 13px;
+  }
+  html[data-os="win"] .panel { right: 110px; bottom: 10px; background: #f3f3f3; }
+  html[data-os="mac"] .panel { right: 210px; top: 4px; border-radius: 12px; background: rgba(250,250,250,.96); backdrop-filter: blur(20px); }
+  .p-head { padding: 14px 16px; display: flex; gap: 12px; align-items: center; }
+  .p-head .stt { font-weight: 600; font-size: 14px; }
+  .p-head .sub { color: var(--muted); font-size: 12px; }
+  .p-banner { margin: 0 12px 8px; border-radius: 8px; padding: 9px 11px; display: flex; gap: 9px; align-items: flex-start; font-size: 12.5px; }
+  .p-banner.warn { background: var(--warn-soft); }
+  .p-banner.err { background: var(--err-soft); }
+  .p-banner.info { background: #eef0f3; }
+  .p-tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+  .p-tabs span { padding: 7px 10px; font-size: 12.5px; color: var(--muted); border-bottom: 2px solid transparent; }
+  .p-tabs span.on { color: var(--brand); border-color: var(--brand); font-weight: 600; }
+  .p-list { background: #fff; max-height: 300px; overflow: auto; }
+  html[data-os="mac"] .p-list { background: transparent; }
+  .act { display: flex; align-items: center; gap: 10px; padding: 8px 14px; }
+  .act:hover { background: #f4f6f9; }
+  .act .nm { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .act .meta { font-size: 11.5px; color: var(--muted); }
+  .act .txt { flex: 1; min-width: 0; }
+  .act .progress { margin-top: 4px; height: 4px; }
+  .p-foot { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); }
+  .p-foot span { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px; font-size: 11.5px; color: #333; }
+  .p-foot span:hover { background: #e9ecf0; }
+  .p-foot svg { width: 18px; height: 18px; }
+  .p-quota { padding: 8px 16px 10px; font-size: 11.5px; color: var(--muted); }
+  .p-quota .progress { height: 4px; margin-bottom: 4px; }
+
+  /* GNOME AppIndicator native menu */
+  .gmenu { position: absolute; right: 120px; top: 6px; width: 320px; z-index: 30; background: #fff; border-radius: 12px; padding: 6px; box-shadow: 0 10px 30px rgba(0,0,0,.4); font-size: 13.5px; }
+  .gmenu .gi { padding: 7px 12px; border-radius: 8px; display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+  .gmenu .gi.hl { background: #ececec; }
+  .gmenu .gi.dim { color: var(--muted); }
+  .gmenu .gi .k { margin-left: auto; color: var(--muted); }
+  .gmenu .sep { height: 1px; background: #e2e2e2; margin: 5px 8px; }
+  .gsub { position: absolute; right: 446px; top: 118px; width: 330px; z-index: 31; }
+  .actwin { left: 40px; top: 70px; width: 420px; height: 460px; }
+  .actwin .win-body { display: flex; flex-direction: column; }
+</style>
+</head>
+<body>
+<div class="page">
+  <main class="stage">
+    <div class="stage-title">
+      <h1>3 · Icône de la barre système et son menu</h1>
+      <p>L'icône montre l'état global de la synchronisation ; le panneau détaille l'activité récente.</p>
+    </div>
+    <div class="sim" data-sim="state">
+      <span>État :</span>
+      <button data-v="ok">À jour</button>
+      <button data-v="sync" class="on">Synchronisation en cours</button>
+      <button data-v="offline">Hors ligne</button>
+      <button data-v="conflict">Conflit</button>
+      <button data-v="error">Erreur (espace plein)</button>
+      <button data-v="paused">En pause</button>
+    </div>
+    <div class="sim only-linux" data-sim="lin">
+      <span>Linux :</span>
+      <button data-v="menu" class="on">Menu natif</button>
+      <button data-v="sub">Sous-menu « Activité récente »</button>
+      <button data-v="win">Fenêtre d'activité</button>
+    </div>
+
+    <div class="desktop" data-apps="explorer" data-tray="sync" data-tray-hl>
+      <div class="desk-area">
+        <!-- Rich panel: Windows + macOS -->
+        <div class="panel not-linux">
+          <div class="p-head">
+            <span class="logo" style="width:36px;height:36px" id="hd-ico"></span>
+            <div class="grow">
+              <div class="stt" id="hd-title"></div>
+              <div class="sub" id="hd-sub"></div>
+            </div>
+            <span class="avatar av-ben" title="ben.mycozy.cloud">B</span>
+          </div>
+          <div id="hd-banner"></div>
+          <div class="p-tabs"><span class="on">Activité récente</span><span>En attente <b id="pend-n">2</b></span><span>Conflits <b id="conf-n">0</b></span></div>
+          <div class="p-list" id="acts"></div>
+          <div class="p-quota"><div class="progress"><i style="width:48%"></i></div>48,2 Go utilisés sur 100 Go · 6,1 Go conservés sur cet appareil</div>
+          <div class="p-foot">
+            <span><svg class="ico"><use href="#i-open"/></svg>Ouvrir le dossier</span>
+            <a href="applications.html" style="text-decoration:none"><span><svg class="ico"><use href="#i-apps"/></svg>Applications</span></a>
+            <span id="pause-btn"><svg class="ico"><use href="#i-pause"/></svg>Mettre en pause</span>
+            <a href="preferences.html" style="text-decoration:none"><span><svg class="ico"><use href="#i-gear"/></svg>Préférences</span></a>
+          </div>
+        </div>
+
+        <!-- Linux: AppIndicator menu -->
+        <div class="gmenu only-linux" data-lin="menu sub">
+          <div class="gi dim" id="g-state"></div>
+          <div class="gi dim small">48,2 Go utilisés sur 100 Go</div>
+          <div class="sep"></div>
+          <div class="gi">Ouvrir Twake Drive</div>
+          <div class="gi">Applications Cozy</div>
+          <div class="gi hl">Activité récente<span class="k">›</span></div>
+          <div class="gi" id="g-conf">Résoudre 1 conflit…</div>
+          <div class="sep"></div>
+          <div class="gi" id="g-pause">Mettre en pause la synchronisation</div>
+          <div class="gi">Préférences…</div>
+          <div class="sep"></div>
+          <div class="gi">Quitter Twake Desktop</div>
+        </div>
+        <div class="gmenu gsub only-linux" data-lin="sub" id="g-sub"></div>
+
+        <div class="window actwin only-linux" data-lin="win" data-title="Activité — Twake Desktop" data-icon="logo">
+          <div class="win-body">
+            <div class="p-head"><span class="logo" style="width:36px;height:36px" id="hd-ico2"></span><div class="grow"><div class="stt" id="hd-title2"></div><div class="sub" id="hd-sub2"></div></div></div>
+            <div id="hd-banner2"></div>
+            <div class="p-list" id="acts2" style="max-height:none;flex:1"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="notes">
+    <h2>Notes de conception</h2>
+    <h3>Icône</h3>
+    <ul>
+      <li>Logo monochrome (adapté au thème clair ou sombre) avec une pastille d'état : synchro <span style="color:var(--brand)">●</span>, hors ligne ou pause <span style="color:#7b8494">●</span>, en attente <span style="color:var(--warn)">●</span>, conflit ou erreur <span style="color:var(--err)">●</span>.</li>
+      <li><span class="tag">macOS</span> icône « template » (noir et blanc) ; la pastille de couleur reste visible.</li>
+    </ul>
+    <h3>Panneau</h3>
+    <ul>
+      <li><span class="tag">Windows</span><span class="tag">macOS</span> fenêtre Electron sans cadre, ancrée à l'icône, qui se ferme quand elle perd le focus (comme OneDrive ou Dropbox).</li>
+      <li><span class="tag">Linux</span> sous GNOME, l'extension AppIndicator n'affiche qu'un <b>menu natif</b> (texte seulement, aucun contenu riche) et un clic gauche ouvre aussi ce menu. On met donc l'essentiel dans le menu, et le panneau devient une petite fenêtre « Activité ». KDE et XFCE se comportent pareil (StatusNotifierItem).</li>
+      <li>Onglets : activité récente (50 dernières opérations), file d'attente d'envoi, conflits. Cliquer sur une ligne ouvre le fichier ; le menu ⋯ propose « Afficher dans le dossier ».</li>
+      <li>Le bouton « Pause » suspend les envois et téléchargements, pas l'ouverture des fichiers déjà présents.</li>
+    </ul>
+    <h3>Notifications système</h3>
+    <ul>
+      <li>Seulement pour ce qui demande une action : conflit, disque plein, session expirée. Jamais à chaque fichier synchronisé.</li>
+    </ul>
+  </aside>
+</div>
+<script src="assets/common.js"></script>
+<script>
+  const f = (t, l) => `<span class="fi ${t}">${l}</span>`;
+  const ICO = (i, c) => `<svg class="ico ${c}"><use href="#i-${i}"/></svg>`;
+  const STATES = {
+    ok: { title: 'Votre Drive est à jour', sub: 'Dernière synchronisation il y a 2 min', banner: '', pend: 0, conf: 0,
+      acts: [
+        [f('docx', 'W'), 'Plan de lancement.docx', 'Envoyé · Projets/Lancement 2027 · il y a 2 min', ICO('check', 'st-offline')],
+        [f('pptx', 'P'), 'Présentation comité.pptx', 'Envoyé · il y a 3 min', ICO('check', 'st-offline')],
+        [f('xlsx', 'X'), 'Rétroplanning.xlsx', 'Modifié par Alice · téléchargé · il y a 25 min', ICO('download', 'st-online')],
+        [f('pdf', 'PDF'), 'Facture-2026-11.pdf', 'Ajouté par vous · Administratif · 10:02', ICO('check', 'st-offline')],
+        [f('img', 'IMG'), 'Logo-v3.png', 'Renommé (Logo-final.png → Logo-v3.png) · hier', ICO('check', 'st-offline')],
+      ] },
+    sync: { title: 'Synchronisation… 3 éléments', sub: 'Envoi de 7,9 Mo · environ 20 s', banner: '', pend: 2, conf: 0,
+      acts: [
+        [f('pptx', 'P'), 'Présentation comité.pptx', 'Envoi · 3,5 Mo sur 7,8 Mo', ICO('sync', 'st-sync'), 45],
+        [f('docx', 'W'), 'Plan de lancement.docx', 'En attente d\'envoi', ICO('pending', 'st-pending')],
+        [f('md', 'MD'), 'Notes atelier.md', 'En attente d\'envoi', ICO('pending', 'st-pending')],
+        [f('xlsx', 'X'), 'Rétroplanning.xlsx', 'Modifié par Alice · téléchargé · il y a 25 min', ICO('download', 'st-online')],
+        [f('pdf', 'PDF'), 'Facture-2026-11.pdf', 'Ajouté par vous · Administratif · 10:02', ICO('check', 'st-offline')],
+      ] },
+    offline: { title: 'Hors ligne', sub: 'Depuis 10:12 · 3 modifications en attente', pend: 3, conf: 0,
+      banner: `<div class="p-banner info">${ICO('wifi-off', '')}<div>Vos fichiers conservés restent disponibles. Les modifications seront envoyées automatiquement au retour du réseau.</div></div>`,
+      acts: [
+        [f('docx', 'W'), 'Plan de lancement.docx', 'Modifié hors ligne · 13:58', ICO('pending', 'st-pending')],
+        [f('folder', ''), 'Visuels', 'Dossier créé hors ligne · 13:40', ICO('pending', 'st-pending')],
+        [f('md', 'MD'), 'Notes atelier.md → Atelier 09-12.md', 'Renommé hors ligne · 12:15', ICO('pending', 'st-pending')],
+        [f('pdf', 'PDF'), 'Cahier des charges.pdf', 'Ouverture impossible : non téléchargé · 11:02', ICO('cloud', 'st-online')],
+      ] },
+    conflict: { title: '1 conflit à résoudre', sub: 'Le reste est à jour', pend: 0, conf: 1,
+      banner: `<div class="p-banner err">${ICO('conflict', 'st-conflict')}<div class="grow"><b>Budget 2027.xlsx</b> a été modifié sur cet ordinateur et sur le serveur. Les deux versions sont conservées.<div style="margin-top:6px"><a class="btn sm primary" href="conflit.html">Résoudre…</a></div></div></div>`,
+      acts: [
+        [f('xlsx', 'X'), 'Budget 2027.xlsx', 'Conflit · modifié par Alice pendant que vous étiez hors ligne', ICO('conflict', 'st-conflict')],
+        [f('docx', 'W'), 'Plan de lancement.docx', 'Envoyé · il y a 1 min', ICO('check', 'st-offline')],
+        [f('folder', ''), 'Visuels', 'Dossier envoyé · il y a 1 min', ICO('check', 'st-offline')],
+      ] },
+    error: { title: 'Synchronisation bloquée', sub: 'Espace disque insuffisant sur cet ordinateur', pend: 1, conf: 0,
+      banner: `<div class="p-banner err">${ICO('error', 'st-conflict')}<div class="grow">Il reste 180 Mo sur le disque. Le préchargement de « Photos » (38,9 Go) est suspendu.<div style="margin-top:6px;display:flex;gap:6px"><a class="btn sm primary" href="preferences.html#cache">Libérer de l'espace…</a><button class="btn sm">Ignorer</button></div></div></div>`,
+      acts: [
+        [f('folder', ''), 'Photos', 'Préchargement suspendu · 12,4 Go sur 38,9 Go', ICO('error', 'st-conflict'), 32],
+        [f('docx', 'W'), 'Plan de lancement.docx', 'Envoyé · il y a 4 min', ICO('check', 'st-offline')],
+      ] },
+    paused: { title: 'Synchronisation en pause', sub: 'Reprise automatique dans 1 h 52', pend: 2, conf: 0,
+      banner: `<div class="p-banner warn">${ICO('pause', '')}<div class="grow">Les fichiers déjà présents restent utilisables ; les autres ne seront pas téléchargés.<div style="margin-top:6px"><button class="btn sm primary">Reprendre</button></div></div></div>`,
+      acts: [
+        [f('docx', 'W'), 'Plan de lancement.docx', 'En attente (pause)', ICO('pending', 'st-pending')],
+        [f('md', 'MD'), 'Notes atelier.md', 'En attente (pause)', ICO('pending', 'st-pending')],
+      ] },
+  };
+  const LOGO = s => `<span style="display:grid;place-items:center;width:100%;height:100%">${MK.trayIcon(s)}</span>`;
+  const rows = acts => acts.map(([ic, n, m, s, p]) => `<div class="act">${ic.replace('fi folder">', 'fi folder"><svg><use href="#i-folder"/></svg>')}<div class="txt"><div class="nm">${n}</div><div class="meta">${m}</div>${p ? `<div class="progress"><i style="width:${p}%"></i></div>` : ''}</div>${s}<svg class="ico muted"><use href="#i-more"/></svg></div>`).join('');
+
+  MK.sim('state', v => {
+    const s = STATES[v];
+    MK.setTray(v);
+    for (const sfx of ['', '2']) {
+      document.getElementById('hd-ico' + sfx).innerHTML = LOGO(v);
+      document.getElementById('hd-title' + sfx).textContent = s.title;
+      document.getElementById('hd-sub' + sfx).textContent = s.sub;
+      document.getElementById('hd-banner' + sfx).innerHTML = s.banner;
+      document.getElementById('acts' + sfx).innerHTML = rows(s.acts);
+    }
+    document.getElementById('pend-n').textContent = s.pend;
+    document.getElementById('conf-n').textContent = s.conf;
+    document.getElementById('pause-btn').innerHTML = v === 'paused' ? '<svg class="ico"><use href="#i-play"/></svg>Reprendre' : '<svg class="ico"><use href="#i-pause"/></svg>Mettre en pause';
+    document.getElementById('g-state').textContent = (v === 'ok' ? '✓ ' : '') + s.title;
+    document.getElementById('g-conf').style.display = v === 'conflict' ? '' : 'none';
+    document.getElementById('g-pause').textContent = v === 'paused' ? 'Reprendre la synchronisation' : 'Mettre en pause la synchronisation';
+    document.getElementById('g-sub').innerHTML = s.acts.map(a => `<div class="gi">${a[1]}<span class="k small">${a[2].split(' · ')[0]}</span></div>`).join('') + '<div class="sep"></div><div class="gi">Afficher toute l\'activité…</div>';
+    MK.setNet(v !== 'offline');
+  });
+  MK.sim('lin');
+</script>
+</body>
+</html>

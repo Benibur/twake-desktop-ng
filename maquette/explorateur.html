@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Explorateur — Twake Desktop</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<style>
+  .fx { left: 40px; top: 24px; width: 1000px; height: 590px; }
+  html[data-os="mac"] .fx { top: 20px; }
+  .fx .titlebar { display: none; }
+  .fx-body { display: flex; flex-direction: column; height: 100%; font-size: 13px; }
+  .fx-main { flex: 1; display: flex; min-height: 0; }
+  .fx-side { width: 220px; flex: none; overflow: auto; padding: 8px 6px; }
+  .fx-list { flex: 1; overflow: auto; position: relative; }
+  .side-i { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 5px; white-space: nowrap; }
+  .side-i.sel { background: #e0e0e0; }
+  .side-h { font-size: 11.5px; color: var(--muted); font-weight: 600; padding: 10px 8px 3px; }
+  .side-i .ico { color: #5b6270; }
+  .side-i .tail { margin-left: auto; display: flex; }
+
+  /* Windows Explorer */
+  .w-tabs { height: 40px; background: #e9eef4; display: flex; align-items: flex-end; padding-left: 8px; }
+  .w-tab { background: #f9f9f9; height: 34px; border-radius: 8px 8px 0 0; padding: 0 12px; display: flex; align-items: center; gap: 8px; min-width: 220px; font-size: 12.5px; }
+  .w-tab .x { margin-left: auto; color: #555; }
+  .w-tabs .wc2 { margin-left: auto; display: flex; height: 100%; align-self: flex-start; }
+  .w-tabs .wc2 span { width: 46px; display: grid; place-items: center; height: 32px; }
+  .w-addr { height: 44px; background: #f9f9f9; display: flex; align-items: center; gap: 10px; padding: 0 12px; color: #555; }
+  .w-addr .bar { flex: 1; height: 32px; border-radius: 5px; background: #fff; border: 1px solid #e5e5e5; display: flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--text); }
+  .w-addr .srch { width: 240px; height: 32px; border-radius: 5px; background: #fff; border: 1px solid #e5e5e5; display: flex; align-items: center; gap: 6px; padding: 0 10px; color: #888; }
+  .w-cmd { height: 44px; background: #f9f9f9; border-bottom: 1px solid #e5e5e5; display: flex; align-items: center; gap: 4px; padding: 0 12px; }
+  .w-cmd span { padding: 5px 9px; border-radius: 4px; display: flex; align-items: center; gap: 6px; }
+  .w-cmd .vs { width: 1px; height: 22px; background: #ddd; padding: 0; }
+  html[data-os="win"] .fx-side { background: #f9f9f9; border-right: 1px solid #eee; }
+  .w-status { height: 26px; border-top: 1px solid #eee; display: flex; align-items: center; gap: 16px; padding: 0 12px; font-size: 12px; color: #555; background: #fff; }
+
+  /* Finder */
+  html[data-os="mac"] .fx-side { background: rgba(236,232,240,.92); padding-top: 40px; position: relative; }
+  .m-side-tl { position: absolute; left: 14px; top: 14px; display: flex; gap: 8px; }
+  .m-side-tl i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .m-side-tl i:nth-child(1) { background: #ff5f57; } .m-side-tl i:nth-child(2) { background: #febc2e; } .m-side-tl i:nth-child(3) { background: #28c840; }
+  html[data-os="mac"] .side-i.sel { background: rgba(0,0,0,.09); }
+  html[data-os="mac"] .side-i .ico { color: #2f7cf6; }
+  .m-tool { height: 52px; display: flex; align-items: center; gap: 14px; padding: 0 14px; border-bottom: 1px solid #e5e5e5; color: #555; }
+  .m-tool b { color: var(--text); font-size: 14px; }
+  .m-tool .seg { display: flex; gap: 2px; background: #eee; border-radius: 6px; padding: 2px; }
+  .m-tool .seg span { padding: 2px 7px; border-radius: 5px; display: grid; place-items: center; }
+  .m-tool .seg span.on { background: #fff; }
+  .m-path { height: 26px; border-top: 1px solid #e5e5e5; display: flex; align-items: center; gap: 4px; padding: 0 12px; font-size: 12px; color: #555; }
+
+  /* Nautilus */
+  .n-head { height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 8px; background: #fafafa; border-bottom: 1px solid #e0e0e0; }
+  .n-head .ib { width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; }
+  .n-head .ib.bg { background: #ececec; }
+  .n-path { flex: 1; height: 34px; border-radius: 8px; background: #ececec; display: flex; align-items: center; gap: 2px; padding: 0 6px; font-weight: 500; }
+  .n-path span { padding: 3px 7px; border-radius: 6px; display: flex; align-items: center; gap: 5px; }
+  .n-path span.cur { font-weight: 700; }
+  html[data-os="linux"] .fx-side { background: #ebebed; padding-top: 0; }
+  .n-sidehead { height: 48px; display: flex; align-items: center; padding: 0 12px; font-weight: 700; justify-content: space-between; }
+  html[data-os="linux"] .side-i { padding: 7px 10px; border-radius: 8px; }
+  html[data-os="linux"] .side-i.sel { background: #dcdcde; }
+  html[data-os="linux"] .side-i .ico { color: #333; }
+
+  /* Rows: offline view */
+  body.netoff .flist tr.unavail td { opacity: .42; }
+  .tooltip { position: absolute; background: #2b2b2b; color: #fff; font-size: 12px; padding: 6px 9px; border-radius: 6px; white-space: nowrap; z-index: 30; box-shadow: 0 4px 12px rgba(0,0,0,.3); }
+  html[data-os="win"] .tooltip { background: #fff; color: var(--text); border: 1px solid #ddd; border-radius: 4px; }
+  .dlg { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 420px; z-index: 70; }
+  .dlg .win-body { padding: 20px 22px; display: flex; flex-direction: column; gap: 10px; }
+
+  /* Windows 11 modern context menu top row */
+  .ctx .iconrow { display: flex; gap: 2px; padding: 4px 6px; border-bottom: 1px solid #e3e3e3; margin-bottom: 4px; }
+  .ctx .iconrow span { width: 34px; height: 30px; display: grid; place-items: center; border-radius: 4px; color: #333; }
+  .ctx .sub { margin-left: auto; color: var(--muted); }
+  .ctx .brandmark { display: inline-grid; place-items: center; }
+  .side-badge { width: 14px; height: 14px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <main class="stage">
+    <div class="stage-title">
+      <h1>2 · Intégration dans l'explorateur de fichiers</h1>
+      <p>Dossier « Twake Drive › Projets › Lancement 2027 », avec un fichier dans chaque état. Changez d'OS en haut à droite.</p>
+    </div>
+    <div class="sim" data-sim="view">
+      <span>Afficher :</span>
+      <button data-v="list" class="on">Liste avec états</button>
+      <button data-v="ctx">Menu contextuel (fichier)</button>
+      <button data-v="ctxc">Menu contextuel (conflit)</button>
+      <button data-v="off">Hors ligne : ouvrir un fichier non téléchargé</button>
+    </div>
+
+    <div class="desktop" data-apps="explorer" data-active="explorer" data-tray="pending">
+      <div class="desk-area">
+        <div class="window fx">
+          <div class="win-body">
+            <!-- ======== WINDOWS ======== -->
+            <div class="fx-body only-win">
+              <div class="w-tabs">
+                <div class="w-tab"><svg class="ico"><use href="#i-explorer"/></svg>Lancement 2027<span class="x">✕</span></div>
+                <span style="padding:0 10px 8px;color:#555">+</span>
+                <span class="wc2"><span>—</span><span>▢</span><span>✕</span></span>
+              </div>
+              <div class="w-addr">
+                <svg class="ico"><use href="#i-back"/></svg><svg class="ico" style="opacity:.4"><use href="#i-fwd"/></svg><svg class="ico"><use href="#i-up"/></svg><svg class="ico"><use href="#i-refresh"/></svg>
+                <div class="bar"><span class="logo sm"><svg class="ico"><use href="#i-logo"/></svg></span>Twake Drive - Ben <svg class="ico" style="width:10px"><use href="#i-chev"/></svg> Projets <svg class="ico" style="width:10px"><use href="#i-chev"/></svg> Lancement 2027</div>
+                <div class="srch"><svg class="ico"><use href="#i-search"/></svg>Rechercher dans : Lancement 2027</div>
+              </div>
+              <div class="w-cmd">
+                <span><svg class="ico" style="color:#0067c0"><use href="#i-plus"/></svg>Nouveau</span><span class="vs"></span>
+                <span>✂</span><span>⧉</span><span>📋</span><span>✎</span><span><svg class="ico"><use href="#i-share"/></svg></span><span><svg class="ico"><use href="#i-trash"/></svg></span><span class="vs"></span>
+                <span>⇅ Trier</span><span>☰ Afficher</span><span><svg class="ico"><use href="#i-more"/></svg></span>
+                <span style="margin-left:auto" class="small"><span class="logo sm"><svg class="ico"><use href="#i-logo"/></svg></span>À jour sauf 2 éléments</span>
+              </div>
+              <div class="fx-main">
+                <div class="fx-side">
+                  <div class="side-i"><svg class="ico"><use href="#i-user"/></svg>Accueil</div>
+                  <div class="side-i"><svg class="ico"><use href="#i-apps"/></svg>Galerie</div>
+                  <div class="side-i" style="margin-top:6px"><svg class="ico" style="width:10px"><use href="#i-chev-d"/></svg><span class="logo sm"><svg class="ico"><use href="#i-logo"/></svg></span><b>Twake Drive - Ben</b></div>
+                  <div class="side-i" style="padding-left:30px"><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Administratif</div>
+                  <div class="side-i" style="padding-left:30px"><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Documents</div>
+                  <div class="side-i" style="padding-left:30px"><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Photos</div>
+                  <div class="side-i" style="padding-left:18px"><svg class="ico" style="width:10px"><use href="#i-chev-d"/></svg><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Projets</div>
+                  <div class="side-i sel" style="padding-left:44px"><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Lancement 2027</div>
+                  <div class="side-i" style="padding-left:44px"><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Archives</div>
+                  <div class="side-i" style="padding-left:30px"><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Partagés avec moi</div>
+                  <div class="side-i" style="margin-top:8px"><svg class="ico" style="width:10px"><use href="#i-chev"/></svg><svg class="ico"><use href="#i-disk"/></svg>Ce PC</div>
+                  <div class="side-i"><svg class="ico" style="width:10px"><use href="#i-chev"/></svg><svg class="ico"><use href="#i-globe"/></svg>Réseau</div>
+                </div>
+                <div class="fx-list"><table class="flist" data-cols="win"></table></div>
+              </div>
+              <div class="w-status"><span>10 éléments</span><span>1 élément sélectionné · 84 Ko</span><span class="grow"></span><span class="only-offline-status">Disponible sur cet appareil</span></div>
+            </div>
+
+            <!-- ======== macOS ======== -->
+            <div class="fx-main only-mac" style="height:100%">
+              <div class="fx-side">
+                <span class="m-side-tl"><i></i><i></i><i></i></span>
+                <div class="side-h">Favoris</div>
+                <div class="side-i"><svg class="ico"><use href="#i-history"/></svg>Récents</div>
+                <div class="side-i"><svg class="ico"><use href="#i-apps"/></svg>Applications</div>
+                <div class="side-i"><svg class="ico"><use href="#i-disk"/></svg>Bureau</div>
+                <div class="side-i"><svg class="ico"><use href="#i-open"/></svg>Documents</div>
+                <div class="side-i"><svg class="ico"><use href="#i-download"/></svg>Téléchargements</div>
+                <div class="side-h">Emplacements</div>
+                <div class="side-i"><svg class="ico"><use href="#i-cloud"/></svg>iCloud Drive</div>
+                <div class="side-i sel"><span class="logo sm"><svg class="ico" style="color:#fff"><use href="#i-logo"/></svg></span>Twake Drive<span class="tail"><svg class="ico st-pending side-badge"><use href="#i-pending"/></svg></span></div>
+                <div class="side-i"><svg class="ico"><use href="#i-disk"/></svg>Macintosh HD</div>
+                <div class="side-h">Tags</div>
+                <div class="side-i"><i style="width:10px;height:10px;border-radius:50%;background:#ff5f57;display:block;margin:0 3px"></i>Rouge</div>
+              </div>
+              <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+                <div class="m-tool">
+                  <svg class="ico"><use href="#i-back"/></svg><svg class="ico" style="opacity:.4"><use href="#i-fwd"/></svg>
+                  <b>Lancement 2027</b>
+                  <span class="grow"></span>
+                  <span class="seg"><span>▦</span><span class="on">☰</span><span>⫴</span><span>▭</span></span>
+                  <svg class="ico"><use href="#i-share"/></svg><svg class="ico"><use href="#i-more"/></svg><svg class="ico"><use href="#i-search"/></svg>
+                </div>
+                <div class="fx-list"><table class="flist" data-cols="mac"></table></div>
+                <div class="m-path"><span class="logo sm"><svg class="ico"><use href="#i-logo"/></svg></span>Twake Drive › <span class="fi folder" style="width:14px"><svg style="width:14px;height:12px"><use href="#i-folder"/></svg></span>Projets › <span class="fi folder" style="width:14px"><svg style="width:14px;height:12px"><use href="#i-folder"/></svg></span>Lancement 2027<span class="grow"></span>10 éléments, 212 Go disponibles</div>
+              </div>
+            </div>
+
+            <!-- ======== Linux / Nautilus ======== -->
+            <div class="fx-main only-linux" style="height:100%">
+              <div class="fx-side">
+                <div class="n-sidehead">Fichiers <svg class="ico"><use href="#i-search"/></svg></div>
+                <div class="side-i"><svg class="ico"><use href="#i-history"/></svg>Récents</div>
+                <div class="side-i"><svg class="ico"><use href="#i-user"/></svg>Dossier personnel</div>
+                <div class="side-i"><svg class="ico"><use href="#i-open"/></svg>Documents</div>
+                <div class="side-i"><svg class="ico"><use href="#i-download"/></svg>Téléchargements</div>
+                <div class="side-i"><svg class="ico"><use href="#i-trash"/></svg>Corbeille</div>
+                <div style="height:1px;background:#d6d6d8;margin:8px 10px"></div>
+                <div class="side-i sel"><span class="logo sm"><svg class="ico" style="color:#fff"><use href="#i-logo"/></svg></span>Twake Drive<span class="tail"><svg class="ico st-pending side-badge"><use href="#i-pending"/></svg></span></div>
+                <div class="side-i"><svg class="ico"><use href="#i-disk"/></svg>Autres emplacements</div>
+              </div>
+              <div style="flex:1;display:flex;flex-direction:column;min-width:0;background:#fff">
+                <div class="n-head">
+                  <span class="ib"><svg class="ico"><use href="#i-back"/></svg></span><span class="ib" style="opacity:.4"><svg class="ico"><use href="#i-fwd"/></svg></span>
+                  <div class="n-path"><span><span class="logo sm"><svg class="ico"><use href="#i-logo"/></svg></span>Twake Drive</span>/<span>Projets</span>/<span class="cur">Lancement 2027</span><span style="margin-left:auto"><svg class="ico"><use href="#i-more"/></svg></span></div>
+                  <span class="ib bg">☰</span><span class="ib">≡</span><span class="ib">✕</span>
+                </div>
+                <div class="fx-list"><table class="flist" data-cols="linux"></table></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Context menus -->
+          <div class="ctx only-win" data-view="ctx" style="left:330px;top:250px">
+            <div class="iconrow"><span>✂</span><span>⧉</span><span>✎</span><span><svg class="ico"><use href="#i-share"/></svg></span><span><svg class="ico"><use href="#i-trash"/></svg></span></div>
+            <div class="ci"><span class="ic"><span class="fi docx" style="width:14px;height:16px;font-size:7px">W</span></span>Ouvrir<span class="k">Entrée</span></div>
+            <div class="ci hl"><span class="ic"><span class="logo sm"><svg class="ico"><use href="#i-logo"/></svg></span></span><b>Ouvrir avec Twake (OnlyOffice)</b></div>
+            <div class="ci"><span class="ic"></span>Ouvrir avec<span class="sub">›</span></div>
+            <div class="sep"></div>
+            <div class="ci"><span class="ic"><svg class="ico st-offline"><use href="#i-offline"/></svg></span>Toujours conserver sur cet appareil</div>
+            <div class="ci"><span class="ic"><svg class="ico st-online"><use href="#i-cloud"/></svg></span>Libérer de l'espace</div>
+            <div class="sep"></div>
+            <div class="ci"><span class="ic"><span class="logo sm"><svg class="ico"><use href="#i-logo"/></svg></span></span>Twake Drive<span class="sub">›</span></div>
+            <div class="ci"><span class="ic"></span>Afficher plus d'options<span class="k">Maj+F10</span></div>
+          </div>
+          <div class="ctx only-win" data-view="ctx" style="left:598px;top:388px;min-width:240px">
+            <div class="ci"><span class="ic"><svg class="ico"><use href="#i-share"/></svg></span>Partager…</div>
+            <div class="ci"><span class="ic"><svg class="ico"><use href="#i-globe"/></svg></span>Copier le lien Twake</div>
+            <div class="ci"><span class="ic"><svg class="ico"><use href="#i-globe"/></svg></span>Afficher en ligne</div>
+            <div class="ci"><span class="ic"><svg class="ico"><use href="#i-history"/></svg></span>Historique des versions</div>
+          </div>
+
+          <div class="ctx only-mac" data-view="ctx" style="left:390px;top:200px">
+            <div class="ci">Ouvrir</div>
+            <div class="ci hl">Ouvrir avec Twake (OnlyOffice)</div>
+            <div class="ci">Ouvrir avec<span class="k">›</span></div>
+            <div class="sep"></div>
+            <div class="ci">Placer dans la corbeille</div>
+            <div class="sep"></div>
+            <div class="ci">Lire les informations</div>
+            <div class="ci">Renommer</div>
+            <div class="sep"></div>
+            <div class="ci">Toujours conserver sur cet appareil</div>
+            <div class="ci">Supprimer le téléchargement</div>
+            <div class="sep"></div>
+            <div class="ci">Partager via Twake…</div>
+            <div class="ci">Copier le lien Twake</div>
+            <div class="ci">Afficher en ligne</div>
+            <div class="ci">Historique des versions</div>
+            <div class="sep"></div>
+            <div class="ci">Partager…</div>
+            <div class="ci">Tags…</div>
+          </div>
+
+          <div class="ctx only-linux" data-view="ctx" style="left:420px;top:70px">
+            <div class="ci">Ouvrir avec LibreOffice Writer<span class="k">Entrée</span></div>
+            <div class="ci hl">Ouvrir avec Twake (OnlyOffice)</div>
+            <div class="ci">Ouvrir avec…</div>
+            <div class="sep"></div>
+            <div class="ci">Couper</div><div class="ci">Copier</div><div class="ci">Déplacer vers…</div><div class="ci">Renommer…</div>
+            <div class="ci">Mettre à la corbeille</div>
+            <div class="sep"></div>
+            <div class="grp">Twake Drive</div>
+            <div class="ci"><svg class="ico st-offline"><use href="#i-offline"/></svg>Toujours conserver sur cet appareil</div>
+            <div class="ci"><svg class="ico st-online"><use href="#i-cloud"/></svg>Libérer de l'espace</div>
+            <div class="ci"><svg class="ico"><use href="#i-share"/></svg>Partager via Twake…</div>
+            <div class="ci"><svg class="ico"><use href="#i-history"/></svg>Historique des versions</div>
+            <div class="sep"></div>
+            <div class="ci">Propriétés</div>
+          </div>
+
+          <!-- Conflict context menu (shared look, OS chrome via CSS) -->
+          <div class="ctx" data-view="ctxc" style="left:360px;top:150px">
+            <div class="grp">Twake Drive — conflit</div>
+            <a class="ci hl" href="conflit.html" style="text-decoration:none;color:inherit"><span class="ic"><svg class="ico st-conflict"><use href="#i-conflict"/></svg></span><b>Résoudre le conflit…</b></a>
+            <div class="ci"><span class="ic"><svg class="ico"><use href="#i-compare"/></svg></span>Comparer les deux versions</div>
+            <div class="ci"><span class="ic"><svg class="ico"><use href="#i-history"/></svg></span>Historique des versions</div>
+            <div class="sep"></div>
+            <div class="ci"><span class="ic"></span>Ouvrir ma version</div>
+            <div class="ci"><span class="ic"></span>Ouvrir la version du serveur</div>
+          </div>
+
+          <!-- Offline dialog -->
+          <div class="window static dlg" data-view="off" data-title="Twake Drive" data-icon="logo">
+            <div class="win-body">
+              <div class="row" style="align-items:flex-start"><svg class="ico xl" style="color:#7b8494"><use href="#i-wifi-off"/></svg>
+                <div><b>« Cahier des charges.pdf » n'est pas disponible hors ligne</b>
+                  <p class="small muted" style="margin:6px 0 0">Ce fichier n'a jamais été téléchargé sur cet ordinateur. Il s'ouvrira dès le retour du réseau.</p></div></div>
+              <label class="row small" style="margin-left:38px"><span class="switch on"></span>Le télécharger et l'ouvrir automatiquement au retour du réseau</label>
+              <div class="row" style="justify-content:flex-end"><button class="btn">Fermer</button><button class="btn primary">Toujours conserver ce dossier</button></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="toast" data-view="off">
+          <span class="logo"><svg class="ico"><use href="#i-logo"/></svg></span>
+          <div><div class="t-app">Twake Desktop · maintenant</div><b>Vous êtes hors ligne</b>Les fichiers marqués <svg class="ico st-online"><use href="#i-cloud"/></svg> ne peuvent pas être ouverts. 3 modifications seront envoyées au retour du réseau.</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="notes">
+    <h2>Notes de conception</h2>
+    <h3>Ce qui est natif à chaque OS</h3>
+    <ul>
+      <li><span class="tag">Windows</span> Cloud Files API : entrée dans le volet de navigation, colonne <b>État</b>, « Toujours conserver sur cet appareil » et « Libérer de l'espace » fournis par Windows. Les états « en attente d'envoi » et « conflit » s'ajoutent par les <i>custom states</i> (colonne État et info-bulle). Le menu de Windows 11 n'accepte qu'une entrée de premier niveau par application, d'où le sous-menu « Twake Drive ».</li>
+      <li><span class="tag">macOS</span> File Provider : l'icône nuage et le téléchargement à la demande sont natifs, les badges d'état viennent des <i>décorations</i> déclarées par l'extension, et les actions du menu des <i>actions personnalisées</i> File Provider.</li>
+      <li><span class="tag">Linux</span> FUSE : le système ne sait pas afficher d'état. Les emblèmes et le menu viennent d'une extension Nautilus (python) et, si besoin, d'un greffon Dolphin. Sans extension, les fichiers restent utilisables, sans icône d'état.</li>
+    </ul>
+    <h3>Comportements</h3>
+    <ul>
+      <li>Hors ligne, toute l'arborescence reste navigable : elle vient de la base locale. Seuls les fichiers <svg class="ico st-online"><use href="#i-cloud"/></svg> sont estompés.</li>
+      <li>Ouvrir un fichier non téléchargé hors ligne affiche un message clair plutôt qu'une erreur système, si l'OS le permet (Windows : notification et code d'erreur cloud ; macOS : erreur File Provider ; Linux : notification et <code>EIO</code>/<code>ENETUNREACH</code>).</li>
+      <li>La copie de conflit est un vrai fichier, visible à côté de l'original : rien n'est masqué.</li>
+      <li>« Ouvrir avec Twake (OnlyOffice) » est l'action par défaut proposée pour docx/xlsx/pptx, sans détourner l'association de fichiers de l'utilisateur.</li>
+    </ul>
+    <div class="q"><b>À vérifier en prototype :</b> le rendu des états personnalisés dans l'Explorateur Windows 10 par rapport à Windows 11, et les décorations File Provider sur macOS 13 et 14.</div>
+  </aside>
+</div>
+<script src="assets/common.js"></script>
+<script>
+  const FILES = [
+    { n: 'Contrats', t: 'folder', st: 'offline', d: '02/12/2026 09:14', ty: 'Dossier de fichiers', s: '' },
+    { n: 'Maquettes', t: 'folder', st: 'online', d: '28/11/2026 17:02', ty: 'Dossier de fichiers', s: '' },
+    { n: 'Budget 2027.xlsx', t: 'xlsx', l: 'X', st: 'conflict', d: '11/12/2026 11:05', ty: 'Feuille de calcul', s: '48 Ko' },
+    { n: 'Budget 2027 (conflit Ben 2026-12-11).xlsx', t: 'xlsx', l: 'X', st: 'conflict', d: '11/12/2026 10:42', ty: 'Feuille de calcul', s: '51 Ko' },
+    { n: 'Cahier des charges.pdf', t: 'pdf', l: 'PDF', st: 'online', d: '20/11/2026 15:30', ty: 'Document PDF', s: '2,3 Mo', unavail: true },
+    { n: 'Logo-v3.png', t: 'img', l: 'IMG', st: 'cached', d: '25/11/2026 10:11', ty: 'Image PNG', s: '412 Ko' },
+    { n: 'Notes atelier.md', t: 'md', l: 'MD', st: 'cached', d: '09/12/2026 16:48', ty: 'Fichier Markdown', s: '6 Ko' },
+    { n: 'Plan de lancement.docx', t: 'docx', l: 'W', st: 'pending', d: '11/12/2026 13:58', ty: 'Document Word', s: '84 Ko', sel: true },
+    { n: 'Présentation comité.pptx', t: 'pptx', l: 'P', st: 'sync', d: '11/12/2026 14:20', ty: 'Présentation', s: '7,8 Mo' },
+    { n: 'Rétroplanning.xlsx', t: 'xlsx', l: 'X', st: 'offline', d: '04/12/2026 08:37', ty: 'Feuille de calcul', s: '33 Ko' },
+  ];
+  const ST = {
+    online: ['cloud', 'st-online', 'En ligne seulement'],
+    cached: ['cached', 'st-offline', 'Disponible sur cet appareil'],
+    offline: ['offline', 'st-offline', 'Toujours disponible'],
+    pending: ['pending', 'st-pending', 'En attente d\'envoi'],
+    sync: ['sync', 'st-sync', 'Envoi en cours (45 %)'],
+    conflict: ['conflict', 'st-conflict', 'En conflit'],
+  };
+  const icon = f => f.t === 'folder' ? '<span class="fi folder"><svg><use href="#i-folder"/></svg></span>' : `<span class="fi ${f.t}">${f.l}</span>`;
+  const stIco = f => { const [i, c] = ST[f.st]; return `<svg class="ico ${c}"><use href="#i-${i}"/></svg>`; };
+
+  function render() {
+    const off = document.body.classList.contains('netoff');
+    document.querySelectorAll('table.flist').forEach(t => {
+      const os = t.dataset.cols;
+      let h;
+      if (os === 'win') {
+        h = '<tr><th style="width:44%">Nom</th><th>État</th><th>Modifié le</th><th>Type</th><th style="text-align:right">Taille</th></tr>';
+        h += FILES.map(f => `<tr class="${f.sel ? 'sel' : ''} ${f.st === 'online' ? 'unavail' : ''}"><td><span class="nm">${icon(f)}${f.n}</span></td><td><span class="stc" title="${ST[f.st][2]}">${stIco(f)}</span></td><td class="muted">${f.d}</td><td class="muted">${f.ty}</td><td class="muted" style="text-align:right">${f.s}</td></tr>`).join('');
+      } else if (os === 'mac') {
+        h = '<tr><th style="width:52%">Nom</th><th>Date de modification</th><th style="text-align:right">Taille</th><th>Type</th></tr>';
+        h += FILES.map(f => `<tr class="${f.sel ? 'sel' : ''} ${f.st === 'online' ? 'unavail' : ''}"><td><span class="nm">${icon(f)}<span class="grow">${f.n}</span>${f.st === 'cached' ? '' : stIco(f)}</span></td><td class="muted">${f.d.replace(' ', ' à ')}</td><td class="muted" style="text-align:right">${f.s || '--'}</td><td class="muted">${f.ty}</td></tr>`).join('');
+      } else {
+        h = '<tr><th style="width:58%">Nom</th><th style="text-align:right">Taille</th><th>Modifié</th></tr>';
+        h += FILES.map(f => `<tr class="${f.sel ? 'sel' : ''} ${f.st === 'online' ? 'unavail' : ''}"><td><span class="nm">${icon(f)}${f.n} ${stIco(f)}</span></td><td class="muted" style="text-align:right">${f.t === 'folder' ? '12 éléments' : f.s}</td><td class="muted">${f.d.split(' ')[0] === '11/12/2026' ? f.d.split(' ')[1] : f.d.split(' ')[0]}</td></tr>`).join('');
+      }
+      t.innerHTML = h;
+    });
+  }
+  render();
+  MK.sim('view', v => {
+    document.body.classList.toggle('netoff', v === 'off');
+    MK.setNet(v !== 'off');
+    MK.setTray(v === 'off' ? 'offline' : v === 'ctxc' ? 'conflict' : 'pending');
+    // move selection highlight for conflict menu
+    FILES.forEach(f => f.sel = (v === 'ctxc' ? f.n === 'Budget 2027.xlsx' : v === 'off' ? f.n === 'Cahier des charges.pdf' : f.n === 'Plan de lancement.docx'));
+    render();
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+# Twake Desktop
+
+Electron desktop app (Linux, macOS, Windows): the whole Cozy Drive in the OS file explorer
+(virtual file system, on-demand download, offline cache, sync with conflict handling),
+embedded OnlyOffice editing (local offline / collaborative online), Cozy apps in PWA-like windows.
+
+## Status
+Specification phase, deliverables validated one by one by Ben (no app code yet):
+1. Mockup (`maquette/`), 2. Architecture file, 3. Test/build/deploy environment, 4. Delivery plan.
+See `docs/journal.md`.
+
+## Layout
+- `maquette/`: static HTML mockup (no build). `assets/common.{css,js}` hold nav, OS switcher
+  (`?os=win|mac|linux`, persisted in localStorage), icon sprite, desktop chrome (taskbar / menu bar /
+  GNOME bar), window title bars. Page states use `.sim[data-sim=X]` buttons + `[data-X="v1 v2"]`.
+- `docs/`: French documentation, `docs/journal.md`, ADRs in `docs/decisions/`.
+
+## Ports (ben range 8200-8299, loopback only)
+8201 shared Chrome noVNC, 8202 shared Chrome CDP (Docs4Twake infra, used by Ben: don't hijack),
+8240 androidbf, 8270 Paseo, 8280 Docs4Twake proxy — all taken.
+8210 = mockup static server (`python3 -m http.server 8210 --bind 127.0.0.1` in `maquette/`).
+
+## Screenshots
+Headless Chromium via playwright-core in `~/.local/share/mk-shot` (`shot.mjs`, outside the repo):
+`node shot.mjs http://127.0.0.1:8210/ /tmp/mk-shots '[["page.html","win","simName","value","tag"]]'`.

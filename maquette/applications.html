@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Applications Cozy — Twake Desktop</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<style>
+  .launch { left: 50%; top: 40px; transform: translateX(-50%); width: 720px; height: 540px; }
+  .launch .win-body { padding: 22px 28px; display: flex; flex-direction: column; gap: 18px; background: linear-gradient(180deg, #f4f8fe, #fff 40%); }
+  .agrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px 8px; }
+  .app { display: flex; flex-direction: column; align-items: center; gap: 7px; font-size: 12.5px; text-align: center; padding: 8px 4px; border-radius: 10px; cursor: pointer; position: relative; }
+  .app:hover { background: #eef3fb; }
+  .app .ai { width: 54px; height: 54px; border-radius: 14px; display: grid; place-items: center; color: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.12); }
+  .app .ai svg { width: 26px; height: 26px; }
+  .app .bdg { position: absolute; top: 4px; right: 20px; width: 18px; height: 18px; border-radius: 50%; background: #fff; display: grid; place-items: center; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+  .app.na { opacity: .45; }
+  .ctxa { left: 470px; top: 230px; min-width: 260px; }
+
+  .pwa { left: 30px; top: 16px; right: 30px; bottom: 16px; }
+  html[data-os="mac"] .pwa { bottom: 72px; }
+  .pwa .win-body { display: flex; flex-direction: column; }
+  .pwa-tools { display: flex; align-items: center; gap: 4px; }
+  .pwa-tools span { width: 26px; height: 24px; display: grid; place-items: center; border-radius: 4px; color: #444; }
+  .pwa-url { font-size: 11.5px; color: var(--muted); font-weight: 400; }
+  .cz { flex: 1; display: grid; grid-template-columns: 220px 1fr; min-height: 0; }
+  .cz-side { border-right: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
+  .cz-side .si { padding: 8px 12px; border-radius: 0 99px 99px 0; display: flex; align-items: center; gap: 10px; color: #333; margin-left: -10px; }
+  .cz-side .si.on { background: var(--brand-soft); color: var(--brand-dark); font-weight: 600; }
+  .cz-side .si.dis { color: #aab2bf; }
+  .cz-main { display: flex; flex-direction: column; min-width: 0; }
+  .cz-top { height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--line); }
+  .cz-top .bc { font-size: 17px; font-weight: 600; flex: 1; }
+  .cz-list { flex: 1; overflow: auto; }
+  .cz-list table td, .cz-list table th { padding: 9px 20px; }
+  .cz-list tr.dim td { opacity: .45; }
+  .obanner { display: flex; gap: 10px; align-items: center; padding: 9px 20px; font-size: 13px; background: #eef1f5; border-bottom: 1px solid var(--line); }
+  .na-page { flex: 1; display: grid; place-items: center; text-align: center; padding: 40px; }
+  .bank-header { height: 60px; background: linear-gradient(90deg, #1d8a4b, #2bb673); color: #fff; display: flex; align-items: center; padding: 0 24px; font-weight: 600; font-size: 16px; gap: 10px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <main class="stage">
+    <div class="stage-title">
+      <h1>7 · Lanceur et applications Cozy en mode PWA</h1>
+      <p>Chaque application s'ouvre dans sa propre fenêtre, avec son icône dans <span class="only-win">la barre des tâches</span><span class="only-mac">le Dock</span><span class="only-linux">la vue d'ensemble</span>, comme une application installée.</p>
+    </div>
+    <div class="sim" data-sim="a">
+      <span>Afficher :</span>
+      <button data-v="launch" class="on">Lanceur</button>
+      <button data-v="launchctx">Lanceur : clic droit sur une app</button>
+      <button data-v="drive">Drive (en ligne)</button>
+      <button data-v="driveoff">Drive (hors ligne)</button>
+      <button data-v="banksoff">Application en ligne seulement, hors ligne</button>
+    </div>
+
+    <div class="desktop tall" data-apps="explorer,twake,drive" data-active="drive" data-mac-app="Drive">
+      <div class="desk-area">
+
+        <!-- LAUNCHER -->
+        <div class="window launch" data-a="launch launchctx" data-title="Applications — Twake" data-icon="logo">
+          <div class="win-body">
+            <div class="row">
+              <span class="avatar av-ben" style="width:38px;height:38px;font-size:15px">B</span>
+              <div class="grow"><b>Bonjour Ben</b><div class="small muted">ben.mycozy.cloud</div></div>
+              <div style="width:240px;position:relative"><input class="input" placeholder="Rechercher une application" style="padding-left:32px"><svg class="ico muted" style="position:absolute;left:10px;top:11px"><use href="#i-search"/></svg></div>
+            </div>
+            <div class="agrid" id="agrid"></div>
+            <div class="row small muted" style="margin-top:auto"><svg class="ico st-offline"><use href="#i-offline"/></svg>Fonctionne hors ligne<span style="width:14px"></span><svg class="ico"><use href="#i-globe"/></svg>Nécessite le réseau<span class="grow"></span><a href="#" style="color:var(--brand)">Ouvrir le Store</a></div>
+          </div>
+          <div class="ctx ctxa" data-a="launchctx">
+            <div class="ci hl"><span class="ic"><svg class="ico"><use href="#i-open"/></svg></span>Ouvrir dans une fenêtre</div>
+            <div class="ci"><span class="ic"><svg class="ico"><use href="#i-globe"/></svg></span>Ouvrir dans le navigateur</div>
+            <div class="sep"></div>
+            <div class="ci"><span class="ic"><svg class="ico"><use href="#i-pin"/></svg></span>
+              <span class="only-win">Épingler au menu Démarrer</span><span class="only-mac">Ajouter au Dock et au Launchpad</span><span class="only-linux">Ajouter au menu des applications</span></div>
+            <div class="ci"><span class="ic"><svg class="ico"><use href="#i-play"/></svg></span>Ouvrir au démarrage</div>
+          </div>
+        </div>
+
+        <!-- DRIVE PWA -->
+        <div class="window pwa" data-a="drive driveoff" data-title='Drive <span class="pwa-url">— ben.mycozy.cloud</span>' data-icon='<span class="logo sm" style="background:linear-gradient(135deg,#4fb3ff,#297ef2)"><svg class="ico"><use href="#i-folder"/></svg></span>'>
+          <div class="t-extra pwa-tools"><span><svg class="ico"><use href="#i-back"/></svg></span><span><svg class="ico"><use href="#i-refresh"/></svg></span><span><svg class="ico"><use href="#i-more"/></svg></span></div>
+          <div class="win-body">
+            <div class="obanner" data-a="driveoff"><svg class="ico"><use href="#i-wifi-off"/></svg><span class="grow"><b>Hors ligne.</b> Drive affiche l'arborescence et les fichiers de cet ordinateur. Vos modifications seront envoyées au retour du réseau.</span></div>
+            <div class="cz">
+              <aside class="cz-side">
+                <div class="si on"><svg class="ico"><use href="#i-open"/></svg>Mes fichiers</div>
+                <div class="si"><svg class="ico"><use href="#i-history"/></svg>Récents</div>
+                <div class="si"><svg class="ico"><use href="#i-offline"/></svg>Disponibles hors ligne</div>
+                <div class="si" data-a="drive"><svg class="ico"><use href="#i-share"/></svg>Partages</div>
+                <div class="si dis" data-a="driveoff"><svg class="ico"><use href="#i-share"/></svg>Partages (en ligne)</div>
+                <div class="si"><svg class="ico"><use href="#i-trash"/></svg>Corbeille</div>
+                <div style="margin-top:auto;padding:0 2px" class="small muted"><div class="progress" style="margin-bottom:5px"><i style="width:48%"></i></div>48,2 Go sur 100 Go</div>
+              </aside>
+              <div class="cz-main">
+                <div class="cz-top"><span class="bc">Mes fichiers › Projets › Lancement 2027</span><button class="btn sm" data-a="drive"><svg class="ico"><use href="#i-share"/></svg>Partager</button><button class="btn primary sm"><svg class="ico"><use href="#i-plus"/></svg>Nouveau</button></div>
+                <div class="cz-list"><table class="flist" id="czl"></table></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- APP NEEDING NETWORK, OFFLINE -->
+        <div class="window pwa" data-a="banksoff" data-title='Banks <span class="pwa-url">— ben.mycozy.cloud</span>' data-icon='<span class="logo sm" style="background:linear-gradient(135deg,#2bb673,#1d8a4b)">€</span>'>
+          <div class="t-extra pwa-tools"><span><svg class="ico"><use href="#i-back"/></svg></span><span><svg class="ico"><use href="#i-refresh"/></svg></span></div>
+          <div class="win-body">
+            <div class="bank-header">€ Banks</div>
+            <div class="na-page">
+              <div style="max-width:440px">
+                <svg class="ico" style="width:56px;height:56px;color:#9aa1ad"><use href="#i-wifi-off"/></svg>
+                <h2 style="margin:12px 0 6px;font-weight:600">Banks a besoin du réseau</h2>
+                <p class="muted" style="line-height:1.5">Cette application ne fonctionne pas encore hors ligne. Elle se rechargera automatiquement dès que la connexion reviendra.</p>
+                <div class="row" style="justify-content:center;margin-top:14px"><button class="btn primary"><svg class="ico"><use href="#i-refresh"/></svg>Réessayer</button><a class="btn" href="#">Ouvrir Drive (disponible hors ligne)</a></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </main>
+
+  <aside class="notes">
+    <h2>Notes de conception</h2>
+    <h3>Mode « PWA »</h3>
+    <ul>
+      <li>Une fenêtre Electron par application, sans barre d'adresse, avec seulement Précédent, Recharger et un menu. Le domaine reste affiché dans le titre (sécurité).</li>
+      <li>Les liens vers une autre application Cozy ouvrent sa fenêtre ; les liens externes s'ouvrent dans le navigateur par défaut.</li>
+      <li>La session est partagée avec le jeton OAuth de l'application : pas de second login.</li>
+      <li>Chaque application peut être épinglée comme une vraie application : <span class="tag">Windows</span> raccourci du menu Démarrer avec AppUserModelID distinct ; <span class="tag">macOS</span> mini-bundle .app ou Dock ; <span class="tag">Linux</span> fichier .desktop.</li>
+    </ul>
+    <h3>Drive hors ligne</h3>
+    <ul>
+      <li>La fenêtre Drive est l'application web Cozy Drive, dont les appels à l'API du Cozy sont servis <b>par la base et le cache locaux</b> quand le réseau manque. Les états de fichiers sont les mêmes que dans l'explorateur.</li>
+      <li>Les fonctions purement en ligne (partages, liens publics) sont grisées, pas masquées.</li>
+    </ul>
+    <h3>Autres applications</h3>
+    <ul>
+      <li>Hors ligne, une application sans prise en charge hors ligne affiche une page propre et se recharge au retour du réseau.</li>
+    </ul>
+    <div class="q"><b>Question ouverte :</b> faut-il afficher aussi les applications Twake (Mail, Chat) dans ce lanceur, ou seulement les applications installées sur le Cozy ?</div>
+  </aside>
+</div>
+<script src="assets/common.js"></script>
+<script>
+  const APPS = [
+    ['Drive', 'folder', '#4fb3ff,#297ef2', 1], ['Photos', 'apps', '#ff9a6b,#f2541b', 0], ['Notes', 'edit', '#ffcf5c,#f29e0c', 0], ['Contacts', 'users', '#7cc5ff,#3a7bd5', 0], ['Pass', 'lock', '#5b6ef5,#3343c8', 0],
+    ['Banks', '', '#2bb673,#1d8a4b', 0, '€'], ['Mes papiers', 'open', '#b48cff,#7b4be0', 0], ['Mail', 'bell', '#ff7a8a,#e0344d', 0], ['Chat', 'users', '#47d7c7,#139e8c', 0], ['Paramètres', 'gear', '#9aa4b2,#5f6b7a', 0],
+  ];
+  document.getElementById('agrid').innerHTML = APPS.map(([n, i, g, off, txt]) => `<div class="app"><span class="ai" style="background:linear-gradient(135deg,${g})">${txt ? `<b style="font-size:24px">${txt}</b>` : `<svg class="ico"><use href="#i-${i}"/></svg>`}</span>${n}<span class="bdg">${off ? '<svg class="ico st-offline" style="width:14px;height:14px"><use href="#i-offline"/></svg>' : '<svg class="ico" style="width:12px;height:12px;color:#7b8494"><use href="#i-globe"/></svg>'}</span></div>`).join('');
+
+  const F = [
+    ['folder', '', 'Contrats', 'offline', 'il y a 9 jours', '—'], ['folder', '', 'Maquettes', 'online', 'il y a 13 jours', '—'],
+    ['xlsx', 'X', 'Budget 2027.xlsx', 'conflict', 'aujourd\'hui, 11:05', '48 Ko'], ['pdf', 'PDF', 'Cahier des charges.pdf', 'online', '20 nov.', '2,3 Mo'],
+    ['img', 'IMG', 'Logo-v3.png', 'cached', '25 nov.', '412 Ko'], ['docx', 'W', 'Plan de lancement.docx', 'pending', 'aujourd\'hui, 13:58', '84 Ko'],
+    ['pptx', 'P', 'Présentation comité.pptx', 'cached', 'aujourd\'hui, 14:20', '7,8 Mo'], ['xlsx', 'X', 'Rétroplanning.xlsx', 'offline', '4 déc.', '33 Ko'],
+  ];
+  const STI = { online: ['cloud', 'st-online', 'En ligne seulement'], cached: ['cached', 'st-offline', 'Sur cet appareil'], offline: ['offline', 'st-offline', 'Toujours disponible'], pending: ['pending', 'st-pending', 'En attente d\'envoi'], conflict: ['conflict', 'st-conflict', 'En conflit'] };
+  function renderDrive(off) {
+    document.getElementById('czl').innerHTML = '<tr><th style="width:50%">Nom</th><th>Disponibilité</th><th>Modifié</th><th>Taille</th></tr>' +
+      F.map(([t, l, n, s, d, z]) => `<tr class="${off && s === 'online' ? 'dim' : ''}"><td><span class="nm">${t === 'folder' ? '<span class="fi folder" style="color:#4aa3f5"><svg><use href="#i-folder"/></svg></span>' : `<span class="fi ${t}">${l}</span>`}${n}</span></td><td><span class="stc ${STI[s][1]}"><svg class="ico"><use href="#i-${STI[s][0]}"/></svg><span class="small">${STI[s][2]}</span></span></td><td class="muted">${d}</td><td class="muted">${z}</td></tr>`).join('');
+  }
+  MK.sim('a', v => {
+    renderDrive(v === 'driveoff');
+    MK.setNet(!(v === 'driveoff' || v === 'banksoff'));
+    MK.setTray(v === 'driveoff' || v === 'banksoff' ? 'offline' : 'ok');
+  });
+</script>
+</body>
+</html>

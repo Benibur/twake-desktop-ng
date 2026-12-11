@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Twake Desktop — Maquette</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+</head>
+<body>
+<div class="idx">
+  <h1><span class="logo lg"><svg class="ico" style="width:62%;height:62%"><use href="#i-logo"/></svg></span>Twake Desktop — maquette des interfaces</h1>
+  <p class="lead">
+    Application de bureau (Electron) qui donne accès à tout le Cozy Drive depuis l'explorateur du système, y compris hors ligne,
+    avec l'édition OnlyOffice et les applications Cozy.<br>
+    Choisissez l'OS en haut à droite : chaque écran s'adapte (explorateur, barre système, fenêtres, notifications).
+    Le panneau de droite de chaque écran contient des <b>notes de conception</b> et les <b>questions ouvertes</b>.
+  </p>
+
+  <div class="idx-grid">
+    <a class="idx-card" href="connexion.html">
+      <h3><span class="n">1</span>Connexion et premier lancement</h3>
+      <p>Adresse de l'instance, autorisation OAuth, emplacement du Drive dans le système, mode « à la demande » ou « tout hors ligne », dossiers à précharger.</p>
+      <div class="oses"><span class="pill">Assistant 5 étapes</span><span class="pill brand">Variante macOS : activation de l'extension</span></div>
+    </a>
+    <a class="idx-card" href="explorateur.html">
+      <h3><span class="n">2</span>Intégration dans l'explorateur</h3>
+      <p>Le Drive dans l'Explorateur Windows, le Finder ou Fichiers (GNOME), avec les icônes d'état et le menu contextuel.</p>
+      <div class="oses"><span class="pill">Windows</span><span class="pill">macOS</span><span class="pill">Linux</span></div>
+    </a>
+    <a class="idx-card" href="barre-systeme.html">
+      <h3><span class="n">3</span>Icône de la barre système</h3>
+      <p>État de synchronisation, activité récente, accès rapides. Six états simulables (à jour, synchro, hors ligne, conflit…).</p>
+      <div class="oses"><span class="pill">Panneau riche (Win, macOS)</span><span class="pill">Menu natif (GNOME)</span></div>
+    </a>
+    <a class="idx-card" href="preferences.html">
+      <h3><span class="n">4</span>Préférences</h3>
+      <p>Dossiers à précharger, gestion du cache et de l'espace disque, réseau, compte, diagnostic.</p>
+      <div class="oses"><span class="pill">5 onglets</span></div>
+    </a>
+    <a class="idx-card" href="conflit.html">
+      <h3><span class="n">5</span>Résolution d'un conflit</h3>
+      <p>Notification, aspect dans l'explorateur, dialogue de comparaison des deux versions. Aucune option ne perd de données.</p>
+      <div class="oses"><span class="pill">3 types de conflits</span></div>
+    </a>
+    <a class="idx-card" href="onlyoffice.html">
+      <h3><span class="n">6</span>Éditeur OnlyOffice</h3>
+      <p>Indicateur de mode local / collaboratif, et déroulé d'une perte puis d'un retour du réseau pendant l'édition.</p>
+      <div class="oses"><span class="pill">6 états simulables</span></div>
+    </a>
+    <a class="idx-card" href="applications.html">
+      <h3><span class="n">7</span>Applications Cozy</h3>
+      <p>Lanceur d'applications et application ouverte dans sa propre fenêtre (mode PWA), dont Drive hors ligne.</p>
+      <div class="oses"><span class="pill">Lanceur</span><span class="pill">Drive PWA</span><span class="pill">App en ligne seulement</span></div>
+    </a>
+  </div>
+
+  <div class="idx-sec">
+    <h2>Les états d'un fichier</h2>
+    <div class="legend">
+      <div class="lg-item"><svg class="ico lg st-online"><use href="#i-cloud"/></svg><div><b>En ligne seulement</b><span>Visible dans l'arborescence mais pas stocké sur l'appareil. Téléchargé à l'ouverture (réseau requis).</span></div></div>
+      <div class="lg-item"><svg class="ico lg st-offline"><use href="#i-cached"/></svg><div><b>Disponible hors ligne (en cache)</b><span>Déjà téléchargé. Peut être libéré automatiquement si le cache dépasse sa limite.</span></div></div>
+      <div class="lg-item"><svg class="ico lg st-offline"><use href="#i-offline"/></svg><div><b>Toujours disponible hors ligne</b><span>Conservé par choix de l'utilisateur (fichier ou dossier préchargé). Jamais libéré, rafraîchi dès que le réseau le permet.</span></div></div>
+      <div class="lg-item"><svg class="ico lg st-pending"><use href="#i-pending"/></svg><div><b>En attente d'envoi</b><span>Modifié, créé, renommé ou déplacé localement ; sera envoyé au retour du réseau.</span></div></div>
+      <div class="lg-item"><svg class="ico lg st-sync"><use href="#i-sync"/></svg><div><b>Synchronisation en cours</b><span>État transitoire : téléchargement ou envoi en cours.</span></div></div>
+      <div class="lg-item"><svg class="ico lg st-conflict"><use href="#i-conflict"/></svg><div><b>En conflit</b><span>Modifié des deux côtés. Les deux versions sont conservées ; une action de l'utilisateur est attendue.</span></div></div>
+    </div>
+    <p class="lead small" style="margin-top:10px">
+      La distinction « en cache » / « toujours disponible » reprend la convention de OneDrive et de l'Explorateur Windows (coche vide / coche pleine), que les utilisateurs connaissent déjà.
+      Les quatre états demandés (en ligne seulement, disponible hors ligne, en attente d'envoi, en conflit) sont tous là ; « en cache » et « synchronisation en cours » viennent en plus.
+    </p>
+  </div>
+
+  <div class="idx-sec">
+    <h2>Ce qui change d'un OS à l'autre</h2>
+    <div class="legend">
+      <div class="lg-item"><div><b>Windows 10/11</b><span>Drive déclaré comme fournisseur de stockage cloud (Cloud Files API) : entrée dans le volet de navigation, colonne « État » native, « Toujours conserver sur cet appareil » / « Libérer de l'espace » natifs. Icône dans la zone de notification avec un panneau riche.</span></div></div>
+      <div class="lg-item"><div><b>macOS 13+</b><span>Extension File Provider : Drive sous « Emplacements » dans le Finder (dossier <code>~/Library/CloudStorage</code>), téléchargement à la demande natif, badges via décorations. Icône dans la barre des menus avec un panneau riche. L'extension doit être activée dans les Réglages système.</span></div></div>
+      <div class="lg-item"><div><b>Linux (GNOME, KDE…)</b><span>Système de fichiers FUSE monté dans <code>~/Twake Drive</code>, emblèmes par une extension du gestionnaire de fichiers (Nautilus, Dolphin). Barre système via AppIndicator : menu natif simple, l'activité détaillée s'ouvre dans une petite fenêtre.</span></div></div>
+    </div>
+  </div>
+</div>
+<script src="assets/common.js"></script>
+</body>
+</html>

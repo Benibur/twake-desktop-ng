@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Préférences — Twake Desktop</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<style>
+  .prefs { left: 50%; top: 24px; transform: translateX(-50%); width: 920px; height: 640px; }
+  .prefs .win-body { display: grid; grid-template-columns: 210px 1fr; }
+  .p-nav { background: #f6f7f9; border-right: 1px solid var(--line); padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; }
+  html[data-os="mac"] .p-nav { background: #ececee; }
+  html[data-os="linux"] .p-nav { background: #ebebed; }
+  .p-nav .pn { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
+  .p-nav .pn.on { background: var(--brand-soft); color: var(--brand-dark); font-weight: 600; }
+  html[data-os="linux"] .p-nav .pn.on { background: #dcdcde; color: var(--text); }
+  html[data-os="mac"] .p-nav .pn.on { background: #0a64d8; color: #fff; }
+  .p-main { padding: 22px 28px; overflow: auto; display: flex; flex-direction: column; gap: 16px; }
+  .p-main > * { flex-shrink: 0; }
+  .p-main h2 { margin: 0; font-size: 19px; font-weight: 600; }
+  .sect { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  html[data-os="linux"] .sect { border: 0; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.07), 0 1px 3px rgba(0,0,0,.08); border-radius: 12px; }
+  .sect-h { font-size: 12.5px; font-weight: 600; color: var(--muted); margin-bottom: -8px; }
+  .srow { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-top: 1px solid var(--line); }
+  .srow:first-child { border-top: 0; }
+  .srow .lbl { flex: 1; }
+  .srow .lbl small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .select { border: 1px solid #cdd3db; border-radius: 6px; padding: 5px 28px 5px 10px; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%23666' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 7px center / 12px; font-size: 13px; }
+  .tree .tr { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-top: 1px solid #f0f1f3; font-size: 13px; }
+  .tree .tr:first-child { border-top: 0; }
+  .cb { width: 16px; height: 16px; border-radius: 4px; border: 1.5px solid #aab2bf; flex: none; display: grid; place-items: center; color: #fff; }
+  .cb.on { background: var(--brand); border-color: var(--brand); }
+  .cb.part { background: var(--brand); border-color: var(--brand); }
+  .cb.part::after { content: ""; width: 8px; height: 2px; background: #fff; }
+  .tree .chev { width: 14px; color: var(--muted); }
+  .tree .sz { width: 80px; text-align: right; color: var(--muted); font-size: 12px; }
+  .tree .stt { width: 170px; font-size: 12px; display: flex; gap: 6px; align-items: center; }
+  .diskbar { display: flex; height: 14px; border-radius: 99px; overflow: hidden; background: #e5e8ee; }
+  .diskbar i { display: block; height: 100%; }
+  .dleg { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .dleg span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; background: var(--c); vertical-align: -1px; }
+  .slider { position: relative; height: 4px; background: #dfe3e9; border-radius: 99px; flex: 1; }
+  .slider i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--brand); border-radius: 99px; }
+  .slider b { position: absolute; top: 50%; width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 2px solid var(--brand); transform: translate(-50%, -50%); }
+  .kv { display: grid; grid-template-columns: 170px 1fr; gap: 6px 12px; font-size: 13px; padding: 12px 14px; }
+  .kv span:nth-child(odd) { color: var(--muted); }
+  .path { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; background: var(--bg); padding: 2px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <main class="stage">
+    <div class="stage-title">
+      <h1>4 · Préférences</h1>
+      <p>Dossiers à précharger, gestion du cache et de l'espace disque, réseau, compte.</p>
+    </div>
+    <div class="sim" data-sim="tab">
+      <span>Onglet :</span>
+      <button data-v="offline" class="on">Hors ligne</button>
+      <button data-v="cache">Cache et espace disque</button>
+      <button data-v="net">Réseau</button>
+      <button data-v="account">Compte</button>
+      <button data-v="adv">Avancé</button>
+    </div>
+
+    <div class="desktop tall" data-apps="explorer,twake" data-active="twake" data-mac-app="Twake Desktop">
+      <div class="desk-area">
+        <div class="window prefs" data-title="Préférences — Twake Desktop" data-icon="logo">
+          <div class="win-body">
+            <nav class="p-nav">
+              <div class="pn" data-t="offline"><svg class="ico"><use href="#i-offline"/></svg>Hors ligne</div>
+              <div class="pn" data-t="cache"><svg class="ico"><use href="#i-disk"/></svg>Cache et espace disque</div>
+              <div class="pn" data-t="net"><svg class="ico"><use href="#i-wifi"/></svg>Réseau</div>
+              <div class="pn" data-t="account"><svg class="ico"><use href="#i-user"/></svg>Compte</div>
+              <div class="pn" data-t="adv"><svg class="ico"><use href="#i-bug"/></svg>Avancé</div>
+            </nav>
+
+            <!-- OFFLINE -->
+            <section class="p-main" data-tab="offline">
+              <h2>Hors ligne</h2>
+              <div class="sect">
+                <div class="srow"><div class="lbl">Garder les fichiers ouverts disponibles hors ligne<small>Un fichier ouvert reste en cache tant qu'il y a de la place (coche vide <svg class="ico st-offline"><use href="#i-cached"/></svg>).</small></div><span class="switch on"></span></div>
+                <div class="srow"><div class="lbl">Rafraîchir les fichiers conservés<small>Télécharger les nouvelles versions des fichiers en cache et préchargés.</small></div><select class="select"><option>Dès que le réseau le permet</option><option>Seulement sur réseau non limité</option><option>Manuellement</option></select></div>
+              </div>
+
+              <div class="row"><div class="sect-h grow" style="margin:0">DOSSIERS À PRÉCHARGER — toujours disponibles (coche pleine <svg class="ico st-offline"><use href="#i-offline"/></svg>)</div><input class="input" style="width:200px;padding:5px 9px" placeholder="Filtrer…"></div>
+              <div class="sect tree">
+                <div class="tr"><span class="chev"><svg class="ico" style="width:12px"><use href="#i-chev"/></svg></span><span class="cb"></span><span class="fi folder"><svg><use href="#i-folder"/></svg></span><span class="grow">Administratif</span><span class="stt muted">—</span><span class="sz">1,2 Go</span></div>
+                <div class="tr"><span class="chev"><svg class="ico" style="width:12px"><use href="#i-chev"/></svg></span><span class="cb on"><svg class="ico" style="width:12px;height:12px"><use href="#i-check"/></svg></span><span class="fi folder"><svg><use href="#i-folder"/></svg></span><span class="grow">Documents</span><span class="stt st-offline"><svg class="ico"><use href="#i-offline"/></svg>À jour</span><span class="sz">3,4 Go</span></div>
+                <div class="tr"><span class="chev"><svg class="ico" style="width:12px"><use href="#i-chev"/></svg></span><span class="cb"></span><span class="fi folder"><svg><use href="#i-folder"/></svg></span><span class="grow">Photos</span><span class="stt muted">—</span><span class="sz">38,9 Go</span></div>
+                <div class="tr"><span class="chev"><svg class="ico" style="width:12px"><use href="#i-chev-d"/></svg></span><span class="cb part"></span><span class="fi folder"><svg><use href="#i-folder"/></svg></span><span class="grow">Projets</span><span class="stt muted">En partie</span><span class="sz">4,1 Go</span></div>
+                <div class="tr" style="padding-left:40px"><span class="chev"><svg class="ico" style="width:12px"><use href="#i-chev"/></svg></span><span class="cb on"><svg class="ico" style="width:12px;height:12px"><use href="#i-check"/></svg></span><span class="fi folder"><svg><use href="#i-folder"/></svg></span><span class="grow">Lancement 2027</span><span class="stt st-sync"><svg class="ico"><use href="#i-sync"/></svg>Téléchargement 72 %</span><span class="sz">620 Mo</span></div>
+                <div class="tr" style="padding-left:40px"><span class="chev"><svg class="ico" style="width:12px"><use href="#i-chev"/></svg></span><span class="cb"></span><span class="fi folder"><svg><use href="#i-folder"/></svg></span><span class="grow">Archives</span><span class="stt muted">—</span><span class="sz">3,5 Go</span></div>
+                <div class="tr"><span class="chev"><svg class="ico" style="width:12px"><use href="#i-chev"/></svg></span><span class="cb"></span><span class="fi folder"><svg><use href="#i-folder"/></svg></span><span class="grow">Partagés avec moi</span><span class="stt muted">—</span><span class="sz">640 Mo</span></div>
+              </div>
+              <div class="row small"><span class="muted grow">Préchargé : <b>4,0 Go</b> · espace libre après préchargement : 208 Go</span><button class="btn sm">Tout télécharger maintenant</button></div>
+              <div class="card small" style="background:var(--bg);border:0">Astuce : vous pouvez aussi utiliser le clic droit › « Toujours conserver sur cet appareil » sur n'importe quel fichier ou dossier dans <span class="only-win">l'Explorateur</span><span class="only-mac">le Finder</span><span class="only-linux">Fichiers</span>. Les éléments choisis ainsi apparaissent ici.</div>
+            </section>
+
+            <!-- CACHE -->
+            <section class="p-main" data-tab="cache">
+              <h2>Cache et espace disque</h2>
+              <div class="sect" style="padding:16px">
+                <div class="row" style="margin-bottom:10px"><b class="grow">Ce disque (<span class="only-win">C:</span><span class="only-mac">Macintosh HD</span><span class="only-linux">/home</span>)</b><span class="muted small">212 Go libres sur 512 Go</span></div>
+                <div class="diskbar"><i style="width:0.8%;background:#1d8a4b"></i><i style="width:0.4%;background:#7fd1a0"></i><i style="width:57.4%;background:#b7bfcc"></i></div>
+                <div class="dleg">
+                  <span style="--c:#1d8a4b">Préchargé (toujours conservé) : 4,0 Go</span>
+                  <span style="--c:#7fd1a0">Cache automatique : 2,1 Go</span>
+                  <span style="--c:#b7bfcc">Autres données : 293,9 Go</span>
+                  <span style="--c:#e5e8ee">Libre : 212 Go</span>
+                </div>
+              </div>
+              <div class="sect">
+                <div class="srow"><div class="lbl">Taille maximale du cache automatique<small>Les fichiers en cache les moins récemment ouverts sont libérés au-delà de cette limite. Le préchargé n'est jamais libéré.</small></div></div>
+                <div class="srow" style="border-top:0;padding-top:0"><span class="small muted">1 Go</span><div class="slider"><i style="width:22%"></i><b style="left:22%"></b></div><span class="small muted">50 Go</span><span class="pill brand">10 Go</span></div>
+                <div class="srow"><div class="lbl">Toujours garder au moins<small>Le cache est réduit si l'espace libre du disque descend sous ce seuil.</small></div><select class="select"><option>5 Go libres</option><option>10 Go libres</option><option>10 % du disque</option></select></div>
+                <div class="srow"><div class="lbl">Libérer les fichiers non ouverts depuis<small>Fichiers en cache seulement.</small></div><select class="select"><option>30 jours</option><option>7 jours</option><option>90 jours</option><option>Jamais</option></select></div>
+              </div>
+              <div class="sect-h">LES PLUS GROS FICHIERS EN CACHE</div>
+              <div class="sect">
+                <div class="srow"><span class="fi pptx">P</span><div class="lbl">Présentation comité.pptx<small>Projets/Lancement 2027 · ouvert hier</small></div><span class="muted small">7,8 Mo</span><button class="btn sm">Libérer</button></div>
+                <div class="srow"><span class="fi img">IMG</span><div class="lbl">Vacances-2026-0412.mov<small>Photos/2026 · ouvert il y a 23 jours</small></div><span class="muted small">1,2 Go</span><button class="btn sm">Libérer</button></div>
+                <div class="srow"><span class="fi pdf">PDF</span><div class="lbl">Rapport annuel 2025.pdf<small>Documents · <span style="color:var(--ok)">préchargé</span></small></div><span class="muted small">48 Mo</span><button class="btn sm" disabled style="opacity:.5">Préchargé</button></div>
+              </div>
+              <div class="row"><button class="btn danger">Vider tout le cache automatique (2,1 Go)</button><span class="small muted">Les fichiers en attente d'envoi ou en conflit ne sont jamais supprimés.</span></div>
+            </section>
+
+            <!-- NETWORK -->
+            <section class="p-main" data-tab="net">
+              <h2>Réseau</h2>
+              <div class="sect">
+                <div class="srow"><svg class="ico lg st-offline"><use href="#i-wifi"/></svg><div class="lbl"><b>En ligne</b><small>ben.mycozy.cloud joignable · latence 38 ms · dernière synchro il y a 2 min</small></div><button class="btn sm">Tester</button></div>
+              </div>
+              <div class="sect">
+                <div class="srow"><div class="lbl">Limiter la vitesse d'envoi</div><select class="select"><option>Pas de limite</option><option>1 Mo/s</option><option>Automatique</option></select></div>
+                <div class="srow"><div class="lbl">Limiter la vitesse de téléchargement</div><select class="select"><option>Pas de limite</option><option>5 Mo/s</option></select></div>
+                <div class="srow"><div class="lbl">Sur une connexion limitée (partage 4G…)<small>Détectée par le système.</small></div><select class="select"><option>Envoyer, mais ne pas précharger</option><option>Tout suspendre</option><option>Comme d'habitude</option></select></div>
+                <div class="srow"><div class="lbl">Proxy</div><select class="select"><option>Réglages du système</option><option>Aucun</option><option>Manuel…</option></select></div>
+              </div>
+              <div class="sect-h">ÉDITION OFFICE</div>
+              <div class="sect">
+                <div class="srow"><div class="lbl">Édition collaborative quand le réseau est disponible<small>Sinon, les documents s'ouvrent toujours en mode local et sont envoyés à la fermeture.</small></div><span class="switch on"></span></div>
+              </div>
+            </section>
+
+            <!-- ACCOUNT -->
+            <section class="p-main" data-tab="account">
+              <h2>Compte</h2>
+              <div class="sect">
+                <div class="srow"><span class="avatar av-ben" style="width:42px;height:42px;font-size:16px">B</span><div class="lbl"><b>Ben</b><small>https://ben.mycozy.cloud</small></div><button class="btn sm">Ouvrir mon Cozy</button></div>
+                <div class="srow"><div class="lbl">Espace utilisé<div class="progress" style="margin-top:6px;width:320px"><i style="width:48%"></i></div><small>48,2 Go sur 100 Go</small></div><button class="btn sm">Augmenter</button></div>
+                <div class="srow"><div class="lbl">Nom de cet appareil<small>Visible dans Paramètres › Appareils de votre Cozy</small></div><input class="input" style="width:220px;padding:5px 9px" value="PC-BEN (Twake Desktop)"></div>
+              </div>
+              <div class="sect">
+                <div class="srow"><div class="lbl">Lancer au démarrage de la session</div><span class="switch on"></span></div>
+                <div class="srow"><div class="lbl">Emplacement du Drive<small class="path" style="display:inline-block;margin-top:4px"><span class="only-win">C:\Users\Ben\Twake Drive</span><span class="only-mac">~/Library/CloudStorage/Twake-Ben</span><span class="only-linux">/home/ben/Twake Drive</span></small></div><button class="btn sm not-mac">Déplacer…</button></div>
+              </div>
+              <div class="sect">
+                <div class="srow"><div class="lbl"><b style="color:var(--err)">Déconnecter cet appareil</b><small>Les fichiers en attente d'envoi sont d'abord envoyés. Les fichiers locaux sont retirés de l'explorateur ; rien n'est supprimé sur le serveur.</small></div><button class="btn sm danger">Déconnecter…</button></div>
+              </div>
+            </section>
+
+            <!-- ADVANCED -->
+            <section class="p-main" data-tab="adv">
+              <h2>Avancé</h2>
+              <div class="sect kv">
+                <span>Version</span><span>0.1.0-dev (canal : test) · <a href="#">Rechercher une mise à jour</a></span>
+                <span>Moteur de synchro</span><span>12 480 éléments suivis · base locale 18 Mo</span>
+                <span>Intégration système</span><span class="only-win">Cloud Files API · sync root enregistré</span><span class="only-mac">File Provider · extension active</span><span class="only-linux">FUSE 3 · monté · extension Nautilus active</span>
+                <span>OnlyOffice local</span><span>Document Server embarqué 8.x · prêt</span>
+              </div>
+              <div class="sect">
+                <div class="srow"><div class="lbl">Canal de mises à jour</div><select class="select"><option>Test (chaque version validée)</option><option>Stable</option></select></div>
+                <div class="srow"><div class="lbl">Niveau de journalisation</div><select class="select"><option>Normal</option><option>Détaillé (diagnostic)</option></select></div>
+                <div class="srow"><div class="lbl">Fichiers ignorés<small>Jamais synchronisés : fichiers temporaires Office (~$*), .DS_Store, Thumbs.db, *.tmp…</small></div><button class="btn sm">Modifier…</button></div>
+              </div>
+              <div class="row"><button class="btn">Ouvrir le dossier des journaux</button><button class="btn">Créer un rapport de diagnostic</button><button class="btn">Revérifier tous les fichiers</button></div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="notes">
+    <h2>Notes de conception</h2>
+    <h3>Deux façons de garder hors ligne</h3>
+    <ul>
+      <li><b>Cache automatique</b> : tout fichier ouvert est gardé (politique LRU, plafonnée). Il peut être libéré sans action de l'utilisateur.</li>
+      <li><b>Préchargé</b> : dossiers ou fichiers choisis ici ou par clic droit. Jamais libéré automatiquement, rafraîchi dès que le réseau le permet.</li>
+      <li>Ces deux mécanismes répondent à la demande « répertoires à précharger et/ou fichiers déjà téléchargés ».</li>
+    </ul>
+    <h3>Garde-fous</h3>
+    <ul>
+      <li>Un fichier en attente d'envoi ou en conflit n'est <b>jamais</b> libéré, quel que soit le réglage.</li>
+      <li>Préchargement plus gros que l'espace libre : avertissement avant validation, puis suspension propre (voir l'état « Erreur » de la barre système).</li>
+      <li><span class="tag">Windows</span><span class="tag">macOS</span> les commandes « Libérer de l'espace » et « Toujours conserver » de l'OS et ces réglages pilotent le même état.</li>
+    </ul>
+    <h3>Réseau</h3>
+    <ul>
+      <li>« Connexion limitée » : Windows et macOS l'exposent, NetworkManager aussi (<i>metered</i>).</li>
+    </ul>
+    <div class="q"><b>Question ouverte :</b> faut-il un seuil de taille au-delà duquel un fichier ouvert n'est pas gardé en cache (vidéos, par exemple) ?</div>
+  </aside>
+</div>
+<script src="assets/common.js"></script>
+<script>
+  const go = MK.sim('tab', v => document.querySelectorAll('.pn').forEach(p => p.classList.toggle('on', p.dataset.t === v)));
+  document.querySelectorAll('.pn').forEach(p => p.addEventListener('click', () => go(p.dataset.t)));
+  if (location.hash === '#cache') go('cache');
+</script>
+</body>
+</html>

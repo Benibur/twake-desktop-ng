@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>OnlyOffice — Twake Desktop</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<style>
+  .ed { left: 24px; top: 14px; right: 24px; bottom: 14px; }
+  html[data-os="mac"] .ed { bottom: 70px; }
+  .ed .win-body { display: flex; flex-direction: column; background: #e8e8e8; overflow: hidden; }
+  .mode { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .mode i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; display: block; }
+  .mode.collab { background: var(--ok-soft); color: var(--ok); }
+  .mode.recon { background: var(--warn-soft); color: #b06400; }
+  .mode.recon i { animation: blink 1s infinite; }
+  .mode.local { background: #e9ecf1; color: #4a5260; }
+  .mode.sync { background: var(--brand-soft); color: var(--brand-dark); }
+  @keyframes blink { 50% { opacity: .25; } }
+  .avs { display: flex; }
+  .avs .avatar { width: 24px; height: 24px; font-size: 10.5px; margin-left: -6px; }
+  .saved { font-size: 12px; color: var(--muted); font-weight: 400; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+
+  .oo-tabs { background: #446995; color: #fff; display: flex; align-items: center; gap: 2px; padding: 0 10px; height: 34px; font-size: 12.5px; }
+  .oo-tabs span { padding: 7px 11px; border-radius: 4px 4px 0 0; }
+  .oo-tabs span.on { background: #f7f7f7; color: #333; }
+  .oo-tabs .r { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+  .oo-ribbon { background: #f7f7f7; height: 64px; border-bottom: 1px solid #d8d8d8; display: flex; align-items: center; gap: 14px; padding: 0 14px; font-size: 12px; color: #444; }
+  .oo-ribbon .grp { display: flex; gap: 4px; align-items: center; padding-right: 14px; border-right: 1px solid #ddd; height: 44px; }
+  .oo-ribbon .tb { width: 26px; height: 26px; border-radius: 3px; display: grid; place-items: center; font-weight: 700; }
+  .oo-ribbon .tb:hover { background: #e0e0e0; }
+  .oo-ribbon .sel { border: 1px solid #ccc; background: #fff; padding: 3px 8px; border-radius: 2px; min-width: 60px; }
+  .oo-ribbon .styles { display: flex; gap: 4px; }
+  .oo-ribbon .styles span { border: 1px solid #ddd; background: #fff; width: 70px; height: 40px; display: grid; place-items: center; font-size: 11px; }
+  .oo-doc { flex: 1; overflow: auto; display: flex; justify-content: center; padding: 22px 0; position: relative; }
+  .paper { width: 640px; min-height: 760px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.18); padding: 56px 70px; font-family: Georgia, "Times New Roman", serif; font-size: 14px; line-height: 1.65; color: #222; }
+  .paper h1 { font-size: 24px; margin: 0 0 6px; font-family: Calibri, Carlito, "Segoe UI", sans-serif; color: #1f3864; }
+  .paper h2 { font-size: 16px; margin: 18px 0 6px; font-family: Calibri, Carlito, "Segoe UI", sans-serif; color: #2f5496; }
+  .rc { position: relative; border-left: 2px solid #e17055; margin-left: -1px; }
+  .rc::before { content: "Alice"; position: absolute; top: -16px; left: -2px; background: #e17055; color: #fff; font: 600 10px/1 sans-serif; padding: 2px 4px; border-radius: 2px; white-space: nowrap; }
+  .rc.claire { border-color: #00a884; } .rc.claire::before { content: "Claire"; background: #00a884; }
+  .loc-edit { background: #fff6d6; }
+  .oo-status { height: 26px; background: #f7f7f7; border-top: 1px solid #d8d8d8; display: flex; align-items: center; gap: 16px; padding: 0 12px; font-size: 11.5px; color: #555; }
+  .oo-status .r { margin-left: auto; display: flex; gap: 12px; align-items: center; }
+
+  .ebanner { display: flex; gap: 10px; align-items: center; padding: 9px 14px; font-size: 13px; border-bottom: 1px solid rgba(0,0,0,.06); }
+  .ebanner.warn { background: var(--warn-soft); }
+  .ebanner.info { background: #eef1f5; }
+  .ebanner.ok { background: var(--ok-soft); }
+  .ebanner.brand { background: var(--brand-soft); }
+  .ebanner.err { background: var(--err-soft); }
+  .ebanner .grow b { margin-right: 4px; }
+  .ebanner .progress { width: 160px; }
+  .popover { position: absolute; top: 40px; width: 360px; background: #fff; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.3), 0 0 0 1px rgba(0,0,0,.08); padding: 14px 16px; font-size: 13px; z-index: 50; }
+  html[data-os="win"] .popover { left: 300px; } html[data-os="mac"] .popover { left: 50%; } html[data-os="linux"] .popover { left: 50%; }
+  .popover h4 { margin: 0 0 8px; font-size: 14px; }
+  .popover .li { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; line-height: 1.4; }
+  .timeline { width: 100%; max-width: 1180px; display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+  .timeline div { background: #1b212b; border: 1px solid #3a4352; color: #a9b3c4; border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.4; }
+  .timeline div b { color: #fff; display: block; font-size: 12.5px; margin-bottom: 2px; }
+  .timeline div.on { border-color: var(--brand); background: #13284a; }
+</style>
+</head>
+<body>
+<div class="page">
+  <main class="stage">
+    <div class="stage-title">
+      <h1>6 · Éditeur OnlyOffice intégré</h1>
+      <p>« Plan de lancement.docx » ouvert dans Twake Desktop. Suivez le scénario : édition à plusieurs, coupure réseau, travail local, retour du réseau.</p>
+    </div>
+    <div class="sim" data-sim="m">
+      <span>Scénario :</span>
+      <button data-v="collab" class="on">① Collaboratif</button>
+      <button data-v="recon">② Coupure brève</button>
+      <button data-v="local">③ Bascule en local</button>
+      <button data-v="back">④ Retour du réseau</button>
+      <button data-v="backc">④bis Retour + modifs distantes</button>
+      <button data-v="cold">Ouvert hors ligne</button>
+      <button data-v="pop">Détail du mode</button>
+    </div>
+    <div class="timeline">
+      <div data-tl="collab"><b>① Collaboratif</b>En ligne : co-édition en temps réel sur le serveur OnlyOffice du Cozy.</div>
+      <div data-tl="recon"><b>② Coupure brève</b>Moins de 30 s : l'éditeur garde les modifications en mémoire et se reconnecte seul.</div>
+      <div data-tl="local"><b>③ Mode local</b>Au-delà : bascule sur le moteur OnlyOffice embarqué, sans recharger le document.</div>
+      <div data-tl="back"><b>④ Retour</b>Envoi de la version locale, puis réouverture en mode collaboratif.</div>
+      <div data-tl="backc"><b>④bis Divergence</b>Si d'autres ont modifié entre-temps : les deux versions sont gardées (copie de conflit).</div>
+      <div data-tl="cold"><b>Ouvert hors ligne</b>Depuis le cache : mode local dès le départ.</div>
+    </div>
+
+    <div class="desktop tall" data-apps="explorer,twake,doc" data-active="doc" data-tray="sync" data-mac-app="Twake Desktop">
+      <div class="desk-area">
+        <div class="window ed" data-title="Plan de lancement.docx" data-icon='<span class="fi docx" style="width:14px;height:17px;font-size:8px">W</span>'>
+          <div class="t-extra">
+            <span id="mode-pill"></span>
+            <span class="avs" id="avs"></span>
+            <span class="saved" id="saved"></span>
+          </div>
+          <div class="win-body">
+            <div class="oo-tabs">
+              <span>Fichier</span><span class="on">Accueil</span><span>Insertion</span><span>Mise en page</span><span>Références</span><span>Collaboration</span><span>Affichage</span>
+              <span class="r"><svg class="ico"><use href="#i-share"/></svg><svg class="ico"><use href="#i-search"/></svg></span>
+            </div>
+            <div class="oo-ribbon">
+              <div class="grp"><span class="tb">⎘</span><span class="tb">↶</span><span class="tb">↷</span></div>
+              <div class="grp"><span class="sel">Calibri</span><span class="sel" style="min-width:34px">11</span><span class="tb">G</span><span class="tb" style="font-style:italic">I</span><span class="tb" style="text-decoration:underline">S</span><span class="tb" style="color:#c00">A</span></div>
+              <div class="grp"><span class="tb">≡</span><span class="tb">☰</span><span class="tb">⇤</span><span class="tb">⇥</span></div>
+              <div class="styles"><span style="font-family:serif">Normal</span><span style="color:#1f3864;font-weight:700">Titre 1</span><span style="color:#2f5496;font-weight:700">Titre 2</span><span style="color:#555">Citation</span></div>
+            </div>
+            <div id="banner"></div>
+            <div class="oo-doc">
+              <div class="paper">
+                <h1>Plan de lancement — Twake 2027</h1>
+                <div style="font-size:12px;color:#777;font-family:sans-serif">Version de travail · Projets / Lancement 2027</div>
+                <h2>1. Objectifs</h2>
+                <p>Atteindre 500 bêta-testeurs actifs avant la fin du premier trimestre<span class="loc" data-m="local back backc cold"><span class="loc-edit">, dont au moins 50 organisations publiques</span></span>, et recueillir leurs retours sur l'usage hors ligne<span class="rc" data-m="collab recon"></span>.</p>
+                <h2>2. Calendrier</h2>
+                <p>La version publique est prévue pour le <b>2 avril 2027</b>. Une démonstration interne aura lieu le 15 février<span class="rc claire" data-m="collab"></span>, suivie d'une semaine de corrections.</p>
+                <p data-m="local back backc cold" class="loc-edit">Ajout hors ligne : prévoir une session de formation pour les équipes support la semaine du 22 mars.</p>
+                <h2>3. Budget</h2>
+                <p>Le budget détaillé figure dans « Budget 2027.xlsx ». Les dépenses de marketing sont concentrées sur le deuxième trimestre.</p>
+                <h2>4. Risques</h2>
+                <p>Disponibilité de l'équipe support, retard possible de l'intégration macOS, montée en charge du service de synchronisation.</p>
+              </div>
+              <div class="popover" data-m="pop">
+                <h4>Mode collaboratif</h4>
+                <div class="li"><svg class="ico st-offline"><use href="#i-check"/></svg><span>Vos modifications sont enregistrées sur votre Cozy en continu.</span></div>
+                <div class="li"><svg class="ico st-offline"><use href="#i-users"/></svg><span>Alice et Claire éditent ce document avec vous.</span></div>
+                <div class="li"><svg class="ico muted"><use href="#i-info"/></svg><span>Si le réseau est coupé, vous continuez sans interruption en <b>mode local</b> : rien n'est perdu, l'envoi se fait au retour du réseau.</span></div>
+                <hr style="border:0;border-top:1px solid var(--line);margin:10px 0">
+                <div class="row small"><span class="grow muted">Forcer le mode local pour ce document</span><span class="switch"></span></div>
+              </div>
+            </div>
+            <div class="oo-status">
+              <span>Page 1 sur 3</span><span>Mots : 812</span><span>Français (France)</span>
+              <span class="r"><span id="st-mode"></span><span>100 %</span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="notes">
+    <h2>Notes de conception</h2>
+    <h3>Indicateur de mode</h3>
+    <ul>
+      <li>Toujours visible dans la barre de titre : <span class="mode collab"><i></i>Collaboratif</span> <span class="mode local"><i></i>Local</span>, plus les avatars des co-éditeurs et l'état d'enregistrement (« sur le Cozy » / « sur cet ordinateur »).</li>
+      <li>Un clic sur la pastille explique le mode (voir « Détail du mode »).</li>
+    </ul>
+    <h3>Bascule sans perte</h3>
+    <ul>
+      <li>Coupure brève : c'est le comportement natif d'OnlyOffice (reconnexion automatique, modifications en mémoire). On affiche seulement un bandeau discret.</li>
+      <li>Coupure longue : la fenêtre ne se ferme pas. Le document est réenregistré en local (il est déjà dans l'éditeur), puis rouvert dans le moteur OnlyOffice embarqué, à la même position, avec les modifications non envoyées.</li>
+      <li>Retour du réseau : la version locale part comme une nouvelle version du fichier. Si personne n'a modifié le document entre-temps, il est rouvert en collaboratif. Sinon, la version locale devient une copie de conflit (même règle que le reste du Drive).</li>
+      <li>Les ajouts faits en local sont surlignés ici <span class="loc-edit">en jaune</span> pour l'explication seulement : rien n'est surligné dans le produit.</li>
+    </ul>
+    <div class="q"><b>Point le plus risqué</b>, à valider par le premier prototype : peut-on faire tourner OnlyOffice (Document Server) en local sur le poste, ou faut-il un autre moteur (ex. OnlyOffice Desktop Editors, ou sa bibliothèque de rendu) ? Et peut-on récupérer l'état exact de l'éditeur pendant la bascule ? Ce sera détaillé au dossier d'architecture.</div>
+  </aside>
+</div>
+<script src="assets/common.js"></script>
+<script>
+  const AV = { ben: '<span class="avatar av-ben">B</span>', alice: '<span class="avatar av-alice">A</span>', claire: '<span class="avatar av-claire">C</span>' };
+  const I = (i, c = '') => `<svg class="ico ${c}"><use href="#i-${i}"/></svg>`;
+  const S = {
+    collab: { pill: ['collab', 'Collaboratif'], avs: ['ben', 'alice', 'claire'], saved: I('check', 'st-offline') + 'Enregistré sur le Cozy', tray: 'ok', net: true, banner: '' },
+    pop: { pill: ['collab', 'Collaboratif'], avs: ['ben', 'alice', 'claire'], saved: I('check', 'st-offline') + 'Enregistré sur le Cozy', tray: 'ok', net: true, banner: '' },
+    recon: { pill: ['recon', 'Reconnexion…'], avs: ['ben', 'alice', 'claire'], saved: I('pending', 'st-pending') + '3 modifications en attente', tray: 'sync', net: false,
+      banner: `<div class="ebanner warn">${I('wifi-off')}<span class="grow"><b>Connexion perdue.</b>Continuez à écrire : vos modifications sont gardées et seront envoyées à la reconnexion.</span><span class="small muted">Nouvel essai dans 4 s</span></div>` },
+    local: { pill: ['local', 'Local · hors ligne'], avs: ['ben'], saved: I('check', 'st-offline') + 'Enregistré sur cet ordinateur', tray: 'offline', net: false,
+      banner: `<div class="ebanner info">${I('info')}<span class="grow"><b>Vous êtes passé en mode local.</b>Le document est enregistré sur cet ordinateur. Les autres ne voient plus vos modifications ; elles seront envoyées au retour du réseau.</span><button class="btn sm">Compris</button></div>` },
+    back: { pill: ['sync', 'Envoi…'], avs: ['ben'], saved: I('sync', 'st-sync') + 'Envoi de vos modifications', tray: 'sync', net: true,
+      banner: `<div class="ebanner brand">${I('wifi', 'st-sync')}<span class="grow"><b>Réseau rétabli.</b>Envoi de votre version, puis retour au mode collaboratif. Vous pouvez continuer à écrire.</span><div class="progress"><i style="width:70%"></i></div></div>` },
+    backc: { pill: ['local', 'Local · version divergente'], avs: ['ben'], saved: I('check', 'st-offline') + 'Votre version est envoyée en copie', tray: 'conflict', net: true,
+      banner: `<div class="ebanner err">${I('conflict', 'st-conflict')}<span class="grow"><b>Alice a modifié ce document pendant votre absence.</b>Votre version est enregistrée sur le Cozy sous « Plan de lancement (conflit Ben 2026-12-11).docx ». Rien n'est perdu.</span>
+        <button class="btn sm">Comparer</button><button class="btn sm">Rester sur ma copie</button><button class="btn sm primary">Ouvrir la version collaborative</button></div>` },
+    cold: { pill: ['local', 'Local · hors ligne'], avs: ['ben'], saved: I('check', 'st-offline') + 'Enregistré sur cet ordinateur', tray: 'offline', net: false,
+      banner: `<div class="ebanner info">${I('wifi-off')}<span class="grow"><b>Ouvert depuis votre copie hors ligne</b> (version du 10/12 à 18:04). Vos modifications seront envoyées au retour du réseau ; l'édition collaborative reprendra alors.</span></div>` },
+  };
+  MK.sim('m', v => {
+    const s = S[v];
+    document.getElementById('mode-pill').innerHTML = `<span class="mode ${s.pill[0]}" style="cursor:pointer"><i></i>${s.pill[1]}</span>`;
+    document.getElementById('avs').innerHTML = s.avs.length > 1 ? s.avs.map(a => AV[a]).join('') : '';
+    document.getElementById('saved').innerHTML = s.saved;
+    document.getElementById('banner').innerHTML = s.banner;
+    document.getElementById('st-mode').innerHTML = `<span class="mode ${s.pill[0]}" style="font-size:11px;padding:1px 8px"><i></i>${s.pill[1]}</span>`;
+    MK.setTray(s.tray); MK.setNet(s.net);
+    document.querySelectorAll('[data-tl]').forEach(t => t.classList.toggle('on', t.dataset.tl === v || (v === 'pop' && t.dataset.tl === 'collab')));
+  });
+  document.getElementById('mode-pill').addEventListener('click', () => document.querySelector('.sim [data-v="pop"]').click());
+  document.querySelectorAll('[data-tl]').forEach(t => { t.style.cursor = 'pointer'; t.onclick = () => document.querySelector(`.sim [data-v="${t.dataset.tl}"]`).click(); });
+</script>
+</body>
+</html>
