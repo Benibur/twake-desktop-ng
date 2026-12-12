@@ -19,6 +19,8 @@ See `docs/journal.md`.
 8201 shared Chrome noVNC, 8202 shared Chrome CDP (Docs4Twake infra, used by Ben: don't hijack),
 8240 androidbf, 8270 Paseo, 8280 Docs4Twake proxy — all taken.
 8210 = mockup static server (`python3 -m http.server 8210 --bind 127.0.0.1` in `maquette/`).
+Public (behind Authelia, see `~/dev/dev-hub`): `https://maquette.tdesk.dev.sonadresse.com` (served
+by dev-hub's Caddy from `maquette/` directly). Cozy test stack later under `*.cozy.tdesk.dev.sonadresse.com`.
 
 ## Screenshots
 Headless Chromium via playwright-core in `~/.local/share/mk-shot` (`shot.mjs`, outside the repo):
