@@ -62,3 +62,7 @@
 - Dossier v0.2 : § 3.5 réécrit (comparaison A SQLite / B PouchDB, la sémantique CouchDB conservée,
   piste d'une API locale compatible CouchDB pour la PWA) ; § 3.6 complété (`client_kind` desktop,
   flux des drives partagés) ; ADR 003 mise à jour. Proposition maintenue : A, décision à Ben.
+
+## 2026-12-13 — Décision : SQLite + cœur Rust
+- Ben valide l'option A (SQLite avec la sémantique de révisions de CouchDB, cœur en Rust). ADR 001
+  et 003 passent à « accepté ». ADR 002 et 004 restent « proposé ».

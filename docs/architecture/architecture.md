@@ -17,11 +17,11 @@ technologie sur laquelle elle repose. Le dossier emploie « Cozy » uniquement p
 | Brique | Choix proposé | Principale raison |
 |---|---|---|
 | Découpage | **Interface Electron** séparée d'un **service de synchronisation** qui tourne sans elle | Le VFS doit répondre même si la fenêtre est fermée ou plantée |
-| Langage du cœur (synchro, base, client API) | **Rust**, une seule bibliothèque partagée par les trois OS | Doit tourner dans un service, dans un pilote Windows et **dans l'extension macOS**, où Node.js ne peut pas tourner |
+| Langage du cœur (synchro, base, client API) — **validé** | **Rust**, une seule bibliothèque partagée par les trois OS | Doit tourner dans un service, dans un pilote Windows et **dans l'extension macOS**, où Node.js ne peut pas tourner |
 | VFS Windows | **Cloud Files API** (fichiers fantômes « à la demande », comme OneDrive) | Seule API qui donne les états natifs de l'Explorateur |
 | VFS macOS | **File Provider** (extension « répliquée ») | Seule voie supportée par Apple ; macFUSE exige une extension noyau |
 | VFS Linux | **FUSE 3** (crate `fuser`) monté dans `~/Twake Drive` | Standard, sans privilège, toutes les applications le voient |
-| Base locale | **SQLite** (mode WAL), avec la **sémantique de révisions de CouchDB** (`last_seq`, `_rev`, compteur de changements local) | Le mécanisme de révisions est côté serveur et on l'exploite pleinement ; PouchDB imposerait JavaScript partout, y compris derrière l'extension macOS |
+| Base locale — **validé** | **SQLite** (mode WAL), avec la **sémantique de révisions de CouchDB** (`last_seq`, `_rev`, compteur de changements local) | Le mécanisme de révisions est côté serveur et on l'exploite pleinement ; PouchDB imposerait JavaScript partout, y compris derrière l'extension macOS |
 | Identité des fichiers | **Identifiant serveur** (pas le chemin) | Les déplacements et renommages deviennent triviaux et sûrs |
 | Modèle de synchro | **Trois états par élément** (base commune, local, distant) + **journal d'opérations** persistant | Conflits détectés sans ambiguïté, rejeu fiable après une coupure |
 | Communication interface ↔ service | **JSON-RPC** sur socket local (Linux, Windows) ; XPC sur macOS | Simple, versionnable, testable en ligne de commande |

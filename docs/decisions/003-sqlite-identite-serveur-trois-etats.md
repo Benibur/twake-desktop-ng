@@ -1,6 +1,6 @@
 # 003 — SQLite, identité par identifiant serveur, modèle à trois états
 
-_Date : 2026-12-13 — Statut : proposé (dossier d'architecture v0.2, § 3.5 et § 4) — revu le 2026-12-13 après la question sur CouchDB_
+_Date : 2026-12-13 — Statut : **accepté** par Ben le 2026-12-13, option A (dossier d'architecture v0.2, § 3.5 et § 4)_
 
 ## Contexte
 La base locale doit garder l'arborescence consultable hors ligne, la file des opérations en attente
