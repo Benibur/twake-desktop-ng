@@ -87,3 +87,22 @@
 - Linux : FUSE obligatoire, sans mode de repli. Drives partagés dès la v1.
 - Dossier v0.3. Prochaine étape proposée : compléter l'architecture (OnlyOffice, PWA), puis
   l'étape 3, sans coder avant la validation du plan (étape 4).
+
+## 2026-12-13 — Étude OnlyOffice et étape 3, menées en parallèle
+- Deux agents en parallèle, à la demande de Ben. Fichiers produits : `docs/architecture/onlyoffice.md`
+  et ADR 007 ; `docs/environnement/environnement-de-test.md` et ADR 008 à 012 (statut « proposé »).
+  Publiés sur `docs.tdesk`.
+- OnlyOffice : en ligne, éditeur du serveur de la plateforme (`/office/:id/open`) ; hors ligne,
+  éditeurs web d'OnlyOffice (web-apps, sdkjs) embarqués avec un serveur local imité et x2t en
+  WebAssembly (version de CryptPad). **Vérifié dans le code** : à la coupure, l'éditeur en ligne
+  suspend l'édition (`disableEditing(true, 'reconnect')`), avec 50 tentatives × 2 s par défaut, puis
+  passe en lecture seule. La maquette (état ②) promettait « continuez à écrire » : corrigée (édition
+  suspendue, bascule locale après ~10 s).
+- Références clonées en lecture seule : `~/dev/ref-onlyoffice/{sdkjs,server,web-apps}` (1,1 Go).
+- Étape 3 : vérifié sur le serveur KVM depuis un conteneur rootless (crun, keep_original_groups),
+  FUSE en conteneur, `tc netem` en conteneur, accès IPv4 aux noms publics, `cp --reflink`. GTK 3 absent
+  de l'hôte, donc Electron testé dans un conteneur. Aucune commande sudo nécessaire ; environ 150 Go
+  de disque à accorder.
+- En attente de Ben : licence (AGPL ?), position sur Euro-Office, retour automatique en collaboratif,
+  perte maximale acceptable, réglages de reconnexion OnlyOffice en production ; disque, licence
+  Windows, forge et CI, Apple Developer, signature Windows, Mac (location ou achat).

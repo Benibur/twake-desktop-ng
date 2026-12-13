@@ -71,7 +71,7 @@
     <div class="sim" data-sim="m">
       <span>Scénario :</span>
       <button data-v="collab" class="on">① Collaboratif</button>
-      <button data-v="recon">② Coupure brève</button>
+      <button data-v="recon">② Coupure détectée</button>
       <button data-v="local">③ Bascule en local</button>
       <button data-v="back">④ Retour du réseau</button>
       <button data-v="backc">④bis Retour + modifs distantes</button>
@@ -80,8 +80,8 @@
     </div>
     <div class="timeline">
       <div data-tl="collab"><b>① Collaboratif</b>En ligne : co-édition en temps réel sur le serveur OnlyOffice de la plateforme Twake.</div>
-      <div data-tl="recon"><b>② Coupure brève</b>Moins de 30 s : l'éditeur garde les modifications en mémoire et se reconnecte seul.</div>
-      <div data-tl="local"><b>③ Mode local</b>Au-delà : bascule sur le moteur OnlyOffice embarqué, sans recharger le document.</div>
+      <div data-tl="recon"><b>② Coupure détectée</b>OnlyOffice suspend l'édition et tente de se reconnecter ; rien de ce qui a été saisi n'est perdu.</div>
+      <div data-tl="local"><b>③ Mode local</b>Après ~10 s sans réseau : le document est repris dans l'éditeur embarqué, et l'on continue à écrire.</div>
       <div data-tl="back"><b>④ Retour</b>Envoi de la version locale, puis réouverture en mode collaboratif.</div>
       <div data-tl="backc"><b>④bis Divergence</b>Si d'autres ont modifié entre-temps : les deux versions sont gardées (copie de conflit).</div>
       <div data-tl="cold"><b>Ouvert hors ligne</b>Depuis le cache : mode local dès le départ.</div>
@@ -149,8 +149,8 @@
     </ul>
     <h3>Bascule sans perte</h3>
     <ul>
-      <li>Coupure brève : c'est le comportement natif d'OnlyOffice (reconnexion automatique, modifications en mémoire). On affiche seulement un bandeau discret.</li>
-      <li>Coupure longue : la fenêtre ne se ferme pas. Le document est réenregistré en local (il est déjà dans l'éditeur), puis rouvert dans le moteur OnlyOffice embarqué, à la même position, avec les modifications non envoyées.</li>
+      <li>Coupure détectée : l'éditeur en ligne d'OnlyOffice <b>suspend l'édition</b> et tente de se reconnecter (vérifié dans son code ; il passe en lecture seule après ~100 s). On ne l'attend pas : après ~10 s sans réseau, Twake Desktop NG bascule en mode local.</li>
+      <li>Bascule : la fenêtre ne se ferme pas. Le document est récupéré dans la mémoire de l'éditeur en ligne, puis rouvert dans l'éditeur OnlyOffice embarqué, avec les modifications non envoyées. En secours, on rouvre la dernière version enregistrée (au plus quelques minutes de retard). Détails : dossier d'architecture, OnlyOffice.</li>
       <li>Retour du réseau : la version locale part comme une nouvelle version du fichier. Si personne n'a modifié le document entre-temps, il est rouvert en collaboratif. Sinon, la version locale devient une copie de conflit (même règle que le reste du Drive).</li>
       <li>Les ajouts faits en local sont surlignés ici <span class="loc-edit">en jaune</span> pour l'explication seulement : rien n'est surligné dans le produit.</li>
     </ul>
@@ -164,8 +164,8 @@
   const S = {
     collab: { pill: ['collab', 'Collaboratif'], avs: ['ben', 'alice', 'claire'], saved: I('check', 'st-offline') + 'Enregistré dans Twake Drive', tray: 'ok', net: true, banner: '' },
     pop: { pill: ['collab', 'Collaboratif'], avs: ['ben', 'alice', 'claire'], saved: I('check', 'st-offline') + 'Enregistré dans Twake Drive', tray: 'ok', net: true, banner: '' },
-    recon: { pill: ['recon', 'Reconnexion…'], avs: ['ben', 'alice', 'claire'], saved: I('pending', 'st-pending') + '3 modifications en attente', tray: 'sync', net: false,
-      banner: `<div class="ebanner warn">${I('wifi-off')}<span class="grow"><b>Connexion perdue.</b>Continuez à écrire : vos modifications sont gardées et seront envoyées à la reconnexion.</span><span class="small muted">Nouvel essai dans 4 s</span></div>` },
+    recon: { pill: ['recon', 'Reconnexion…'], avs: ['ben', 'alice', 'claire'], saved: I('pending', 'st-pending') + 'Édition suspendue', tray: 'sync', net: false,
+      banner: `<div class="ebanner warn">${I('wifi-off')}<span class="grow"><b>Connexion perdue.</b>L'édition est suspendue quelques secondes. Si le réseau ne revient pas, le document passe en mode local, sans perte.</span><span class="small muted">Bascule dans 7 s</span></div>` },
     local: { pill: ['local', 'Local · hors ligne'], avs: ['ben'], saved: I('check', 'st-offline') + 'Enregistré sur cet ordinateur', tray: 'offline', net: false,
       banner: `<div class="ebanner info">${I('info')}<span class="grow"><b>Vous êtes passé en mode local.</b>Le document est enregistré sur cet ordinateur. Les autres ne voient plus vos modifications ; elles seront envoyées au retour du réseau.</span><button class="btn sm">Compris</button></div>` },
     back: { pill: ['sync', 'Envoi…'], avs: ['ben'], saved: I('sync', 'st-sync') + 'Envoi de vos modifications', tray: 'sync', net: true,

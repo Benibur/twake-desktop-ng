@@ -14,7 +14,8 @@ espace Twake", instances like `ben.twake.app`). "Cozy" is only the name of the u
 
 ## Status
 Specification phase, deliverables validated one by one by Ben (no app code yet):
-1. Mockup (`maquette/`, in review), 2. Architecture file (`docs/architecture/`, v0.1 partial: VFS,
+1. Mockup (`maquette/`, in review), 2. Architecture file (`docs/architecture/`: architecture.md + onlyoffice.md; PWA part pending), 3. Test env (`docs/environnement/`, v0.1 proposed),
+(older note: v0.1 partial: VFS,
 sync, offline, DB, tray — OnlyOffice and PWA pending), 3. Test/build/deploy environment, 4. Delivery plan.
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
 See `docs/journal.md`.

@@ -45,7 +45,11 @@
   mermaid.initialize({ startOnLoad: false, theme: 'neutral', securityLevel: 'strict' });
 
   const DOCS = [
-    ['Architecture', [['architecture/architecture.md', "Dossier d'architecture (v0.1)"]]],
+    ['Architecture (étape 2)', [
+      ['architecture/architecture.md', "Dossier d'architecture"],
+      ['architecture/onlyoffice.md', 'OnlyOffice : local et collaboratif'],
+    ]],
+    ['Environnement (étape 3)', [['environnement/environnement-de-test.md', 'Test, build et déploiement']]],
     ['Décisions (ADR)', [
       ['decisions/001-service-de-synchro-separe-coeur-rust.md', '001 — Service séparé, cœur Rust'],
       ['decisions/002-vfs-par-plateforme.md', '002 — VFS par plateforme'],
@@ -53,6 +57,12 @@
       ['decisions/004-panneau-barre-systeme.md', '004 — Panneau de la barre système'],
       ['decisions/005-nom-et-interface.md', '005 — Nom et interface (cozy-ui)'],
       ['decisions/006-os-supportes.md', '006 — OS supportés'],
+      ['decisions/007-onlyoffice-local-et-collaboratif.md', '007 — OnlyOffice local et collaboratif'],
+      ['decisions/008-vm-qemu-kvm-conteneurs-rootless.md', '008 — VM QEMU/KVM en conteneurs rootless'],
+      ['decisions/009-stack-de-test-publique-dev-hub.md', '009 — Stack de test publique (dev-hub)'],
+      ['decisions/010-affichage-deporte-rdp.md', '010 — Affichage déporté RDP'],
+      ['decisions/011-strategie-macos.md', '011 — Stratégie macOS'],
+      ['decisions/012-build-ci-signature-distribution.md', '012 — Build, CI, signature, distribution'],
     ]],
     ['Projet', [['journal.md', 'Journal']]],
   ];

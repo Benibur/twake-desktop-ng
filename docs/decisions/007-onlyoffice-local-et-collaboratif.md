@@ -1,0 +1,37 @@
+# 007 — OnlyOffice : éditeurs web embarqués en local, serveur de la plateforme en ligne
+
+_Date : 2026-12-13 — Statut : proposé (voir `docs/architecture/onlyoffice.md`)_
+
+## Contexte
+Le cahier des charges demande d'éditer les docx, xlsx et pptx dans un éditeur OnlyOffice intégré :
+localement hors ligne, en collaboration en ligne, avec une bascule sans perte. Le code d'OnlyOffice
+montre que l'éditeur en ligne **bloque l'édition** dès la perte de connexion, puis passe en lecture
+seule après environ 100 s. Les modifications non envoyées ne vivent que dans la mémoire de la page.
+
+## Options
+1. OnlyOffice Desktop Editors, application séparée.
+2. Un Document Server minimal embarqué sur le poste.
+3. Les éditeurs web d'OnlyOffice (web-apps + sdkjs) embarqués dans Electron, avec un serveur local
+   imité et le convertisseur x2t (WebAssembly d'abord), comme CryptPad.
+4. Euro-Office, LibreOffice / Collabora, applications installées.
+
+## Décision proposée
+Option 3 pour le hors ligne. En ligne, l'éditeur du serveur OnlyOffice de la plateforme
+(`GET /office/:id/open`), dans une fenêtre Twake Desktop NG.
+
+Bascule : après environ 10 s sans connexion, le document est récupéré dans la mémoire de l'éditeur
+en ligne et rouvert localement. Filet de sécurité : la dernière version enregistrée, tenue à jour par
+des sauvegardes forcées périodiques. Au retour du réseau : nouvelle version avec `If-Match` si
+personne n'a modifié le document, sinon copie de conflit.
+
+Versions des éditeurs alignées sur celle du serveur de la plateforme.
+
+## Conséquences
+- Une seule fenêtre intégrée, avec indicateur de mode et bascule maîtrisée.
+- Imitation d'un protocole non documenté à maintenir à chaque version d'OnlyOffice.
+- Obligations AGPLv3 et conditions supplémentaires : mentions ONLYOFFICE visibles dans l'interface,
+  publication des sources, aucun usage de la marque.
+- Taille de l'application augmentée (environ 100 à 200 Mo, à mesurer).
+- La maquette doit être corrigée : pendant une coupure brève, l'édition en ligne est bloquée.
+- À prouver dans le premier prototype : éditeur local, x2t en WebAssembly, récupération depuis la
+  mémoire de l'éditeur en ligne, retour en ligne avec conflit.

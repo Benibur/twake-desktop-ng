@@ -577,8 +577,11 @@ pour un gain faible ; le comportement d'Electron suffit.
 
 ## 8. Suite
 
-- Après tes réponses : compléter le dossier avec OnlyOffice (local et collaboratif) et les applications
-  PWA (dont Drive hors ligne servi par le service local).
+- **OnlyOffice** (local et collaboratif, bascule) : document séparé `onlyoffice.md` et ADR 007 (proposé).
+- **Applications PWA** (dont Drive hors ligne servi par le service local) : à rédiger après la relecture
+  de la maquette ; voir aussi la piste du § 9.1.
+- **Environnement de test, build et déploiement** (étape 3) : `../environnement/environnement-de-test.md`
+  et ADR 008 à 012 (proposé).
 - Le **premier prototype** (étape 4) visera d'abord **Linux / FUSE** : c'est le seul VFS que Claude Code
   peut tester entièrement seul sur le serveur. Viendra ensuite **Windows / Cloud Files** dans une VM
   du serveur. macOS dépend d'un Mac et d'un compte Apple Developer (étape 3).
