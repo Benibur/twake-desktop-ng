@@ -15,6 +15,14 @@ sync, offline, DB, tray — OnlyOffice and PWA pending), 3. Test/build/deploy en
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
 See `docs/journal.md`.
 
+## Reference code (cloned next to this repo, read-only references)
+- `~/dev/cozy-stack` (linagora/cozy-stack): server API + docs (`docs/files.md`, `docs/realtime.md`,
+  `docs/shared-drives.md`, `docs/decisions.md` — Desktop-client rules, `web/data/replication.go`).
+- `~/dev/cozy-desktop` (cozy-labs/cozy-desktop): existing JS sync client (PouchDB, path-keyed;
+  `core/sync`, `core/merge.js`, `core/remote/watcher`) — source of edge cases and scenarios.
+- Online docs: https://docs.cozy.io/en/cozy-stack/ and https://docs.cozy.io/en/
+- `git pull` them before relying on details: cozy-stack changes often.
+
 ## Layout
 - `maquette/`: static HTML mockup (no build). `assets/common.{css,js}` hold nav, OS switcher
   (`?os=win|mac|linux`, persisted in localStorage), icon sprite, desktop chrome (taskbar / menu bar /
