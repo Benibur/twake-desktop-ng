@@ -66,3 +66,8 @@
 ## 2026-12-13 — Décision : SQLite + cœur Rust
 - Ben valide l'option A (SQLite avec la sémantique de révisions de CouchDB, cœur en Rust). ADR 001
   et 003 passent à « accepté ». ADR 002 et 004 restent « proposé ».
+
+## 2026-12-13 — Piste mise de côté : base locale servie aux applications web
+- Ben trouve l'idée intéressante, mais pour plus tard : tous les doctypes en local, servis aux
+  applications web Twake depuis la base locale plutôt que par le CouchDB du serveur. Consignée au § 9.1
+  du dossier, à reprendre avec la partie « applications en local ».

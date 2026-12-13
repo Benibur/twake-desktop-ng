@@ -578,6 +578,26 @@ pour un gain faible ; le comportement d'Electron suffit.
   peut tester entièrement seul sur le serveur. Viendra ensuite **Windows / Cloud Files** dans une VM
   du serveur. macOS dépend d'un Mac et d'un compte Apple Developer (étape 3).
 
+## 9. Pistes mises de côté (pour plus tard)
+
+### 9.1 Une base locale servie aux applications web Twake
+_Idée validée sur le principe par Ben le 2026-12-13, à reprendre quand on traitera les applications
+en local (PWA)._
+
+Avoir **tous les doctypes en local** (pas seulement `io.cozy.files`) et les **servir aux applications
+web Twake depuis cette base locale**, au lieu du CouchDB du serveur. Le service imiterait la partie
+de la plateforme utilisée par cozy-client : le protocole de réplication en lecture (`_changes`,
+`_all_docs`, `_bulk_get`, `_revs_diff`, `_local`), et l'interception des appels d'écriture, mis en
+file d'attente hors ligne. Les applications verraient alors exactement l'état du poste, modifications
+hors ligne comprises.
+
+Points à étudier le moment venu :
+- le mode hors ligne de cozy-client (PouchLink) dans les versions web des applications ;
+- les doctypes nécessaires à chaque application et leurs permissions ;
+- l'écriture : quels doctypes la plateforme accepte par `/data`, résolution des conflits de révision ;
+- le transport sans port réseau (interception des requêtes par Electron) ;
+- l'alternative : intercepter tous les appels HTTP des fenêtres et y répondre depuis SQLite.
+
 ## Sources principales
 
 - API fichiers de cozy-stack : <https://docs.cozy.io/en/cozy-stack/files/>
