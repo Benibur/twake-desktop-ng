@@ -191,3 +191,12 @@
   renvoie « exit status 1 » en cas de **succès** (0 = échec, avec `LOGON_FAILURE`).
 - CI GitHub Actions écrite (shellcheck, JSON/YAML, e2e témoin), non poussée.
 - Lancés en parallèle cette nuit : prototypes des lots 2 (Rust, FUSE) et 3 (OnlyOffice local).
+
+## 2026-12-14 (nuit) — Lot 2, première tranche
+- Agent en arrière-plan : `core/` (workspace Rust : twake-core, twake-sync), `infra/rust/` (image de
+  construction Ubuntu 22.04), `tests/core/`. Synchro `_changes` → SQLite, FUSE en lecture, écriture
+  simple, file hors ligne, détection de conflit. Détails et questions : `docs/arbitrages.md` § D1.
+- Mes tests de lecture relancés : tout passe. Jetons de test exposés dans /tmp environ 25 min :
+  révoqués par `bin/stack reset`.
+- Leçon : pas de `git add -A` tant qu'un agent écrit dans le dépôt (mes commits du lot 1 ont embarqué
+  des fichiers intermédiaires des agents ; sans conséquence, rien n'est poussé).

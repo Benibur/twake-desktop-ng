@@ -48,4 +48,43 @@ inutilisées 9 Go. Dans le budget de 60 à 70 Go ; environ 36 Go si l'on supprim
 
 ## D. Prototypes lancés pendant la nuit
 
-_Complété à leur fin._
+### D1. Lot 2, première tranche : cœur Rust + FUSE (`core/`, `tests/core/`) — ✅ vérifié
+
+Synchro de l'arborescence par `/files/_changes` vers SQLite (identité = identifiant serveur), montage
+FUSE en lecture (arborescence consultable hors ligne, téléchargement au premier `read`, attribut
+`user.twake.state`), écriture simple (création et modification de petits fichiers, envoi avec
+`Content-MD5` et `If-Match`), file d'opérations hors ligne rejouée au retour du réseau, conflit (412)
+détecté sans rien écraser. Construit dans une image Ubuntu 22.04 (`infra/rust/`), testé dans le
+conteneur `tdesk-e2e`.
+
+**Vérifié** : par l'agent, 22/22 tests de lecture (alice) et 19/19 d'écriture (claire), `cargo test` et
+`clippy` sans avertissement ; **relancé par moi** : les 21 vérifications de lecture passent (synchro
+identique au serveur, lecture à la demande avec md5 correct, hors ligne, retour du réseau). Synchro
+initiale de `small` en 0,05 s ; ingestion synthétique de 100 000 éléments en 1,8 s côté client (le
+temps réel dépendra du serveur : à mesurer avec le jeu `large`).
+
+**Pas encore fait** : `mkdir`, `rename`, suppression (donc enregistrements « atomiques » des éditeurs),
+copie de conflit, colonnes « local » et « base » du modèle à trois états, invalidation du cache noyau,
+temps réel, éviction et épinglage, drives partagés, OAuth `desktop` et rafraîchissement du jeton.
+
+**Décisions de conception prises par l'agent** (à graver en ADR si tu es d'accord) : inode FUSE stable
+(compteur jamais réutilisé, survit aux renommages) ; une page du flux = une transaction ; cache valide
+tant que le md5 ne change pas (un renommage ne retélécharge pas) ; téléchargement au premier `read` ;
+client HTTP bloquant dans les fils FUSE avec délais DNS 4 s et TCP 8 s ; `fuser` en Rust pur (seul
+`fusermount3` est requis).
+
+**Questions** :
+- Exposer la corbeille dans le montage (dossier « Corbeille ») ?
+- Erreur hors ligne : `EIO` (prévu) ou `EHOSTUNREACH`, plus parlant pour les applications ?
+- Fichiers de travail des écritures : dans le cache (aujourd'hui) ou dans un dossier séparé, jamais évincé
+  (plus sûr ; ma recommandation) ?
+- La première lecture d'un fichier non téléchargé juste après une coupure attend 8 s avant l'erreur (délai
+  TCP) ; ensuite 2 ms. Acceptable pour le prototype ? (Amélioration : écoute de NetworkManager.)
+
+**Incident** : deux jetons OAuth de test sont restés lisibles par les autres utilisateurs du serveur
+dans `/tmp` pendant environ 25 minutes (données de test uniquement). Ils ont été révoqués en recréant les
+instances de test (`bin/stack reset`) ; le script range désormais les jetons dans un dossier privé.
+
+### D2. Lot 3 : OnlyOffice hors ligne (`prototypes/onlyoffice-local/`)
+
+_En cours au moment de la rédaction._
