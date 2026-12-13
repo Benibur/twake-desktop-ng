@@ -1,0 +1,28 @@
+# cozy-stack config for the Twake Desktop NG test platform (test data only).
+host: 0.0.0.0
+port: 8080
+subdomains: flat
+admin:
+  host: localhost
+  port: 6060
+  secret_filename: cozy-admin-passphrase
+couchdb:
+  url: http://couchdb:5984/
+fs:
+  url: file:///var/lib/cozy/storage
+log:
+  level: info
+registries:
+  default:
+    - https://apps-registry.cozycloud.cc/
+mail:
+  host: mailpit
+  port: 1025
+  disable_tls: true
+  skip_certificate_validation: true
+office:
+  default:
+    onlyoffice_url: https://onlyoffice.cozy.tdesk.dev.sonadresse.com/
+    # Same JWT secret both ways (OnlyOffice JWT_SECRET), from ~/.config/tdesk/stack.env.
+    onlyoffice_inbox_secret: {{.Env.ONLYOFFICE_JWT_SECRET}}
+    onlyoffice_outbox_secret: {{.Env.ONLYOFFICE_JWT_SECRET}}

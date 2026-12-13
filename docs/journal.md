@@ -129,3 +129,19 @@
 ## 2026-12-13 — Dépôt public créé
 - `https://github.com/Benibur/twake-desktop-ng` (public), avec README et LICENSE AGPLv3. État
   actuel poussé (conception). Ensuite : un envoi par étape validée.
+
+## 2026-12-13 — Lot 1 démarré : stack Twake de test en place
+- Plan de réalisation (étape 4) rédigé par un agent en parallèle : `docs/plan/plan-de-realisation.md`
+  (lots 1 à 9, lots reportés, point de décision après les prototypes 2 et 3).
+- `infra/stack/` : cozy-stack (image du 2026-12-02), CouchDB 3.4, OnlyOffice Document Server **10.0.0**,
+  Mailpit ; réseau `dev-hub_default` ; routes dev-hub `*.cozy.tdesk` et `onlyoffice.cozy.tdesk` hors
+  SSO, `mail.tdesk` derrière Authelia. Secrets dans `~/.config/tdesk/stack.env`.
+- `bin/stack` (init, up, reset, passwords, token, cli) ; jeu `small` (21 fichiers générés par
+  python-docx, openpyxl et python-pptx dans un conteneur jetable).
+- Pièges : l'image cozy-stack n'a pas `wget` (utiliser `curl`) ; Twake Drive n'ouvre OnlyOffice
+  qu'avec le drapeau `drive.office.enabled` (posé par `bin/stack reset`) ; la route est
+  `#/onlyoffice/<file-id>`.
+- Vérifié : accès public (303 vers la connexion, `/version`, contrôle de santé d'OnlyOffice), jeton
+  OAuth et flux `/files/_changes`, test navigateur (connexion d'alice, Drive, docx ouvert dans
+  OnlyOffice en édition). Pas encore vérifié : l'enregistrement après édition (rappel d'OnlyOffice vers
+  la stack).

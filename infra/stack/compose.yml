@@ -1,0 +1,76 @@
+# Twake test platform for Twake Desktop NG (cozy-stack + CouchDB + OnlyOffice + Mailpit).
+# Public names (via dev-hub, host nginx -> dev-hub Caddy -> here), OUTSIDE the SSO:
+#   https://<instance>.cozy.tdesk.dev.sonadresse.com      (instances, flat app subdomains)
+#   https://onlyoffice.cozy.tdesk.dev.sonadresse.com      (OnlyOffice, protected by JWT)
+# Mailpit UI is behind the SSO: https://mail.tdesk.dev.sonadresse.com
+# Secrets: ~/.config/tdesk/stack.env (created by bin/stack init). Admin port 6060 never published.
+name: tdesk-stack
+
+services:
+  couchdb:
+    image: couchdb:3.4
+    restart: unless-stopped
+    environment:
+      COUCHDB_USER: cozy
+      COUCHDB_PASSWORD: ${COUCHDB_PASSWORD:?run bin/stack init}
+    volumes:
+      - couchdb:/opt/couchdb/data
+
+  stack:
+    image: cozy/cozy-stack:latest
+    restart: unless-stopped
+    depends_on: [couchdb]
+    environment:
+      COUCHDB_USER: cozy
+      COUCHDB_PASSWORD: ${COUCHDB_PASSWORD}
+      COZY_ADMIN_PASSPHRASE: ${COZY_ADMIN_PASSPHRASE:?run bin/stack init}
+      COZY_COUCHDB_URL: http://cozy:${COUCHDB_PASSWORD}@couchdb:5984/
+      ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?run bin/stack init}
+    # No --dev: a prod release builds https URLs (TLS is terminated by the host nginx).
+    command: ["cozy-stack", "serve", "--config", "/etc/cozy/cozy.yml"]
+    volumes:
+      - ./cozy.yml:/etc/cozy/cozy.yml:ro
+      - stack-etc:/etc/cozy
+      - stack-data:/var/lib/cozy
+      - ../datasets:/datasets:ro   # test datasets, loaded by bin/stack reset
+    networks:
+      default:
+      dev-hub:
+        aliases: [tdesk-stack]
+
+  onlyoffice:
+    image: onlyoffice/documentserver:latest
+    restart: unless-stopped
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET}
+      JWT_HEADER: Authorization
+    volumes:
+      - onlyoffice-data:/var/www/onlyoffice/Data
+      - onlyoffice-logs:/var/log/onlyoffice
+    networks:
+      default:
+      dev-hub:
+        aliases: [tdesk-onlyoffice]
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    environment:
+      MP_MAX_MESSAGES: "2000"
+    networks:
+      default:
+      dev-hub:
+        aliases: [tdesk-mailpit]
+
+networks:
+  dev-hub:
+    name: dev-hub_default
+    external: true
+
+volumes:
+  couchdb:
+  stack-data:
+  stack-etc:
+  onlyoffice-data:
+  onlyoffice-logs:

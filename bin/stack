@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Twake Desktop NG — local Twake test platform (cozy-stack + CouchDB + OnlyOffice + Mailpit).
+# Usage: bin/stack <command> [args]
+#   init                    create ~/.config/tdesk/stack.env (secrets, instance passwords) if missing
+#   up | down | ps          start / stop / status
+#   logs [service]          follow logs (stack, couchdb, onlyoffice, mailpit)
+#   reset [dataset]         destroy and recreate the test instances, then load the dataset (default: small)
+#   instances               list instances
+#   passwords               print the instances' URLs and passwords
+#   token <instance> [scope]  create an OAuth client + access token for automated tests (JSON)
+#   cli <args…>             run `cozy-stack <args…>` inside the stack container
+# Instances: alice, bob, claire -> https://<name>.cozy.tdesk.dev.sonadresse.com (outside the SSO).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ROOT="$PWD"
+[ -n "${DOCKER_HOST:-}" ] || . /etc/profile.d/devtools.sh
+CONF_DIR="$HOME/.config/tdesk"
+ENV_FILE="$CONF_DIR/stack.env"
+DOMAIN_SUFFIX="cozy.tdesk.dev.sonadresse.com"
+INSTANCES=(alice bob claire)
+dc() { docker compose -f infra/stack/compose.yml --env-file "$ENV_FILE" "$@"; }
+rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
+need_env() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/stack init' first." >&2; exit 1; }; }
+envval() { sed -n "s/^$1=//p" "$ENV_FILE"; }
+cli() { dc exec -T stack cozy-stack "$@"; }
+
+wait_stack() {
+  for _ in $(seq 1 60); do
+    if dc exec -T stack curl -fsS -o /dev/null http://localhost:8080/version 2>/dev/null; then return 0; fi
+    sleep 2
+  done
+  echo "cozy-stack did not become ready" >&2; exit 1
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  init)
+    umask 077; mkdir -p "$CONF_DIR"
+    if [ -f "$ENV_FILE" ]; then echo "$ENV_FILE already exists"; exit 0; fi
+    {
+      echo "COUCHDB_PASSWORD=$(rand 24)"
+      echo "COZY_ADMIN_PASSPHRASE=$(rand 24)"
+      echo "ONLYOFFICE_JWT_SECRET=$(rand 32)"
+      for i in "${INSTANCES[@]}"; do echo "PASSWORD_${i}=$(rand 18)"; done
+    } > "$ENV_FILE"
+    echo "Secrets written to $ENV_FILE (chmod 600)"
+    ;;
+  up) need_env; dc up -d; wait_stack; echo "stack ready" ;;
+  down) need_env; dc down ;;
+  ps) need_env; dc ps ;;
+  logs) need_env; dc logs -f --tail=100 "$@" ;;
+  cli) need_env; cli "$@" ;;
+  instances) need_env; cli instances ls ;;
+  passwords)
+    need_env
+    for i in "${INSTANCES[@]}"; do printf '%-8s https://%s.%s  %s\n' "$i" "$i" "$DOMAIN_SUFFIX" "$(envval "PASSWORD_$i")"; done
+    ;;
+  reset)
+    need_env
+    dataset="${1:-small}"
+    [ -d "infra/datasets/$dataset" ] || { echo "unknown dataset: $dataset" >&2; exit 2; }
+    wait_stack
+    for i in "${INSTANCES[@]}"; do
+      d="$i.$DOMAIN_SUFFIX"
+      cli instances destroy --force "$d" >/dev/null 2>&1 || true
+      name="$(python3 -c "import sys; print(sys.argv[1].capitalize())" "$i")"
+      cli instances add "$d" --apps drive,settings,home,store,notes --locale fr \
+        --email "$i@example.invalid" --public-name "$name" --passphrase "$(envval "PASSWORD_$i")" >/dev/null
+      # Twake Drive only offers OnlyOffice when this feature flag is set.
+      cli features flags --domain "$d" '{"drive.office.enabled": true}' >/dev/null
+      echo "instance $d recreated"
+    done
+    "infra/datasets/$dataset/load.sh" "$ROOT"
+    ;;
+  token)
+    need_env
+    [ $# -ge 1 ] || { echo "usage: bin/stack token <instance> [scope]" >&2; exit 2; }
+    d="$1.$DOMAIN_SUFFIX"; scope="${2:-io.cozy.files}"
+    client="$(cli instances client-oauth --json "$d" http://localhost/ "tdesk-tests" "github.com/Benibur/twake-desktop-ng")"
+    cid="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["client_id"])' <<<"$client")"
+    tok="$(cli instances token-oauth "$d" "$cid" "$scope")"
+    python3 -c 'import json,sys; print(json.dumps({"instance": sys.argv[1], "client_id": sys.argv[2], "access_token": sys.argv[3]}))' "https://$d" "$cid" "$tok"
+    ;;
+  *) sed -n '2,13p' "$0" ;;
+esac
