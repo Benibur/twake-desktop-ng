@@ -560,15 +560,18 @@ pour un gain faible ; le comportement d'Electron suffit.
 
 ### 7.3 Questions pour Ben
 
-1. **Rust pour le cœur** : d'accord ? (Conséquence : l'équipe qui maintiendra le projet devra lire du
-   Rust ; l'interface reste en TypeScript.)
-2. **Versions minimales d'OS** : proposition Windows 10 22H2 et 11, macOS 13 et suivants, Linux
-   Ubuntu 22.04 et 24.04, Debian 12 et 13, Fedora récente.
-3. **Linux sans FUSE** : faut-il un mode de repli « dossier synchronisé » (préchargé seulement) ?
-4. **Drives partagés et « Partagés avec moi »** : à inclure dès la v1 ?
-5. **Cohabitation avec cozy-desktop** sur le même poste : à gérer (même instance, deux clients) ou à interdire ?
+_Mises à jour le 2026-12-13. Le choix Rust + SQLite est tranché (ADR 001 et 003)._
 
----
+1. **Lien avec le « Twake Desktop » existant.** cozy-desktop est déjà distribué sous ce nom
+   (`productName: "Twake Desktop"`, `appId: io.cozy.desktop`) et Linagora le fait évoluer (refonte
+   Twake en octobre 2026). Ce projet est-il **son successeur** (même nom, migration des utilisateurs,
+   mises à jour depuis l'ancien), **un produit à part** (autre nom, cohabitation à gérer), ou **un
+   prototype** pour éclairer l'équipe ?
+2. **Versions minimales d'OS** (chaque version supportée = une VM de test de plus).
+3. **Linux sans FUSE** : exiger FUSE, ou prévoir un mode de repli ?
+4. **Partages** : les dossiers « Partagés avec moi » (répliqués dans l'instance du destinataire) viennent
+   presque sans effort ; les **drives partagés** (non répliqués, flux et routes propres) demandent un
+   lot à part. Faut-il les drives partagés dès la v1 ?
 
 ## 8. Suite
 

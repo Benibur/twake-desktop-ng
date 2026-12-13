@@ -71,3 +71,8 @@
 - Ben trouve l'idée intéressante, mais pour plus tard : tous les doctypes en local, servis aux
   applications web Twake depuis la base locale plutôt que par le CouchDB du serveur. Consignée au § 9.1
   du dossier, à reprendre avec la partie « applications en local ».
+
+## 2026-12-13 — cozy-desktop est déjà « Twake Desktop »
+- Dans le dépôt cozy-desktop : `productName: "Twake Desktop"`, `appId: io.cozy.desktop`, refonte de
+  l'accueil au design Twake (2026-10-05, `@linagora/twake-css`), environnement de recette Twake
+  (2026-12-10). Question posée à Ben : successeur, produit à part ou prototype ? § 7.3 mis à jour.
