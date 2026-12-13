@@ -22,6 +22,10 @@ Specification phase, deliverables validated one by one by Ben (no app code until
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
 See `docs/journal.md`.
 
+## Repository
+- GitHub: https://github.com/Benibur/twake-desktop-ng (public, AGPLv3). Remote `origin`, branch `main`.
+- Commit locally freely; **push only after Ben validates a step** (first push 2026-12-13, design docs).
+
 ## Reference code (cloned next to this repo, read-only references)
 - `~/dev/cozy-stack` (linagora/cozy-stack): server API + docs (`docs/files.md`, `docs/realtime.md`,
   `docs/shared-drives.md`, `docs/decisions.md` — Desktop-client rules, `web/data/replication.go`).

@@ -125,3 +125,7 @@
 - VM du serveur : Windows 11, Ubuntu 24.04 et Fedora (60 à 70 Go) ; autres distributions en
   conteneur ; PC de Ben sur le canal de mise à jour automatique (ses VM locales éventuelles aussi).
 - Dépôt GitHub : `Benibur/twake-desktop-ng` (public, AGPLv3).
+
+## 2026-12-13 — Dépôt public créé
+- `https://github.com/Benibur/twake-desktop-ng` (public), avec README et LICENSE AGPLv3. État
+  actuel poussé (conception). Ensuite : un envoi par étape validée.
