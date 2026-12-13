@@ -47,8 +47,16 @@
       },
     });
   };
+  // Test hooks (scenario "network loss" of the ONLINE editor): drop everything silently, then cut the socket.
+  LocalServer.prototype.setBlackhole = function (on) { this.blackhole = !!on; this.dropped = []; log('blackhole', { on: !!on }); };
+  LocalServer.prototype.dropConnection = function () {
+    log('drop-connection', {});
+    this.socket.connected = false;
+    this.socket._fire('disconnect', 'transport close');
+  };
   LocalServer.prototype.onMessage = function (data) {
     const type = data && data.type;
+    if (this.blackhole) { this.dropped.push(type); return; }
     const h = this['on_' + type];
     if (type !== 'cursor' && type !== 'clientLog') log('recv', { type, keys: Object.keys(data || {}).join(',') });
     if (h) h.call(this, data); else log('unhandled', { type });

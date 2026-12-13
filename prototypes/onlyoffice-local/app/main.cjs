@@ -136,6 +136,8 @@ app.whenReady().then(async () => {
     const { level, message, sourceId, lineNumber } = e;
     if (level === 'error' || level === 'warning' || /\[otl\]/.test(message)) log('console', { level, message: String(message).slice(0, 400), src: `${(sourceId || '').split('/').slice(-2).join('/')}:${lineNumber}` });
   });
+  // Spike only: never block window close on the editor's "unsaved changes" prompt (a real app would save first).
+  win.webContents.on('will-prevent-unload', e => e.preventDefault());
   win.webContents.on('render-process-gone', (_e, d) => log('render-gone', d));
   win.loadURL('oo://editor/local/host.html');
 });
