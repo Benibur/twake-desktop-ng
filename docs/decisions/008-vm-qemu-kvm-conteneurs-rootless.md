@@ -1,6 +1,6 @@
 # 008 — VM de test : QEMU/KVM dans des conteneurs Docker rootless
 
-_Date : 2026-12-13 — Statut : proposé (environnement de test, § 7) Décidé par Ben le 2026-12-13 : espace disque accordé (environ 150 Go ; 295 Go libres vérifiés), Windows 11 en **version d'évaluation** (90 jours, à reconstruire automatiquement)._
+_Date : 2026-12-13 — Statut : proposé (environnement de test, § 7) Décidé par Ben le 2026-12-13 : espace disque accordé (environ 150 Go ; 295 Go libres vérifiés), Windows 11 en **version d'évaluation** (90 jours, à reconstruire automatiquement). VM du serveur limitées à Windows 11, Ubuntu 24.04 et Fedora (60 à 70 Go) ; autres distributions en conteneur ; le PC de Ben suit le canal de mise à jour automatique._
 
 ## Contexte
 Les tests Windows 11 et Linux (bureau GNOME réel) demandent des VM sur le serveur, pilotables par

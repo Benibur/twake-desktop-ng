@@ -120,3 +120,8 @@
 ## 2026-12-13 — OnlyOffice : Q4 et Q5
 - Q4 : Ben pense que la récupération dans le client est faisable ; noté, sans contournement
   (pas d'enregistrement forcé périodique). Q5 : rien pour l'instant.
+
+## 2026-12-13 — VM réduites, nom du dépôt
+- VM du serveur : Windows 11, Ubuntu 24.04 et Fedora (60 à 70 Go) ; autres distributions en
+  conteneur ; PC de Ben sur le canal de mise à jour automatique (ses VM locales éventuelles aussi).
+- Dépôt GitHub : `Benibur/twake-desktop-ng` (public, AGPLv3).

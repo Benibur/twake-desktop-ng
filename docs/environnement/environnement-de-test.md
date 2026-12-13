@@ -286,7 +286,13 @@ temps, plus la stack (environ 6 Go avec OnlyOffice), plus les conteneurs de test
   niveau de disque différentiel.
 
 ### 7.5 Disque
-Estimation : image Windows environ 30 Go, cinq images Linux environ 12 Go chacune, ISO environ 15 Go,
+**Décision de Ben (2026-12-13)** : VM du serveur réduites à **Windows 11, Ubuntu 24.04 et Fedora** (vrai
+bureau : emblèmes, zone de notification, RDP). Les autres distributions (Ubuntu 22.04 et 26.04, Debian 12
+et 13) sont testées **en conteneur**. ISO supprimées après la construction des images. Budget : **60 à
+70 Go**. Sur le PC de Ben, les installations de test (directes ou dans ses propres VM) suivent le **canal
+de mise à jour automatique** (§ 10), sans que Claude Code ait besoin d'y accéder.
+
+Estimation initiale (avant réduction) : image Windows environ 30 Go, cinq images Linux environ 12 Go chacune, ISO environ 15 Go,
 image OnlyOffice environ 4 Go, divers environ 20 Go : **environ 130 à 150 Go** dans
 `~/vm/` et le stockage Docker de `ben`. Il reste 296 Go sur `/`. Conformément à `/opt/AGENTS.md`,
 **Ben doit donner son accord** avant ces écritures (plus de 20 Go). On peut commencer par Windows 11 et
