@@ -132,8 +132,15 @@ ligne propagées au retour du réseau, aucun conflit qui perd des données.
   d'un fichier non téléchargé ; écriture, renommage et déplacement propagés au serveur ; modification
   faite sur le serveur visible localement ; **coupure réseau** : navigation, modifications hors ligne,
   rejeu ; modification concurrente (local et API) ⇒ copie de conflit et deux versions intactes.
-- Mesure sur le jeu `large` (100 000 éléments) : durée de la synchro initiale, mémoire, taille de la
-  base.
+- Mesures sur le jeu `large` (100 000 éléments), **seuils fixés par Ben** (2026-12-14) :
+  - synchro initiale (arborescence complète) en **moins de 5 minutes** ;
+  - après la synchro initiale, **sans aucun changement** : retour à l'état « à jour » en **moins d'une
+    minute** ;
+  - après la synchro initiale, **1 000 changements** (« deltas ») : tous synchronisés en **moins de
+    2 minutes**.
+
+  Le scénario exact des deux dernières mesures est à confirmer avec Ben (voir § 13).
+  On relève aussi la mémoire et la taille de la base.
 - Les applications standard (cp, éditeur de texte, LibreOffice en ligne de commande) lisent et écrivent
   correctement dans le montage.
 
@@ -290,12 +297,11 @@ propres dans les conteneurs Linux et la VM Windows.
 
 ---
 
-## 13. Questions pour Ben
+## 13. Décisions de Ben (2026-12-14)
 
-1. **Lots 2 et 3 en parallèle** : d'accord pour les mener de front (deux fils de travail indépendants) ?
-2. **Seuils d'acceptation des prototypes** : par exemple synchro initiale de 100 000 éléments en moins de
-   5 minutes, ouverture d'un document local en moins de 5 secondes. À fixer ensemble au point de décision,
-   ou dès maintenant ?
-3. **Paquets Linux tôt** : veux-tu installer les prototypes sur ton PC (paquet Linux non signé), ou les
-   VM en RDP suffisent-elles jusqu'au lot 9 ?
-4. **macOS** : à quel moment veux-tu prévoir le Mac et le compte Apple Developer (après le lot 6 ?) ?
+1. **Lots 2 et 3 en parallèle** : oui.
+2. **Seuils d'acceptation du prototype de synchro** (lot 2) : synchro initiale de 100 000 éléments en
+   moins de 5 minutes ; ensuite, état « à jour » en moins d'1 minute sans changement, et 1 000
+   changements synchronisés en moins de 2 minutes. Scénario précis : à confirmer.
+3. **Prototypes** : testés par Ben dans les **VM en RDP** jusqu'au lot 9 (pas de paquet sur son PC avant).
+4. **macOS** (Mac et compte Apple Developer) : **à la fin**.

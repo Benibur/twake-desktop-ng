@@ -151,3 +151,10 @@
   exige `drive.office.write` (en plus de `drive.office.enabled`) pour créer ; sinon il affiche le
   paywall. Drapeau posé sur les trois comptes et ajouté à `bin/stack reset`. Vérifié : la création
   ouvre l'éditeur, sans paywall.
+
+## 2026-12-14 — Validation OnlyOffice et décisions sur le plan
+- Ben a vérifié sur la stack : ouvrir un fichier dans OnlyOffice, l'éditer, le fermer, le rouvrir avec
+  son contenu (l'enregistrement par rappel fonctionne).
+- Plan : lots 2 et 3 en parallèle ; seuils du lot 2 (100 000 éléments en moins de 5 min ; « à jour »
+  en moins d'1 min sans changement ; 1 000 changements en moins de 2 min, scénario à confirmer) ;
+  prototypes en VM RDP jusqu'au lot 9 ; Mac à la fin.
