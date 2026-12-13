@@ -170,3 +170,8 @@
   `install.js`) ; `ip link set eth0 down` efface la route par défaut (la mémoriser, puis la restaurer
   avec `ip route replace`).
 - Reste du lot 1 : VM (Ubuntu 24.04, Fedora, Windows 11 en évaluation), RDP, squelette de CI.
+
+## 2026-12-14 — Seuils précisés ; travail autonome de nuit
+- Les 1 000 changements = métadonnées seulement ; mesure complémentaire « en ligne » (quelques
+  secondes). Ben autorise à avancer seul la nuit et à prendre des décisions sûres, validées après coup :
+  elles sont regroupées dans `docs/arbitrages.md`.

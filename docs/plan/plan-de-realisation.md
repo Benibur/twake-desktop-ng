@@ -139,7 +139,13 @@ ligne propagées au retour du réseau, aucun conflit qui perd des données.
   - après la synchro initiale, **1 000 changements** (« deltas ») : tous synchronisés en **moins de
     2 minutes**.
 
-  Le scénario exact des deux dernières mesures est à confirmer avec Ben (voir § 13).
+  **Scénario validé par Ben** : point de départ, les 100 000 éléments synchronisés, application
+  arrêtée ou poste hors ligne ; 1 000 changements faits pendant ce temps, moitié sur le serveur, moitié
+  sur le poste (créations, petites modifications, renommages, déplacements, suppressions), **métadonnées
+  seulement** (pas de contenu préchargé à télécharger) ; mesure du redémarrage ou du retour du réseau
+  jusqu'à « à jour » des deux côtés.
+  - Mesure complémentaire, application ouverte et en ligne : délai entre un changement fait sur le
+    serveur et son apparition sur le poste, **quelques secondes** visées.
   On relève aussi la mémoire et la taille de la base.
 - Les applications standard (cp, éditeur de texte, LibreOffice en ligne de commande) lisent et écrivent
   correctement dans le montage.
@@ -302,6 +308,6 @@ propres dans les conteneurs Linux et la VM Windows.
 1. **Lots 2 et 3 en parallèle** : oui.
 2. **Seuils d'acceptation du prototype de synchro** (lot 2) : synchro initiale de 100 000 éléments en
    moins de 5 minutes ; ensuite, état « à jour » en moins d'1 minute sans changement, et 1 000
-   changements synchronisés en moins de 2 minutes. Scénario précis : à confirmer.
+   changements synchronisés en moins de 2 minutes (métadonnées seulement) ; en ligne, un changement serveur visible en quelques secondes.
 3. **Prototypes** : testés par Ben dans les **VM en RDP** jusqu'au lot 9 (pas de paquet sur son PC avant).
 4. **macOS** (Mac et compte Apple Developer) : **à la fin**.
