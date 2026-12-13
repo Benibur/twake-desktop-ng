@@ -18,6 +18,7 @@ PDF="/Documents/Rapport annuel 2025.pdf"
 MD="/Projets/Lancement 2027/Notes atelier.md"
 EMPTY="/Cas limites/Fichier vide.txt"
 UNCACHED="/Projets/Lancement 2027/Budget 2027.xlsx"
+UNCACHED2="/Projets/Lancement 2027/Rétroplanning.xlsx"
 
 step "server tree (independent walk of GET /files/:id)"
 python3 -I /tests/walk_server.py /out/token.json > /out/server.json || { echo "cannot reach server"; exit 1; }
@@ -103,6 +104,9 @@ el=$(elapsed $t)
 [ $rc -ne 0 ] && pass "offline read of un-downloaded file fails cleanly in ${el}s: rc=$rc '$err'" \
               || fail "offline read of un-downloaded file succeeded"
 getfattr -n user.twake.state "$MNT$UNCACHED"
+t=$(now)
+cat "$MNT$UNCACHED2" > /dev/null 2>&1 && fail "second offline read succeeded" \
+  || pass "second un-downloaded file, offline state known: fails in $(elapsed $t)s"
 got=$(md5b64 "$MNT$DOCX" 2>/dev/null)
 [ "$got" = "$(srv "$DOCX" md5)" ] && pass "offline read of cached docx works (md5 ok)" || fail "offline cached read"
 getfattr -n user.twake.state "$MNT$DOCX"

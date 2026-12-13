@@ -4,6 +4,7 @@
 //! - [`store`]: local SQLite store (WAL): remote tree keyed by server id, feeds, content cache index.
 //! - [`sync`]: ingest of the remote changes feed (`/files/_changes`) into the store.
 //! - [`cache`]: on-demand content cache (download, md5 check, atomic install).
+//! - [`ops`]: executor of the offline queue (uploads with Content-MD5 / If-Match).
 //!
 //! Identity of an item is always its server id, never its path (ADR 003).
 
@@ -11,6 +12,7 @@ pub mod api;
 pub mod cache;
 pub mod error;
 pub mod model;
+pub mod ops;
 pub mod store;
 pub mod sync;
 pub mod util;

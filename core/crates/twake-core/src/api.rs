@@ -15,6 +15,7 @@ use std::time::Duration;
 /// network down a `getaddrinfo` call was seen blocking for 30 s.
 const DNS_TIMEOUT: Duration = Duration::from_secs(4);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const TCP_USER_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// System resolver (`getaddrinfo` on a blocking thread) bounded by [`DNS_TIMEOUT`].
 struct TimeoutResolver;
@@ -24,7 +25,9 @@ impl reqwest::dns::Resolve for TimeoutResolver {
         let host = name.as_str().to_owned();
         Box::pin(async move {
             let lookup = tokio::task::spawn_blocking(move || {
-                (host.as_str(), 0).to_socket_addrs().map(|it| it.collect::<Vec<_>>())
+                (host.as_str(), 0)
+                    .to_socket_addrs()
+                    .map(|it| it.collect::<Vec<_>>())
             });
             match tokio::time::timeout(DNS_TIMEOUT, lookup).await {
                 Ok(Ok(Ok(addrs))) => Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs),
@@ -53,7 +56,10 @@ impl Credentials {
                 .map(str::to_owned)
                 .ok_or_else(|| Error::Other(format!("token file: missing \"{k}\"")))
         };
-        Ok(Self { instance: get("instance")?, access_token: get("access_token")? })
+        Ok(Self {
+            instance: get("instance")?,
+            access_token: get("access_token")?,
+        })
     }
 }
 
@@ -75,6 +81,12 @@ impl Client {
             .user_agent(concat!("twake-desktop-ng/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
             .dns_resolver(Arc::new(TimeoutResolver))
+            // A pooled keep-alive connection whose network went away would otherwise hang
+            // until the kernel retransmission timeout (~30 s seen): abort once sent data
+            // stays unacknowledged for a few seconds.
+            .tcp_user_timeout(TCP_USER_TIMEOUT)
+            .tcp_keepalive(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(60))
             // Whole-request timeout: generous, large downloads stream through it.
             .timeout(Duration::from_secs(600))
             .build()?;
@@ -99,7 +111,10 @@ impl Client {
         if status.as_u16() == 404 {
             return Err(Error::NotFound(body));
         }
-        Err(Error::Http { status: status.as_u16(), body })
+        Err(Error::Http {
+            status: status.as_u16(),
+            body,
+        })
     }
 
     /// One page of the changes feed of the personal drive.
@@ -134,7 +149,13 @@ impl Client {
     }
 
     /// Creates a file in directory `dir_id` (`POST /files/:dir-id?Type=file&Name=…`).
-    pub fn upload_new(&self, dir_id: &str, name: &str, data: Vec<u8>, md5: &str) -> Result<JsonApiFile> {
+    pub fn upload_new(
+        &self,
+        dir_id: &str,
+        name: &str,
+        data: Vec<u8>,
+        md5: &str,
+    ) -> Result<JsonApiFile> {
         let url = format!("{}/files/{}", self.base, dir_id);
         let resp = self
             .http
@@ -150,7 +171,13 @@ impl Client {
 
     /// Replaces the content of file `id` (`PUT /files/:id`), only if its revision is
     /// still `if_match` (412 otherwise: someone changed it meanwhile → conflict).
-    pub fn upload_update(&self, id: &str, if_match: &str, data: Vec<u8>, md5: &str) -> Result<JsonApiFile> {
+    pub fn upload_update(
+        &self,
+        id: &str,
+        if_match: &str,
+        data: Vec<u8>,
+        md5: &str,
+    ) -> Result<JsonApiFile> {
         let url = format!("{}/files/{}", self.base, id);
         let resp = self
             .http

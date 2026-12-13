@@ -2,8 +2,13 @@
 # Twake Desktop NG — core (Rust) integration test against the test stack (alice, read-only).
 # Builds core/ in release mode in the tdesk-rust:22.04 container, then runs tests/core/in-container.sh
 # in the graphical test image tdesk-e2e:22.04 (FUSE + NET_ADMIN for the offline test).
+# Then (unless READ_ONLY=1) tests/core/write-in-container.sh against claire: create, modify, conflict,
+# offline queue, in a temporary top-level folder destroyed at the end.
 # Usage: tests/core/run.sh [outdir]        (default outdir: /tmp/tdesk-core-test)
-# Env:   TOKEN_FILE=<json>  reuse a token (output of `bin/stack token alice`) instead of creating one.
+# Env:   TOKEN_FILE=<json>         reuse an alice token (output of `bin/stack token alice`)
+#        TOKEN_FILE_CLAIRE=<json>  same for claire
+#        READ_ONLY=1               skip the write tests
+#        SKIP_READ=1               skip the read tests (alice)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
@@ -17,8 +22,18 @@ docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /rep
 if [ -n "${TOKEN_FILE:-}" ]; then cp "$TOKEN_FILE" "$OUT/token.json"
 else bin/stack token alice io.cozy.files > "$OUT/token.json"; fi
 
-docker run --rm --name tdesk-core-test --init \
-  --device /dev/fuse --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt apparmor=unconfined \
-  -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" \
-  -v "$PWD/tests/core:/tests:ro" -v "$OUT:/out" \
-  --entrypoint bash tdesk-e2e:22.04 /tests/in-container.sh
+run() {
+  docker run --rm --name tdesk-core-test --init \
+    --device /dev/fuse --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt apparmor=unconfined \
+    -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" \
+    -v "$PWD/tests/core:/tests:ro" -v "$OUT:/out" \
+    --entrypoint bash tdesk-e2e:22.04 "$@"
+}
+rc=0
+[ "${SKIP_READ:-0}" = 1 ] || run /tests/in-container.sh || rc=$?
+if [ "${READ_ONLY:-0}" != 1 ]; then
+  if [ -n "${TOKEN_FILE_CLAIRE:-}" ]; then cp "$TOKEN_FILE_CLAIRE" "$OUT/token-claire.json"
+  else bin/stack token claire io.cozy.files > "$OUT/token-claire.json"; fi
+  run /tests/write-in-container.sh || rc=$((rc + $?))
+fi
+exit $rc

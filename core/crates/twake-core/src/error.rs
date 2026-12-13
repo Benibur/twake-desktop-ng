@@ -32,7 +32,10 @@ impl Error {
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
         if let Some(status) = e.status() {
-            return Error::Http { status: status.as_u16(), body: e.to_string() };
+            return Error::Http {
+                status: status.as_u16(),
+                body: e.to_string(),
+            };
         }
         if e.is_connect() || e.is_timeout() || e.is_request() || e.is_body() {
             // Keep the full source chain: "error sending request" alone is useless.

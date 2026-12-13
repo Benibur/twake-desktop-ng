@@ -20,12 +20,19 @@ pub struct Md5Writer<W: Write> {
 
 impl<W: Write> Md5Writer<W> {
     pub fn new(inner: W) -> Self {
-        Self { inner, hasher: Md5::new(), written: 0 }
+        Self {
+            inner,
+            hasher: Md5::new(),
+            written: 0,
+        }
     }
     /// Returns the inner writer and the base64 md5 of what was written.
     pub fn finish(self) -> (W, String) {
         let digest = self.hasher.finalize();
-        (self.inner, base64::engine::general_purpose::STANDARD.encode(digest))
+        (
+            self.inner,
+            base64::engine::general_purpose::STANDARD.encode(digest),
+        )
     }
 }
 
@@ -102,7 +109,10 @@ mod tests {
     #[test]
     fn rfc3339() {
         assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_rfc3339("2026-12-13T21:59:29.470130977Z"), Some(1797199169));
+        assert_eq!(
+            parse_rfc3339("2026-12-13T21:59:29.470130977Z"),
+            Some(1797199169)
+        );
         assert_eq!(parse_rfc3339("2026-12-13T22:59:29+01:00"), Some(1797199169));
         assert_eq!(parse_rfc3339("garbage"), None);
     }

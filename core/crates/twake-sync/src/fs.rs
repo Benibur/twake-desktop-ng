@@ -1,10 +1,14 @@
-//! FUSE 3 filesystem over the SQLite store (read path).
+//! FUSE 3 filesystem over the SQLite store.
 //!
 //! - lookup / getattr / readdir are answered from SQLite only: the tree stays browsable offline.
 //! - read downloads the file on first use into the content cache (md5 checked), then serves
 //!   it from there. Offline and not cached → EIO (logged), as in the architecture (§ 3.4).
 //! - extended attributes: `user.twake.state` = online | cached, plus `user.twake.id` and
 //!   `user.twake.rev` for debugging.
+//! - write path (simple cases): create / open for writing / write / truncate go to a work
+//!   file in the cache; on `release` the new content is recorded (local_seq bumped) and an
+//!   upload is queued in `ops` (offline queue), executed by the ops thread.
+//!   mkdir, unlink, rmdir and rename are not supported yet (ENOTSUP).
 
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner,
@@ -29,7 +33,17 @@ const XATTR_ID: &str = "user.twake.id";
 const XATTR_REV: &str = "user.twake.rev";
 
 struct Handle {
+    ino: u64,
     file: Mutex<Option<Arc<File>>>,
+    write: Option<WriteState>,
+}
+
+/// State of a handle opened for writing.
+struct WriteState {
+    path: std::path::PathBuf,
+    dirty: std::sync::atomic::AtomicBool,
+    /// Server revision the edit is based on (If-Match); None for a new file.
+    base_rev: Option<String>,
 }
 
 /// Shared "offline hint": Unix time of the last network failure (0 = online).
@@ -42,7 +56,10 @@ pub struct NetState(Arc<AtomicU64>);
 impl NetState {
     const HOLD_SECS: u64 = 10;
     fn now() -> u64 {
-        std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+        std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
     }
     pub fn set_offline(&self) {
         self.0.store(Self::now(), Ordering::Relaxed);
@@ -65,6 +82,8 @@ pub struct TwakeFs {
     handles: Mutex<HashMap<u64, Arc<Handle>>>,
     next_fh: AtomicU64,
     net: NetState,
+    /// Wakes the ops thread when an upload is queued.
+    ops_signal: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 fn errno_of(e: &Error) -> Errno {
@@ -75,7 +94,12 @@ fn errno_of(e: &Error) -> Errno {
 }
 
 impl TwakeFs {
-    pub fn new(store: Store, client: Option<Arc<Client>>, cache: ContentCache, net: NetState) -> Self {
+    pub fn new(
+        store: Store,
+        client: Option<Arc<Client>>,
+        cache: ContentCache,
+        net: NetState,
+    ) -> Self {
         // SAFETY: getuid/getgid cannot fail.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         Self {
@@ -87,7 +111,103 @@ impl TwakeFs {
             handles: Mutex::new(HashMap::new()),
             next_fh: AtomicU64::new(1),
             net,
+            ops_signal: Mutex::new(None),
         }
+    }
+
+    pub fn set_ops_signal(&self, tx: std::sync::mpsc::Sender<()>) {
+        *self.ops_signal.lock().unwrap() = Some(tx);
+    }
+
+    fn work_path(&self, ino: u64, fh: u64) -> std::path::PathBuf {
+        self.cache
+            .dir()
+            .join("work")
+            .join(format!("{ino}-{fh}-{}", std::process::id()))
+    }
+
+    /// Creates the work file of a write handle: a copy of the current content, or empty.
+    fn prepare_write(
+        &self,
+        node: &Node,
+        fh: u64,
+        truncate: bool,
+    ) -> Result<(File, std::path::PathBuf), Error> {
+        let path = self.work_path(node.ino, fh);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        if !truncate && node.size > 0 {
+            let mut src = self.open_content(node)?;
+            let mut dst = File::create(&path)?;
+            std::io::copy(&mut src, &mut dst)?;
+        }
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(truncate)
+            .open(&path)?;
+        Ok((f, path))
+    }
+
+    fn new_handle(&self, ino: u64, file: Option<File>, write: Option<WriteState>) -> u64 {
+        let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
+        let h = Handle {
+            ino,
+            file: Mutex::new(file.map(Arc::new)),
+            write,
+        };
+        self.handles.lock().unwrap().insert(fh, Arc::new(h));
+        fh
+    }
+
+    /// Size of the content being written to `ino` through an open handle, if any.
+    fn open_write_size(&self, ino: u64) -> Option<u64> {
+        let handles = self.handles.lock().unwrap();
+        handles
+            .values()
+            .filter(|h| h.ino == ino && h.write.is_some())
+            .find_map(|h| {
+                h.file
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|f| f.metadata().ok())
+                    .map(|m| m.len())
+            })
+    }
+
+    /// Records the content of a closed write handle and queues its upload.
+    fn commit(&self, ino: u64, w: &WriteState) -> Result<(), Error> {
+        let mut f = File::open(&w.path)?;
+        let mut hw = twake_core::util::Md5Writer::new(std::io::sink());
+        std::io::copy(&mut f, &mut hw)?;
+        let size = hw.written;
+        let (_, md5) = hw.finish();
+        let path = w.path.to_string_lossy().into_owned();
+        let obsolete = {
+            let store = self.store.lock().unwrap();
+            store.set_local_content(ino, size, &md5)?;
+            let node = store
+                .node_by_ino(ino)?
+                .ok_or_else(|| Error::NotFound(format!("ino {ino}")))?;
+            let old_cache = store.cache_put(&twake_core::store::CacheEntry {
+                id: node.id.clone(),
+                rev: node.rev.clone(),
+                md5: md5.clone(),
+                size,
+                path: path.clone(),
+            })?;
+            let old_op = store.enqueue_upload(ino, w.base_rev.as_deref(), &path, &md5, size)?;
+            tracing::info!(ino, id = %node.id, name = %node.name, bytes = size, "local change queued for upload");
+            [old_cache, old_op]
+        };
+        for old in obsolete.into_iter().flatten().filter(|p| p != &path) {
+            let _ = std::fs::remove_file(old);
+        }
+        if let Some(tx) = self.ops_signal.lock().unwrap().as_ref() {
+            let _ = tx.send(());
+        }
+        Ok(())
     }
 
     fn node(&self, ino: INodeNo) -> Result<Node, Errno> {
@@ -106,7 +226,11 @@ impl TwakeFs {
         let (kind, perm, nlink) = if n.is_dir() {
             (FileType::Directory, 0o755, 2)
         } else {
-            (FileType::RegularFile, if n.executable { 0o755 } else { 0o644 }, 1)
+            (
+                FileType::RegularFile,
+                if n.executable { 0o755 } else { 0o644 },
+                1,
+            )
         };
         FileAttr {
             ino: INodeNo(n.ino),
@@ -196,13 +320,21 @@ impl TwakeFs {
                         .cache_valid_for(node)
                         .map_err(|_| Errno::EIO)?
                         .is_some_and(|e| std::path::Path::new(&e.path).exists());
-                Some(if cached { b"cached".to_vec() } else { b"online".to_vec() })
+                Some(if cached {
+                    b"cached".to_vec()
+                } else {
+                    b"online".to_vec()
+                })
             }
             XATTR_ID => Some(node.id.as_bytes().to_vec()),
             XATTR_REV => Some(node.rev.as_bytes().to_vec()),
             _ => None,
         })
     }
+}
+
+fn base_rev_of(n: &Node) -> Option<String> {
+    (!n.id.starts_with(twake_core::store::TMP_ID_PREFIX)).then(|| n.rev.clone())
 }
 
 fn reply_xattr(reply: ReplyXattr, size: u32, data: &[u8]) {
@@ -217,7 +349,9 @@ fn reply_xattr(reply: ReplyXattr, size: u32, data: &[u8]) {
 
 impl Filesystem for TwakeFs {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        let Some(name) = name.to_str() else { return reply.error(Errno::ENOENT) };
+        let Some(name) = name.to_str() else {
+            return reply.error(Errno::ENOENT);
+        };
         let p = match self.node(parent) {
             Ok(p) => p,
             Err(e) => return reply.error(e),
@@ -234,12 +368,232 @@ impl Filesystem for TwakeFs {
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
         match self.node(ino) {
-            Ok(n) => reply.attr(&TTL, &self.attr(&n)),
+            Ok(n) => {
+                let mut a = self.attr(&n);
+                if let Some(size) = self.open_write_size(n.ino) {
+                    a.size = size;
+                    a.blocks = size.div_ceil(512);
+                }
+                reply.attr(&TTL, &a)
+            }
             Err(e) => reply.error(e),
         }
     }
 
-    fn readdir(&self, _req: &Request, ino: INodeNo, _fh: FileHandle, offset: u64, mut reply: ReplyDirectory) {
+    fn setattr(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _mode: Option<u32>,
+        _uid: Option<u32>,
+        _gid: Option<u32>,
+        size: Option<u64>,
+        _atime: Option<fuser::TimeOrNow>,
+        _mtime: Option<fuser::TimeOrNow>,
+        _ctime: Option<std::time::SystemTime>,
+        fh: Option<FileHandle>,
+        _crtime: Option<std::time::SystemTime>,
+        _chgtime: Option<std::time::SystemTime>,
+        _bkuptime: Option<std::time::SystemTime>,
+        _flags: Option<fuser::BsdFileFlags>,
+        _kill_suid_gid: bool,
+        reply: ReplyAttr,
+    ) {
+        // Modes, owners and times are not synchronized: accepted and ignored.
+        let node = match self.node(ino) {
+            Ok(n) => n,
+            Err(e) => return reply.error(e),
+        };
+        if let Some(size) = size {
+            if node.is_dir() {
+                return reply.error(Errno::EISDIR);
+            }
+            let handle = fh.and_then(|fh| self.handles.lock().unwrap().get(&fh.0).cloned());
+            let result = match handle.as_ref().filter(|h| h.write.is_some()) {
+                Some(h) => {
+                    let f = h.file.lock().unwrap().clone();
+                    match f.map(|f| f.set_len(size)) {
+                        Some(Ok(())) => {
+                            h.write
+                                .as_ref()
+                                .unwrap()
+                                .dirty
+                                .store(true, Ordering::Relaxed);
+                            Ok(())
+                        }
+                        Some(Err(e)) => Err(Error::Io(e)),
+                        None => Err(Error::Other("no work file".into())),
+                    }
+                }
+                // truncate(2) on a path: edit and commit at once.
+                None => {
+                    let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
+                    self.prepare_write(&node, fh, size == 0)
+                        .and_then(|(f, path)| {
+                            f.set_len(size)?;
+                            let w = WriteState {
+                                path,
+                                dirty: true.into(),
+                                base_rev: base_rev_of(&node),
+                            };
+                            self.commit(node.ino, &w)
+                        })
+                }
+            };
+            if let Err(e) = result {
+                tracing::error!(name = %node.name, "truncate failed: {e}");
+                return reply.error(errno_of(&e));
+            }
+        }
+        let node = match self.node(ino) {
+            Ok(n) => n,
+            Err(e) => return reply.error(e),
+        };
+        let mut a = self.attr(&node);
+        if let Some(size) = self.open_write_size(node.ino) {
+            a.size = size;
+        }
+        reply.attr(&TTL, &a);
+    }
+
+    fn create(
+        &self,
+        _req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        _mode: u32,
+        _umask: u32,
+        _flags: i32,
+        _kill_suid_gid: bool,
+        _owner: fuser::Owner,
+        reply: fuser::ReplyCreate,
+    ) {
+        let Some(name) = name.to_str() else {
+            return reply.error(Errno::EINVAL);
+        };
+        let p = match self.node(parent) {
+            Ok(p) if p.is_dir() => p,
+            Ok(_) => return reply.error(Errno::ENOTDIR),
+            Err(e) => return reply.error(e),
+        };
+        let created = {
+            let store = self.store.lock().unwrap();
+            match store.child(&p.id, name) {
+                Ok(Some(_)) => return reply.error(Errno::EEXIST),
+                Ok(None) => store.create_local_file(&p.id, name),
+                Err(e) => Err(e),
+            }
+        };
+        let node = match created {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::error!("create {name}: {e}");
+                return reply.error(Errno::EIO);
+            }
+        };
+        let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
+        match self.prepare_write(&node, fh, true) {
+            Ok((f, path)) => {
+                let w = WriteState {
+                    path,
+                    dirty: true.into(),
+                    base_rev: None,
+                };
+                let h = Handle {
+                    ino: node.ino,
+                    file: Mutex::new(Some(Arc::new(f))),
+                    write: Some(w),
+                };
+                self.handles.lock().unwrap().insert(fh, Arc::new(h));
+                tracing::info!(name, parent = %p.name, "created locally");
+                reply.created(
+                    &TTL,
+                    &self.attr(&node),
+                    Generation(0),
+                    FileHandle(fh),
+                    FopenFlags::empty(),
+                );
+            }
+            Err(e) => {
+                tracing::error!("create {name}: {e}");
+                reply.error(errno_of(&e));
+            }
+        }
+    }
+
+    fn write(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        offset: u64,
+        data: &[u8],
+        _write_flags: fuser::WriteFlags,
+        _flags: OpenFlags,
+        _lock_owner: Option<LockOwner>,
+        reply: fuser::ReplyWrite,
+    ) {
+        let Some(h) = self.handles.lock().unwrap().get(&fh.0).cloned() else {
+            return reply.error(Errno::EBADF);
+        };
+        let Some(w) = h.write.as_ref() else {
+            return reply.error(Errno::EBADF);
+        };
+        let Some(f) = h.file.lock().unwrap().clone() else {
+            return reply.error(Errno::EBADF);
+        };
+        match f.write_all_at(data, offset) {
+            Ok(()) => {
+                w.dirty.store(true, Ordering::Relaxed);
+                reply.written(data.len() as u32);
+            }
+            Err(e) => reply.error(Errno::from(e)),
+        }
+    }
+
+    fn mkdir(
+        &self,
+        _req: &Request,
+        _p: INodeNo,
+        _n: &OsStr,
+        _m: u32,
+        _u: u32,
+        _o: fuser::Owner,
+        reply: ReplyEntry,
+    ) {
+        reply.error(Errno::from_i32(libc::ENOTSUP));
+    }
+
+    fn unlink(&self, _req: &Request, _p: INodeNo, _n: &OsStr, reply: ReplyEmpty) {
+        reply.error(Errno::from_i32(libc::ENOTSUP));
+    }
+
+    fn rmdir(&self, _req: &Request, _p: INodeNo, _n: &OsStr, reply: ReplyEmpty) {
+        reply.error(Errno::from_i32(libc::ENOTSUP));
+    }
+
+    fn rename(
+        &self,
+        _req: &Request,
+        _p: INodeNo,
+        _n: &OsStr,
+        _np: INodeNo,
+        _nn: &OsStr,
+        _f: fuser::RenameFlags,
+        _o: Option<fuser::Owner>,
+        reply: ReplyEmpty,
+    ) {
+        reply.error(Errno::from_i32(libc::ENOTSUP));
+    }
+
+    fn readdir(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        _fh: FileHandle,
+        offset: u64,
+        mut reply: ReplyDirectory,
+    ) {
         let dir = match self.node(ino) {
             Ok(n) if n.is_dir() => n,
             Ok(_) => return reply.error(Errno::ENOTDIR),
@@ -247,7 +601,12 @@ impl Filesystem for TwakeFs {
         };
         let store = self.store.lock().unwrap();
         let parent_ino = match dir.parent_id.as_deref() {
-            Some(pid) if dir.id != ROOT_DIR_ID => store.node_by_id(pid).ok().flatten().map(|p| p.ino).unwrap_or(1),
+            Some(pid) if dir.id != ROOT_DIR_ID => store
+                .node_by_id(pid)
+                .ok()
+                .flatten()
+                .map(|p| p.ino)
+                .unwrap_or(1),
             _ => 1,
         };
         let children = match store.children(&dir.id) {
@@ -258,10 +617,16 @@ impl Filesystem for TwakeFs {
             }
         };
         drop(store);
-        let mut entries: Vec<(u64, FileType, String)> =
-            vec![(dir.ino, FileType::Directory, ".".into()), (parent_ino, FileType::Directory, "..".into())];
+        let mut entries: Vec<(u64, FileType, String)> = vec![
+            (dir.ino, FileType::Directory, ".".into()),
+            (parent_ino, FileType::Directory, "..".into()),
+        ];
         entries.extend(children.into_iter().map(|c| {
-            let t = if c.is_dir() { FileType::Directory } else { FileType::RegularFile };
+            let t = if c.is_dir() {
+                FileType::Directory
+            } else {
+                FileType::RegularFile
+            };
             (c.ino, t, c.name)
         }));
         for (i, (ino, kind, name)) in entries.into_iter().enumerate().skip(offset as usize) {
@@ -280,12 +645,38 @@ impl Filesystem for TwakeFs {
         if n.is_dir() {
             return reply.error(Errno::EISDIR);
         }
-        if flags.0 & libc::O_ACCMODE != libc::O_RDONLY {
-            return reply.error(Errno::EROFS);
+        if flags.0 & libc::O_ACCMODE == libc::O_RDONLY {
+            let fh = self.new_handle(n.ino, None, None);
+            return reply.opened(FileHandle(fh), FopenFlags::empty());
         }
+        // Writing: work on a copy (downloaded first unless truncated).
+        let truncate = flags.0 & libc::O_TRUNC != 0;
         let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
-        self.handles.lock().unwrap().insert(fh, Arc::new(Handle { file: Mutex::new(None) }));
-        reply.opened(FileHandle(fh), FopenFlags::empty());
+        match self.prepare_write(&n, fh, truncate) {
+            Ok((f, path)) => {
+                let w = WriteState {
+                    path,
+                    dirty: truncate.into(),
+                    base_rev: base_rev_of(&n),
+                };
+                let h = Handle {
+                    ino: n.ino,
+                    file: Mutex::new(Some(Arc::new(f))),
+                    write: Some(w),
+                };
+                self.handles.lock().unwrap().insert(fh, Arc::new(h));
+                reply.opened(FileHandle(fh), FopenFlags::empty());
+            }
+            Err(e) => {
+                if e.is_network() {
+                    self.net.set_offline();
+                    tracing::warn!(name = %n.name, "offline: cannot open for writing, not downloaded ({e})");
+                } else {
+                    tracing::error!(name = %n.name, "open for writing failed: {e}");
+                }
+                reply.error(errno_of(&e));
+            }
+        }
     }
 
     fn read(
@@ -341,8 +732,15 @@ impl Filesystem for TwakeFs {
         reply.data(&buf[..done]);
     }
 
-    fn flush(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _lock_owner: LockOwner, reply: ReplyEmpty) {
-        reply.ok(); // read-only for now: nothing to flush
+    fn flush(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: FileHandle,
+        _lock_owner: LockOwner,
+        reply: ReplyEmpty,
+    ) {
+        reply.ok(); // the content is committed on release
     }
 
     fn release(
@@ -355,7 +753,20 @@ impl Filesystem for TwakeFs {
         _flush: bool,
         reply: ReplyEmpty,
     ) {
-        self.handles.lock().unwrap().remove(&fh.0);
+        let Some(h) = self.handles.lock().unwrap().remove(&fh.0) else {
+            return reply.ok();
+        };
+        if let Some(w) = h.write.as_ref() {
+            *h.file.lock().unwrap() = None; // close the work file
+            if w.dirty.load(Ordering::Relaxed) {
+                if let Err(e) = self.commit(h.ino, w) {
+                    tracing::error!(ino = h.ino, "commit of local change failed: {e}");
+                    return reply.error(errno_of(&e));
+                }
+            } else {
+                let _ = std::fs::remove_file(&w.path);
+            }
+        }
         reply.ok();
     }
 
@@ -391,7 +802,11 @@ impl Filesystem for TwakeFs {
             Err(e) => return reply.error(e),
         };
         let mut names = Vec::new();
-        let list: &[&str] = if n.is_dir() { &[XATTR_ID, XATTR_REV] } else { &[XATTR_STATE, XATTR_ID, XATTR_REV] };
+        let list: &[&str] = if n.is_dir() {
+            &[XATTR_ID, XATTR_REV]
+        } else {
+            &[XATTR_STATE, XATTR_ID, XATTR_REV]
+        };
         for name in list {
             names.extend_from_slice(name.as_bytes());
             names.push(0);

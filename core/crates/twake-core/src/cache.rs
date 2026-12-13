@@ -21,7 +21,11 @@ pub struct ContentCache {
 impl ContentCache {
     pub fn new(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir.join("tmp"))?;
-        Ok(Self { dir: dir.to_owned(), counter: AtomicU64::new(0), inflight: Mutex::new(HashMap::new()) })
+        Ok(Self {
+            dir: dir.to_owned(),
+            counter: AtomicU64::new(0),
+            inflight: Mutex::new(HashMap::new()),
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -30,7 +34,12 @@ impl ContentCache {
 
     /// Lock serializing downloads of `id`.
     pub fn lock_for(&self, id: &str) -> Arc<Mutex<()>> {
-        self.inflight.lock().unwrap().entry(id.to_owned()).or_default().clone()
+        self.inflight
+            .lock()
+            .unwrap()
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
     }
 
     /// Downloads the current content of `node` into the cache and returns the entry to
@@ -40,14 +49,20 @@ impl ContentCache {
             return Err(Error::Other(format!("{} is a directory", node.id)));
         }
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
-        let tmp = self.dir.join("tmp").join(format!("{}.{}.{}", node.id, std::process::id(), n));
+        let tmp = self
+            .dir
+            .join("tmp")
+            .join(format!("{}.{}.{}", node.id, std::process::id(), n));
         let result = (|| {
             let f = File::create(&tmp)?;
             let d = client.download(&node.id, BufWriter::new(f))?;
             if let Some(expected) = &node.md5
                 && &d.md5 != expected
             {
-                return Err(Error::Integrity { expected: expected.clone(), actual: d.md5 });
+                return Err(Error::Integrity {
+                    expected: expected.clone(),
+                    actual: d.md5,
+                });
             }
             Ok(d)
         })();
@@ -73,7 +88,15 @@ impl ContentCache {
 }
 
 fn sanitize(rev: &str) -> String {
-    rev.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
+    rev.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -109,7 +132,11 @@ mod tests {
             assert_eq!(req.target, "/files/download/f1");
             (200, b"abc".to_vec())
         }));
-        let c = Client::new(&Credentials { instance: base, access_token: "t".into() }).unwrap();
+        let c = Client::new(&Credentials {
+            instance: base,
+            access_token: "t".into(),
+        })
+        .unwrap();
         let dir = std::env::temp_dir().join(format!("twake-cache-test-{}", std::process::id()));
         let cache = ContentCache::new(&dir).unwrap();
 

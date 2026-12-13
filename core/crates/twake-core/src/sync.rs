@@ -3,7 +3,7 @@
 
 use crate::api::Client;
 use crate::store::Store;
-use crate::{Result, PERSONAL_FEED};
+use crate::{PERSONAL_FEED, Result};
 use std::time::Instant;
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
@@ -25,8 +25,13 @@ pub struct PullStats {
 /// from the last applied page.
 pub fn pull(client: &Client, store: &mut Store, page_size: u32) -> Result<PullStats> {
     let t0 = Instant::now();
-    let mut since = store.last_seq(PERSONAL_FEED)?.unwrap_or_else(|| "0".to_owned());
-    let mut stats = PullStats { since: since.clone(), ..Default::default() };
+    let mut since = store
+        .last_seq(PERSONAL_FEED)?
+        .unwrap_or_else(|| "0".to_owned());
+    let mut stats = PullStats {
+        since: since.clone(),
+        ..Default::default()
+    };
     loop {
         let th = Instant::now();
         let page = client.changes(&since, page_size)?;
@@ -46,7 +51,12 @@ pub fn pull(client: &Client, store: &mut Store, page_size: u32) -> Result<PullSt
         stats.unchanged += applied.unchanged;
         stats.deletes += applied.deletes;
         since = page.last_seq;
-        tracing::debug!(pages = stats.pages, changes = stats.changes, pending = page.pending, "page applied");
+        tracing::debug!(
+            pages = stats.pages,
+            changes = stats.changes,
+            pending = page.pending,
+            "page applied"
+        );
         if page.pending == 0 {
             break;
         }
@@ -72,7 +82,10 @@ pub(crate) mod testserver {
 
     impl Request {
         pub fn header(&self, name: &str) -> Option<&str> {
-            self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+            self.headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
         }
     }
 
@@ -115,7 +128,12 @@ pub(crate) mod testserver {
                 let mut body = vec![0; len];
                 reader.read_exact(&mut body).unwrap();
                 log2.lock().unwrap().push(format!("{method} {target}"));
-                let req = Request { method, target, headers, body };
+                let req = Request {
+                    method,
+                    target,
+                    headers,
+                    body,
+                };
                 let (status, body) = handler(&req);
                 let head = format!(
                     "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
@@ -137,14 +155,21 @@ mod tests {
     use std::sync::Arc;
 
     fn client(base: &str) -> Client {
-        Client::new(&Credentials { instance: base.into(), access_token: "t".into() }).unwrap()
+        Client::new(&Credentials {
+            instance: base.into(),
+            access_token: "t".into(),
+        })
+        .unwrap()
     }
 
     #[test]
     fn paginated_initial_then_incremental() {
         let handler: Arc<testserver::Handler> = Arc::new(|req| {
             assert!(req.target.starts_with("/files/_changes?"), "{}", req.target);
-            assert!(req.target.contains("include_docs=true") && req.target.contains("include_file_path=true"));
+            assert!(
+                req.target.contains("include_docs=true")
+                    && req.target.contains("include_file_path=true")
+            );
             assert_eq!(req.header("authorization"), Some("Bearer t"));
             let body = if req.target.contains("since=0&") {
                 r#"{"last_seq":"2-x","pending":1,"results":[
