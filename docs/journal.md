@@ -145,3 +145,9 @@
   OAuth et flux `/files/_changes`, test navigateur (connexion d'alice, Drive, docx ouvert dans
   OnlyOffice en édition). Pas encore vérifié : l'enregistrement après édition (rappel d'OnlyOffice vers
   la stack).
+
+## 2026-12-14 — Création de documents Office : drapeau `drive.office.write`
+- Ben a vu la fenêtre « Votre offre actuelle ne vous permet pas… » en créant un document. Twake Drive
+  exige `drive.office.write` (en plus de `drive.office.enabled`) pour créer ; sinon il affiche le
+  paywall. Drapeau posé sur les trois comptes et ajouté à `bin/stack reset`. Vérifié : la création
+  ouvre l'éditeur, sans paywall.

@@ -66,8 +66,8 @@ case "$cmd" in
       name="$(python3 -c "import sys; print(sys.argv[1].capitalize())" "$i")"
       cli instances add "$d" --apps drive,settings,home,store,notes --locale fr \
         --email "$i@example.invalid" --public-name "$name" --passphrase "$(envval "PASSWORD_$i")" >/dev/null
-      # Twake Drive only offers OnlyOffice when this feature flag is set.
-      cli features flags --domain "$d" '{"drive.office.enabled": true}' >/dev/null
+      # Twake Drive only offers OnlyOffice (open, then create) when these feature flags are set.
+      cli features flags --domain "$d" '{"drive.office.enabled": true, "drive.office.write": true}' >/dev/null
       echo "instance $d recreated"
     done
     "infra/datasets/$dataset/load.sh" "$ROOT"
