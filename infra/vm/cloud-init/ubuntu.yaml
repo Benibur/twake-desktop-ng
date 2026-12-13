@@ -1,0 +1,67 @@
+#cloud-config
+# Ubuntu 24.04 test VM for Twake Desktop NG: GNOME desktop, auto-login, RDP (GNOME Remote Desktop,
+# "remote login" system mode), SSH key access, QEMU guest agent, FUSE. Placeholders filled by bin/vm build.
+hostname: tdesk-ubuntu
+locale: fr_FR.UTF-8
+keyboard: { layout: fr }
+timezone: Europe/Paris
+users:
+  - name: tdesk
+    gecos: Testeur Twake
+    groups: [sudo, adm]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: false
+    passwd: "@PASSWORD_HASH@"
+    ssh_authorized_keys: ["@SSH_KEY@"]
+ssh_pwauth: false
+package_update: true
+packages:
+  - ubuntu-desktop-minimal
+  - gnome-remote-desktop
+  - gnome-shell-extension-appindicator
+  - language-pack-fr
+  - language-pack-gnome-fr
+  - qemu-guest-agent
+  - fuse3
+  - attr
+write_files:
+  - path: /etc/dconf/profile/user
+    content: |
+      user-db:user
+      system-db:local
+  - path: /etc/dconf/db/local.d/00-tdesk
+    content: |
+      [org/gnome/desktop/session]
+      idle-delay=uint32 0
+      [org/gnome/desktop/screensaver]
+      lock-enabled=false
+      [org/gnome/desktop/lockdown]
+      disable-lock-screen=true
+  - path: /etc/gdm3/custom.conf
+    content: |
+      [daemon]
+      AutomaticLoginEnable=true
+      AutomaticLogin=tdesk
+runcmd:
+  - systemctl set-default graphical.target
+  - dconf update
+  - install -d -o tdesk -g tdesk /home/tdesk/.config
+  - sh -c 'echo yes > /home/tdesk/.config/gnome-initial-setup-done' && chown tdesk:tdesk /home/tdesk/.config/gnome-initial-setup-done
+  - sed -i 's/^Prompt=.*/Prompt=never/' /etc/update-manager/release-upgrades
+  - systemctl enable qemu-guest-agent
+  # GNOME Remote Desktop, system mode (remote login through GDM), self-signed TLS certificate.
+  - install -d -o gnome-remote-desktop -g gnome-remote-desktop /var/lib/gnome-remote-desktop/tls
+  - openssl req -new -x509 -days 3650 -nodes -subj "/CN=tdesk-ubuntu" -newkey rsa:2048 -keyout /var/lib/gnome-remote-desktop/tls/tls.key -out /var/lib/gnome-remote-desktop/tls/tls.crt
+  - chown gnome-remote-desktop:gnome-remote-desktop /var/lib/gnome-remote-desktop/tls/tls.*
+  - grdctl --system rdp set-tls-key /var/lib/gnome-remote-desktop/tls/tls.key
+  - grdctl --system rdp set-tls-cert /var/lib/gnome-remote-desktop/tls/tls.crt
+  - grdctl --system rdp set-credentials tdesk "@RDP_PASSWORD@"
+  - grdctl --system rdp enable
+  - systemctl enable gnome-remote-desktop.service
+  - touch /etc/cloud/cloud-init.disabled   # base image: no cloud-init on later boots
+  - echo TDESK-BUILD-DONE > /dev/ttyS0
+power_state:
+  mode: poweroff
+  timeout: 60
+  condition: true

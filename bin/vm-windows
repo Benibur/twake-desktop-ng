@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Twake Desktop NG — Windows 11 test VM (Windows 11 Enterprise evaluation, 90 days) via dockur/windows,
+# in rootless Docker with KVM (crun keep_original_groups). Data: ~/vm/windows (thin disk, ~25 GB used).
+# Usage: bin/vm-windows up | stop | status | logs | ssh [cmd…] | rdp
+# Ports (127.0.0.1 only): RDP 8234, web viewer 8235, SSH 8236. Credentials: user tdesk, password `bin/vm user-password`.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
+CONF="$HOME/.config/tdesk"; ENV_FILE="$CONF/vm.env"; KEY="$CONF/vm_ed25519"; DATA="$HOME/vm/windows"; OEM="$HOME/vm/windows-oem"
+envval() { sed -n "s/^$1=//p" "$ENV_FILE"; }
+case "${1:-help}" in
+  up)
+    [ -f "$ENV_FILE" ] || { echo "Run 'bin/vm init' first." >&2; exit 1; }
+    mkdir -p "$DATA" "$OEM"; cp infra/vm/windows-oem/install.bat "$OEM/"; cp "$KEY.pub" "$OEM/administrators_authorized_keys"
+    docker rm -f tdesk-vm-windows >/dev/null 2>&1 || true
+    docker run -d --name tdesk-vm-windows --runtime crun --annotation run.oci.keep_original_groups=1 \
+      --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN --stop-timeout 120 \
+      -e VERSION=11e -e LANGUAGE=French -e REGION=fr-FR -e KEYBOARD=fr-FR \
+      -e USERNAME=tdesk -e PASSWORD="$(envval VM_USER_PASSWORD)" \
+      -e RAM_SIZE=8G -e CPU_CORES=4 -e DISK_SIZE=64G -e USER_PORTS=22 \
+      -p 127.0.0.1:8234:3389/tcp -p 127.0.0.1:8234:3389/udp -p 127.0.0.1:8235:8006 -p 127.0.0.1:8236:22 \
+      -v "$DATA:/storage" -v "$OEM:/oem" docker.io/dockurr/windows >/dev/null
+    echo "windows starting (first run: ISO download + unattended install, ~1 h). Logs: bin/vm-windows logs"
+    ;;
+  stop) docker stop -t 120 tdesk-vm-windows >/dev/null && docker rm tdesk-vm-windows >/dev/null && echo stopped ;;
+  status) docker ps -a --filter name=tdesk-vm-windows --format '{{.Names}}\t{{.Status}}' ;;
+  logs) docker logs --tail 40 -f tdesk-vm-windows ;;
+  ssh) shift; exec ssh -q -i "$KEY" -p 8236 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null tdesk@127.0.0.1 "$@" ;;
+  rdp) echo "From Ben's PC: ssh -N -L 3394:127.0.0.1:8234 ben@<server>, then RDP to localhost:3394 (user tdesk)." ;;
+  *) sed -n '2,6p' "$0" ;;
+esac

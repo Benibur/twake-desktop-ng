@@ -1,0 +1,41 @@
+# Twake Desktop NG — CI skeleton (lot 1). Grows with each lot (Rust core, Electron UI, packages).
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows infra/datasets/small/load.sh infra/e2e/session.sh
+      - name: JSON and YAML are valid
+        run: |
+          python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('**/*.json', recursive=True) if 'node_modules' not in f]"
+          python3 -c "import yaml,glob; [yaml.safe_load(open(f)) for f in glob.glob('infra/**/*.y*ml', recursive=True) + glob.glob('.github/**/*.yml', recursive=True)]"
+
+  e2e-temoin:
+    # Harness self-test: graphical Linux container (Xvfb, FUSE, tray, network cut) driving the
+    # "témoin" Electron app against the public Twake test platform.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: tests/e2e/package.json   # packageManager: pnpm@12.4.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build the tdesk-e2e image
+        run: bin/e2e build
+      - name: Run the témoin self-test
+        run: bin/e2e temoin "$RUNNER_TEMP/e2e"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-temoin
+          path: ${{ runner.temp }}/e2e

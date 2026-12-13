@@ -5,7 +5,7 @@
 #        bin/e2e shell            interactive shell in the container (session started)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -n "${DOCKER_HOST:-}" ] || . /etc/profile.d/devtools.sh
+[ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
 IMG=tdesk-e2e:22.04
 ensure_deps() {
   ( cd tests/e2e && [ -d node_modules ] || pnpm install --frozen-lockfile )

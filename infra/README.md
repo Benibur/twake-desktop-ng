@@ -39,3 +39,28 @@ bin/e2e shell               # shell dans le conteneur, session graphique démarr
 ```
 Dépendances de `tests/e2e/` : pnpm. Electron 45 n'a plus de script d'installation : `bin/e2e` lance
 `node_modules/electron/install.js` si le binaire manque.
+
+## VM de test (`infra/vm/`, `bin/vm`, `bin/vm-windows`)
+QEMU/KVM dans des conteneurs Docker rootless (`--runtime crun --annotation run.oci.keep_original_groups=1
+--device /dev/kvm`, comme AndroidBF). Données dans `~/vm/` (hors dépôt) ; mots de passe et clé SSH dans
+`~/.config/tdesk/` (`bin/vm init`).
+
+| VM | Base | Ports (127.0.0.1) | Construction |
+|---|---|---|---|
+| `ubuntu` | Ubuntu 24.04 (image cloud officielle) + bureau GNOME minimal, en français | SSH 8230, RDP 8231 | `bin/vm build ubuntu` (cloud-init, quelques minutes) |
+| `fedora` | Fedora 45 (image cloud officielle) + Fedora Workstation | SSH 8232, RDP 8233 | `bin/vm build fedora` |
+| `windows` | Windows 11 Entreprise **évaluation** (90 jours), en français, via `dockur/windows` | RDP 8234, visionneuse web 8235, SSH 8236 | `bin/vm-windows up` (téléchargement chez Microsoft + installation sans intervention, environ 1 h) |
+
+```
+bin/vm start ubuntu          # démarre sur un disque différentiel neuf (état propre) ; resume = garder l'état
+bin/vm ssh ubuntu [cmd]      # SSH par clé (utilisateur tdesk)
+bin/vm screenshot ubuntu f.png   # capture de l'écran (QMP)
+bin/vm net ubuntu down|up    # débranche / rebranche la carte réseau (coupure vue par l'OS invité)
+bin/vm stop ubuntu ; bin/vm status ; bin/vm rdp
+bin/vm-windows up | stop | status | logs | ssh [cmd] | rdp
+```
+- Images de base immuables (`~/vm/base/<vm>.qcow2`), disques différentiels jetables (`~/vm/disks/`) :
+  remise à zéro instantanée. Copie sur écriture btrfs désactivée sur `~/vm/disks` et `~/vm/windows`.
+- **RDP** : GNOME Remote Desktop en mode « connexion à distance » (système) sur les VM Linux ; RDP natif
+  de Windows. Depuis le PC de Ben : tunnel SSH, puis client RDP vers `localhost` (voir `bin/vm rdp`).
+  Identifiants : `bin/vm rdp-password` et `bin/vm user-password` (utilisateur `tdesk`).

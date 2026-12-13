@@ -9,5 +9,6 @@
   "devDependencies": {
     "electron": "^45.7.0",
     "playwright-core": "^1.66.0"
-  }
+  },
+  "packageManager": "pnpm@12.4.2"
 }

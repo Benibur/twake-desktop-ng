@@ -13,7 +13,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
-[ -n "${DOCKER_HOST:-}" ] || . /etc/profile.d/devtools.sh
+[ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
 CONF_DIR="$HOME/.config/tdesk"
 ENV_FILE="$CONF_DIR/stack.env"
 DOMAIN_SUFFIX="cozy.tdesk.dev.sonadresse.com"

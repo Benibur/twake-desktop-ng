@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Twake Desktop NG — test VMs (QEMU/KVM in rootless Docker containers, image tdesk-qemu).
+# Usage: bin/vm <command> [vm]
+#   init                 create ~/.config/tdesk/vm.env (passwords) and the SSH key, if missing
+#   image                build the tdesk-qemu container image
+#   build <vm>           build the immutable base image ~/vm/base/<vm>.qcow2 (cloud image + cloud-init)
+#   start <vm>           start the VM on a fresh overlay disk (clean state); stop <vm>; status
+#   resume <vm>          start the VM keeping its current overlay (state kept)
+#   ssh <vm> [cmd…]      SSH into the VM (user tdesk)
+#   screenshot <vm> <file.png>   capture the VM screen (QMP screendump)
+#   qmp <vm> <json>      send a raw QMP command (e.g. '{"execute":"set_link","arguments":{"name":"n0","up":false}}')
+#   net <vm> up|down     plug / unplug the VM network card (simulated network cut)
+#   rdp                  print how to reach the VMs over RDP from Ben's PC
+# VMs: ubuntu (Ubuntu 24.04 + GNOME), fedora (Fedora 45 Workstation). Windows 11: see bin/vm-windows.
+# Ports (127.0.0.1 only): ubuntu ssh 8230 / rdp 8231, fedora ssh 8232 / rdp 8233.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
+VM_DIR="$HOME/vm"; CONF="$HOME/.config/tdesk"; ENV_FILE="$CONF/vm.env"; KEY="$CONF/vm_ed25519"
+IMG=tdesk-qemu:1
+KVM=(--runtime crun --annotation run.oci.keep_original_groups=1 --device /dev/kvm)
+
+declare -A SSH_PORT=([ubuntu]=8230 [fedora]=8232) RDP_PORT=([ubuntu]=8231 [fedora]=8233)
+declare -A CLOUD=([ubuntu]=noble-server-cloudimg-amd64.img [fedora]=Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2)
+
+need() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/vm init' first." >&2; exit 1; }; }
+envval() { sed -n "s/^$1=//p" "$ENV_FILE"; }
+vmok() { [ -n "${SSH_PORT[$1]:-}" ] || { echo "unknown vm: $1 (ubuntu|fedora)" >&2; exit 2; }; }
+rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
+
+qemu_args() { # $1 vm, $2 disk path (inside container), extra args follow
+  local vm="$1" disk="$2"; shift 2
+  echo -enable-kvm -machine q35 -cpu host -smp 4 -m 8192 \
+    -drive "file=$disk,if=virtio,cache=writeback,discard=unmap" \
+    -netdev "user,id=n0,hostfwd=tcp::2222-:22,hostfwd=tcp::3389-:3389" -device virtio-net-pci,netdev=n0 \
+    -vga virtio -display none -device virtio-rng-pci \
+    -qmp "unix:/vm/run/$vm/qmp.sock,server=on,wait=off" \
+    -chardev "socket,path=/vm/run/$vm/qga.sock,server=on,wait=off,id=qga0" \
+    -device virtio-serial -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0 \
+    -serial "file:/vm/run/$vm/serial.log" "$@"
+}
+
+qmp() { # $1 vm, $2 json command
+  printf '{"execute":"qmp_capabilities"}\n%s\n' "$2" | socat - "UNIX-CONNECT:$VM_DIR/run/$1/qmp.sock" | tail -n +2
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  init)
+    umask 077; mkdir -p "$CONF" "$VM_DIR"/{base,disks,run,cloud}
+    [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C tdesk-vm -f "$KEY"
+    if [ ! -f "$ENV_FILE" ]; then
+      { echo "VM_USER_PASSWORD=$(rand 15)"; echo "VM_RDP_PASSWORD=$(rand 15)"; } > "$ENV_FILE"
+    fi
+    echo "ready: $ENV_FILE, $KEY"
+    ;;
+  image) docker build -t "$IMG" infra/vm ;;
+  build)
+    need; vm="${1:?vm}"; vmok "$vm"
+    src="$VM_DIR/cloud/${CLOUD[$vm]}"; [ -f "$src" ] || { echo "missing $src (download it first)" >&2; exit 1; }
+    mkdir -p "$VM_DIR/run/$vm"; rm -f "$VM_DIR/run/$vm/"*.sock
+    work="$VM_DIR/base/$vm.building.qcow2"
+    qemu-img convert -O qcow2 "$src" "$work" && qemu-img resize -q "$work" 40G
+    # cloud-init seed (NoCloud, volume label "cidata")
+    seed="$VM_DIR/run/$vm/seed"; rm -rf "$seed"; mkdir -p "$seed"
+    hash="$(openssl passwd -6 "$(envval VM_USER_PASSWORD)")"
+    python3 - "$vm" "$hash" "$(cat "$KEY.pub")" "$(envval VM_RDP_PASSWORD)" > "$seed/user-data" <<'PY'
+import sys
+vm, h, key, rdp = sys.argv[1:]
+tpl = open(f"infra/vm/cloud-init/{vm}.yaml").read()
+print(tpl.replace("@PASSWORD_HASH@", h).replace("@SSH_KEY@", key).replace("@RDP_PASSWORD@", rdp))
+PY
+    printf 'instance-id: tdesk-%s\nlocal-hostname: tdesk-%s\n' "$vm" "$vm" > "$seed/meta-data"
+    docker run --rm -v "$VM_DIR:/vm" "$IMG" genisoimage -quiet -output "/vm/run/$vm/seed.iso" -volid cidata -joliet -rock "/vm/run/$vm/seed/user-data" "/vm/run/$vm/seed/meta-data"
+    echo "building $vm (cloud-init installs the desktop, then powers off; this takes a while)…"
+    # shellcheck disable=SC2046
+    timeout 5400 docker run --rm --name "tdesk-vmbuild-$vm" "${KVM[@]}" -v "$VM_DIR:/vm" "$IMG" \
+      qemu-system-x86_64 $(qemu_args "$vm" "/vm/base/$vm.building.qcow2" -drive "file=/vm/run/$vm/seed.iso,media=cdrom,readonly=on")
+    grep -q "TDESK-BUILD-DONE" "$VM_DIR/run/$vm/serial.log" || { echo "build did not finish cleanly, see $VM_DIR/run/$vm/serial.log" >&2; exit 1; }
+    mv "$work" "$VM_DIR/base/$vm.qcow2"; chmod a-w "$VM_DIR/base/$vm.qcow2"
+    echo "base image ready: $VM_DIR/base/$vm.qcow2 ($(du -h "$VM_DIR/base/$vm.qcow2" | cut -f1))"
+    ;;
+  start|resume)
+    need; vm="${1:?vm}"; vmok "$vm"
+    [ -f "$VM_DIR/base/$vm.qcow2" ] || { echo "no base image, run: bin/vm build $vm" >&2; exit 1; }
+    docker rm -f "tdesk-vm-$vm" >/dev/null 2>&1 || true
+    mkdir -p "$VM_DIR/run/$vm"; rm -f "$VM_DIR/run/$vm/"*.sock
+    disk="$VM_DIR/disks/$vm.qcow2"
+    if [ "$cmd" = start ] || [ ! -f "$disk" ]; then
+      # Relative backing path: the same file is opened as /vm/disks/… inside the container.
+      rm -f "$disk"; (cd "$VM_DIR/disks" && qemu-img create -q -f qcow2 -b "../base/$vm.qcow2" -F qcow2 "$vm.qcow2")
+    fi
+    # shellcheck disable=SC2046
+    docker run -d --name "tdesk-vm-$vm" "${KVM[@]}" -v "$VM_DIR:/vm" \
+      -p "127.0.0.1:${SSH_PORT[$vm]}:2222" -p "127.0.0.1:${RDP_PORT[$vm]}:3389" "$IMG" \
+      qemu-system-x86_64 $(qemu_args "$vm" "/vm/disks/$vm.qcow2") >/dev/null
+    for _ in $(seq 1 90); do
+      ssh -q -i "$KEY" -p "${SSH_PORT[$vm]}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 tdesk@127.0.0.1 true 2>/dev/null && { echo "$vm up (ssh 127.0.0.1:${SSH_PORT[$vm]}, rdp 127.0.0.1:${RDP_PORT[$vm]})"; exit 0; }
+      sleep 2
+    done
+    echo "$vm did not answer on SSH" >&2; exit 1
+    ;;
+  stop) vm="${1:?vm}"; docker rm -f "tdesk-vm-$vm" >/dev/null && echo "$vm stopped" ;;
+  status) docker ps -a --filter name=tdesk-vm --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' ;;
+  ssh)
+    vm="${1:?vm}"; vmok "$vm"; shift
+    exec ssh -q -i "$KEY" -p "${SSH_PORT[$vm]}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null tdesk@127.0.0.1 "$@"
+    ;;
+  screenshot)
+    vm="${1:?vm}"; out="${2:?file.png}"
+    qmp "$vm" "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"/vm/run/$vm/screen.ppm\",\"format\":\"png\"}}" >/dev/null
+    sleep 1; cp "$VM_DIR/run/$vm/screen.ppm" "$out" && echo "$out"
+    ;;
+  qmp) qmp "${1:?vm}" "${2:?json}" ;;
+  net) vm="${1:?vm}"; up=$([ "${2:?up|down}" = up ] && echo true || echo false)
+       qmp "$vm" "{\"execute\":\"set_link\",\"arguments\":{\"name\":\"n0\",\"up\":$up}}" ;;
+  rdp)
+    need
+    cat <<EOF
+From Ben's PC, open an SSH tunnel to the server, then connect an RDP client to localhost:
+  ssh -N -L 3391:127.0.0.1:8231 -L 3393:127.0.0.1:8233 ben@<server>
+  Ubuntu : RDP localhost:3391   Fedora : RDP localhost:3393
+RDP login: tdesk / (password: bin/vm rdp-password), then the GNOME login screen: tdesk / (bin/vm user-password)
+EOF
+    ;;
+  rdp-password) need; envval VM_RDP_PASSWORD ;;
+  user-password) need; envval VM_USER_PASSWORD ;;
+  *) sed -n '2,19p' "$0" ;;
+esac
