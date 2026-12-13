@@ -47,3 +47,18 @@
   pour les propriétés personnalisées Windows.
 - Piège : diagramme Mermaid, ne pas relier une flèche à un `subgraph` (chemins NaN) ; utiliser
   la syntaxe `A <-->|libellé| B`.
+
+## 2026-12-13 — Base locale : SQLite ou PouchDB ? (question de Ben)
+- Clonés dans `~/dev` : `cozy-desktop` (cozy-labs) et `cozy-stack` (linagora). cozy-stack n'était
+  pas encore cloné, contrairement à ce que pensait Ben.
+- Constaté dans cozy-desktop : PouchDB (LevelDB) **sans réplication CouchDB** avec le serveur.
+  L'observateur distant lit `/files/_changes` (position `remoteSeq`), `Merge` réécrit dans PouchDB,
+  `Sync` consomme le flux de changements local (`localSeq`). Les `_id` sont dérivés du chemin, avec
+  des compteurs `sides {target, local, remote}`.
+- Constaté dans cozy-stack : réplication en lecture de `io.cozy.files` possible (`/data/io.cozy.files/
+  _changes`, `_bulk_get`, `_revs_diff`, `_local`), utilisée par les applications mobiles ; écriture par
+  `/data` interdite (403 « reserved »). Des comportements sont réservés aux clients `desktop`
+  (antivirus, décisions des 2026-12-01 et 02). Drives partagés : un flux `_changes` par drive.
+- Dossier v0.2 : § 3.5 réécrit (comparaison A SQLite / B PouchDB, la sémantique CouchDB conservée,
+  piste d'une API locale compatible CouchDB pour la PWA) ; § 3.6 complété (`client_kind` desktop,
+  flux des drives partagés) ; ADR 003 mise à jour. Proposition maintenue : A, décision à Ben.

@@ -1,6 +1,6 @@
 # Twake Desktop — dossier d'architecture
 
-_Version 0.1 (premier jet), 2026-12-13. Statut : **proposé**, en attente de validation par Ben._
+_Version 0.2, 2026-12-13 (§ 3.5 revu après la question sur CouchDB). Statut : **proposé**, en attente de validation par Ben._
 
 **Périmètre de ce premier jet** : système de fichiers virtuel (VFS), synchronisation du Drive,
 cache et hors ligne, base de données locale, panneau de la barre système.
@@ -21,7 +21,7 @@ technologie sur laquelle elle repose. Le dossier emploie « Cozy » uniquement p
 | VFS Windows | **Cloud Files API** (fichiers fantômes « à la demande », comme OneDrive) | Seule API qui donne les états natifs de l'Explorateur |
 | VFS macOS | **File Provider** (extension « répliquée ») | Seule voie supportée par Apple ; macFUSE exige une extension noyau |
 | VFS Linux | **FUSE 3** (crate `fuser`) monté dans `~/Twake Drive` | Standard, sans privilège, toutes les applications le voient |
-| Base locale | **SQLite** (mode WAL) | Robuste, transactions, requêtes sur l'arborescence, outillage |
+| Base locale | **SQLite** (mode WAL), avec la **sémantique de révisions de CouchDB** (`last_seq`, `_rev`, compteur de changements local) | Le mécanisme de révisions est côté serveur et on l'exploite pleinement ; PouchDB imposerait JavaScript partout, y compris derrière l'extension macOS |
 | Identité des fichiers | **Identifiant serveur** (pas le chemin) | Les déplacements et renommages deviennent triviaux et sûrs |
 | Modèle de synchro | **Trois états par élément** (base commune, local, distant) + **journal d'opérations** persistant | Conflits détectés sans ambiguïté, rejeu fiable après une coupure |
 | Communication interface ↔ service | **JSON-RPC** sur socket local (Linux, Windows) ; XPC sur macOS | Simple, versionnable, testable en ligne de commande |
@@ -247,38 +247,88 @@ dans `~/Twake Drive` (modifiable).
 - **Module GVfs** : seules les applications GNOME le voient vraiment ; les autres passent par un pont FUSE lent.
 - **Module noyau** : hors de question.
 
-### 3.5 Base locale : SQLite
+### 3.5 Base locale : SQLite, avec la sémantique de révisions de CouchDB
 
-**Retenu : SQLite** en mode WAL (lectures concurrentes pendant les écritures), via `rusqlite`, avec un
-fichier par compte. Sur macOS, il est placé dans le conteneur du groupe d'applications, partagé avec l'extension.
+_Section revue le 2026-12-13 à la suite de la question de Ben (« pourquoi pas une base de type
+CouchDB, dont le mécanisme de révisions donne facilement les documents modifiés depuis la dernière
+synchro ? »), après lecture du code de cozy-desktop et de cozy-stack._
 
-**Pourquoi** : transactions (une opération de synchro, c'est plusieurs écritures qui doivent réussir
-ensemble), requêtes sur l'arborescence (enfants d'un dossier, sous-arbre épinglé, plus gros fichiers du
-cache), robustesse face aux coupures de courant, outillage (inspection en ligne de commande pendant
-les tests). C'est aussi le choix de la plupart des clients du marché (Dropbox, Nextcloud).
+#### Ce que font cozy-desktop et la plateforme aujourd'hui (constaté dans le code)
 
-**Écartés**
-- **PouchDB / LevelDB** (cozy-desktop) : documents JSON indexés par chemin, peu adaptés aux requêtes
-  d'arborescence ; écosystème vieillissant.
-- **Bases clé-valeur** (LMDB, redb, sled) : rapides, mais il faudrait réécrire à la main les index et les requêtes.
-- **Réplication CouchDB des métadonnées** : c'est en pratique ce que fait le flux `_changes`, mais
-  stocker des documents JSON bruts ne répond pas aux besoins de requêtes.
+- **Côté serveur**, le mécanisme de révisions de CouchDB est bien la base de tout : chaque document
+  `io.cozy.files` a un `_rev`, et le flux `GET /files/_changes?since=<seq>` donne tout ce qui a changé
+  depuis la dernière position connue. **Ce mécanisme ne dépend pas de la base locale** : n'importe quel
+  client qui garde `last_seq` et le `_rev` de chaque élément en profite.
+- **cozy-desktop** stocke ses métadonnées dans **PouchDB** (LevelDB), mais **ne réplique pas** avec le
+  serveur au sens CouchDB. Son observateur distant lit `GET /files/_changes` (position `remoteSeq`
+  gardée dans PouchDB), puis son composant `Merge` réécrit les documents à sa façon dans PouchDB. Son
+  composant `Sync` consomme ensuite **le flux de changements local de PouchDB** (position `localSeq`) :
+  c'est sa file d'opérations. Les documents locaux sont **indexés par chemin** (`_id` construit à
+  partir du chemin normalisé selon l'OS, `core/metadata.js`), avec des vues `byPath` et `byRemoteId`.
+  Des compteurs `sides: {target, local, remote}` indiquent quel côté est en retard. C'est l'équivalent
+  du modèle à trois états proposé ici.
+- **La plateforme sait répliquer `io.cozy.files` en lecture** vers PouchDB : routes
+  `/data/io.cozy.files/_changes`, `_bulk_get`, `_revs_diff` et `_local` (`web/data/replication.go`).
+  Les applications mobiles Twake s'en servent pour leur base hors ligne (`docs/decisions.md`,
+  2026-12-01). **L'écriture est interdite** par cette voie : `POST /data/io.cozy.files/` renvoie 403
+  « reserved » (test `VFSDoctype`). Tout envoi passe par l'API `/files` (contenu, md5, `If-Match`).
 
-**Schéma (esquisse)**
+#### Ce qu'on garde de CouchDB, quelle que soit la base
+
+1. La position `last_seq` de chaque flux (Drive personnel, et un flux par drive partagé :
+   `/sharings/drives/:id/_changes`), et le `_rev` serveur de chaque élément : c'est ce qui permet de
+   ne récupérer que les changements, et ce que le serveur vérifie avec `If-Match`.
+2. **Un compteur de changements local** (`local_seq`, croissant), mis à jour à chaque écriture d'un
+   élément, comme le `update_seq` de PouchDB. « Qu'est-ce qui a changé localement depuis X ? » est
+   une simple requête indexée. Le planificateur, le panneau et l'API locale (ci-dessous) s'en servent.
+3. Des écritures **transactionnelles** et un journal d'opérations rejouable.
+
+#### Options comparées
+
+| | **A. SQLite + sémantique CouchDB** (proposé) | **B. PouchDB, en reprenant le moteur de cozy-desktop** |
+|---|---|---|
+| Changements serveur depuis la dernière synchro | `last_seq` + `_rev` (identique) | `remoteSeq` + `_rev` (identique) |
+| Changements locaux depuis X | colonne `local_seq` indexée | flux de changements local de PouchDB |
+| Langage imposé | aucun (Rust proposé) | **JavaScript** : il n'existe pas de PouchDB en Rust, Swift ou Go |
+| Extension macOS | embarque le cœur et la base | ne peut pas exécuter PouchDB : extension « mince » qui délègue à un processus Node lancé en permanence, sans quoi le Finder ne peut plus ouvrir de fichier |
+| Requêtes d'arborescence (sous-arbre épinglé, plus gros fichiers du cache, LRU) | SQL indexé | Mango ou vues ; filtrage en mémoire au-delà des index (cf. `docs/pouchdb-quirks.md` de cozy-stack) |
+| Identité | identifiant serveur (clé primaire) | chemin normalisé (un déplacement = supprimer + recréer le document local) |
+| Reprise de l'existant | cas limites et scénarios de cozy-desktop à porter | code existant réutilisable en partie, éprouvé |
+| Drive hors ligne (fenêtre PWA) | via une API locale compatible CouchDB servie par le service (voir plus bas) | réplication PouchDB possible, mais base distincte de celle du moteur |
+
+**Proposition : rester sur l'option A.** Le mécanisme de révisions qui fait la force de CouchDB est
+du côté serveur, et on l'exploite pleinement. Côté poste, la question est surtout celle du langage
+du cœur (§ 3.1). PouchDB imposerait JavaScript et un processus Node permanent derrière l'extension
+macOS. Il garderait aussi l'indexation par chemin, que cozy-desktop paie en complexité (renommages,
+casse, normalisation).
+
+**Ce que l'option B a pour elle**, et qui mérite ta décision : la réutilisation d'un moteur éprouvé
+contre la vraie plateforme, et les compétences JavaScript de l'équipe Twake. Si tu préfères B, le reste
+du dossier change surtout pour macOS (extension mince) et pour le langage.
+
+#### Piste à valider pour la partie PWA : une API locale compatible CouchDB
+Pour que l'application web Drive fonctionne hors ligne (§ 5 du cahier des charges), le service pourra
+exposer en local, en **lecture seule**, le sous-ensemble du protocole de réplication que
+la plateforme expose déjà (`_changes`, `_all_docs`, `_bulk_get`, `_revs_diff`, `_local`), à partir de
+SQLite (`local_seq` jouant le rôle de séquence). cozy-client (`cozy-pouch-link`) pourrait alors
+répliquer depuis le poste comme il le fait depuis le serveur. À étudier avec la partie PWA.
+
+#### Schéma (esquisse)
 
 | Table | Contenu |
 |---|---|
-| `nodes` | Un élément (fichier ou dossier) par ligne, clé = **identifiant serveur** (ou identifiant temporaire tant qu'il n'est pas envoyé). Trois jeux de colonnes : **distant** (dernier état connu du serveur : parent, nom, révision, md5, taille, date), **local** (dernier état connu sur le poste), **base** (dernier état synchronisé des deux côtés). Plus : état de synchro, épinglé, hydraté, conflit. |
-| `ops` | Journal des opérations à exécuter (envoi, téléchargement, déplacement, mise à la corbeille…), avec dépendances, tentatives et dernière erreur. **C'est la file d'attente hors ligne.** |
-| `cache` | Contenus présents sur le poste : révision, taille, dernier accès (pour l'éviction), épinglé. |
-| `cursor` | Position dans le flux de changements du serveur (`last_seq`). |
+| `nodes` | Un élément par ligne, clé = **identifiant serveur** (ou identifiant temporaire tant qu'il n'est pas envoyé). Trois jeux de colonnes : **distant** (parent, nom, `_rev`, md5, taille, date, `seq` du flux), **local** (dernier état vu sur le poste), **base** (dernier état synchronisé). Plus : `local_seq`, état de synchro, épinglé, hydraté, conflit, identifiant du drive (personnel ou partagé). |
+| `ops` | Journal des opérations à exécuter (envoi, téléchargement, déplacement, corbeille…), avec dépendances, tentatives et dernière erreur. **C'est la file d'attente hors ligne.** |
+| `cache` | Contenus présents sur le poste : révision, taille, dernier accès (éviction), épinglé. |
+| `feeds` | Une ligne par flux de changements (Drive personnel, chaque drive partagé) avec son `last_seq`. |
 | `conflicts` | Conflits ouverts : les deux versions, leur type, la date. |
 | `activity` | Activité récente pour le panneau (tampon circulaire, environ 500 entrées). |
-| `settings` | Préférences de synchro (limite du cache, politique réseau…). |
+| `settings` | Préférences de synchro. |
 
 Contrainte d'unicité sur (parent, nom normalisé). La normalisation suit les règles de l'OS du poste :
-NFC (macOS stocke souvent en NFD), insensible à la casse sur Windows et macOS. Elle permet de détecter
-un conflit de nom avant même de toucher au disque.
+NFC, insensible à la casse sur Windows et macOS. Elle permet de détecter un conflit de nom avant de
+toucher au disque. SQLite fonctionne en mode WAL (lectures concurrentes), avec un fichier par compte ;
+sur macOS, il est placé dans le conteneur du groupe d'applications partagé avec l'extension.
 
 ### 3.6 Client de l'API Twake
 
@@ -287,6 +337,10 @@ un conflit de nom avant même de toucher au disque.
 - **Connexion** : OAuth 2 avec enregistrement dynamique du client (`/auth/register`, type « desktop »),
   jetons de rafraîchissement conservés dans le coffre de secrets de l'OS. Le client apparaît dans la
   liste des appareils du compte, d'où l'utilisateur peut le révoquer.
+- **Client de type `desktop`** (`client_kind`) : la plateforme réserve des comportements à ces
+  clients, décidés en décembre 2026 (`docs/decisions.md` de cozy-stack) : flux filtrés par
+  l'antivirus, et l'auteur d'un envoi bloqué garde ses propres changements pour éviter des 412 sans
+  fin. Twake Desktop doit s'enregistrer comme tel et respecter ces règles, comme cozy-desktop.
 - **Changements distants** : `GET /files/_changes?since=<last_seq>&include_docs=true&include_file_path=true`.
   Au premier lancement, `since=0` ramène toute l'arborescence par pages. La WebSocket `/realtime`
   (abonnement à `io.cozy.files`) sert de **signal** pour interroger le flux plus tôt. Elle n'est jamais
@@ -295,6 +349,8 @@ un conflit de nom avant même de toucher au disque.
 - **Envois** : création `POST /files/:dir-id?Type=file&Name=…`, mise à jour `PUT /files/:id`, toujours
   avec `Content-MD5` (le serveur vérifie l'intégrité, 412 en cas d'écart) et `If-Match: <révision>` (412
   si quelqu'un a modifié le fichier entre-temps, d'où la détection de conflit côté serveur).
+- **Drives partagés** : un flux de changements par drive (`GET /sharings/drives/:id/_changes`, même
+  format que `/files/_changes`), chacun avec sa position `last_seq`.
 - **Déplacements et renommages** : `PATCH /files/:id` (`name`, `dir_id`) avec `If-Match`. Les
   déplacements vers ou depuis un **drive partagé** passent par `POST /sharings/drives/move` (422 sinon).
 - **Suppressions** : toujours vers la **corbeille** du Drive (`DELETE /files/:id`), jamais de
@@ -530,4 +586,5 @@ pour un gain faible ; le comportement d'Electron suffit.
 - `StorageProviderItemProperty` (propriétés personnalisées Windows) : <https://learn.microsoft.com/en-us/uwp/api/windows.storage.provider.storageprovideritemproperty>
 - File Provider, `NSFileProviderContentPolicy` : <https://developer.apple.com/documentation/fileprovider/nsfileprovidercontentpolicy>
 - Icône de barre système d'Electron (limites Linux) : <https://github.com/electron/electron/blob/main/docs/api/tray.md>
-- cozy-desktop (client de synchro existant) : <https://github.com/cozy-labs/cozy-desktop>
+- cozy-desktop (client de synchro existant) : <https://github.com/cozy-labs/cozy-desktop> (lu : `core/pouch`, `core/sync`, `core/metadata.js`, `core/remote/watcher`)
+- cozy-stack (code et documentation) : <https://github.com/linagora/cozy-stack> (lu : `web/data/replication.go`, `docs/decisions.md`, `docs/shared-drives.md`, `docs/pouchdb-quirks.md`, `docs/archives/replication.md`)
