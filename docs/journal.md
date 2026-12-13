@@ -106,3 +106,13 @@
 - En attente de Ben : licence (AGPL ?), position sur Euro-Office, retour automatique en collaboratif,
   perte maximale acceptable, réglages de reconnexion OnlyOffice en production ; disque, licence
   Windows, forge et CI, Apple Developer, signature Windows, Mac (location ou achat).
+
+## 2026-12-13 — Réponses de Ben (OnlyOffice, environnement)
+- Licence **AGPLv3** (ADR 013). Moteur Office au choix plus tard (OnlyOffice, Euro-Office,
+  ElixirOffice) : interface « moteur Office » dès le premier code, inscrite dans `docs/todo.md`.
+  Retour automatique en collaboratif sans divergence. Questions 4 et 5 expliquées, en attente.
+- Disque accordé : 295 Go libres sur `/` (btrfs, minimum estimé 235 Go) pour environ 150 Go prévus,
+  plus 490 Go non alloués dans le VG (extension = décision humaine). Windows 11 en version
+  d'évaluation. GitHub sur le compte `Benibur`, dépôt public. Signature et Mac : plus tard.
+- Contrôle avant publication : pas de secret, ni d'adresse e-mail, ni d'information sur le serveur
+  ou l'autre utilisateur dans le dépôt (le domaine `dev.sonadresse.com` y figure, il est public).

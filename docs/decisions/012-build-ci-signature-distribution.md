@@ -1,6 +1,6 @@
 # 012 — Build, CI, signature et distribution des versions de test
 
-_Date : 2026-12-13 — Statut : proposé (environnement de test, § 6 et § 10)_
+_Date : 2026-12-13 — Statut : proposé (environnement de test, § 6 et § 10) Décidé par Ben le 2026-12-13 : **GitHub, sur son compte (`Benibur`), dépôt public** ; signature Windows et macOS reportée._
 
 ## Décision proposée
 - **Build Linux** (deb, rpm, AppImage) sur le serveur, dans un conteneur Ubuntu 22.04 (glibc la plus ancienne).

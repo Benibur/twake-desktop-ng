@@ -1,0 +1,17 @@
+# À faire plus tard (Twake Desktop NG)
+
+Points décidés « pour plus tard », à reprendre au bon moment. Chaque ligne renvoie au document qui
+en parle.
+
+- [ ] **Moteur Office au choix** : OnlyOffice, Euro-Office ou ElixirOffice, choisi par l'utilisateur
+  ou l'administrateur. Dès le premier code : une interface « moteur Office » (serveur local imité,
+  convertisseur, fenêtre d'édition) sans dépendance à OnlyOffice hors de l'adaptateur.
+  → `architecture/onlyoffice.md` § 10.
+- [ ] **Applications Twake en local** : tous les doctypes dans la base locale, servis aux applications
+  web au lieu du CouchDB du serveur. → `architecture/architecture.md` § 9.1.
+- [ ] **Partie PWA du dossier d'architecture** (après la relecture de la maquette).
+- [ ] **macOS** : Mac (location ou achat) et compte Apple Developer. → ADR 011.
+- [ ] **Signature** Windows et macOS pour les versions diffusées. → ADR 012.
+- [ ] **OnlyOffice** : perte maximale acceptable, et réglages de reconnexion du serveur de production
+  (questions 4 et 5). → `architecture/onlyoffice.md` § 10.
+- [ ] **Ubuntu 22.04** : fin du support standard en avril 2027, à réévaluer. → ADR 006.

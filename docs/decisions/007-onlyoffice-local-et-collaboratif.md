@@ -1,6 +1,6 @@
 # 007 — OnlyOffice : éditeurs web embarqués en local, serveur de la plateforme en ligne
 
-_Date : 2026-12-13 — Statut : proposé (voir `docs/architecture/onlyoffice.md`)_
+_Date : 2026-12-13 — Statut : proposé (voir `docs/architecture/onlyoffice.md`). Décidé par Ben le 2026-12-13 : licence AGPLv3, retour automatique en collaboratif sans divergence, moteur Office interchangeable plus tard (OnlyOffice, Euro-Office, ElixirOffice)._
 
 ## Contexte
 Le cahier des charges demande d'éditer les docx, xlsx et pptx dans un éditeur OnlyOffice intégré :

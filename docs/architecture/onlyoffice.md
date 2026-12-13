@@ -303,18 +303,19 @@ Sur Linux, avec la stack de test du serveur (Document Server compris), testé se
 5. **Retour en ligne** : envoi avec `If-Match`, copie de conflit quand un autre compte a modifié le
    document, et comportement quand sa session est encore ouverte.
 
-## 10. Questions pour Ben
+## 10. Décisions de Ben et questions restantes (2026-12-13)
 
-1. **Licence de Twake Desktop NG** : AGPLv3, comme les éditeurs embarqués ? Une validation juridique
-   Linagora est-elle prévue ?
-2. **OnlyOffice ou Euro-Office** : la plateforme utilise OnlyOffice. Linagora a-t-elle une position sur
-   le fork ?
-3. **Retour en collaboratif** automatique quand il n'y a pas de divergence (comme la maquette), ou sur
-   confirmation de l'utilisateur ?
-4. **Perte acceptable** dans le pire cas (si la récupération depuis la mémoire échoue) : 5 minutes,
-   avec un historique des versions plus chargé ?
-5. **Réglages de reconnexion** du serveur OnlyOffice de production : l'équipe plateforme peut-elle les
-   communiquer, voire les ajuster ?
+1. **Licence** : Twake Desktop NG est publié sous **AGPLv3** (ADR 013).
+2. **Choix du moteur Office, plus tard** : l'utilisateur ou l'administrateur pourra choisir entre
+   **OnlyOffice**, **Euro-Office** (fork européen, IONOS et Nextcloud) et **ElixirOffice** (suite
+   récente bâtie sur des composants d'Euro-Office, AGPLv3). Conséquence dès maintenant : le serveur
+   local imité, le convertisseur et l'intégration à la fenêtre d'édition sont écrits derrière une
+   **interface « moteur Office »**, sans dépendance à OnlyOffice en dehors de l'adaptateur. Inscrit dans
+   `docs/todo.md`.
+3. **Retour en collaboratif** : **automatique** quand il n'y a pas de divergence (comme la maquette).
+4. **Perte acceptable** : en attente (le cas de perte est expliqué à Ben ; proposition : 5 minutes au
+   pire, seulement si la récupération depuis la mémoire de l'éditeur échoue).
+5. **Réglages de reconnexion** du serveur OnlyOffice de production : en attente (question expliquée à Ben).
 
 ## Sources
 

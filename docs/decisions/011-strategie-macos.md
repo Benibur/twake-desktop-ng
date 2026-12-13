@@ -1,6 +1,6 @@
 # 011 — macOS : Mac mini loué, CI et tests pilotés en SSH, VM tart
 
-_Date : 2026-12-13 — Statut : proposé (environnement de test, § 11)_
+_Date : 2026-12-13 — Statut : proposé (environnement de test, § 11) Reporté par Ben le 2026-12-13 : Mac et compte Apple Developer, « on verra plus tard »._
 
 ## Contexte
 La licence d'Apple n'autorise la virtualisation de macOS que sur du matériel Apple. L'extension File

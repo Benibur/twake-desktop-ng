@@ -63,8 +63,9 @@
       ['decisions/010-affichage-deporte-rdp.md', '010 — Affichage déporté RDP'],
       ['decisions/011-strategie-macos.md', '011 — Stratégie macOS'],
       ['decisions/012-build-ci-signature-distribution.md', '012 — Build, CI, signature, distribution'],
+      ['decisions/013-licence-agpl.md', '013 — Licence AGPLv3'],
     ]],
-    ['Projet', [['journal.md', 'Journal']]],
+    ['Projet', [['journal.md', 'Journal'], ['todo.md', 'À faire plus tard']]],
   ];
   const cur = new URLSearchParams(location.search).get('f') || DOCS[0][1][0][0];
   document.getElementById('nav').innerHTML = DOCS.map(([g, items]) =>
