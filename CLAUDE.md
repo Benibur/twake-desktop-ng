@@ -1,10 +1,14 @@
-# Twake Desktop
+# Twake Desktop NG (repo: twake-desktop)
 
 Electron desktop app (Linux, macOS, Windows) for the **Twake** platform: the whole Twake Drive in the OS file explorer
 (virtual file system, on-demand download, offline cache, sync with conflict handling),
 embedded OnlyOffice editing (local offline / collaborative online), Twake apps in PWA-like windows.
 
-**Branding:** everything user-facing says Twake (Twake Desktop, Twake Drive, Twake apps, "votre compte /
+**Name:** the product is **Twake Desktop NG** (new app, not cozy-desktop which ships as "Twake Desktop",
+appId io.cozy.desktop). UI in React with cozy-ui + @linagora/twake-css (ADR 005). Supported OS: Windows 11,
+macOS 13+, Ubuntu 22.04/24.04/26.04, Debian 12/13, Fedora; FUSE required on Linux (ADR 006).
+
+**Branding:** everything user-facing says Twake (Twake Desktop NG, Twake Drive, Twake apps, "votre compte /
 espace Twake", instances like `ben.twake.app`). "Cozy" is only the name of the underlying technology
 (cozy-stack, cozy-drive, Cozy stack) and may appear in technical docs/notes only.
 

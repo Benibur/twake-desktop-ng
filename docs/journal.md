@@ -76,3 +76,14 @@
 - Dans le dépôt cozy-desktop : `productName: "Twake Desktop"`, `appId: io.cozy.desktop`, refonte de
   l'accueil au design Twake (2026-10-05, `@linagora/twake-css`), environnement de recette Twake
   (2026-12-10). Question posée à Ben : successeur, produit à part ou prototype ? § 7.3 mis à jour.
+
+## 2026-12-13 — Décisions de Ben sur les questions ouvertes
+- Nom : **Twake Desktop NG**, nouvelle version entièrement différente du Twake Desktop actuel
+  (cozy-desktop). Interface en React avec cozy-ui et `@linagora/twake-css` (ADR 005). Maquette
+  renommée (32 occurrences).
+- OS : Windows 11 ; macOS 13 et suivants ; Ubuntu 22.04, 24.04 et 26.04, Debian 12 et 13, Fedora
+  (ADR 006). Ben a demandé de remonter à la LTS précédente : 22.04 ajoutée, elle servira de base de
+  construction (glibc 2.35) ; fin du support standard en avril 2027.
+- Linux : FUSE obligatoire, sans mode de repli. Drives partagés dès la v1.
+- Dossier v0.3. Prochaine étape proposée : compléter l'architecture (OnlyOffice, PWA), puis
+  l'étape 3, sans coder avant la validation du plan (étape 4).

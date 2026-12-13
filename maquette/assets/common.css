@@ -1,4 +1,4 @@
-/* Twake Desktop — mockup shared styles */
+/* Twake Desktop NG — mockup shared styles */
 :root {
   --brand: #297ef2;
   --brand-dark: #1a5fc4;
@@ -191,7 +191,7 @@ html[data-os="win"] .titlebar .t-title + .wc { margin-left: auto; }
 .titlebar .gx { position: absolute; right: 10px; width: 24px; height: 24px; border-radius: 50%; background: #dadada; display: grid; place-items: center; font-size: 12px; }
 .win-body { flex: 1; overflow: auto; position: relative; }
 
-/* ---------- Generic UI controls (Twake Desktop's own UI) ---------- */
+/* ---------- Generic UI controls (Twake Desktop NG's own UI) ---------- */
 .btn {
   display: inline-flex; align-items: center; gap: 6px; justify-content: center;
   border: 1px solid #cdd3db; background: #fff; color: var(--text);

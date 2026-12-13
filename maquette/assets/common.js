@@ -1,4 +1,4 @@
-/* Twake Desktop — mockup shared behaviour: nav, OS switcher, icons, desktop chrome. */
+/* Twake Desktop NG — mockup shared behaviour: nav, OS switcher, icons, desktop chrome. */
 (function () {
   const PAGES = [
     ['index.html', 'Sommaire'],
@@ -171,7 +171,7 @@
     const here = location.pathname.split('/').pop() || 'index.html';
     const nav = document.createElement('header');
     nav.id = 'mk-nav';
-    nav.innerHTML = `<span class="mk-brand"><span class="logo sm">${ico('logo')}</span>Twake Desktop <small>maquette</small></span>
+    nav.innerHTML = `<span class="mk-brand"><span class="logo sm">${ico('logo')}</span>Twake Desktop NG <small>maquette</small></span>
       ${PAGES.map(([h, l]) => `<a href="${h}"${h === here ? ' class="active"' : ''}>${l}</a>`).join('')}
       <span class="mk-spacer"></span>
       <span class="mk-os">${OSES.map(([k, l]) => `<button data-os="${k}"${k === os ? ' class="on"' : ''}>${l}</button>`).join('')}</span>`;

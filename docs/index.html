@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Twake Desktop — documentation</title>
+<title>Twake Desktop NG — documentation</title>
 <style>
   :root { --brand: #297ef2; --muted: #6b7380; --line: #e1e4e8; }
   * { box-sizing: border-box; }
@@ -34,7 +34,7 @@
 </style>
 </head>
 <body>
-<header><b>Twake Desktop — documentation</b><a href="https://dev.sonadresse.com/">← Services de dev</a></header>
+<header><b>Twake Desktop NG — documentation</b><a href="https://dev.sonadresse.com/">← Services de dev</a></header>
 <div class="wrap">
   <nav id="nav"></nav>
   <main id="doc">Chargement…</main>
@@ -51,6 +51,8 @@
       ['decisions/002-vfs-par-plateforme.md', '002 — VFS par plateforme'],
       ['decisions/003-sqlite-identite-serveur-trois-etats.md', '003 — SQLite, identité, trois états'],
       ['decisions/004-panneau-barre-systeme.md', '004 — Panneau de la barre système'],
+      ['decisions/005-nom-et-interface.md', '005 — Nom et interface (cozy-ui)'],
+      ['decisions/006-os-supportes.md', '006 — OS supportés'],
     ]],
     ['Projet', [['journal.md', 'Journal']]],
   ];
@@ -73,7 +75,7 @@
       });
       await mermaid.run({ nodes: main.querySelectorAll('.mermaid') });
       main.querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
-      document.title = (main.querySelector('h1')?.textContent || 'Documentation') + ' — Twake Desktop';
+      document.title = (main.querySelector('h1')?.textContent || 'Documentation') + ' — Twake Desktop NG';
     }
   }
 </script>

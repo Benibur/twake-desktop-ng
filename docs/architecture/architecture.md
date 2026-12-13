@@ -1,11 +1,14 @@
-# Twake Desktop — dossier d'architecture
+# Twake Desktop NG — dossier d'architecture
 
-_Version 0.2, 2026-12-13 (§ 3.5 revu après la question sur CouchDB). Statut : **proposé**, en attente de validation par Ben._
+_Version 0.3, 2026-12-13 (décisions de Ben intégrées : nom, interface, OS, FUSE, partages). Statut : **proposé**, cœur Rust et SQLite validés._
 
 **Périmètre de ce premier jet** : système de fichiers virtuel (VFS), synchronisation du Drive,
 cache et hors ligne, base de données locale, panneau de la barre système.
 **Pas encore traités** (après la relecture de la maquette) : édition OnlyOffice, applications Twake
 en mode PWA (dont Drive hors ligne), mises à jour automatiques, packaging et signature (étape 3).
+
+**Twake Desktop NG** est une nouvelle application, entièrement différente du « Twake Desktop » actuel
+(cozy-desktop, client de synchronisation en copie complète, `appId io.cozy.desktop`).
 
 Vocabulaire : **Twake** est la plateforme et la marque ; **Cozy** (cozy-stack, cozy-drive) est la
 technologie sur laquelle elle repose. Le dossier emploie « Cozy » uniquement pour ces composants techniques.
@@ -25,6 +28,7 @@ technologie sur laquelle elle repose. Le dossier emploie « Cozy » uniquement p
 | Identité des fichiers | **Identifiant serveur** (pas le chemin) | Les déplacements et renommages deviennent triviaux et sûrs |
 | Modèle de synchro | **Trois états par élément** (base commune, local, distant) + **journal d'opérations** persistant | Conflits détectés sans ambiguïté, rejeu fiable après une coupure |
 | Communication interface ↔ service | **JSON-RPC** sur socket local (Linux, Windows) ; XPC sur macOS | Simple, versionnable, testable en ligne de commande |
+| Interface (fenêtres Electron) — **validé** | **React + cozy-ui + bibliothèque de styles Twake** (`@linagora/twake-css`) | Cohérence avec les applications Twake et le Twake Desktop actuel, composants existants |
 | Panneau de la barre système | **Tray Electron** + fenêtre sans cadre ancrée (Win, macOS) ; **menu natif** + fenêtre « Activité » (Linux) | GNOME n'affiche que des menus natifs |
 
 ---
@@ -234,8 +238,8 @@ dans `~/Twake Drive` (modifiable).
 
 **Limites connues**
 - Il faut `fusermount3` sur le système, donc pas de Flatpak (son bac à sable n'autorise pas FUSE) :
-  on distribuera en paquets deb et rpm, et en AppImage. Solution de repli si FUSE manque : un mode
-  « dossier synchronisé » limité aux dossiers préchargés (à décider).
+  on distribuera en paquets deb et rpm, et en AppImage. **Pas de mode de repli** (décision du
+  2026-12-13) : FUSE est une dépendance déclarée, et l'application explique le problème s'il manque.
 - Les applications qui surveillent un dossier avec inotify ne voient pas les changements distants en
   direct (limite de FUSE).
 - L'affichage des emblèmes par les versions récentes de Nautilus (45 et suivantes) est **à vérifier** :
@@ -549,7 +553,7 @@ pour un gain faible ; le comportement d'Electron suffit.
 | **Limites de mémoire** de l'extension macOS | Extension tuée par macOS sur un gros Drive | Mesures sur un jeu de données de 100 000 éléments |
 | **Emblèmes Nautilus** récents incertains | États invisibles sous GNOME | Test sur Ubuntu 24.04 et Fedora ; repli : états dans le panneau et la fenêtre Drive |
 | **Pas de reprise d'envoi** dans l'API (à confirmer) | Gros fichiers sur réseau instable | Vérifier dans cozy-stack ; sinon, demander l'évolution côté plateforme |
-| **Drives partagés et partages** : règles propres | Erreurs 422 et 403 mal gérées | Jeu de données de test avec partages entre plusieurs comptes (étape 3) |
+| **Drives partagés et partages** (dans la v1) : flux et règles propres | Erreurs 422 et 403 mal gérées, arborescence incohérente | Jeu de données de test avec partages et drives partagés entre plusieurs comptes (étape 3) |
 
 ### 7.2 Limites assumées
 
@@ -557,21 +561,19 @@ pour un gain faible ; le comportement d'Electron suffit.
   le dossier avec inotify.
 - macOS : emplacement du Drive imposé, activation manuelle de l'extension.
 - Un seul compte Twake par poste en v1 (question ouverte dans la maquette).
+- Windows 10 non supporté.
 
-### 7.3 Questions pour Ben
+### 7.3 Décisions de Ben (2026-12-13)
 
-_Mises à jour le 2026-12-13. Le choix Rust + SQLite est tranché (ADR 001 et 003)._
-
-1. **Lien avec le « Twake Desktop » existant.** cozy-desktop est déjà distribué sous ce nom
-   (`productName: "Twake Desktop"`, `appId: io.cozy.desktop`) et Linagora le fait évoluer (refonte
-   Twake en octobre 2026). Ce projet est-il **son successeur** (même nom, migration des utilisateurs,
-   mises à jour depuis l'ancien), **un produit à part** (autre nom, cohabitation à gérer), ou **un
-   prototype** pour éclairer l'équipe ?
-2. **Versions minimales d'OS** (chaque version supportée = une VM de test de plus).
-3. **Linux sans FUSE** : exiger FUSE, ou prévoir un mode de repli ?
-4. **Partages** : les dossiers « Partagés avec moi » (répliqués dans l'instance du destinataire) viennent
-   presque sans effort ; les **drives partagés** (non répliqués, flux et routes propres) demandent un
-   lot à part. Faut-il les drives partagés dès la v1 ?
+1. **Nom et positionnement** : **Twake Desktop NG**, nouvelle version entièrement différente du
+   Twake Desktop actuel (cozy-desktop). Réutiliser les bibliothèques de styles Twake et **cozy-ui**
+   (ADR 005). Cohabitation possible avec l'ancien client sur un même poste : à détecter et à
+   signaler (double synchronisation du même Drive).
+2. **OS supportés** : Windows 11 ; macOS 13 et suivants ; Linux : Ubuntu 22.04, 24.04 et 26.04 LTS,
+   Debian 12 et 13, Fedora courante (ADR 006).
+3. **Linux sans FUSE** : option A, FUSE obligatoire, pas de mode de repli.
+4. **Partages en v1** : dossiers « Partagés avec moi » **et drives partagés** (un flux de changements
+   par drive, routes propres, place dans l'arborescence à définir).
 
 ## 8. Suite
 
