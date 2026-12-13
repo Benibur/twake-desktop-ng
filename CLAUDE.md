@@ -18,7 +18,10 @@ Specification phase, deliverables validated one by one by Ben (no app code until
 2. Architecture (`docs/architecture/architecture.md`, `onlyoffice.md`) — proposed; Rust core + SQLite
    accepted (ADR 001/003); PWA part still to write.
 3. Test/build/deploy environment (`docs/environnement/environnement-de-test.md`, ADR 008-012) — proposed.
-4. Delivery plan — not started.
+4. Delivery plan (`docs/plan/plan-de-realisation.md`) — proposed.
+Implementation: lot 1 (test env) done 2026-12-14, awaiting Ben's validation (`docs/arbitrages.md`);
+prototypes lot 2 (`core/`, Rust + FUSE) and lot 3 (`prototypes/onlyoffice-local/`) first slices done.
+While a background agent writes in the repo, commit explicit paths only (no `git add -A`).
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
 See `docs/journal.md`.
 

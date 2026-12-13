@@ -200,3 +200,13 @@
   révoqués par `bin/stack reset`.
 - Leçon : pas de `git add -A` tant qu'un agent écrit dans le dépôt (mes commits du lot 1 ont embarqué
   des fichiers intermédiaires des agents ; sans conséquence, rien n'est poussé).
+
+## 2026-12-14 (nuit) — Lot 3 : prototype OnlyOffice hors ligne
+- Agent en arrière-plan : `prototypes/onlyoffice-local/`. Édition hors ligne de docx, xlsx et pptx
+  dans Electron, sans Document Server : éditeurs 10.0.0 non modifiés, faux client socket.io injecté
+  (`window.io`, que sdkjs utilise s'il existe), protocole `oo://`, x2t en WebAssembly (CryptPad).
+  37/37 vérifications dans un conteneur sans réseau ; scénario docx relancé par moi : vert.
+- `asc_nativeGetFile` fonctionne pour texte, tableur et présentation, y compris depuis le processus
+  principal : le point le plus risqué de la bascule est levé (à confirmer contre le serveur en ligne).
+- À régler avant toute diffusion : polices Microsoft du Document Server, x2t WebAssembly à recompiler
+  depuis ONLYOFFICE/core, avis juridique sur le logo. Ajouté à `docs/todo.md`.

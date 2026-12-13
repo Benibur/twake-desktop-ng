@@ -17,3 +17,8 @@ en parle.
   périodique. Plus tard : connaître les réglages de reconnexion du serveur de production.
   → `architecture/onlyoffice.md` § 10.
 - [ ] **Ubuntu 22.04** : fin du support standard en avril 2027, à réévaluer. → ADR 006.
+- [ ] **Polices libres** pour l'éditeur OnlyOffice embarqué (celles du Document Server incluent des
+  polices Microsoft non redistribuables) ; régénérer l'index avec `allfontsgen`. Bloquant pour diffuser.
+  → `prototypes/onlyoffice-local/NOTES.md`.
+- [ ] **x2t en WebAssembly compilé par nous** depuis ONLYOFFICE/core (celui de CryptPad dérive d'Euro-Office).
+- [ ] **Avis juridique** sur l'affichage du logo ONLYOFFICE et les conditions additionnelles de l'AGPL.

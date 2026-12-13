@@ -85,6 +85,41 @@ client HTTP bloquant dans les fils FUSE avec délais DNS 4 s et TCP 8 s ; `fuser
 dans `/tmp` pendant environ 25 minutes (données de test uniquement). Ils ont été révoqués en recréant les
 instances de test (`bin/stack reset`) ; le script range désormais les jetons dans un dossier privé.
 
-### D2. Lot 3 : OnlyOffice hors ligne (`prototypes/onlyoffice-local/`)
+### D2. Lot 3 : OnlyOffice hors ligne (`prototypes/onlyoffice-local/`) — ✅ l'option C fonctionne
 
-_En cours au moment de la rédaction._
+Un docx, un xlsx et un pptx s'ouvrent, s'éditent et s'enregistrent **hors ligne dans Electron, sans
+aucun serveur OnlyOffice** : éditeurs web-apps et sdkjs **10.0.0** (la même version que la stack,
+**aucun fichier OnlyOffice modifié**), un faux client socket.io (environ 160 lignes) qui joue le rôle
+du serveur pour un seul utilisateur, un protocole Electron `oo://` (aucun port réseau), et la
+conversion par x2t en WebAssembly (version de CryptPad).
+
+**Vérifié** : par l'agent, 37/37 vérifications dans le conteneur de test **sans réseau** (docx, xlsx,
+pptx, document de 250 pages, image conservée et image insérée, perte de connexion) ; **relancé par
+moi** : le scénario docx passe (ouverture en 1,6 s, modification retrouvée dans le docx enregistré,
+aucune requête réseau). Captures : `prototypes/onlyoffice-local/screenshots/`.
+
+**Le point le plus risqué est levé** : la récupération du document dans la mémoire de l'éditeur
+(`asc_nativeGetFile`) fonctionne pour les trois types, y compris depuis le processus principal
+d'Electron, et le texte non acquitté par le serveur au moment de la coupure est conservé. Reste à le
+prouver contre le **vrai** serveur OnlyOffice en ligne (premier test du lot 3 complet).
+
+**Mesures** : document prêt en 1,3 à 1,6 s (3,1 s pour 250 pages) ; une conversion de 6 à 185 ms ;
+résultat de x2t en WebAssembly proche du x2t natif 10.0.0.
+
+**Taille** : environ 410 Mo installés, 190 Mo compressés, dont 165 Mo de polices à remplacer.
+Effort estimé pour un éditeur local de qualité produit avec la bascule : **20 à 30 jours**.
+
+**Points bloquants pour diffuser** (pas pour prototyper) :
+- les polices du Document Server incluent des **polices Microsoft non redistribuables** (Arial,
+  Calibri…) : il faudra un jeu de polices libres (dans le dépôt : rien n'est commité, `vendor/` est
+  ignoré par git, vérifié) ;
+- le x2t WebAssembly de CryptPad dérive d'Euro-Office : pour la production, le compiler nous-mêmes
+  depuis ONLYOFFICE/core.
+
+**Questions** :
+1. **Logo ONLYOFFICE** dans l'éditeur local : l'éditeur non modifié l'affiche, et le masquer est une
+   fonction payante chez OnlyOffice (on ne doit pas faire croire à une licence commerciale). D'accord pour
+   l'afficher en attendant un avis juridique ? (Ma recommandation : oui, c'est aussi ce que demandent
+   les conditions de l'AGPL d'OnlyOffice.)
+2. **Version des éditeurs** : s'aligner sur la version du serveur de production de Twake (à demander à
+   l'équipe plateforme) ; la stack de test est en 10.0.0.

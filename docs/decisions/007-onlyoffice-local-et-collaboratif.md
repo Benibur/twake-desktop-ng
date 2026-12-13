@@ -35,3 +35,9 @@ Versions des éditeurs alignées sur celle du serveur de la plateforme.
 - La maquette doit être corrigée : pendant une coupure brève, l'édition en ligne est bloquée.
 - À prouver dans le premier prototype : éditeur local, x2t en WebAssembly, récupération depuis la
   mémoire de l'éditeur en ligne, retour en ligne avec conflit.
+
+## Prototype (2026-12-14)
+L'option retenue a été prototypée (`prototypes/onlyoffice-local/`) : édition hors ligne de docx, xlsx
+et pptx dans Electron sans Document Server (faux client socket.io, protocole `oo://`, x2t en
+WebAssembly), 37 vérifications sur 37 ; récupération du document en mémoire (`asc_nativeGetFile`)
+démontrée pour les trois types. Reste à valider contre le serveur en ligne réel.
