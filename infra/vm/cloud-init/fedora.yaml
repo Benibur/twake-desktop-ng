@@ -28,6 +28,8 @@ write_files:
       lock-enabled=false
       [org/gnome/desktop/lockdown]
       disable-lock-screen=true
+      [org/gnome/shell]
+      welcome-dialog-last-shown-version='9999'
   - path: /etc/gdm/custom.conf
     content: |
       [daemon]

@@ -175,3 +175,19 @@
 - Les 1 000 changements = métadonnées seulement ; mesure complémentaire « en ligne » (quelques
   secondes). Ben autorise à avancer seul la nuit et à prendre des décisions sûres, validées après coup :
   elles sont regroupées dans `docs/arbitrages.md`.
+
+## 2026-12-14 (nuit) — Lot 1 : VM de test
+- VM Linux construites depuis les images cloud officielles + cloud-init (décision A1 de
+  `docs/arbitrages.md`) : Ubuntu 24.04.5 en quelques minutes, Fedora 45 (Workstation) en environ
+  5 minutes. Bureau en français, session automatique, SSH par clé, GNOME Remote Desktop (mode système),
+  agent invité QEMU. Écrans de bienvenue, invitation à changer de version et verrouillage désactivés.
+- Windows 11 Entreprise **évaluation** en français par `dockur/windows` (VERSION=11e), en Docker rootless
+  avec KVM : installation sans intervention en environ 7 min, OpenSSH par le script OEM (clé, PowerShell).
+- Vérifié : RDP des trois VM avec FreeRDP (le bon mot de passe passe, un mauvais est refusé),
+  captures QMP, coupure réseau QMP (`set_link`) puis reconnexion automatique de NetworkManager.
+- Pièges : un disque différentiel créé sur l'hôte avec un chemin de base absolu est introuvable dans le
+  conteneur (chemin relatif) ; `dockur` signale btrfs, d'où `chattr +C` sur les dossiers de disques ;
+  `dockur` redirige les ports par l'adresse du conteneur, pas par 127.0.0.1 ; FreeRDP `/auth-only`
+  renvoie « exit status 1 » en cas de **succès** (0 = échec, avec `LOGON_FAILURE`).
+- CI GitHub Actions écrite (shellcheck, JSON/YAML, e2e témoin), non poussée.
+- Lancés en parallèle cette nuit : prototypes des lots 2 (Rust, FUSE) et 3 (OnlyOffice local).

@@ -1,0 +1,164 @@
+//! Wire types of the Twake files API (`io.cozy.files` documents, changes feed).
+
+use serde::{Deserialize, Deserializer};
+
+/// One page of `GET /files/_changes`.
+#[derive(Debug, Deserialize)]
+pub struct ChangesPage {
+    #[serde(deserialize_with = "string_or_number")]
+    pub last_seq: String,
+    /// Number of changes left after this page (0 = caught up).
+    #[serde(default)]
+    pub pending: u64,
+    #[serde(default)]
+    pub results: Vec<Change>,
+}
+
+/// One row of the changes feed.
+#[derive(Debug, Deserialize)]
+pub struct Change {
+    pub id: String,
+    #[serde(deserialize_with = "string_or_number")]
+    pub seq: String,
+    #[serde(default)]
+    pub deleted: bool,
+    pub doc: Option<FileDoc>,
+}
+
+impl Change {
+    /// True for a deletion (hard delete on the server, or antivirus "deleted" entry).
+    pub fn is_deleted(&self) -> bool {
+        self.deleted || self.doc.as_ref().is_some_and(|d| d.deleted)
+    }
+}
+
+/// An `io.cozy.files` document (file or directory), as sent with `include_docs=true`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct FileDoc {
+    #[serde(rename = "_id")]
+    pub id: String,
+    #[serde(rename = "_rev", default)]
+    pub rev: String,
+    #[serde(rename = "_deleted", default)]
+    pub deleted: bool,
+    /// "file" or "directory".
+    #[serde(rename = "type", default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub dir_id: Option<String>,
+    /// The stack sends sizes as strings ("44"); accept numbers too.
+    #[serde(default, deserialize_with = "opt_u64_lenient")]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub md5sum: Option<String>,
+    #[serde(default)]
+    pub mime: Option<String>,
+    #[serde(default)]
+    pub trashed: bool,
+    #[serde(default)]
+    pub executable: bool,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// Directories always have it; files only with `include_file_path=true`.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+impl FileDoc {
+    pub fn is_dir(&self) -> bool {
+        self.kind.as_deref() == Some("directory")
+    }
+    /// In the trash: trashed file, the trash dir itself, or a directory below it.
+    pub fn is_in_trash(&self) -> bool {
+        self.trashed
+            || self.id == crate::TRASH_DIR_ID
+            || self
+                .path
+                .as_deref()
+                .is_some_and(|p| p == "/.cozy_trash" || p.starts_with("/.cozy_trash/"))
+    }
+}
+
+/// Response of `POST /files/:dir-id` and `PUT /files/:id` (JSON:API).
+#[derive(Debug, Deserialize)]
+pub struct JsonApiFile {
+    pub data: JsonApiFileData,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JsonApiFileData {
+    pub id: String,
+    pub meta: Option<JsonApiMeta>,
+    pub attributes: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JsonApiMeta {
+    pub rev: Option<String>,
+}
+
+impl JsonApiFile {
+    /// Converts the JSON:API answer into the same shape as a changes-feed doc.
+    pub fn into_doc(self) -> crate::Result<FileDoc> {
+        let mut attrs = self.data.attributes;
+        let obj = attrs
+            .as_object_mut()
+            .ok_or_else(|| crate::Error::Other("attributes is not an object".into()))?;
+        obj.insert("_id".into(), self.data.id.into());
+        if let Some(rev) = self.data.meta.and_then(|m| m.rev) {
+            obj.insert("_rev".into(), rev.into());
+        }
+        Ok(serde_json::from_value(attrs)?)
+    }
+}
+
+fn string_or_number<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => Ok(s),
+        serde_json::Value::Number(n) => Ok(n.to_string()),
+        other => Err(serde::de::Error::custom(format!("expected string or number, got {other}"))),
+    }
+}
+
+fn opt_u64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    match Option::<serde_json::Value>::deserialize(d)? {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => Ok(n.as_u64()),
+        Some(serde_json::Value::String(s)) => {
+            s.parse().map(Some).map_err(serde::de::Error::custom)
+        }
+        Some(other) => Err(serde::de::Error::custom(format!("bad size {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_changes_page() {
+        let json = r#"{
+          "last_seq": "17-abc", "pending": 2,
+          "results": [
+            {"id": "f1", "seq": "12-x", "doc": {"_id": "f1", "_rev": "1-a", "type": "file",
+              "name": "a.txt", "dir_id": "io.cozy.files.root-dir", "size": "44",
+              "md5sum": "m10UJxyUl3vzl6aYITZaeA==", "trashed": false, "path": "/a.txt"},
+             "changes": [{"rev": "1-a"}]},
+            {"id": "d1", "seq": 13, "doc": {"_id": "d1", "_rev": "2-b", "type": "directory",
+              "name": "D", "dir_id": "io.cozy.files.trash-dir", "path": "/.cozy_trash/D"}},
+            {"id": "x", "seq": "14-z", "deleted": true, "doc": {"_id": "x", "_rev": "3-c", "_deleted": true}}
+          ]}"#;
+        let p: ChangesPage = serde_json::from_str(json).unwrap();
+        assert_eq!(p.last_seq, "17-abc");
+        assert_eq!(p.pending, 2);
+        assert_eq!(p.results.len(), 3);
+        let f = p.results[0].doc.as_ref().unwrap();
+        assert_eq!(f.size, Some(44));
+        assert!(!f.is_dir() && !f.is_in_trash());
+        assert_eq!(p.results[1].seq, "13");
+        assert!(p.results[1].doc.as_ref().unwrap().is_in_trash());
+        assert!(p.results[2].is_deleted());
+    }
+}

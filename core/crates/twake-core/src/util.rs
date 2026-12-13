@@ -1,0 +1,109 @@
+//! Small helpers: md5 in the server format (base64), RFC 3339 timestamps.
+
+use base64::Engine as _;
+use md5::{Digest, Md5};
+use std::io::{self, Write};
+
+/// md5 of `data`, base64-encoded like the `md5sum` field of `io.cozy.files`.
+pub fn md5_base64(data: &[u8]) -> String {
+    let mut h = Md5::new();
+    h.update(data);
+    base64::engine::general_purpose::STANDARD.encode(h.finalize())
+}
+
+/// Writer adapter that computes the md5 of everything written through it.
+pub struct Md5Writer<W: Write> {
+    inner: W,
+    hasher: Md5,
+    pub written: u64,
+}
+
+impl<W: Write> Md5Writer<W> {
+    pub fn new(inner: W) -> Self {
+        Self { inner, hasher: Md5::new(), written: 0 }
+    }
+    /// Returns the inner writer and the base64 md5 of what was written.
+    pub fn finish(self) -> (W, String) {
+        let digest = self.hasher.finalize();
+        (self.inner, base64::engine::general_purpose::STANDARD.encode(digest))
+    }
+}
+
+impl<W: Write> Write for Md5Writer<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        self.written += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Parses an RFC 3339 timestamp ("2026-12-13T21:59:29.470130977Z", "...+01:00")
+/// into Unix seconds. Returns None on malformed input (callers fall back to 0).
+pub fn parse_rfc3339(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b' ') {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, se) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    // Skip fractional seconds.
+    let mut i = 19;
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    let offset = match b.get(i) {
+        Some(b'Z') | Some(b'z') | None => 0,
+        Some(&c) if c == b'+' || c == b'-' => {
+            let oh = num(i + 1..i + 3)?;
+            let om = num(i + 4..i + 6)?;
+            let o = oh * 3600 + om * 60;
+            if c == b'+' { o } else { -o }
+        }
+        _ => return None,
+    };
+    Some(days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se - offset)
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn md5_matches_server_format() {
+        // Empty file: the server reports "1B2M2Y8AsgTpgAmY7PhCfg==" (seen in the small dataset).
+        assert_eq!(md5_base64(b""), "1B2M2Y8AsgTpgAmY7PhCfg==");
+        let mut w = Md5Writer::new(Vec::new());
+        w.write_all(b"hello ").unwrap();
+        w.write_all(b"world").unwrap();
+        let (buf, md5) = w.finish();
+        assert_eq!(buf, b"hello world");
+        assert_eq!(md5, md5_base64(b"hello world"));
+    }
+
+    #[test]
+    fn rfc3339() {
+        assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339("2026-12-13T21:59:29.470130977Z"), Some(1797199169));
+        assert_eq!(parse_rfc3339("2026-12-13T22:59:29+01:00"), Some(1797199169));
+        assert_eq!(parse_rfc3339("garbage"), None);
+    }
+}

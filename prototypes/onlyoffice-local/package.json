@@ -1,0 +1,11 @@
+{
+  "name": "onlyoffice-local-prototype",
+  "private": true,
+  "description": "Lot 3 spike: OnlyOffice web editors offline in Electron without Document Server (x2t-wasm).",
+  "main": "app/main.cjs",
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "playwright-core": "^1.66.0"
+  },
+  "packageManager": "pnpm@12.4.2"
+}

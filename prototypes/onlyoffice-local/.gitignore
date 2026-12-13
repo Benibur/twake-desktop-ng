@@ -1,0 +1,4 @@
+# Big third-party assets (copied from the OnlyOffice container / downloaded releases), never committed.
+vendor/
+node_modules/
+out/

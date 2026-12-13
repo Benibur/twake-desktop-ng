@@ -27,7 +27,25 @@ qui paraissent sûres ; elles sont listées ici pour validation après coup. Tou
 4. **Mode RDP Linux** (A3) : deux connexions successives, ça te va à l'usage ?
 5. **Évaluation Windows** : elle expire 90 jours après l'installation (vers le 13 mars 2027) ; la VM se
    reconstruit alors d'une commande. D'accord ?
+6. **Prototypes lancés cette nuit** (lots 2 et 3 en parallèle, comme validé) : voir la section D.
 
 ## C. Bilan du lot 1 (vérifié)
 
-_Complété au fil de la nuit, voir aussi `docs/journal.md`._
+| Élément | État | Vérification |
+|---|---|---|
+| Stack Twake de test (cozy-stack, CouchDB, OnlyOffice 10.0, Mailpit) | ✅ | Connexion, Drive, ouverture et création de documents Office (test navigateur + Ben), flux `_changes` par jeton OAuth |
+| Jeu de données `small` + `bin/stack reset` | ✅ | 21 fichiers, cas limites |
+| Conteneur de test graphique `tdesk-e2e` + témoin Electron | ✅ | 7 vérifications vertes : FUSE, fenêtre, captures, icône de barre système (SNI), coupure et retour réseau, journaux |
+| VM Ubuntu 24.04 | ✅ | Bureau GNOME en français, session automatique, SSH par clé, RDP (authentification vérifiée avec FreeRDP), capture QMP, coupure réseau par QMP puis reconnexion automatique |
+| VM Fedora 45 | ✅ | Idem (authentification RDP vérifiée) ; visite guidée de GNOME désactivée (reconstruction en cours au moment de la rédaction) |
+| VM Windows 11 Entreprise (évaluation) | ✅ | Installée sans intervention en environ 7 min, SSH par clé (PowerShell), RDP vérifié (bon et mauvais mot de passe) |
+| CI GitHub Actions | ⏸ | Écrite et validée localement (shellcheck, YAML) ; s'exécutera au premier envoi |
+| Coupure réseau d'une VM Windows | ⏸ | `dockur/windows` n'expose pas QMP : à outiller au lot 4 (règle de pare-feu dans le conteneur ou désactivation de la carte côté invité) |
+
+**Ressources** (mesurées) : environ 45 Go dans `~/vm` : images de base Ubuntu et Fedora environ 13 Go,
+Windows 22 Go (disque environ 14 Go + ISO de 8 Go gardée par `dockur`), images cloud 1,2 Go, ISO de bureau
+inutilisées 9 Go. Dans le budget de 60 à 70 Go ; environ 36 Go si l'on supprime les ISO de bureau.
+
+## D. Prototypes lancés pendant la nuit
+
+_Complété à leur fin._
