@@ -12,6 +12,8 @@ en parle.
 - [ ] **Partie PWA du dossier d'architecture** (après la relecture de la maquette).
 - [ ] **macOS** : Mac (location ou achat) et compte Apple Developer. → ADR 011.
 - [ ] **Signature** Windows et macOS pour les versions diffusées. → ADR 012.
-- [ ] **OnlyOffice** : perte maximale acceptable, et réglages de reconnexion du serveur de production
-  (questions 4 et 5). → `architecture/onlyoffice.md` § 10.
+- [ ] **OnlyOffice, bascule** : démontrer au prototype la récupération du document dans la mémoire de
+  l'éditeur en ligne (texte, tableur, présentation). Si elle échoue : envisager l'enregistrement forcé
+  périodique. Plus tard : connaître les réglages de reconnexion du serveur de production.
+  → `architecture/onlyoffice.md` § 10.
 - [ ] **Ubuntu 22.04** : fin du support standard en avril 2027, à réévaluer. → ADR 006.

@@ -116,3 +116,7 @@
   d'évaluation. GitHub sur le compte `Benibur`, dépôt public. Signature et Mac : plus tard.
 - Contrôle avant publication : pas de secret, ni d'adresse e-mail, ni d'information sur le serveur
   ou l'autre utilisateur dans le dépôt (le domaine `dev.sonadresse.com` y figure, il est public).
+
+## 2026-12-13 — OnlyOffice : Q4 et Q5
+- Q4 : Ben pense que la récupération dans le client est faisable ; noté, sans contournement
+  (pas d'enregistrement forcé périodique). Q5 : rien pour l'instant.

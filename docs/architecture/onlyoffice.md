@@ -313,9 +313,12 @@ Sur Linux, avec la stack de test du serveur (Document Server compris), testé se
    **interface « moteur Office »**, sans dépendance à OnlyOffice en dehors de l'adaptateur. Inscrit dans
    `docs/todo.md`.
 3. **Retour en collaboratif** : **automatique** quand il n'y a pas de divergence (comme la maquette).
-4. **Perte acceptable** : en attente (le cas de perte est expliqué à Ben ; proposition : 5 minutes au
-   pire, seulement si la récupération depuis la mémoire de l'éditeur échoue).
-5. **Réglages de reconnexion** du serveur OnlyOffice de production : en attente (question expliquée à Ben).
+4. **Perte en cas d'échec de la récupération** : Ben pense que la récupération du document dans le
+   client (mémoire de l'éditeur en ligne) est faisable. Le point est noté, **sans contournement pour
+   l'instant** : pas d'enregistrement forcé périodique. Le prototype devra le démontrer pour les trois
+   types de documents.
+5. **Réglages de reconnexion** du serveur OnlyOffice de production : **rien à faire pour l'instant**
+   (sur la stack de test, on les règle librement).
 
 ## Sources
 
