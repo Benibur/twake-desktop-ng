@@ -68,7 +68,7 @@
           <div class="win-body">
             <aside class="wiz-side">
               <span class="logo lg"><svg class="ico" style="width:62%;height:62%"><use href="#i-logo"/></svg></span>
-              <div class="wiz-step" data-s="1"><i>1</i>Votre Cozy</div>
+              <div class="wiz-step" data-s="1"><i>1</i>Votre compte</div>
               <div class="wiz-step" data-s="2"><i>2</i>Autorisation</div>
               <div class="wiz-step" data-s="3"><i>3</i>Emplacement</div>
               <div class="wiz-step" data-s="4"><i>4</i>Hors ligne</div>
@@ -78,22 +78,22 @@
 
             <!-- Step 1: instance address -->
             <section class="wiz-main" data-step="1 err">
-              <h2>Connectez votre Cozy</h2>
-              <p class="muted">Retrouvez votre Drive dans l'explorateur de fichiers, même hors ligne, et vos applications Cozy dans des fenêtres dédiées.</p>
+              <h2>Connectez votre compte Twake</h2>
+              <p class="muted">Retrouvez votre Twake Drive dans l'explorateur de fichiers, même hors ligne, et vos applications Twake dans des fenêtres dédiées.</p>
               <div>
-                <label class="field-label">Adresse de votre Cozy</label>
-                <input class="input" value="ben.mycozy.cloud" data-step="1">
-                <input class="input" value="ben.mycozy.clou" data-step="err" style="border-color:var(--err)">
+                <label class="field-label">Adresse de votre espace Twake</label>
+                <input class="input" value="ben.twake.app" data-step="1">
+                <input class="input" value="ben.twake.ap" data-step="err" style="border-color:var(--err)">
                 <div class="small" data-step="err" style="color:var(--err);margin-top:6px;display:flex;gap:6px;align-items:center">
-                  <svg class="ico"><use href="#i-error"/></svg>Aucun Cozy ne répond à cette adresse. Vérifiez l'orthographe ou votre connexion.
+                  <svg class="ico"><use href="#i-error"/></svg>Aucun espace Twake ne répond à cette adresse. Vérifiez l'orthographe ou votre connexion.
                 </div>
-                <div class="small muted" style="margin-top:6px" data-step="1">Exemples : <span class="path">prenom.mycozy.cloud</span>, <span class="path">prenom.twake.app</span>, ou l'adresse fournie par votre organisation.</div>
+                <div class="small muted" style="margin-top:6px" data-step="1">Exemples : <span class="path">prenom.twake.app</span>, ou l'adresse fournie par votre organisation.</div>
               </div>
               <div class="card small" style="background:var(--bg);border:0">
-                <b>Environnement de test</b> — la stack locale répond sur <span class="path">alice.cozy.localhost:8080</span> (et bob, claire…). Un menu caché (Ctrl+Maj+D) proposera les instances de test.
+                <b>Environnement de test</b> — un menu caché (Ctrl+Maj+D) proposera les comptes de test de la plateforme locale (alice, bob, claire…).
               </div>
               <div class="wiz-foot">
-                <a class="btn ghost" href="#">Je n'ai pas de Cozy</a>
+                <a class="btn ghost" href="#">Je n'ai pas de compte Twake</a>
                 <button class="btn primary" data-go="2">Continuer</button>
               </div>
             </section>
@@ -101,19 +101,19 @@
             <!-- Step 2: OAuth -->
             <section class="wiz-main" data-step="2">
               <h2>Autorisez Twake Desktop</h2>
-              <p class="muted">La connexion se fait sur votre Cozy : l'application ne voit jamais votre mot de passe.</p>
+              <p class="muted">La connexion se fait sur votre espace Twake : l'application ne voit jamais votre mot de passe.</p>
               <div class="oauth">
-                <div class="oauth-bar"><svg class="ico"><use href="#i-lock"/></svg>https://ben.mycozy.cloud/auth/authorize?client_id=…</div>
+                <div class="oauth-bar"><svg class="ico"><use href="#i-lock"/></svg>https://ben.twake.app/auth/authorize?client_id=…</div>
                 <div class="oauth-body">
-                  <div class="row"><span class="avatar av-ben" style="width:34px;height:34px">B</span><div><b>Ben</b><div class="small muted">ben.mycozy.cloud</div></div></div>
+                  <div class="row"><span class="avatar av-ben" style="width:34px;height:34px">B</span><div><b>Ben</b><div class="small muted">ben.twake.app</div></div></div>
                   <div class="small">Twake Desktop (cet ordinateur : <b class="only-win">PC-BEN</b><b class="only-mac">MacBook de Ben</b><b class="only-linux">ben-laptop</b>) demande l'accès à :</div>
                   <div class="perm"><svg class="ico"><use href="#i-open"/></svg>Vos fichiers et dossiers (lecture et écriture)</div>
-                  <div class="perm"><svg class="ico"><use href="#i-apps"/></svg>Vos applications Cozy</div>
-                  <div class="perm"><svg class="ico"><use href="#i-gear"/></svg>Les paramètres de votre Cozy (quota, nom)</div>
+                  <div class="perm"><svg class="ico"><use href="#i-apps"/></svg>Vos applications Twake</div>
+                  <div class="perm"><svg class="ico"><use href="#i-gear"/></svg>Les paramètres de votre compte (quota, nom)</div>
                   <div class="row" style="justify-content:flex-end;gap:8px"><button class="btn sm">Refuser</button><button class="btn primary sm" data-go="3">Autoriser</button></div>
                 </div>
               </div>
-              <p class="small muted">Si vous n'êtes pas connecté à votre Cozy, son écran de connexion (mot de passe, double authentification) s'affiche d'abord dans ce cadre.</p>
+              <p class="small muted">Si vous n'êtes pas connecté à votre espace Twake, son écran de connexion (mot de passe, double authentification) s'affiche d'abord dans ce cadre.</p>
               <div class="wiz-foot"><button class="btn" data-go="1">Retour</button></div>
             </section>
 
@@ -190,13 +190,13 @@
                   <span class="only-win">la zone de notification (en bas à droite).</span>
                   <span class="only-mac">la barre des menus (en haut à droite).</span>
                   <span class="only-linux">la barre supérieure (en haut à droite).</span>
-                  Cliquez sur son icône pour voir l'activité, ouvrir les applications Cozy ou les préférences.</span>
+                  Cliquez sur son icône pour voir l'activité, ouvrir les applications Twake ou les préférences.</span>
               </div>
               <div class="row">
                 <label class="row small"><span class="switch on"></span>Lancer au démarrage de la session</label>
               </div>
               <div class="row" style="margin-top:6px">
-                <button class="btn">Applications Cozy</button>
+                <button class="btn">Applications Twake</button>
                 <a class="btn primary" href="explorateur.html">
                   <span class="only-win">Ouvrir dans l'Explorateur</span><span class="only-mac">Ouvrir dans le Finder</span><span class="only-linux">Ouvrir dans Fichiers</span>
                 </a>
@@ -212,9 +212,9 @@
     <h2>Notes de conception</h2>
     <h3>Connexion</h3>
     <ul>
-      <li>OAuth 2 avec enregistrement dynamique du client (comme cozy-desktop) : le mot de passe est saisi sur la page du Cozy, affichée dans une fenêtre intégrée.</li>
-      <li>Le nom de l'appareil apparaît dans la liste des appareils connectés du Cozy (Paramètres › Appareils), d'où l'on peut le révoquer.</li>
-      <li>Avec un compte Twake (SSO/OIDC), la page du Cozy redirige vers le fournisseur d'identité, sans changement côté application.</li>
+      <li>OAuth 2 avec enregistrement dynamique du client (comme cozy-desktop) : le mot de passe est saisi sur la page de connexion de Twake (servie par cozy-stack), affichée dans une fenêtre intégrée.</li>
+      <li>Le nom de l'appareil apparaît dans la liste des appareils connectés du compte Twake (Paramètres › Appareils), d'où l'on peut le révoquer.</li>
+      <li>Avec le SSO d'une organisation (OIDC), la page de connexion de Twake redirige vers le fournisseur d'identité, sans changement côté application.</li>
     </ul>
     <h3>Emplacement</h3>
     <ul>
@@ -227,7 +227,7 @@
       <li>Le mode « à la demande » est le défaut demandé. L'arborescence complète (métadonnées) est toujours synchronisée, d'où le compteur d'éléments.</li>
       <li>Le préchargement continue en arrière-plan, même si l'assistant est fermé.</li>
     </ul>
-    <div class="q"><b>Question ouverte :</b> faut-il permettre plusieurs comptes Cozy en même temps (un Drive par compte) ? La maquette suppose un seul compte pour la v1.</div>
+    <div class="q"><b>Question ouverte :</b> faut-il permettre plusieurs comptes Twake en même temps (un Drive par compte) ? La maquette suppose un seul compte pour la v1.</div>
   </aside>
 </div>
 <script src="assets/common.js"></script>

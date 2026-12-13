@@ -1,8 +1,12 @@
 # Twake Desktop
 
-Electron desktop app (Linux, macOS, Windows): the whole Cozy Drive in the OS file explorer
+Electron desktop app (Linux, macOS, Windows) for the **Twake** platform: the whole Twake Drive in the OS file explorer
 (virtual file system, on-demand download, offline cache, sync with conflict handling),
-embedded OnlyOffice editing (local offline / collaborative online), Cozy apps in PWA-like windows.
+embedded OnlyOffice editing (local offline / collaborative online), Twake apps in PWA-like windows.
+
+**Branding:** everything user-facing says Twake (Twake Desktop, Twake Drive, Twake apps, "votre compte /
+espace Twake", instances like `ben.twake.app`). "Cozy" is only the name of the underlying technology
+(cozy-stack, cozy-drive, Cozy stack) and may appear in technical docs/notes only.
 
 ## Status
 Specification phase, deliverables validated one by one by Ben (no app code yet):

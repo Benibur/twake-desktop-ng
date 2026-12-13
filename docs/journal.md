@@ -22,3 +22,10 @@
 - Questions ouvertes notées dans les panneaux de la maquette : multi-comptes, seuil de taille
   pour le cache, fusion assistée par OnlyOffice, apps Twake (Mail, Chat) dans le lanceur, moteur
   OnlyOffice local (point le plus risqué).
+
+## 2026-12-13 — Retour de Ben sur la maquette : branding Twake
+- Tout ce que voit l'utilisateur est au nom de la plateforme **Twake** : « compte / espace Twake »,
+  « applications Twake », Twake Drive (historique, corbeille), instances en `ben.twake.app`. « Cozy »
+  ne reste que dans les notes techniques, comme nom de technologie (cozy-stack, cozy-drive, stack Cozy).
+  Règle ajoutée au `CLAUDE.md` du projet, pour les livrables suivants aussi.
+- Maquette publiée sur `https://maquette.tdesk.dev.sonadresse.com` (dev-hub, Authelia).

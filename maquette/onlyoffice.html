@@ -79,7 +79,7 @@
       <button data-v="pop">Détail du mode</button>
     </div>
     <div class="timeline">
-      <div data-tl="collab"><b>① Collaboratif</b>En ligne : co-édition en temps réel sur le serveur OnlyOffice du Cozy.</div>
+      <div data-tl="collab"><b>① Collaboratif</b>En ligne : co-édition en temps réel sur le serveur OnlyOffice de la plateforme Twake.</div>
       <div data-tl="recon"><b>② Coupure brève</b>Moins de 30 s : l'éditeur garde les modifications en mémoire et se reconnecte seul.</div>
       <div data-tl="local"><b>③ Mode local</b>Au-delà : bascule sur le moteur OnlyOffice embarqué, sans recharger le document.</div>
       <div data-tl="back"><b>④ Retour</b>Envoi de la version locale, puis réouverture en mode collaboratif.</div>
@@ -123,7 +123,7 @@
               </div>
               <div class="popover" data-m="pop">
                 <h4>Mode collaboratif</h4>
-                <div class="li"><svg class="ico st-offline"><use href="#i-check"/></svg><span>Vos modifications sont enregistrées sur votre Cozy en continu.</span></div>
+                <div class="li"><svg class="ico st-offline"><use href="#i-check"/></svg><span>Vos modifications sont enregistrées dans Twake Drive en continu.</span></div>
                 <div class="li"><svg class="ico st-offline"><use href="#i-users"/></svg><span>Alice et Claire éditent ce document avec vous.</span></div>
                 <div class="li"><svg class="ico muted"><use href="#i-info"/></svg><span>Si le réseau est coupé, vous continuez sans interruption en <b>mode local</b> : rien n'est perdu, l'envoi se fait au retour du réseau.</span></div>
                 <hr style="border:0;border-top:1px solid var(--line);margin:10px 0">
@@ -144,7 +144,7 @@
     <h2>Notes de conception</h2>
     <h3>Indicateur de mode</h3>
     <ul>
-      <li>Toujours visible dans la barre de titre : <span class="mode collab"><i></i>Collaboratif</span> <span class="mode local"><i></i>Local</span>, plus les avatars des co-éditeurs et l'état d'enregistrement (« sur le Cozy » / « sur cet ordinateur »).</li>
+      <li>Toujours visible dans la barre de titre : <span class="mode collab"><i></i>Collaboratif</span> <span class="mode local"><i></i>Local</span>, plus les avatars des co-éditeurs et l'état d'enregistrement (« dans Twake Drive » / « sur cet ordinateur »).</li>
       <li>Un clic sur la pastille explique le mode (voir « Détail du mode »).</li>
     </ul>
     <h3>Bascule sans perte</h3>
@@ -162,8 +162,8 @@
   const AV = { ben: '<span class="avatar av-ben">B</span>', alice: '<span class="avatar av-alice">A</span>', claire: '<span class="avatar av-claire">C</span>' };
   const I = (i, c = '') => `<svg class="ico ${c}"><use href="#i-${i}"/></svg>`;
   const S = {
-    collab: { pill: ['collab', 'Collaboratif'], avs: ['ben', 'alice', 'claire'], saved: I('check', 'st-offline') + 'Enregistré sur le Cozy', tray: 'ok', net: true, banner: '' },
-    pop: { pill: ['collab', 'Collaboratif'], avs: ['ben', 'alice', 'claire'], saved: I('check', 'st-offline') + 'Enregistré sur le Cozy', tray: 'ok', net: true, banner: '' },
+    collab: { pill: ['collab', 'Collaboratif'], avs: ['ben', 'alice', 'claire'], saved: I('check', 'st-offline') + 'Enregistré dans Twake Drive', tray: 'ok', net: true, banner: '' },
+    pop: { pill: ['collab', 'Collaboratif'], avs: ['ben', 'alice', 'claire'], saved: I('check', 'st-offline') + 'Enregistré dans Twake Drive', tray: 'ok', net: true, banner: '' },
     recon: { pill: ['recon', 'Reconnexion…'], avs: ['ben', 'alice', 'claire'], saved: I('pending', 'st-pending') + '3 modifications en attente', tray: 'sync', net: false,
       banner: `<div class="ebanner warn">${I('wifi-off')}<span class="grow"><b>Connexion perdue.</b>Continuez à écrire : vos modifications sont gardées et seront envoyées à la reconnexion.</span><span class="small muted">Nouvel essai dans 4 s</span></div>` },
     local: { pill: ['local', 'Local · hors ligne'], avs: ['ben'], saved: I('check', 'st-offline') + 'Enregistré sur cet ordinateur', tray: 'offline', net: false,
@@ -171,7 +171,7 @@
     back: { pill: ['sync', 'Envoi…'], avs: ['ben'], saved: I('sync', 'st-sync') + 'Envoi de vos modifications', tray: 'sync', net: true,
       banner: `<div class="ebanner brand">${I('wifi', 'st-sync')}<span class="grow"><b>Réseau rétabli.</b>Envoi de votre version, puis retour au mode collaboratif. Vous pouvez continuer à écrire.</span><div class="progress"><i style="width:70%"></i></div></div>` },
     backc: { pill: ['local', 'Local · version divergente'], avs: ['ben'], saved: I('check', 'st-offline') + 'Votre version est envoyée en copie', tray: 'conflict', net: true,
-      banner: `<div class="ebanner err">${I('conflict', 'st-conflict')}<span class="grow"><b>Alice a modifié ce document pendant votre absence.</b>Votre version est enregistrée sur le Cozy sous « Plan de lancement (conflit Ben 2026-12-11).docx ». Rien n'est perdu.</span>
+      banner: `<div class="ebanner err">${I('conflict', 'st-conflict')}<span class="grow"><b>Alice a modifié ce document pendant votre absence.</b>Votre version est enregistrée dans Twake Drive sous « Plan de lancement (conflit Ben 2026-12-11).docx ». Rien n'est perdu.</span>
         <button class="btn sm">Comparer</button><button class="btn sm">Rester sur ma copie</button><button class="btn sm primary">Ouvrir la version collaborative</button></div>` },
     cold: { pill: ['local', 'Local · hors ligne'], avs: ['ben'], saved: I('check', 'st-offline') + 'Enregistré sur cet ordinateur', tray: 'offline', net: false,
       banner: `<div class="ebanner info">${I('wifi-off')}<span class="grow"><b>Ouvert depuis votre copie hors ligne</b> (version du 10/12 à 18:04). Vos modifications seront envoyées au retour du réseau ; l'édition collaborative reprendra alors.</span></div>` },
