@@ -1,0 +1,13 @@
+{
+  "name": "tdesk-e2e",
+  "private": true,
+  "description": "End-to-end test harness for Twake Desktop NG (runs inside the tdesk-e2e container).",
+  "type": "module",
+  "scripts": {
+    "temoin": "node run-temoin.mjs"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "playwright-core": "^1.66.0"
+  }
+}

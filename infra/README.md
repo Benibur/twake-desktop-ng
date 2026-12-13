@@ -25,3 +25,17 @@ node tests/stack/smoke.mjs <file-id> <dossier>   # connexion, Drive, ouverture d
   et des cas limites (accents, nom interdit sous Windows, fichier vide, chemin de plus de 260
   caractères). Généré par `generate-small.py` (voir l'en-tête du script), chargé par `small/load.sh`.
 - À venir : `sharing` (dossier partagé et drive partagé entre alice, bob et claire), `large` (100 000 éléments).
+
+## Conteneur de test graphique (`infra/e2e/`, `tests/e2e/`)
+Image `tdesk-e2e:22.04` (Ubuntu 22.04, la plus ancienne supportée) : Xvfb, openbox, session D-Bus,
+observateur StatusNotifierItem minimal (`sni-watcher.py`, pour que l'icône de barre système puisse
+s'enregistrer et être vérifiée), gnome-keyring, FUSE 3, iproute2, bibliothèques d'Electron, Node 24.
+Lancé avec `/dev/fuse`, `SYS_ADMIN` et `NET_ADMIN` dans le Docker rootless (aucun sudo).
+
+```
+bin/e2e build               # construit l'image
+bin/e2e temoin [dossier]    # auto-test avec l'application Electron « témoin » (rapport + captures + journaux)
+bin/e2e shell               # shell dans le conteneur, session graphique démarrée
+```
+Dépendances de `tests/e2e/` : pnpm. Electron 45 n'a plus de script d'installation : `bin/e2e` lance
+`node_modules/electron/install.js` si le binaire manque.

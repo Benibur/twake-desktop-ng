@@ -158,3 +158,15 @@
 - Plan : lots 2 et 3 en parallèle ; seuils du lot 2 (100 000 éléments en moins de 5 min ; « à jour »
   en moins d'1 min sans changement ; 1 000 changements en moins de 2 min, scénario à confirmer) ;
   prototypes en VM RDP jusqu'au lot 9 ; Mac à la fin.
+
+## 2026-12-14 — Lot 1 : conteneur de test graphique Linux
+- Image `tdesk-e2e:22.04` (`infra/e2e/`, 1 Go) et application Electron « témoin » (`tests/e2e/`,
+  Electron 45.7.0, playwright-core 1.66.0). `bin/e2e temoin` vérifie, sans sudo : montage FUSE,
+  fenêtre et captures, accès à la stack de test, icône de barre système enregistrée (observateur SNI
+  maison sur D-Bus), coupure réseau (`ip link down`) puis retour, journaux JSON, rapport Markdown.
+  Tout est vert.
+- Pièges : pnpm 12 ne lit plus le champ `pnpm` de package.json (`allowBuilds` dans
+  pnpm-workspace.yaml) ; Electron 45 n'a de toute façon plus de script d'installation (lancer
+  `install.js`) ; `ip link set eth0 down` efface la route par défaut (la mémoriser, puis la restaurer
+  avec `ip route replace`).
+- Reste du lot 1 : VM (Ubuntu 24.04, Fedora, Windows 11 en évaluation), RDP, squelette de CI.
