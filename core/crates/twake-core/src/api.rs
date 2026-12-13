@@ -7,7 +7,34 @@ use crate::model::{ChangesPage, JsonApiFile};
 use crate::util::Md5Writer;
 use crate::{Error, Result};
 use std::io::Write;
+use std::net::ToSocketAddrs;
+use std::sync::Arc;
 use std::time::Duration;
+
+/// DNS resolution has its own timeout: `connect_timeout` does not cover it, and with the
+/// network down a `getaddrinfo` call was seen blocking for 30 s.
+const DNS_TIMEOUT: Duration = Duration::from_secs(4);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// System resolver (`getaddrinfo` on a blocking thread) bounded by [`DNS_TIMEOUT`].
+struct TimeoutResolver;
+
+impl reqwest::dns::Resolve for TimeoutResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let lookup = tokio::task::spawn_blocking(move || {
+                (host.as_str(), 0).to_socket_addrs().map(|it| it.collect::<Vec<_>>())
+            });
+            match tokio::time::timeout(DNS_TIMEOUT, lookup).await {
+                Ok(Ok(Ok(addrs))) => Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs),
+                Ok(Ok(Err(e))) => Err(e.into()),
+                Ok(Err(join)) => Err(join.into()),
+                Err(_) => Err(format!("DNS lookup timed out after {DNS_TIMEOUT:?}").into()),
+            }
+        })
+    }
+}
 
 /// Credentials: instance URL + OAuth access token (from `bin/stack token` in tests).
 #[derive(Debug, Clone)]
@@ -46,7 +73,8 @@ impl Client {
     pub fn new(creds: &Credentials) -> Result<Self> {
         let http = reqwest::blocking::Client::builder()
             .user_agent(concat!("twake-desktop-ng/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(CONNECT_TIMEOUT)
+            .dns_resolver(Arc::new(TimeoutResolver))
             // Whole-request timeout: generous, large downloads stream through it.
             .timeout(Duration::from_secs(600))
             .build()?;

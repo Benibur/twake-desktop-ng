@@ -47,7 +47,8 @@ function respond(body, type, status = 200) {
 
 async function handle(request) {
   const url = new URL(request.url);
-  const p = decodeURIComponent(url.pathname);
+  // The DS build bakes a cache-busting prefix into api.js ("/10.0.0-<hash>/web-apps/..."): strip it.
+  const p = decodeURIComponent(url.pathname).replace(/^\/\d+\.\d+\.\d+-[0-9a-f]+\//, '/');
   // Converted document served like the Document Server's cache (Editor.bin + media/*).
   let m = p.match(/^\/doc\/([^/]+)\/(.+)$/);
   if (m) {
@@ -58,9 +59,22 @@ async function handle(request) {
     if (media) return respond(media, MIME[path.extname(m[2]).toLowerCase()]);
     return respond('no such part', 'text/plain', 404);
   }
+  // Image upload (Insert > Image from file, paste): the DS stores it in the document folder as media/<name>.
+  m = p.match(/^\/upload\/([^/]+)/);
+  if (m && request.method === 'POST') {
+    const d = docs.get(m[1]);
+    if (!d) return respond('no doc', 'text/plain', 404);
+    const buf = Buffer.from(await request.arrayBuffer());
+    const ext = buf[0] === 0x89 ? 'png' : buf[0] === 0xff ? 'jpg' : buf.slice(0, 3).toString() === 'GIF' ? 'gif' : null;
+    if (!ext) return respond('unsupported image', 'text/plain', 415);
+    const name = `upload${Object.keys(d.media).length + 1}_${Date.now().toString(36)}.${ext}`;
+    d.media[name] = buf;
+    log('upload', { name, bytes: buf.length });
+    return respond(JSON.stringify({ ['media/' + name]: `oo://editor/doc/${m[1]}/media/${name}` }), 'application/json');
+  }
   let fsPath;
   if (p.startsWith('/local/')) fsPath = path.join(WEB, p.slice(7));
-  else if (/^\/(web-apps|sdkjs|sdkjs-plugins|fonts)\//.test(p)) fsPath = path.join(DS, p);
+  else if (/^\/(web-apps|sdkjs|sdkjs-plugins|fonts|dictionaries)\//.test(p)) fsPath = path.join(DS, p);
   if (!fsPath || !fsPath.startsWith(p.startsWith('/local/') ? WEB : DS)) {
     log('403', { url: request.url.slice(0, 200) });
     return respond('forbidden', 'text/plain', 403);
@@ -93,10 +107,11 @@ async function loadDocument(filePath) {
 ipcMain.handle('otl:save', async (_e, { key, bin }) => {
   const d = docs.get(key);
   const t = Date.now();
-  const r = x2t.convert(typeof bin === 'string' ? Buffer.from(bin, 'latin1') : Buffer.from(bin), 'bin', d.ext);
+  const r = x2t.convert(typeof bin === 'string' ? Buffer.from(bin, 'latin1') : Buffer.from(bin), 'bin', d.ext, d.media);
   fs.mkdirSync(OUT, { recursive: true });
   const outPath = path.join(OUT, d.name.replace(/(\.[^.]+)$/, '-saved$1'));
   fs.writeFileSync(outPath, r.data);
+  fs.writeFileSync(outPath + '.Editor.bin', typeof bin === 'string' ? Buffer.from(bin, 'latin1') : Buffer.from(bin)); // memory snapshot (debug)
   log('saved', { path: outPath, bytes: r.data.length, binChars: bin.length, x2tMs: r.ms, totalMs: Date.now() - t });
   return { path: outPath, bytes: r.data.length };
 });

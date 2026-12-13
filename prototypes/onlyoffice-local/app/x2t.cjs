@@ -25,8 +25,9 @@ function rmrf(FS, p) {
 }
 
 // Convert `input` (Buffer/Uint8Array/string) from extension `from` to `to` ('bin' = Editor.bin).
+// `inputMedia` = { name: Buffer } images referenced by an Editor.bin input.
 // Returns { data: Buffer, media: { 'image1.png': Buffer, ... }, ms }.
-function convert(input, from, to) {
+function convert(input, from, to, inputMedia = {}) {
   if (!M) throw new Error('x2t not ready');
   const FS = M.FS;
   rmrf(FS, '/working');
@@ -34,6 +35,8 @@ function convert(input, from, to) {
   try { FS.mkdir('/tmp'); } catch {}
   const inName = `/working/in.${from}`, outName = `/working/out.${to}`;
   FS.writeFile(inName, typeof input === 'string' ? input : new Uint8Array(input));
+  // Editor.bin references images as media/<name>: x2t expects them next to the input, like in the DS cache folder.
+  for (const [n, buf] of Object.entries(inputMedia)) FS.writeFile('/working/media/' + n, new Uint8Array(buf));
   FS.writeFile('/working/params.xml', '<?xml version="1.0" encoding="utf-8"?>'
     + '<TaskQueueDataConvert xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">'
     + `<m_sFileFrom>${inName}</m_sFileFrom><m_sFileTo>${outName}</m_sFileTo>`

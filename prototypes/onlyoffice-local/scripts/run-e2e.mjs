@@ -15,6 +15,7 @@ const CASES = [
   { file: 'Plan de lancement.docx', part: 'word/document.xml', tag: 'docx' },
   { file: 'Budget 2027.xlsx', part: 'xl/sharedStrings.xml', tag: 'xlsx' },
   { file: 'Présentation comité.pptx', part: 'ppt/slides/slide1.xml', tag: 'pptx' },
+  { file: '/repo/out/fixtures/Avec image.docx', part: 'word/document.xml', tag: 'img', media: true }, // scripts/make-image-docx.py
 ].filter(c => !only.length || only.includes(c.tag));
 
 const results = [];
@@ -32,7 +33,7 @@ for (const c of CASES) {
   const t0 = Date.now();
   const app = await electron.launch({
     executablePath: 'node_modules/electron/dist/electron',
-    args: ['--no-sandbox', 'app/main.cjs', path.join(DATA, c.file)],
+    args: ['--no-sandbox', 'app/main.cjs', path.resolve(DATA, c.file)],
     env: { ...process.env, OTL_OUT: outDir, OTL_LOG: logFile },
   });
   app.process().stdout.on('data', d => logStream.write(d));
@@ -49,7 +50,7 @@ for (const c of CASES) {
   const frame = win.frameLocator('iframe[name="frameEditor"]');
   // Type a marker in the document.
   try {
-    if (c.tag === 'docx') {
+    if (c.tag === 'docx' || c.tag === 'img') {
       await frame.locator('#editor_sdk').click({ position: { x: 400, y: 300 } });
       await win.keyboard.press('Control+End');
       await win.keyboard.press('Enter');
@@ -61,20 +62,18 @@ for (const c of CASES) {
       await win.keyboard.type(marker, { delay: 20 });
       await win.keyboard.press('Enter');
     } else {
-      // Presentation: select the first text shape of slide 1 with the API, then type at the end of it.
-      await frame.locator('#editor_sdk').click({ position: { x: 600, y: 300 } });
+      // Presentation: click into the title text of slide 1 (window coordinates, 1400x900 window), go to line end.
+      await win.mouse.click(1000, 421);
       await sleep(500);
-      await win.evaluate(() => {
-        const api = window.otlHost.editorApi();
-        const slide = api.WordControl.m_oLogicDocument.Slides[0];
-        const sp = slide.cSld.spTree.find(s => s.txBody || (s.getDocContent && s.getDocContent()));
-        api.WordControl.m_oLogicDocument.SetThumbnailsFocusElement && 0;
-        sp.select(slide.graphicObjects, 0);
-        slide.graphicObjects.selection.textSelection = sp;
-        sp.getDocContent().MoveCursorToEndPos();
-        api.WordControl.m_oLogicDocument.Document_UpdateSelectionState();
-      });
+      await win.keyboard.press('End');
       await win.keyboard.type(` ${marker}`, { delay: 20 });
+    }
+    if (c.tag === 'img') {
+      // Insert a new image from a local file (editor's own file dialog -> POST /upload handled by the protocol).
+      const chooser = win.waitForEvent('filechooser', { timeout: 10000 });
+      await win.evaluate(() => { window.otlHost.editorApi().asc_addImage(); });
+      await (await chooser).setFiles(path.join(DATA, 'Maquettes/Écran accueil.png'));
+      await sleep(2000);
     }
   } catch (e) { check(`${c.tag} : saisie`, false, String(e.message).slice(0, 200)); }
   await sleep(1500);
@@ -89,6 +88,15 @@ for (const c of CASES) {
   let direct;
   try { direct = await win.evaluate(() => window.otlHost.save('direct')); } catch (e) { direct = { error: String(e.message) }; }
   check(`${c.tag} : lecture du document en mémoire (asc_nativeGetFile) + x2t`, !!(direct && direct.bytes), JSON.stringify(direct));
+  // Same extraction, but from the Electron MAIN process into the editor frame (webFrameMain.executeJavaScript):
+  // this path works whatever the frame's origin, i.e. also for the ONLINE editor served by the Document Server.
+  const viaMain = await app.evaluate(async ({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows()[0].webContents;
+    const f = wc.mainFrame.framesInSubtree.find(fr => fr.name === 'frameEditor');
+    const r = await f.executeJavaScript('(() => { const a = (window.Asc && Asc.editor) || window.editor; const t = performance.now(); const b = a.asc_nativeGetFile(); return { head: b.slice(0, 20), len: b.length, ms: Math.round(performance.now() - t), origin: location.origin }; })()');
+    return r;
+  });
+  check(`${c.tag} : extraction depuis le processus principal (webFrameMain)`, !!(viaMain && viaMain.len > 0), JSON.stringify(viaMain));
   await sleep(500);
   await win.screenshot({ path: path.join(outDir, '3-enregistre.png') });
 
@@ -99,6 +107,10 @@ for (const c of CASES) {
       const xml = unzipPart(savedPath, c.part);
       check(`${c.tag} : le fichier enregistré contient la modification`, xml.includes(marker), `${path.basename(savedPath)}:${c.part} ${xml.includes(marker) ? 'contient' : 'ne contient pas'} « ${marker} »`);
       fs.writeFileSync(path.join(outDir, 'saved-part.xml'), xml);
+      if (c.media) {
+        const names = execFileSync('python3', ['-c', 'import sys,zipfile;print(" ".join(n for n in zipfile.ZipFile(sys.argv[1]).namelist() if "/media/" in n))', savedPath], { encoding: 'utf8' }).trim();
+        check(`${c.tag} : image d'origine conservée + image insérée enregistrée`, names.split(' ').filter(Boolean).length >= 2, names || 'aucun media');
+      }
     } catch (e) { check(`${c.tag} : relecture du fichier enregistré`, false, String(e.message).slice(0, 200)); }
   }
   await app.close();

@@ -44,10 +44,10 @@ impl ContentCache {
         let result = (|| {
             let f = File::create(&tmp)?;
             let d = client.download(&node.id, BufWriter::new(f))?;
-            if let Some(expected) = &node.md5 {
-                if &d.md5 != expected {
-                    return Err(Error::Integrity { expected: expected.clone(), actual: d.md5 });
-                }
+            if let Some(expected) = &node.md5
+                && &d.md5 != expected
+            {
+                return Err(Error::Integrity { expected: expected.clone(), actual: d.md5 });
             }
             Ok(d)
         })();

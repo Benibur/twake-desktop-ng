@@ -32,6 +32,30 @@ struct Handle {
     file: Mutex<Option<Arc<File>>>,
 }
 
+/// Shared "offline hint": Unix time of the last network failure (0 = online).
+/// Set by failed downloads and by the poll thread, cleared by a successful pull.
+/// While it is recent, reads of non-cached files fail at once instead of waiting
+/// for DNS/connect timeouts again (the kernel may retry a failed read several times).
+#[derive(Clone, Default)]
+pub struct NetState(Arc<AtomicU64>);
+
+impl NetState {
+    const HOLD_SECS: u64 = 10;
+    fn now() -> u64 {
+        std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    }
+    pub fn set_offline(&self) {
+        self.0.store(Self::now(), Ordering::Relaxed);
+    }
+    pub fn set_online(&self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+    pub fn recently_offline(&self) -> bool {
+        let t = self.0.load(Ordering::Relaxed);
+        t != 0 && Self::now().saturating_sub(t) < Self::HOLD_SECS
+    }
+}
+
 pub struct TwakeFs {
     store: Mutex<Store>,
     client: Option<Arc<Client>>,
@@ -40,6 +64,7 @@ pub struct TwakeFs {
     gid: u32,
     handles: Mutex<HashMap<u64, Arc<Handle>>>,
     next_fh: AtomicU64,
+    net: NetState,
 }
 
 fn errno_of(e: &Error) -> Errno {
@@ -50,7 +75,7 @@ fn errno_of(e: &Error) -> Errno {
 }
 
 impl TwakeFs {
-    pub fn new(store: Store, client: Option<Arc<Client>>, cache: ContentCache) -> Self {
+    pub fn new(store: Store, client: Option<Arc<Client>>, cache: ContentCache, net: NetState) -> Self {
         // SAFETY: getuid/getgid cannot fail.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         Self {
@@ -61,6 +86,7 @@ impl TwakeFs {
             gid,
             handles: Mutex::new(HashMap::new()),
             next_fh: AtomicU64::new(1),
+            net,
         }
     }
 
@@ -104,6 +130,9 @@ impl TwakeFs {
 
     /// Opens the cached content of `node`, downloading it first if needed.
     fn open_content(&self, node: &Node) -> Result<File, Error> {
+        if node.size == 0 {
+            return Ok(File::open("/dev/null")?); // nothing to download
+        }
         if let Some(f) = self.cached_file(node)? {
             return Ok(f);
         }
@@ -117,8 +146,19 @@ impl TwakeFs {
             .client
             .as_ref()
             .ok_or_else(|| Error::Network("no credentials: offline-only mount".into()))?;
+        if self.net.recently_offline() {
+            return Err(Error::Network("offline (recent network failure)".into()));
+        }
         let t0 = std::time::Instant::now();
-        let entry = self.cache.download(client, node)?;
+        let entry = match self.cache.download(client, node) {
+            Ok(e) => e,
+            Err(e) => {
+                if e.is_network() {
+                    self.net.set_offline();
+                }
+                return Err(e);
+            }
+        };
         tracing::info!(
             id = %node.id, name = %node.name, bytes = entry.size,
             ms = t0.elapsed().as_millis() as u64, "downloaded on demand"
@@ -147,13 +187,15 @@ impl TwakeFs {
     fn xattr_value(&self, node: &Node, name: &str) -> Result<Option<Vec<u8>>, Errno> {
         Ok(match name {
             XATTR_STATE if !node.is_dir() => {
-                let cached = self
-                    .store
-                    .lock()
-                    .unwrap()
-                    .cache_valid_for(node)
-                    .map_err(|_| Errno::EIO)?
-                    .is_some_and(|e| std::path::Path::new(&e.path).exists());
+                // An empty file has no content to download: always available.
+                let cached = node.size == 0
+                    || self
+                        .store
+                        .lock()
+                        .unwrap()
+                        .cache_valid_for(node)
+                        .map_err(|_| Errno::EIO)?
+                        .is_some_and(|e| std::path::Path::new(&e.path).exists());
                 Some(if cached { b"cached".to_vec() } else { b"online".to_vec() })
             }
             XATTR_ID => Some(node.id.as_bytes().to_vec()),
@@ -299,6 +341,10 @@ impl Filesystem for TwakeFs {
         reply.data(&buf[..done]);
     }
 
+    fn flush(&self, _req: &Request, _ino: INodeNo, _fh: FileHandle, _lock_owner: LockOwner, reply: ReplyEmpty) {
+        reply.ok(); // read-only for now: nothing to flush
+    }
+
     fn release(
         &self,
         _req: &Request,
@@ -311,6 +357,20 @@ impl Filesystem for TwakeFs {
     ) {
         self.handles.lock().unwrap().remove(&fh.0);
         reply.ok();
+    }
+
+    fn ioctl(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: FileHandle,
+        _flags: fuser::IoctlFlags,
+        _cmd: u32,
+        _in_data: &[u8],
+        _out_size: u32,
+        reply: fuser::ReplyIoctl,
+    ) {
+        reply.error(Errno::from_i32(libc::ENOTTY)); // e.g. TCGETS from isatty(): not a tty
     }
 
     fn getxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, size: u32, reply: ReplyXattr) {

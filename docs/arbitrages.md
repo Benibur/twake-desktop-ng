@@ -37,7 +37,7 @@ qui paraissent sûres ; elles sont listées ici pour validation après coup. Tou
 | Jeu de données `small` + `bin/stack reset` | ✅ | 21 fichiers, cas limites |
 | Conteneur de test graphique `tdesk-e2e` + témoin Electron | ✅ | 7 vérifications vertes : FUSE, fenêtre, captures, icône de barre système (SNI), coupure et retour réseau, journaux |
 | VM Ubuntu 24.04 | ✅ | Bureau GNOME en français, session automatique, SSH par clé, RDP (authentification vérifiée avec FreeRDP), capture QMP, coupure réseau par QMP puis reconnexion automatique |
-| VM Fedora 45 | ✅ | Idem (authentification RDP vérifiée) ; visite guidée de GNOME désactivée (reconstruction en cours au moment de la rédaction) |
+| VM Fedora 45 | ✅ | Idem (authentification RDP vérifiée) ; visite guidée de GNOME désactivée (image reconstruite, vérifiée par capture) |
 | VM Windows 11 Entreprise (évaluation) | ✅ | Installée sans intervention en environ 7 min, SSH par clé (PowerShell), RDP vérifié (bon et mauvais mot de passe) |
 | CI GitHub Actions | ⏸ | Écrite et validée localement (shellcheck, YAML) ; s'exécutera au premier envoi |
 | Coupure réseau d'une VM Windows | ⏸ | `dockur/windows` n'expose pas QMP : à outiller au lot 4 (règle de pare-feu dans le conteneur ou désactivation de la carte côté invité) |

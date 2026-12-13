@@ -88,7 +88,8 @@ fn main() -> Result<()> {
         1 => tracing::Level::DEBUG,
         _ => tracing::Level::TRACE,
     };
-    tracing_subscriber::fmt().with_writer(std::io::stderr).with_max_level(level).init();
+    let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(ansi).with_max_level(level).init();
 
     let data_dir = cli.data_dir.clone().unwrap_or_else(|| home().join(".local/share/twake-desktop"));
     let cache_dir = cli.cache_dir.clone().unwrap_or_else(|| home().join(".cache/twake-desktop"));
@@ -153,6 +154,18 @@ fn ls(store: &Store, dir: &twake_core::store::Node, recursive: bool, prefix: &mu
 }
 
 fn mount(cli: &Cli, db_path: &Path, cache_dir: &Path, mountpoint: &Path, poll: u64, threads: usize) -> Result<()> {
+    // Block SIGINT/SIGTERM before any thread is spawned (threads inherit the mask);
+    // a dedicated thread waits for them and unmounts.
+    // SAFETY: plain libc signal-set manipulation on a local sigset_t.
+    let set = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
+    };
+    let net = fs::NetState::default();
     let creds = credentials(cli)?;
     let client = creds.as_ref().map(Client::new).transpose()?.map(Arc::new);
     let mut store = Store::open(db_path)?;
@@ -167,6 +180,7 @@ fn mount(cli: &Cli, db_path: &Path, cache_dir: &Path, mountpoint: &Path, poll: u
     // Periodic pull on its own connection (WAL: readers are not blocked).
     if let (Some(c), true) = (client.clone(), poll > 0) {
         let db_path = db_path.to_owned();
+        let net = net.clone();
         std::thread::spawn(move || {
             let mut store = match Store::open(&db_path) {
                 Ok(s) => s,
@@ -177,6 +191,7 @@ fn mount(cli: &Cli, db_path: &Path, cache_dir: &Path, mountpoint: &Path, poll: u
                 std::thread::sleep(Duration::from_secs(poll));
                 match sync::pull(&c, &mut store, 2000) {
                     Ok(st) => {
+                        net.set_online();
                         if offline {
                             tracing::info!("back online");
                             offline = false;
@@ -186,6 +201,7 @@ fn mount(cli: &Cli, db_path: &Path, cache_dir: &Path, mountpoint: &Path, poll: u
                         }
                     }
                     Err(e) if e.is_network() => {
+                        net.set_offline();
                         if !offline {
                             tracing::warn!("offline, will retry: {e}");
                             offline = true;
@@ -198,20 +214,12 @@ fn mount(cli: &Cli, db_path: &Path, cache_dir: &Path, mountpoint: &Path, poll: u
     }
 
     let cache = ContentCache::new(cache_dir)?;
-    let fs = fs::TwakeFs::new(store, client, cache);
+    let fs = fs::TwakeFs::new(store, client, cache, net);
 
-    // Block SIGINT/SIGTERM in every thread; a dedicated thread waits for them and unmounts.
-    let set = unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGINT);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
-    };
     let mp = mountpoint.to_owned();
     std::thread::spawn(move || {
         let mut sig = 0;
+        // SAFETY: `set` is a valid, initialized sigset_t.
         unsafe { libc::sigwait(&set, &mut sig) };
         tracing::info!("signal {sig}: unmounting");
         let status = std::process::Command::new("fusermount3").arg("-u").arg("-z").arg(&mp).status();

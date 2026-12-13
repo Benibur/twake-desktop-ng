@@ -116,6 +116,10 @@ ip link set eth0 up
 [ -n "$DEF6" ] && ip -6 route replace $DEF6
 for _ in $(seq 1 30); do curl -s -m 3 -o /dev/null https://alice.cozy.tdesk.dev.sonadresse.com/ && break; sleep 0.5; done
 ip route show default
+# The poll thread (every 5 s) notices the network is back and clears the offline hint.
+t=$(now)
+for _ in $(seq 1 40); do grep -q "back online" /out/mount.log && break; sleep 0.5; done
+grep -q "back online" /out/mount.log && pass "poll thread saw the network back after $(elapsed $t)s" || fail "no 'back online'"
 got=$(md5b64 "$MNT$UNCACHED" 2>/dev/null)
 [ "$got" = "$(srv "$UNCACHED" md5)" ] && pass "read after reconnection works (md5 ok)" || fail "read after reconnection: '$got'"
 
