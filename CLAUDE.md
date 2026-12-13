@@ -13,10 +13,12 @@ espace Twake", instances like `ben.twake.app`). "Cozy" is only the name of the u
 (cozy-stack, cozy-drive, Cozy stack) and may appear in technical docs/notes only.
 
 ## Status
-Specification phase, deliverables validated one by one by Ben (no app code yet):
-1. Mockup (`maquette/`, in review), 2. Architecture file (`docs/architecture/`: architecture.md + onlyoffice.md; PWA part pending), 3. Test env (`docs/environnement/`, v0.1 proposed),
-(older note: v0.1 partial: VFS,
-sync, offline, DB, tray — OnlyOffice and PWA pending), 3. Test/build/deploy environment, 4. Delivery plan.
+Specification phase, deliverables validated one by one by Ben (no app code until the plan is validated):
+1. Mockup (`maquette/`) — in review by Ben.
+2. Architecture (`docs/architecture/architecture.md`, `onlyoffice.md`) — proposed; Rust core + SQLite
+   accepted (ADR 001/003); PWA part still to write.
+3. Test/build/deploy environment (`docs/environnement/environnement-de-test.md`, ADR 008-012) — proposed.
+4. Delivery plan — not started.
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
 See `docs/journal.md`.
 
@@ -26,6 +28,7 @@ See `docs/journal.md`.
 - `~/dev/cozy-desktop` (cozy-labs/cozy-desktop): existing JS sync client (PouchDB, path-keyed;
   `core/sync`, `core/merge.js`, `core/remote/watcher`) — source of edge cases and scenarios.
 - Online docs: https://docs.cozy.io/en/cozy-stack/ and https://docs.cozy.io/en/
+- `~/dev/ref-onlyoffice/{sdkjs,server,web-apps}`: OnlyOffice sources (read-only, for the offline editor study).
 - `git pull` them before relying on details: cozy-stack changes often.
 
 ## Layout
