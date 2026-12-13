@@ -1,0 +1,533 @@
+# Twake Desktop — dossier d'architecture
+
+_Version 0.1 (premier jet), 2026-12-13. Statut : **proposé**, en attente de validation par Ben._
+
+**Périmètre de ce premier jet** : système de fichiers virtuel (VFS), synchronisation du Drive,
+cache et hors ligne, base de données locale, panneau de la barre système.
+**Pas encore traités** (après la relecture de la maquette) : édition OnlyOffice, applications Twake
+en mode PWA (dont Drive hors ligne), mises à jour automatiques, packaging et signature (étape 3).
+
+Vocabulaire : **Twake** est la plateforme et la marque ; **Cozy** (cozy-stack, cozy-drive) est la
+technologie sur laquelle elle repose. Le dossier emploie « Cozy » uniquement pour ces composants techniques.
+
+---
+
+## 1. En bref
+
+| Brique | Choix proposé | Principale raison |
+|---|---|---|
+| Découpage | **Interface Electron** séparée d'un **service de synchronisation** qui tourne sans elle | Le VFS doit répondre même si la fenêtre est fermée ou plantée |
+| Langage du cœur (synchro, base, client API) | **Rust**, une seule bibliothèque partagée par les trois OS | Doit tourner dans un service, dans un pilote Windows et **dans l'extension macOS**, où Node.js ne peut pas tourner |
+| VFS Windows | **Cloud Files API** (fichiers fantômes « à la demande », comme OneDrive) | Seule API qui donne les états natifs de l'Explorateur |
+| VFS macOS | **File Provider** (extension « répliquée ») | Seule voie supportée par Apple ; macFUSE exige une extension noyau |
+| VFS Linux | **FUSE 3** (crate `fuser`) monté dans `~/Twake Drive` | Standard, sans privilège, toutes les applications le voient |
+| Base locale | **SQLite** (mode WAL) | Robuste, transactions, requêtes sur l'arborescence, outillage |
+| Identité des fichiers | **Identifiant serveur** (pas le chemin) | Les déplacements et renommages deviennent triviaux et sûrs |
+| Modèle de synchro | **Trois états par élément** (base commune, local, distant) + **journal d'opérations** persistant | Conflits détectés sans ambiguïté, rejeu fiable après une coupure |
+| Communication interface ↔ service | **JSON-RPC** sur socket local (Linux, Windows) ; XPC sur macOS | Simple, versionnable, testable en ligne de commande |
+| Panneau de la barre système | **Tray Electron** + fenêtre sans cadre ancrée (Win, macOS) ; **menu natif** + fenêtre « Activité » (Linux) | GNOME n'affiche que des menus natifs |
+
+---
+
+## 2. Vue d'ensemble
+
+### 2.1 Schéma des composants
+
+```mermaid
+flowchart TB
+  subgraph OS["Système d'exploitation"]
+    Explorer["Explorateur Windows / Finder / Fichiers<br/>+ applications (Word, éditeurs…)"]
+    Keychain[("Coffre de secrets<br/>(jetons OAuth)")]
+  end
+
+  subgraph UI["Interface Electron — twake-desktop (TypeScript)"]
+    Tray["Icône + panneau<br/>barre système"]
+    Prefs["Assistant, préférences,<br/>résolution des conflits"]
+    Later["(plus tard) éditeur OnlyOffice,<br/>fenêtres PWA"]
+  end
+
+  subgraph Svc["Service twake-sync — Linux et Windows (Rust)"]
+    Core["twake-core<br/>moteur de synchro + client API"]
+    VFSL["Adaptateur Linux<br/>FUSE 3"]
+    VFSW["Adaptateur Windows<br/>Cloud Files API"]
+    DB[("SQLite<br/>arborescence, journal,<br/>cache, activité")]
+    Blobs[("Cache de contenu<br/>(Linux)")]
+  end
+
+  subgraph Mac["Extension File Provider — macOS (Swift)"]
+    CoreM["twake-core<br/>(même bibliothèque Rust)"]
+  end
+
+  subgraph Twake["Plateforme Twake (cozy-stack)"]
+    API["API fichiers REST<br/>/files, /files/_changes"]
+    RT["Temps réel<br/>WebSocket /realtime"]
+    Auth["OAuth 2<br/>/auth"]
+  end
+
+  Explorer <--> VFSL
+  Explorer <--> VFSW
+  Explorer <--> CoreM
+  Tray <-->|"JSON-RPC (socket local)"| Core
+  Tray <-.->|"XPC (macOS)"| CoreM
+  VFSL --- Core
+  VFSW --- Core
+  Core --- DB
+  Core --- Blobs
+  Core -.- Keychain
+  Core <-->|HTTPS| API
+  Core <--> Auth
+  RT -->|notifications| Core
+  CoreM <-->|HTTPS| API
+```
+
+### 2.2 Processus
+
+| Processus | Rôle | Démarrage |
+|---|---|---|
+| **Interface Electron** (`twake-desktop`) | Icône et panneau de la barre système, assistant, préférences, résolution des conflits ; plus tard, éditeur OnlyOffice et fenêtres PWA. **Ne touche ni aux fichiers ni au réseau du Drive** : elle interroge le service. | À l'ouverture de session (réglable), ou par l'utilisateur |
+| **Service de synchronisation** (`twake-sync`, Linux et Windows) | Moteur de synchro, base SQLite, client API, adaptateur VFS. | À l'ouverture de session, **indépendamment de l'interface** : service `systemd --user` sur Linux, tâche de démarrage par utilisateur sur Windows |
+| **Extension File Provider** (macOS) | Même rôle que le service, dans le cadre imposé par Apple : c'est macOS qui la lance et l'arrête, à la demande. | Par le système (`fileproviderd`) |
+
+**Pourquoi séparer l'interface du service ?**
+- Le VFS doit répondre à l'Explorateur même quand aucune fenêtre n'est ouverte. Sur Windows, si le
+  « fournisseur » ne tourne pas, ouvrir un fichier fantôme échoue avec « le fournisseur cloud ne
+  fonctionne pas ». Un plantage de l'interface (une page web, des Mo de JavaScript) ne doit pas bloquer
+  l'accès aux fichiers.
+- Sur macOS, c'est de toute façon imposé : l'extension est un processus à part, lancé par le système,
+  qui peut tourner sans l'application principale.
+- Le service se teste seul, sans interface : c'est ce qui permettra à Claude Code de vérifier la synchro
+  sur le serveur (étape 3).
+
+### 2.3 Échanges
+
+| De → vers | Canal | Contenu |
+|---|---|---|
+| Interface ↔ service | JSON-RPC 2.0 sur socket Unix (Linux) ou tube nommé (Windows), réservé à l'utilisateur | Requêtes (état, activité, épingler un dossier, résoudre un conflit, pause) et événements poussés (progression, changement d'état, nouveau conflit) |
+| Interface ↔ extension macOS | XPC (service exposé par l'extension), via un petit module natif Node | Mêmes messages, transportés autrement |
+| Service ↔ Twake | HTTPS (API `/files`), WebSocket (`/realtime`) | Liste des changements, téléchargements, envois, déplacements, corbeille, versions |
+| Service ↔ OS | API VFS de chaque plateforme | Création de fichiers fantômes, téléchargement à la demande, notifications de modification locale |
+| Service ↔ coffre de secrets | Gestionnaire d'identifiants Windows, Trousseau macOS (groupe partagé avec l'extension), Secret Service sur Linux (libsecret) | Jetons OAuth (jamais en clair sur le disque) |
+
+---
+
+## 3. Choix techniques, brique par brique
+
+### 3.1 Langage du cœur : Rust
+
+**Retenu : une bibliothèque Rust (`twake-core`)** qui contient le moteur de synchro, la base SQLite
+et le client de l'API Twake. Elle est utilisée par le service `twake-sync` (Linux, Windows) et embarquée
+dans l'extension File Provider (macOS) grâce à des liaisons Swift générées (UniFFI, l'outil de Mozilla).
+
+**Pourquoi**
+- **Le même code doit tourner dans trois contextes** : un service d'arrière-plan, les rappels du
+  pilote Cloud Files sous Windows (appelés à chaud par le système, sensibles à la latence) et une
+  extension macOS **où Node.js ne peut pas tourner**. Un cœur en TypeScript obligerait à écrire le
+  moteur deux fois sur macOS.
+- Les liaisons VFS existent en Rust : `fuser` (FUSE, maintenu), `cloud-filter` (Cloud Files) et
+  `windows-rs` (toutes les API Windows, maintenu par Microsoft).
+- Sûreté mémoire et performance pour un processus qui tourne en permanence et sert des fichiers au système.
+
+**Écartés**
+- **TypeScript dans le processus principal d'Electron** (comme cozy-desktop) : impossible dans
+  l'extension macOS ; il faudrait une interface lancée en permanence ; les liaisons FUSE pour Node
+  (`fuse-native`) ne sont plus maintenues, et il n'en existe pas de fiable pour Cloud Files.
+- **Go** : bon pour un service, mais liaisons Cloud Files pauvres et intégration Swift malcommode.
+- **C# / .NET** : excellent sous Windows (exemples officiels), faible ailleurs.
+- **C++** : possible partout, mais plus risqué (mémoire) et plus lent à écrire.
+
+**Ce que l'on garde de cozy-desktop** (client de synchro Cozy existant, en JavaScript, toujours maintenu) :
+ses cas limites, ses tests de scénarios et sa façon d'utiliser l'API de la plateforme sont une
+mine d'informations. En revanche, son moteur repose sur une **copie complète** du Drive dans un dossier
+normal surveillé (pas de fichiers à la demande), et ses métadonnées sont indexées **par chemin** dans
+PouchDB, ce qui rend les déplacements et les renommages délicats (voir § 4.1).
+
+### 3.2 VFS Windows : Cloud Files API
+
+**Retenu : la Cloud Files API** (Windows 10 1709 et suivants), celle de OneDrive, Dropbox et Nextcloud.
+
+**Fonctionnement**
+- Le dossier `C:\Users\<nom>\Twake Drive` est déclaré comme **racine de synchronisation**. Windows
+  l'affiche alors dans le volet de navigation, avec la colonne **État** et les commandes « Toujours
+  conserver sur cet appareil » et « Libérer de l'espace ».
+- Chaque fichier du Drive y existe sous forme de **fichier fantôme** (placeholder) : un vrai fichier
+  NTFS de taille annoncée, mais sans contenu. Une petite étiquette binaire y stocke l'identifiant
+  serveur.
+- À l'ouverture, Windows appelle le service (rappel `FETCH_DATA`), qui **diffuse** le contenu depuis
+  Twake pendant que l'application attend. Le fichier devient « hydraté ».
+- « Toujours conserver » correspond à l'état **épinglé** (`PINNED`), « Libérer de l'espace » à la
+  **déshydratation**. Les deux peuvent venir de l'utilisateur, du service, ou de l'Assistant Stockage
+  de Windows.
+- **Les modifications locales ne passent pas par le service** : ce sont de vrais fichiers. Il faut
+  donc surveiller le dossier (`ReadDirectoryChangesW`) et l'état « synchronisé / non synchronisé » que
+  Windows tient à jour pour chaque fichier fantôme. C'est le point le plus délicat sous Windows.
+- Les états « en attente d'envoi » et « en conflit » s'affichent par des **propriétés personnalisées**
+  (`StorageProviderItemProperty`, icône dans la colonne État).
+
+**Liaison Rust** : la crate `cloud-filter` (fork de `wincs`, licence MIT) couvre l'enregistrement de la
+racine, les fichiers fantômes, l'hydratation, l'épinglage et les notifications. Elle se dit elle-même
+**expérimentale** et signale deux bugs Windows reproduits. Plan : partir d'elle et la corriger, ou
+écrire une couche fine au-dessus de `windows-rs` si elle bloque. **À valider dans le prototype Windows.**
+
+**Écartés**
+- **ProjFS** (Projected File System, conçu pour les gros dépôts git) : pas d'états dans l'Explorateur,
+  pas de « Libérer de l'espace », non prévu pour ce cas.
+- **WinFsp / Dokan** (FUSE pour Windows) : pilote noyau à installer en administrateur, lecteur
+  séparé, aucune intégration des états cloud.
+- **Dossier synchronisé classique** : pas de fichiers à la demande, donc tout le Drive sur le disque.
+
+### 3.3 VFS macOS : File Provider
+
+**Retenu : une extension File Provider « répliquée »** (`NSFileProviderReplicatedExtension`,
+macOS 11 et suivants ; **cible proposée : macOS 13 et suivants**).
+
+**Fonctionnement**
+- L'extension déclare un « domaine » : macOS crée le dossier `~/Library/CloudStorage/Twake-<compte>`
+  et l'affiche dans le Finder, sous **Emplacements**. L'emplacement n'est pas modifiable.
+- macOS gère lui-même les fichiers fantômes, le téléchargement à la demande (icône nuage) et
+  l'éviction. Il **appelle l'extension** pour tout : lister un dossier, fournir un contenu, créer,
+  modifier ou supprimer un élément. Contrairement à Windows, les modifications locales arrivent donc
+  par des appels explicites, avec la version de départ connue : pas de surveillance de dossier.
+- Les changements distants sont signalés au système (`signalEnumerator`), qui demande ensuite la liste
+  des changements à l'extension.
+- **Épinglage** : propriété `contentPolicy` de chaque élément (`downloadEagerlyAndKeepDownloaded`,
+  héritée par les sous-dossiers). Ça correspond au « Conserver le téléchargement » du Finder. _La
+  version de macOS qui l'a introduite est à confirmer (13 ou 14)._
+- Les badges « en attente d'envoi » et « en conflit » passent par des **décorations** déclarées par
+  l'extension ; les actions du menu contextuel (« Partager via Twake », « Résoudre le conflit ») par
+  des actions File Provider.
+- L'extension embarque `twake-core` : elle fait elle-même la synchro, comme le recommande Apple.
+  L'interface Electron lui parle par XPC.
+
+**Contraintes** : compte Apple Developer, signature avec droits spécifiques (*entitlements*), groupe
+d'applications partagé entre l'application et l'extension (base SQLite et trousseau communs). Les
+extensions ont des limites de mémoire : le moteur doit rester sobre. L'utilisateur doit **activer
+l'extension** dans les Réglages Système (écran prévu dans la maquette).
+
+**Écartés**
+- **macFUSE** : extension noyau, qui exige sur Mac Apple Silicon d'abaisser la sécurité du démarrage.
+  Inacceptable pour des utilisateurs ordinaires.
+- **FUSE-T** (FUSE par un serveur NFS local) : pas d'intégration au Finder (états, téléchargement à la demande).
+- **FSKit** (systèmes de fichiers en espace utilisateur, macOS 15.4 et suivants) : récent, et sans
+  notion de fichiers cloud.
+- **Dossier synchronisé classique** : pas de fichiers à la demande.
+
+### 3.4 VFS Linux : FUSE 3
+
+**Retenu : un système de fichiers FUSE 3**, servi par le service `twake-sync` (crate `fuser`) et monté
+dans `~/Twake Drive` (modifiable).
+
+**Fonctionnement**
+- **Toutes les opérations passent par le service** : lister, lire, écrire, renommer, supprimer. La
+  détection des changements locaux est donc exacte, sans surveillance ni heuristique.
+- L'arborescence vient de la base SQLite : elle reste navigable hors ligne.
+- Lire un fichier non téléchargé déclenche son téléchargement dans le **cache de contenu**
+  (`~/.cache/twake-desktop/`), puis la lecture continue. Hors ligne, la lecture échoue avec une erreur
+  d'entrée-sortie, et l'interface affiche une notification claire.
+- Les écritures vont dans un fichier de travail du cache. À la fermeture (`release`), le fichier est
+  marqué « modifié », et l'envoi part après un court délai pour regrouper les enregistrements successifs.
+- **États visibles par tout le monde** : le service expose l'état de chaque fichier en attribut étendu
+  (`user.twake.state`, lisible par `getfattr`). L'extension Nautilus (en Python) le lit pour afficher les
+  emblèmes et ajouter « Toujours conserver » / « Libérer de l'espace » au menu. Même principe plus tard
+  pour Dolphin (KDE).
+- Quand un fichier change sur le serveur, le service invalide le cache du noyau (notifications FUSE),
+  pour que les applications relisent la nouvelle version.
+
+**Limites connues**
+- Il faut `fusermount3` sur le système, donc pas de Flatpak (son bac à sable n'autorise pas FUSE) :
+  on distribuera en paquets deb et rpm, et en AppImage. Solution de repli si FUSE manque : un mode
+  « dossier synchronisé » limité aux dossiers préchargés (à décider).
+- Les applications qui surveillent un dossier avec inotify ne voient pas les changements distants en
+  direct (limite de FUSE).
+- L'affichage des emblèmes par les versions récentes de Nautilus (45 et suivantes) est **à vérifier** :
+  l'API existe toujours (`add_emblem`), mais son rendu a varié selon les versions.
+
+**Écartés**
+- **Dossier synchronisé classique** (approche de cozy-desktop) : pas de fichiers à la demande, et la
+  surveillance de dossier sous Linux est une source de bugs connue (détection des déplacements).
+- **Module GVfs** : seules les applications GNOME le voient vraiment ; les autres passent par un pont FUSE lent.
+- **Module noyau** : hors de question.
+
+### 3.5 Base locale : SQLite
+
+**Retenu : SQLite** en mode WAL (lectures concurrentes pendant les écritures), via `rusqlite`, avec un
+fichier par compte. Sur macOS, il est placé dans le conteneur du groupe d'applications, partagé avec l'extension.
+
+**Pourquoi** : transactions (une opération de synchro, c'est plusieurs écritures qui doivent réussir
+ensemble), requêtes sur l'arborescence (enfants d'un dossier, sous-arbre épinglé, plus gros fichiers du
+cache), robustesse face aux coupures de courant, outillage (inspection en ligne de commande pendant
+les tests). C'est aussi le choix de la plupart des clients du marché (Dropbox, Nextcloud).
+
+**Écartés**
+- **PouchDB / LevelDB** (cozy-desktop) : documents JSON indexés par chemin, peu adaptés aux requêtes
+  d'arborescence ; écosystème vieillissant.
+- **Bases clé-valeur** (LMDB, redb, sled) : rapides, mais il faudrait réécrire à la main les index et les requêtes.
+- **Réplication CouchDB des métadonnées** : c'est en pratique ce que fait le flux `_changes`, mais
+  stocker des documents JSON bruts ne répond pas aux besoins de requêtes.
+
+**Schéma (esquisse)**
+
+| Table | Contenu |
+|---|---|
+| `nodes` | Un élément (fichier ou dossier) par ligne, clé = **identifiant serveur** (ou identifiant temporaire tant qu'il n'est pas envoyé). Trois jeux de colonnes : **distant** (dernier état connu du serveur : parent, nom, révision, md5, taille, date), **local** (dernier état connu sur le poste), **base** (dernier état synchronisé des deux côtés). Plus : état de synchro, épinglé, hydraté, conflit. |
+| `ops` | Journal des opérations à exécuter (envoi, téléchargement, déplacement, mise à la corbeille…), avec dépendances, tentatives et dernière erreur. **C'est la file d'attente hors ligne.** |
+| `cache` | Contenus présents sur le poste : révision, taille, dernier accès (pour l'éviction), épinglé. |
+| `cursor` | Position dans le flux de changements du serveur (`last_seq`). |
+| `conflicts` | Conflits ouverts : les deux versions, leur type, la date. |
+| `activity` | Activité récente pour le panneau (tampon circulaire, environ 500 entrées). |
+| `settings` | Préférences de synchro (limite du cache, politique réseau…). |
+
+Contrainte d'unicité sur (parent, nom normalisé). La normalisation suit les règles de l'OS du poste :
+NFC (macOS stocke souvent en NFD), insensible à la casse sur Windows et macOS. Elle permet de détecter
+un conflit de nom avant même de toucher au disque.
+
+### 3.6 Client de l'API Twake
+
+**Retenu** : client Rust (`reqwest` pour HTTPS, `tokio-tungstenite` pour la WebSocket).
+
+- **Connexion** : OAuth 2 avec enregistrement dynamique du client (`/auth/register`, type « desktop »),
+  jetons de rafraîchissement conservés dans le coffre de secrets de l'OS. Le client apparaît dans la
+  liste des appareils du compte, d'où l'utilisateur peut le révoquer.
+- **Changements distants** : `GET /files/_changes?since=<last_seq>&include_docs=true&include_file_path=true`.
+  Au premier lancement, `since=0` ramène toute l'arborescence par pages. La WebSocket `/realtime`
+  (abonnement à `io.cozy.files`) sert de **signal** pour interroger le flux plus tôt. Elle n'est jamais
+  la source de vérité, car une connexion peut perdre des messages. S'y ajoutent une interrogation
+  périodique et une interrogation au retour du réseau.
+- **Envois** : création `POST /files/:dir-id?Type=file&Name=…`, mise à jour `PUT /files/:id`, toujours
+  avec `Content-MD5` (le serveur vérifie l'intégrité, 412 en cas d'écart) et `If-Match: <révision>` (412
+  si quelqu'un a modifié le fichier entre-temps, d'où la détection de conflit côté serveur).
+- **Déplacements et renommages** : `PATCH /files/:id` (`name`, `dir_id`) avec `If-Match`. Les
+  déplacements vers ou depuis un **drive partagé** passent par `POST /sharings/drives/move` (422 sinon).
+- **Suppressions** : toujours vers la **corbeille** du Drive (`DELETE /files/:id`), jamais de
+  suppression définitive par le client.
+- **Versions** : la plateforme conserve les anciennes versions (`old_versions`, restauration par
+  `POST /files/revert/:id/:version-id`). Les résolutions de conflit s'appuient dessus pour ne rien perdre.
+
+---
+
+## 4. Stratégie de synchronisation
+
+### 4.1 Principes
+
+1. **L'identité d'un élément, c'est son identifiant serveur**, pas son chemin. Un renommage ou un
+   déplacement ne change que les colonnes `parent` et `nom`. cozy-desktop indexe par chemin, et une
+   bonne partie de sa complexité (et de ses bugs historiques) vient de là.
+2. **Trois états par élément** : *base* (dernier état synchronisé), *local*, *distant*. Comparer
+   local à base dit ce qui a changé sur le poste, comparer distant à base ce qui a changé sur le
+   serveur. Si les deux ont changé, c'est un conflit potentiel, sans heuristique de date.
+3. **Planifier, puis exécuter.** Un planificateur compare les états et produit des opérations dans le
+   journal `ops`. Un exécuteur les applique une à une. Chaque opération est **idempotente** et
+   enregistrée avant d'être exécutée : après un plantage ou une coupure, on reprend là où on en était.
+4. **Ne jamais perdre de données.** Pas de suppression définitive. Toute version écartée reste
+   récupérable (corbeille ou historique des versions de Twake Drive). Un fichier modifié localement et
+   pas encore envoyé n'est jamais écrasé ni libéré.
+
+### 4.2 Changements distants
+
+- Lecture du flux `_changes` depuis `last_seq`, application à l'état *distant*, puis planification.
+- Déclencheurs : événement temps réel, minuteur (toutes les 30 à 60 s), retour du réseau, réveil du poste.
+- Un fichier distant modifié et non présent localement : seules ses métadonnées changent (taille,
+  date du fichier fantôme), aucun téléchargement.
+- Un fichier distant modifié et présent localement : s'il est épinglé ou en cache, on télécharge la
+  nouvelle version (le cahier des charges demande de rafraîchir les fichiers conservés). S'il est en
+  cours d'édition locale, c'est un conflit (§ 4.5).
+
+### 4.3 Changements locaux
+
+| OS | Comment on les détecte |
+|---|---|
+| Linux (FUSE) | Chaque opération passe par le service : création, écriture puis fermeture, renommage, suppression. |
+| macOS (File Provider) | Appels `createItem`, `modifyItem` et `deleteItem` de macOS, avec la version de départ. |
+| Windows (Cloud Files) | Surveillance du dossier plus état « synchronisé / non » de chaque fichier fantôme. Les déplacements sont reconnus grâce à l'identifiant de fichier NTFS, qui survit au renommage. |
+
+**Enregistrements « atomiques »** : Word, LibreOffice et beaucoup d'éditeurs enregistrent en écrivant
+un fichier temporaire, puis en le renommant par-dessus l'original. Le service doit reconnaître ce
+motif et le traiter comme **une nouvelle version du même fichier**. Sinon, il verrait une suppression
+plus une création, et l'historique des versions serait perdu. Les fichiers temporaires connus
+(`~$*`, `.~lock.*#`, `*.tmp`, `.DS_Store`, `Thumbs.db`…) sont ignorés.
+
+### 4.4 Règles du planificateur
+
+| Côté poste (local / base) | Côté serveur (distant / base) | Action |
+|---|---|---|
+| modifié | inchangé | envoyer |
+| inchangé | modifié | appliquer localement (métadonnées, et contenu si présent) |
+| modifié | modifié, **même md5** | rien à transférer, mettre à jour la base |
+| contenu modifié | contenu modifié | **conflit de contenu** (§ 4.5) |
+| modifié | supprimé (corbeille) | **restaurer** avec la version locale |
+| supprimé | modifié | **retélécharger** (la version distante n'est pas perdue) |
+| renommé ou déplacé | renommé ou déplacé autrement | le nom du serveur l'emporte ; le nom local est proposé à l'utilisateur |
+| créé | créé avec le même nom (autre fichier) | suffixe de conflit sur la version locale |
+| déplacé dans un dossier | dossier supprimé | restaurer le dossier parent |
+
+### 4.5 Conflits : rien n'est perdu
+
+Dès qu'un conflit de contenu est détecté :
+1. La version locale est renommée `Nom (conflit <prénom> AAAA-MM-JJ).ext` et **envoyée tout de suite**
+   comme un nouveau fichier, dans le même dossier.
+2. La version du serveur garde le nom d'origine et est téléchargée.
+3. Le conflit est enregistré (table `conflicts`), signalé dans le panneau, et une notification est envoyée.
+
+La résolution (maquette, écran 5) ne fait que **ranger** :
+- **Conserver les deux** : on enlève simplement le marquage « conflit ».
+- **Garder ma version** : la copie de conflit est envoyée comme nouvelle version du fichier d'origine
+  (l'ancienne reste dans l'historique), puis la copie est mise à la corbeille.
+- **Garder la version du serveur** : la copie de conflit va à la corbeille (restaurable 30 jours).
+
+Le serveur confirme lui-même les conflits : un `If-Match` périmé renvoie 412. L'exécuteur remet alors
+l'opération au planificateur, qui la traite comme un conflit potentiel.
+
+### 4.6 File d'attente hors ligne
+
+- Les opérations restent dans `ops` tant qu'elles n'ont pas réussi, avec leurs **dépendances** : un
+  fichier créé dans un dossier lui-même créé hors ligne attend que le dossier ait reçu son identifiant
+  serveur. Les identifiants temporaires sont alors remplacés partout.
+- Les opérations successives sur un même élément sont **fusionnées** (trois enregistrements donnent
+  un seul envoi ; créer puis supprimer, aucune opération).
+- Erreurs : réseau → attente du retour du réseau ; 412 → replanification (conflit possible) ; 409 (nom
+  déjà pris) → suffixe ; 413 (quota) → erreur signalée à l'utilisateur, l'opération reste en attente ;
+  403 → droits insuffisants (dossier partagé en lecture seule), signalé. Nouvelles tentatives avec
+  délai croissant.
+- L'état « en attente d'envoi » de l'Explorateur et du panneau vient directement de cette file.
+
+### 4.7 Cas particuliers à traiter
+
+- **Noms de fichiers incompatibles** entre OS : Windows interdit `: * ? " < > |`, les points et espaces
+  finaux et les noms réservés (`CON`, `NUL`…). Il faudra une correspondance réversible ou un
+  avertissement (cozy-desktop a déjà une liste de ces cas).
+- **Renommage qui ne change que la casse** sur Windows et macOS (systèmes insensibles à la casse).
+- **Normalisation Unicode** (NFC / NFD) sur macOS.
+- **Chemins longs** sous Windows (plus de 260 caractères).
+- **Gros fichiers** : la reprise d'un envoi interrompu n'apparaît pas dans la documentation de l'API.
+  _À vérifier_ ; sinon, un envoi coupé repart de zéro.
+- **Dossiers partagés et drives partagés** : droits en lecture seule, règles de déplacement propres
+  (`/sharings/drives/move`).
+- **Liens symboliques** : ignorés. **Bit exécutable** : conservé (champ `executable`).
+
+---
+
+## 5. Cache et hors ligne
+
+### 5.1 Où est stocké le contenu
+
+| OS | Contenu des fichiers téléchargés | Qui peut le libérer |
+|---|---|---|
+| Windows | Dans le fichier fantôme lui-même (fichier NTFS hydraté) | Le service, l'utilisateur (« Libérer de l'espace »), l'Assistant Stockage |
+| macOS | Stockage géré par macOS | Le service (`evictItem`), l'utilisateur, macOS si le disque manque d'espace |
+| Linux | Cache de contenu du service (`~/.cache/twake-desktop/`), indexé par identifiant et révision | Le service, l'utilisateur |
+
+### 5.2 Correspondance des états
+
+| État (maquette) | Windows | macOS | Linux |
+|---|---|---|---|
+| En ligne seulement | fichier fantôme non hydraté (nuage natif) | non téléchargé (nuage natif) | `user.twake.state=online` + emblème |
+| En cache | hydraté, non épinglé (coche vide native) | téléchargé | `cached` |
+| Toujours disponible | épinglé (coche pleine native) | `contentPolicy` « conserver » | `pinned` |
+| En attente d'envoi | « non synchronisé » + propriété personnalisée | décoration | `pending` |
+| Synchronisation en cours | flèches natives pendant le transfert | progression native | `syncing` |
+| En conflit | propriété personnalisée (icône) | décoration | `conflict` |
+
+### 5.3 Préchargement et cache automatique
+
+- **Préchargé** (épinglé) : drapeau sur un dossier ou un fichier, hérité par les enfants. Un
+  téléchargeur d'arrière-plan récupère tout ce qui manque et suit les nouvelles versions. Jamais libéré
+  automatiquement.
+- **Cache automatique** : tout fichier ouvert reste présent. Au-delà de la limite choisie (10 Go par
+  défaut) ou sous le seuil d'espace libre, les fichiers les moins récemment ouverts sont libérés.
+- **Jamais libérés**, quel que soit le réglage : les fichiers en attente d'envoi ou en conflit.
+- Les commandes de l'OS (« Toujours conserver », « Libérer de l'espace », « Conserver le
+  téléchargement ») et les préférences de l'application pilotent le **même état** dans la base.
+
+### 5.4 Détection du réseau
+
+- Événements réseau de l'OS, plus une **sonde** vers l'instance Twake : un Wi-Fi « connecté » sans
+  accès réel compte comme hors ligne.
+- Connexion limitée (détectée par Windows, macOS et NetworkManager) : on envoie, mais on ne précharge
+  pas (réglable).
+- Hors ligne, ouvrir un fichier « en ligne seulement » échoue proprement : erreur « réseau
+  indisponible » de Cloud Files sous Windows, `serverUnreachable` de File Provider sous macOS, erreur
+  d'entrée-sortie sous Linux. Le service envoie en même temps une notification explicite.
+
+---
+
+## 6. Panneau de la barre système
+
+**Retenu : l'icône de barre système d'Electron (`Tray`)**, avec deux comportements selon l'OS.
+
+| OS | Clic sur l'icône | Contenu |
+|---|---|---|
+| Windows | Ouvre une **fenêtre sans cadre** ancrée au-dessus de l'icône (position calculée à partir de `tray.getBounds()`), qui se ferme quand elle perd le focus | Panneau riche de la maquette : état, activité récente, file d'attente, conflits, accès rapides |
+| macOS | Même chose, ancrée sous l'icône de la barre des menus | Idem ; icône « template » (noir et blanc, suit le thème) |
+| Linux | **Menu natif** seulement | État, activité récente (sous-menu), « Afficher l'activité » (petite fenêtre), pause, préférences, quitter |
+
+**Pourquoi un comportement à part sous Linux** : les environnements de bureau Linux affichent les icônes
+par le protocole StatusNotifierItem (AppIndicator). La documentation d'Electron indique que **le clic
+n'y est pas fiable** et qu'une icône sans menu contextuel n'est pas affichée. Il faut donc toujours un
+menu, qui ne peut contenir que du texte.
+
+**Autres contraintes**
+- **GNOME « pur »** (Fedora par exemple) n'affiche aucune icône sans l'extension AppIndicator (présente
+  par défaut sur Ubuntu). Si aucune zone de notification n'est détectée, l'application ouvre sa fenêtre
+  d'activité au démarrage et s'appuie sur les notifications.
+- **Windows 11** range les nouvelles icônes dans le menu de débordement. L'assistant de premier
+  lancement explique comment l'épingler, car on ne peut pas le faire par programme.
+- Certaines versions d'Electron ont eu des régressions sur l'icône Linux (Wayland) : à surveiller dans
+  les tests.
+- **Données** : le panneau s'abonne aux événements du service (JSON-RPC) et ne calcule rien lui-même.
+  Si le service ne répond pas, il affiche « Service arrêté » avec un bouton pour le relancer.
+
+**Écarté** : une icône native écrite en Rust par OS (crate `tray-icon`). Ce serait du code en double
+pour un gain faible ; le comportement d'Electron suffit.
+
+---
+
+## 7. Risques, limites et questions ouvertes
+
+### 7.1 Risques (à lever par les prototypes)
+
+| Risque | Impact | Comment le lever |
+|---|---|---|
+| Liaison Rust Cloud Files **expérimentale** | Retard sous Windows | Prototype Windows dès le lot 2 ; plan B : couche directe sur `windows-rs` |
+| Fonctions Windows qui exigent une **identité de paquet** (propriétés personnalisées, entrée de premier niveau dans le menu contextuel de Windows 11) | Pas d'icônes « en attente » ou « conflit », menu moins visible | Paquet MSIX « clairsemé » signé ; à vérifier au prototype (lien avec la signature, étape 3) |
+| **Surveillance du dossier** sous Windows (déplacements, enregistrements atomiques d'Office) | Mauvaise détection, donc fausses suppressions ou pertes d'historique | Scénarios de test automatisés dans la VM Windows (Word, Excel, Explorateur) |
+| **Communication Electron ↔ extension macOS** (XPC depuis Node) | Interface macOS sans données | Prototype dédié ; plan B : socket Unix dans le conteneur du groupe d'applications |
+| **Limites de mémoire** de l'extension macOS | Extension tuée par macOS sur un gros Drive | Mesures sur un jeu de données de 100 000 éléments |
+| **Emblèmes Nautilus** récents incertains | États invisibles sous GNOME | Test sur Ubuntu 24.04 et Fedora ; repli : états dans le panneau et la fenêtre Drive |
+| **Pas de reprise d'envoi** dans l'API (à confirmer) | Gros fichiers sur réseau instable | Vérifier dans cozy-stack ; sinon, demander l'évolution côté plateforme |
+| **Drives partagés et partages** : règles propres | Erreurs 422 et 403 mal gérées | Jeu de données de test avec partages entre plusieurs comptes (étape 3) |
+
+### 7.2 Limites assumées
+
+- Linux : pas de Flatpak (FUSE), pas de mise à jour en direct pour les applications qui surveillent
+  le dossier avec inotify.
+- macOS : emplacement du Drive imposé, activation manuelle de l'extension.
+- Un seul compte Twake par poste en v1 (question ouverte dans la maquette).
+
+### 7.3 Questions pour Ben
+
+1. **Rust pour le cœur** : d'accord ? (Conséquence : l'équipe qui maintiendra le projet devra lire du
+   Rust ; l'interface reste en TypeScript.)
+2. **Versions minimales d'OS** : proposition Windows 10 22H2 et 11, macOS 13 et suivants, Linux
+   Ubuntu 22.04 et 24.04, Debian 12 et 13, Fedora récente.
+3. **Linux sans FUSE** : faut-il un mode de repli « dossier synchronisé » (préchargé seulement) ?
+4. **Drives partagés et « Partagés avec moi »** : à inclure dès la v1 ?
+5. **Cohabitation avec cozy-desktop** sur le même poste : à gérer (même instance, deux clients) ou à interdire ?
+
+---
+
+## 8. Suite
+
+- Après tes réponses : compléter le dossier avec OnlyOffice (local et collaboratif) et les applications
+  PWA (dont Drive hors ligne servi par le service local).
+- Le **premier prototype** (étape 4) visera d'abord **Linux / FUSE** : c'est le seul VFS que Claude Code
+  peut tester entièrement seul sur le serveur. Viendra ensuite **Windows / Cloud Files** dans une VM
+  du serveur. macOS dépend d'un Mac et d'un compte Apple Developer (étape 3).
+
+## Sources principales
+
+- API fichiers de cozy-stack : <https://docs.cozy.io/en/cozy-stack/files/>
+- Temps réel de cozy-stack : <https://docs.cozy.io/en/cozy-stack/realtime/>
+- Crate `cloud-filter` (Cloud Files en Rust) : <https://github.com/ho-229/wincs>
+- `StorageProviderItemProperty` (propriétés personnalisées Windows) : <https://learn.microsoft.com/en-us/uwp/api/windows.storage.provider.storageprovideritemproperty>
+- File Provider, `NSFileProviderContentPolicy` : <https://developer.apple.com/documentation/fileprovider/nsfileprovidercontentpolicy>
+- Icône de barre système d'Electron (limites Linux) : <https://github.com/electron/electron/blob/main/docs/api/tray.md>
+- cozy-desktop (client de synchro existant) : <https://github.com/cozy-labs/cozy-desktop>

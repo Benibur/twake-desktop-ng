@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twake Desktop — documentation</title>
+<style>
+  :root { --brand: #297ef2; --muted: #6b7380; --line: #e1e4e8; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; color: #1f2430; background: #f4f6f9; }
+  header { background: #11151c; color: #fff; padding: 12px 20px; display: flex; gap: 12px; align-items: center; position: sticky; top: 0; z-index: 5; }
+  header b { font-size: 15px; }
+  header a { color: #b9c2d0; font-size: 13px; text-decoration: none; margin-left: auto; }
+  .wrap { display: grid; grid-template-columns: 260px minmax(0, 1fr); max-width: 1320px; margin: 0 auto; }
+  nav { padding: 18px 14px; position: sticky; top: 46px; height: calc(100vh - 46px); overflow: auto; font-size: 13.5px; }
+  nav h4 { margin: 14px 6px 6px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  nav a { display: block; padding: 6px 8px; border-radius: 6px; color: #1f2430; text-decoration: none; }
+  nav a:hover { background: #e8edf4; }
+  nav a.on { background: #e8f1fe; color: #1a5fc4; font-weight: 600; }
+  main { background: #fff; margin: 18px; border: 1px solid var(--line); border-radius: 10px; padding: 28px 40px 60px; line-height: 1.6; font-size: 15px; min-width: 0; }
+  main h1 { font-size: 26px; margin-top: 0; }
+  main h2 { font-size: 20px; margin-top: 34px; padding-top: 10px; border-top: 1px solid var(--line); }
+  main h3 { font-size: 16.5px; margin-top: 24px; }
+  main table { border-collapse: collapse; width: 100%; font-size: 13.5px; margin: 12px 0; display: block; overflow-x: auto; }
+  main th, main td { border: 1px solid var(--line); padding: 6px 9px; text-align: left; vertical-align: top; }
+  main th { background: #f6f8fa; }
+  main code { background: #f1f3f6; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  main pre { background: #f6f8fa; padding: 12px; border-radius: 8px; overflow-x: auto; }
+  main pre code { background: none; padding: 0; }
+  main blockquote { border-left: 3px solid var(--brand); margin: 0; padding: 4px 14px; color: #444; background: #f6f9ff; }
+  .mermaid { text-align: center; margin: 16px 0; overflow-x: auto; }
+  .err { color: #d6363b; }
+  @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } nav { position: static; height: auto; } main { margin: 8px; padding: 18px; } }
+</style>
+</head>
+<body>
+<header><b>Twake Desktop — documentation</b><a href="https://dev.sonadresse.com/">← Services de dev</a></header>
+<div class="wrap">
+  <nav id="nav"></nav>
+  <main id="doc">Chargement…</main>
+</div>
+<script type="module">
+  import { marked } from 'https://cdn.jsdelivr.net/npm/marked@15/lib/marked.esm.js';
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({ startOnLoad: false, theme: 'neutral', securityLevel: 'strict' });
+
+  const DOCS = [
+    ['Architecture', [['architecture/architecture.md', "Dossier d'architecture (v0.1)"]]],
+    ['Décisions (ADR)', [
+      ['decisions/001-service-de-synchro-separe-coeur-rust.md', '001 — Service séparé, cœur Rust'],
+      ['decisions/002-vfs-par-plateforme.md', '002 — VFS par plateforme'],
+      ['decisions/003-sqlite-identite-serveur-trois-etats.md', '003 — SQLite, identité, trois états'],
+      ['decisions/004-panneau-barre-systeme.md', '004 — Panneau de la barre système'],
+    ]],
+    ['Projet', [['journal.md', 'Journal']]],
+  ];
+  const cur = new URLSearchParams(location.search).get('f') || DOCS[0][1][0][0];
+  document.getElementById('nav').innerHTML = DOCS.map(([g, items]) =>
+    `<h4>${g}</h4>` + items.map(([f, t]) => `<a href="?f=${encodeURIComponent(f)}"${f === cur ? ' class="on"' : ''}>${t}</a>`).join('')).join('') +
+    '<h4>Maquette</h4><a href="https://maquette.tdesk.dev.sonadresse.com/">Maquette des interfaces</a>';
+
+  const main = document.getElementById('doc');
+  if (!DOCS.some(([, items]) => items.some(([f]) => f === cur))) {
+    main.innerHTML = '<p class="err">Document inconnu.</p>';
+  } else {
+    const md = await fetch(cur, { cache: 'no-store' }).then(r => r.ok ? r.text() : Promise.reject(r.status)).catch(e => null);
+    if (md === null) { main.innerHTML = '<p class="err">Impossible de charger le document.</p>'; }
+    else {
+      main.innerHTML = marked.parse(md);
+      main.querySelectorAll('pre code.language-mermaid').forEach((c, i) => {
+        const div = document.createElement('div'); div.className = 'mermaid'; div.textContent = c.textContent;
+        c.parentElement.replaceWith(div);
+      });
+      await mermaid.run({ nodes: main.querySelectorAll('.mermaid') });
+      main.querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
+      document.title = (main.querySelector('h1')?.textContent || 'Documentation') + ' — Twake Desktop';
+    }
+  }
+</script>
+</body>
+</html>

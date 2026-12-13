@@ -29,3 +29,21 @@
   ne reste que dans les notes techniques, comme nom de technologie (cozy-stack, cozy-drive, stack Cozy).
   Règle ajoutée au `CLAUDE.md` du projet, pour les livrables suivants aussi.
 - Maquette publiée sur `https://maquette.tdesk.dev.sonadresse.com` (dev-hub, Authelia).
+
+## 2026-12-13 — Étape 2 commencée (partielle) : dossier d'architecture v0.1
+- Ben a demandé de démarrer l'architecture pendant sa relecture de la maquette, sur un périmètre
+  réduit : VFS, synchronisation, hors ligne, base locale, panneau de la barre système.
+- Dossier : `docs/architecture/architecture.md` ; ADR 001 à 004 au statut « proposé ».
+  Publié sur `https://docs.tdesk.dev.sonadresse.com` (lecteur Markdown + Mermaid, `docs/index.html`).
+- Choix proposés : service de synchro séparé de l'interface, cœur Rust partagé (embarqué dans
+  l'extension macOS), Cloud Files (Windows), File Provider (macOS), FUSE 3 (Linux), SQLite, identité
+  par identifiant serveur, modèle à trois états et journal d'opérations, Tray Electron avec menu natif
+  sous Linux.
+- Vérifié dans la documentation : API `_changes` / `realtime` / versions / `If-Match` de cozy-stack ;
+  la crate `cloud-filter` se dit expérimentale ; Electron documente un clic non fiable sous Linux
+  (StatusNotifierItem) ; cozy-desktop est toujours maintenu mais indexe par chemin (PouchDB).
+- Non vérifié, signalé « à vérifier » dans le dossier : version de macOS de `contentPolicy`, rendu des
+  emblèmes dans Nautilus 45 et suivantes, reprise d'envoi dans l'API, identité de paquet nécessaire
+  pour les propriétés personnalisées Windows.
+- Piège : diagramme Mermaid, ne pas relier une flèche à un `subgraph` (chemins NaN) ; utiliser
+  la syntaxe `A <-->|libellé| B`.
