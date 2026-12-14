@@ -493,7 +493,12 @@ l'opération au planificateur, qui la traite comme un conflit potentiel.
   automatiquement.
 - **Cache automatique** : tout fichier ouvert reste présent. Au-delà de la limite choisie (10 Go par
   défaut) ou sous le seuil d'espace libre, les fichiers les moins récemment ouverts sont libérés.
-- **Jamais libérés**, quel que soit le réglage : les fichiers en attente d'envoi ou en conflit.
+- **Jamais libérés**, quel que soit le réglage : les fichiers en attente d'envoi ou en conflit. Leur
+  contenu est gardé dans un **dossier séparé « en attente d'envoi »**, que le nettoyage du cache ne
+  touche jamais ; il rejoint le cache une fois envoyé (décision de Ben, 2026-12-14).
+- **Suppression d'un dossier** (`rm -r`, corbeille de l'explorateur) : une seule mise à la corbeille du
+  dossier côté Twake, restaurable d'un bloc, et non une opération par fichier (décision de Ben).
+- **Hors ligne**, lire un fichier non téléchargé renvoie `EIO`, avec une notification explicite.
 - Les commandes de l'OS (« Toujours conserver », « Libérer de l'espace », « Conserver le
   téléchargement ») et les préférences de l'application pilotent le **même état** dans la base.
 

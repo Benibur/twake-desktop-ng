@@ -235,3 +235,6 @@
   dev-hub (copie dans `~/vm/novnc`, hors dépôt).
 - Spécification des attentes envers cozy-stack (sessions OnlyOffice) : `docs/specs/`. Délai de grâce de
   la bascule ramené à 3 s. Seuils du lot 2 resserrés. Piste : récupérer l'éditeur depuis la plateforme.
+
+## 2026-12-14 (soir) — Décisions
+- `EIO` hors ligne ; dossier séparé « en attente d'envoi » ; `rm -r` en une seule mise à la corbeille.

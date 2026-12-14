@@ -35,8 +35,9 @@ qui paraissent sûres ; elles sont listées ici pour validation après coup. Tou
   délai de grâce **3 s** (fait dans le prototype) ; logo ONLYOFFICE affiché, **pas d'avis juridique** ;
   version des éditeurs alignée sur la production, idéalement **récupérée depuis la plateforme
   connectée** (`docs/architecture/onlyoffice.md` § 9 ter).
-- **Décision prise par Claude** (Ben n'a pas tranché) : erreur hors ligne **`EIO`**, accompagnée d'une
-  notification explicite (voir la réponse du 14 décembre).
+- Erreur hors ligne **`EIO`** + notification explicite (validé par Ben) ; **dossier séparé « en attente
+  d'envoi »**, jamais nettoyé, pour les fichiers modifiés non envoyés (validé) ; **`rm -r` = une seule
+  mise à la corbeille du dossier** (validé).
 
 ## A. Décisions prises seul (à valider ou corriger)
 
