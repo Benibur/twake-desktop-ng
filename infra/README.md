@@ -67,3 +67,10 @@ bin/vm-windows up | stop | status | logs | ssh [cmd] | rdp
 - **RDP** : GNOME Remote Desktop en mode « connexion à distance » (système) sur les VM Linux ; RDP natif
   de Windows. Depuis le PC de Ben : tunnel SSH, puis client RDP vers `localhost` (voir `bin/vm rdp`).
   Identifiants : `bin/vm rdp-password` et `bin/vm user-password` (utilisateur `tdesk`).
+
+## Démo des prototypes dans la VM Ubuntu (`tests/demo/install-ubuntu.sh`)
+Installe dans la VM Ubuntu (déjà démarrée) : `twake-sync` en service utilisateur, qui monte le Drive
+d'alice dans `~/Twake Drive` (signet dans Fichiers), et l'éditeur OnlyOffice local (prototype) comme
+application par défaut des docx, xlsx et pptx. Ctrl+S écrit `<nom>-saved.<ext>` à côté du document,
+donc envoyé sur Twake. Ne pas faire `bin/vm start ubuntu` ensuite (repart d'un disque neuf) :
+utiliser `bin/vm resume ubuntu`.
