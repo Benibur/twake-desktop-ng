@@ -875,14 +875,12 @@ impl Store {
     /// Cache entries in eviction order (least recently used first), excluding the contents
     /// of pinned items (explicitly or through an ancestor).
     pub fn cache_eviction_candidates(&self, limit: usize) -> Result<Vec<CacheEntry>> {
-        let sql = format!(
-            "WITH RECURSIVE p(id) AS ( \
+        let sql = "WITH RECURSIVE p(id) AS ( \
                SELECT id FROM nodes WHERE pinned = 1 \
                UNION SELECT n.id FROM p CROSS JOIN nodes n ON n.vis_parent = p.id) \
              SELECT c.id, c.rev, c.md5, c.size, c.path FROM cache c \
-             WHERE c.id NOT IN (SELECT id FROM p) ORDER BY c.last_access, c.rowid LIMIT ?1"
-        );
-        let mut st = self.conn.prepare(&sql)?;
+             WHERE c.id NOT IN (SELECT id FROM p) ORDER BY c.last_access, c.rowid LIMIT ?1";
+        let mut st = self.conn.prepare(sql)?;
         let rows = st.query_map(params![limit as i64], |r| {
             Ok(CacheEntry {
                 id: r.get(0)?,
@@ -2016,15 +2014,13 @@ pub(crate) fn clean_if_synced(tx: &rusqlite::Transaction<'_>, ino: u64) -> Resul
 /// `l_trashed` until the directory's trash is acknowledged.
 fn collapse_children(tx: &rusqlite::Transaction<'_>, dir_id: &str) -> Result<usize> {
     let n = tx.execute(
-        &format!(
-            "WITH RECURSIVE d(id) AS ( \
-               SELECT ?1 \
-               UNION SELECT n.id FROM d CROSS JOIN nodes n ON n.vis_parent = d.id \
-                 WHERE n.kind = 'directory' AND n.l_trashed = 1) \
-             DELETE FROM ops WHERE kind = 'trash' AND state = 'pending' AND remote_id IS NULL \
-               AND ino IN (SELECT n.ino FROM d CROSS JOIN nodes n ON n.vis_parent = d.id \
-                           WHERE n.l_trashed = 1)"
-        ),
+        "WITH RECURSIVE d(id) AS ( \
+           SELECT ?1 \
+           UNION SELECT n.id FROM d CROSS JOIN nodes n ON n.vis_parent = d.id \
+             WHERE n.kind = 'directory' AND n.l_trashed = 1) \
+         DELETE FROM ops WHERE kind = 'trash' AND state = 'pending' AND remote_id IS NULL \
+           AND ino IN (SELECT n.ino FROM d CROSS JOIN nodes n ON n.vis_parent = d.id \
+                       WHERE n.l_trashed = 1)",
         params![dir_id],
     )?;
     if n > 0 {
