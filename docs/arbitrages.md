@@ -39,6 +39,34 @@ qui paraissent sûres ; elles sont listées ici pour validation après coup. Tou
   d'envoi »**, jamais nettoyé, pour les fichiers modifiés non envoyés (validé) ; **`rm -r` = une seule
   mise à la corbeille du dossier** (validé).
 
+## E. Nuit du 14 au 15 décembre
+
+### E1. Lot 4 : VFS Windows (Cloud Files) — ✅ fusionné et poussé
+
+Nouveau module `core/crates/twake-vfs-windows` (`twake-vfs.exe`), compilé depuis Linux avec la chaîne
+GNU (mingw), **sans accepter de licence Microsoft**. Dans la VM Windows 11, sur une instance dédiée
+`win` : « Twake Drive » dans le volet de navigation de l'Explorateur, colonne Statut, fichiers fantômes
+créés depuis la base SQLite, téléchargement à l'ouverture (md5 vérifié), « Toujours conserver » et
+« Libérer de l'espace » natifs, modifications locales envoyées (création, modification, renommage,
+déplacement, suppression d'un dossier en une opération, enregistrements « atomiques » dont celui de
+Word), changements serveur visibles en moins d'une seconde, hors ligne puis rejeu, conflit détecté,
+icônes personnalisées « En attente d'envoi » et « Conflit » **sans paquet signé** (identité de paquet
+inutile pour tout ce qui a été testé). Choix : `windows-rs` directement plutôt que la crate
+`cloud-filter` (ADR 014).
+
+**Vérifié** : 9/9 scénarios par l'agent ; **suite complète relancée par moi : 9/9** ; `cargo test` et
+clippy propres sur Linux après fusion. Captures : `core/crates/twake-vfs-windows/screenshots/`. Le
+fournisseur tourne dans la VM : visible sur https://windows.tdesk.dev.sonadresse.com (Explorateur,
+Twake Drive).
+
+**Limites** : première lecture hors ligne en environ 20 s (délai de connexion, à raccourcir avec le
+lot 5) ; parcours complet de l'arbre à chaque signal (à rendre incrémental pour 100 000 éléments) ; pas
+encore de copie de conflit (lot 5) ; pas d'éditeur graphique réel piloté (pas de Word dans la VM).
+
+**Questions** : essayer les fonctions qui exigent une identité de paquet (panneau d'état de
+l'Explorateur, commandes de menu propres) avec un paquet MSIX signé par un certificat de test ?
+(Ma recommandation : oui, au lot 6 avec l'interface.)
+
 ## A. Décisions prises seul (à valider ou corriger)
 
 | # | Décision | Pourquoi | Pour revenir en arrière |
