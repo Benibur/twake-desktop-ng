@@ -1648,7 +1648,21 @@ impl Store {
              l_trashed = NULL, l_parent_id = NULL, l_name = NULL WHERE ino = ?1",
             params![ino as i64, doc.dir_id, doc.rev, seq],
         )?;
-        // The trashed item is synced; children deleted with it (rm -r) are synced too.
+        // The trashed item is synced; children deleted with it (rm -r) are synced too: their
+        // local deletion is covered (they are hidden under the trashed folder anyway).
+        let id: String =
+            tx.query_row("SELECT id FROM nodes WHERE ino = ?1", params![ino as i64], |r| {
+                r.get(0)
+            })?;
+        tx.execute(
+            "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT n.id FROM nodes n JOIN d \
+               ON coalesce(n.l_parent_id, n.parent_id) = d.id WHERE n.l_trashed = 1) \
+             UPDATE nodes SET l_trashed = NULL, l_parent_id = NULL, l_name = NULL, \
+               b_rev = NULL, b_parent_id = NULL, b_name = NULL, b_md5 = NULL \
+             WHERE id IN (SELECT id FROM d) AND id != ?1 AND l_md5 IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND state = 'pending')",
+            params![id],
+        )?;
         clean_if_synced(&tx, ino)?;
         tx.commit()?;
         Ok(())
@@ -2441,6 +2455,8 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(s.node_by_id("d1").unwrap().unwrap().base.is_none());
+        let f3 = s.node_by_id("f3").unwrap().unwrap();
+        assert!(f3.base.is_none() && f3.local_trashed.is_none(), "children clean: {f3:?}");
         assert_eq!(s.tree_stats().unwrap().visible_files, 0);
     }
 
