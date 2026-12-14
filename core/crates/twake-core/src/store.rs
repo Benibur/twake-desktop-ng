@@ -59,7 +59,10 @@ CREATE TABLE IF NOT EXISTS nodes (
   l_parent_id TEXT, l_name TEXT, l_size INTEGER, l_md5 TEXT, l_mtime INTEGER, l_trashed INTEGER,
   -- base = last synchronized state (NULL = clean node)
   b_rev TEXT, b_parent_id TEXT, b_name TEXT, b_md5 TEXT,
-  pinned     INTEGER NOT NULL DEFAULT 0     -- "always available" (inherited by children)
+  pinned     INTEGER NOT NULL DEFAULT 0,    -- "always available" (inherited by children)
+  -- visible state, indexed (an expression index is not used by SQLite in joins)
+  vis_parent TEXT GENERATED ALWAYS AS (coalesce(l_parent_id, parent_id)) VIRTUAL,
+  vis_name   TEXT GENERATED ALWAYS AS (coalesce(l_name, name)) VIRTUAL
 );
 CREATE INDEX IF NOT EXISTS nodes_local_seq ON nodes (local_seq);
 CREATE TABLE IF NOT EXISTS feeds (
@@ -127,7 +130,8 @@ CREATE TABLE IF NOT EXISTS shares (
 /// Indexes on the visible state (created after the v3 columns exist).
 const VISIBLE_INDEXES: &str = r#"
 DROP INDEX IF EXISTS nodes_parent_name;
-CREATE INDEX IF NOT EXISTS nodes_vis ON nodes (coalesce(l_parent_id, parent_id), coalesce(l_name, name));
+DROP INDEX IF EXISTS nodes_vis;
+CREATE INDEX IF NOT EXISTS nodes_visible ON nodes (vis_parent, vis_name);
 CREATE INDEX IF NOT EXISTS nodes_dirty ON nodes (ino) WHERE b_rev IS NOT NULL;
 CREATE INDEX IF NOT EXISTS nodes_pinned ON nodes (ino) WHERE pinned = 1;
 CREATE INDEX IF NOT EXISTS nodes_tmp ON nodes (id) WHERE id LIKE 'tmp-%';
@@ -146,6 +150,14 @@ const V3_NODE_COLUMNS: &[(&str, &str)] = &[
     ("b_name", "TEXT"),
     ("b_md5", "TEXT"),
     ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        "vis_parent",
+        "TEXT GENERATED ALWAYS AS (coalesce(l_parent_id, parent_id)) VIRTUAL",
+    ),
+    (
+        "vis_name",
+        "TEXT GENERATED ALWAYS AS (coalesce(l_name, name)) VIRTUAL",
+    ),
 ];
 
 /// Maximum number of rows kept in `activity` (ring buffer).
@@ -372,8 +384,8 @@ pub(crate) fn now_f() -> f64 {
 }
 
 /// Visible-state expressions (the `nodes_vis` index matches these exactly).
-pub(crate) const V_PARENT: &str = "coalesce(l_parent_id, parent_id)";
-pub(crate) const V_NAME: &str = "coalesce(l_name, name)";
+pub(crate) const V_PARENT: &str = "vis_parent";
+pub(crate) const V_NAME: &str = "vis_name";
 pub(crate) const V_TRASHED: &str = "coalesce(l_trashed, trashed)";
 
 pub(crate) const NODE_COLS: &str = "ino, id, coalesce(l_parent_id, parent_id) AS v_parent_id, \
@@ -418,7 +430,7 @@ fn conflict_from_row(r: &Row<'_>) -> rusqlite::Result<Conflict> {
 
 fn column_exists(conn: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        "SELECT count(*) FROM pragma_table_xinfo(?1) WHERE name = ?2",
         params![table, col],
         |r| r.get::<_, i64>(0).map(|n| n > 0),
     )
@@ -764,8 +776,8 @@ impl Store {
             "WITH RECURSIVE t(id, kind, size) AS ( \
                SELECT id, kind, size FROM nodes WHERE id = ?1 \
                UNION ALL \
-               SELECT n.id, n.kind, coalesce(n.l_size, n.size) FROM nodes n JOIN t \
-                 ON coalesce(n.l_parent_id, n.parent_id) = t.id \
+               SELECT n.id, n.kind, coalesce(n.l_size, n.size) FROM t CROSS JOIN nodes n \
+                 ON n.vis_parent = t.id \
                WHERE {V_TRASHED} = 0 AND n.id != ?2 AND t.kind = 'directory') \
              SELECT kind, count(*), coalesce(sum(size), 0) FROM t WHERE id != ?1 GROUP BY kind"
         ))?;
@@ -866,7 +878,7 @@ impl Store {
         let sql = format!(
             "WITH RECURSIVE p(id) AS ( \
                SELECT id FROM nodes WHERE pinned = 1 \
-               UNION SELECT n.id FROM nodes n JOIN p ON {V_PARENT} = p.id) \
+               UNION SELECT n.id FROM p CROSS JOIN nodes n ON n.vis_parent = p.id) \
              SELECT c.id, c.rev, c.md5, c.size, c.path FROM cache c \
              WHERE c.id NOT IN (SELECT id FROM p) ORDER BY c.last_access, c.rowid LIMIT ?1"
         );
@@ -948,8 +960,8 @@ impl Store {
         let sql = format!(
             "WITH RECURSIVE p(ino) AS ( \
                SELECT ino FROM nodes WHERE pinned = 1 AND {V_TRASHED} = 0 \
-               UNION SELECT n.ino FROM nodes n JOIN nodes d ON coalesce(n.l_parent_id, n.parent_id) = d.id \
-                 JOIN p ON d.ino = p.ino WHERE coalesce(n.l_trashed, n.trashed) = 0) \
+               UNION SELECT n.ino FROM p CROSS JOIN nodes d ON d.ino = p.ino CROSS JOIN nodes n ON n.vis_parent = d.id \
+                 WHERE coalesce(n.l_trashed, n.trashed) = 0) \
              SELECT {NODE_COLS} FROM nodes WHERE ino IN (SELECT ino FROM p) \
                AND kind = 'file' AND l_md5 IS NULL AND id NOT LIKE 'tmp-%' AND size > 0 \
                AND NOT EXISTS (SELECT 1 FROM cache c WHERE c.id = nodes.id AND c.md5 = nodes.md5) \
@@ -965,7 +977,7 @@ impl Store {
         let sql = format!(
             "WITH RECURSIVE p(id, kind) AS ( \
                SELECT id, kind FROM nodes WHERE pinned = 1 \
-               UNION SELECT n.id, n.kind FROM nodes n JOIN p ON {V_PARENT} = p.id \
+               UNION SELECT n.id, n.kind FROM p CROSS JOIN nodes n ON n.vis_parent = p.id \
                  WHERE {V_TRASHED} = 0) \
              SELECT (SELECT count(*) FROM nodes WHERE pinned = 1), \
                     (SELECT count(*) FROM p WHERE kind = 'file')"
@@ -1671,13 +1683,14 @@ impl Store {
         )?;
         // The trashed item is synced; children deleted with it (rm -r) are synced too: their
         // local deletion is covered (they are hidden under the trashed folder anyway).
-        let id: String =
-            tx.query_row("SELECT id FROM nodes WHERE ino = ?1", params![ino as i64], |r| {
-                r.get(0)
-            })?;
+        let id: String = tx.query_row(
+            "SELECT id FROM nodes WHERE ino = ?1",
+            params![ino as i64],
+            |r| r.get(0),
+        )?;
         tx.execute(
-            "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT n.id FROM nodes n JOIN d \
-               ON coalesce(n.l_parent_id, n.parent_id) = d.id WHERE n.l_trashed = 1) \
+            "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT n.id FROM d CROSS JOIN nodes n \
+               ON n.vis_parent = d.id WHERE n.l_trashed = 1) \
              UPDATE nodes SET l_trashed = NULL, l_parent_id = NULL, l_name = NULL, \
                b_rev = NULL, b_parent_id = NULL, b_name = NULL, b_md5 = NULL \
              WHERE id IN (SELECT id FROM d) AND id != ?1 AND l_md5 IS NULL \
@@ -2006,10 +2019,10 @@ fn collapse_children(tx: &rusqlite::Transaction<'_>, dir_id: &str) -> Result<usi
         &format!(
             "WITH RECURSIVE d(id) AS ( \
                SELECT ?1 \
-               UNION SELECT n.id FROM nodes n JOIN d ON {V_PARENT} = d.id \
+               UNION SELECT n.id FROM d CROSS JOIN nodes n ON n.vis_parent = d.id \
                  WHERE n.kind = 'directory' AND n.l_trashed = 1) \
              DELETE FROM ops WHERE kind = 'trash' AND state = 'pending' AND remote_id IS NULL \
-               AND ino IN (SELECT n.ino FROM nodes n JOIN d ON {V_PARENT} = d.id \
+               AND ino IN (SELECT n.ino FROM d CROSS JOIN nodes n ON n.vis_parent = d.id \
                            WHERE n.l_trashed = 1)"
         ),
         params![dir_id],
@@ -2477,7 +2490,10 @@ pub(crate) mod tests {
         .unwrap();
         assert!(s.node_by_id("d1").unwrap().unwrap().base.is_none());
         let f3 = s.node_by_id("f3").unwrap().unwrap();
-        assert!(f3.base.is_none() && f3.local_trashed.is_none(), "children clean: {f3:?}");
+        assert!(
+            f3.base.is_none() && f3.local_trashed.is_none(),
+            "children clean: {f3:?}"
+        );
         assert_eq!(s.tree_stats().unwrap().visible_files, 0);
     }
 

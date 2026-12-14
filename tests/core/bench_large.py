@@ -12,7 +12,9 @@ NET_ADMIN), the server changes are made from the host through the API.
       then polling only for comparison).
 Writes <out>/results.json and copies it to tests/core/results-large.json.
 Prerequisites: `bin/stack reset large`, image tdesk-e2e:22.04, binary built (done here).
-Usage: python3 -I tests/core/bench_large.py [outdir] [--changes 1000] [--trials 20] [--skip-a]
+Usage: python3 -I tests/core/bench_large.py [outdir] [--changes 1000] [--trials 20] [--skip-a] [--rtt-ms 50]
+  --rtt-ms N: adds N ms of latency to every packet leaving the client container (tc netem on eth0,
+  egress only), i.e. N ms more round-trip time to the server (thresholds tightened by Ben, 2026-12-14).
 Token and logs live in <outdir> (default /tmp/tdesk-large-bench, mode 700).
 """
 import json
@@ -29,12 +31,14 @@ OUT = args[0] if args and not args[0].startswith("--") else "/tmp/tdesk-large-be
 CHANGES = int(args[args.index("--changes") + 1]) if "--changes" in args else 1000
 TRIALS = int(args[args.index("--trials") + 1]) if "--trials" in args else 20
 SKIP_A = "--skip-a" in args
+RTT_MS = int(args[args.index("--rtt-ms") + 1]) if "--rtt-ms" in args else 0
 NAME = "tdesk-core-bench"
 MNT = "/mnt/twake"
 D = ["--data-dir", "/out/data", "--cache-dir", "/out/cache"]
 STATUS = os.path.join(OUT, "data", "status.json")
 results = {"dataset": "large", "instance": "large.cozy.tdesk.dev.sonadresse.com",
-           "date": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "thresholds_s": {"a": 300, "b": 60, "c": 120, "d": "a few seconds"}}
+           "date": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "thresholds_s": {"a": 60, "b": 5, "c": 30, "d": 2},
+           "thresholds_note": "tightened by Ben on 2026-12-14 (were 300 / 60 / 120 / a few seconds), measured with 50 ms RTT"}
 
 
 def log(*a):
@@ -156,9 +160,16 @@ def compare_trees(label):
     return r, loc
 
 
+def netem():
+    """Simulated latency (re-applied after a link toggle)."""
+    if RTT_MS:
+        dx("tc", "qdisc", "replace", "dev", "eth0", "root", "netem", "delay", f"{RTT_MS}ms")
+
+
 def net(up):
     if up:
         dx("bash", "-c", "ip link set eth0 up; ip route replace $(cat /out/defroute)")
+        netem()
     else:
         dx("bash", "-c", "ip route show default > /out/defroute; ip link set eth0 down")
 
@@ -186,6 +197,10 @@ def main():
         "-v", f"{REPO}/tests/core:/tests:ro", "-v", f"{OUT}:/out", "-e", "TWAKE_TOKEN_FILE=/out/token.json",
         "--entrypoint", "sleep", "tdesk-e2e:22.04", "infinity"])
     dx("mkdir", "-p", MNT)
+    netem()
+    results["network"] = {"rtt_added_ms": RTT_MS, "method": f"tc qdisc netem delay {RTT_MS}ms on eth0 of the client container (egress only = +{RTT_MS} ms per round trip)",
+                          "ping": dx("bash", "-c", "ping -c 3 -q large.cozy.tdesk.dev.sonadresse.com 2>&1 | tail -1 || true").strip(),
+                          "https_get_s": dx("bash", "-c", "curl -s -o /dev/null -w '%{time_total}' https://large.cozy.tdesk.dev.sonadresse.com/version || true").strip()}
     results["client_host"] = {"cpus": os.cpu_count(), "note": "shared 16-core server, client in a container, "
                               "server reached through nginx + Caddy (TLS) on the same host"}
     try:
@@ -209,7 +224,7 @@ def run():
         st = json.loads(out.strip().splitlines()[-1])
         results["a_initial_sync"] = {"seconds": m["wall_s"], "process": m, "pull": st["pull"], "tree": st["tree"],
                                      "server_cpu_during_sync": srv_load, "db_bytes": db_size(),
-                                     "pass": m["wall_s"] < 300}
+                                     "pass": m["wall_s"] < 60}
         log(f"(a) {m['wall_s']} s, {st['pull']['changes']} changes, {st['pull']['pages']} pages, "
             f"http {st['pull']['http_seconds']:.1f} s, db {st['pull']['db_seconds']:.1f} s, rss {m['max_rss_kb']} kB")
         results["a_initial_sync"]["check"], _ = compare_trees("after initial sync")
@@ -229,7 +244,7 @@ def run():
     ps2 = proc_stats()
     results["b_restart_no_change"] = {"seconds_to_up_to_date": round(secs, 3), "status": s, "process_after": ps,
                                       "find_whole_mount": {"entries": n, "seconds": round(find_s, 2), "process_after": ps2},
-                                      "db_bytes": db_size(), "pass": secs < 60}
+                                      "db_bytes": db_size(), "pass": secs < 5}
     log(f"(b) up to date in {secs:.2f} s; rss {ps['rss_kb']} kB; find {n} entries in {find_s:.1f} s")
     save()
 
@@ -258,7 +273,7 @@ def run():
     ps = proc_stats()
     results["c_1000_changes"] = {"seconds_to_up_to_date": round(secs, 3), "status": s, "local": loc, "queued_ops": queued,
                                  "server": srv, "process_after": ps, "server_cpu_during_catch_up": srv_load,
-                                 "db_bytes": db_size(), "pass": secs < 120}
+                                 "db_bytes": db_size(), "pass": secs < 30}
     log(f"(c) up to date both ways in {secs:.2f} s (pulled {s.get('pulled')}, pushed {s.get('pushed')}); rss {ps['rss_kb']} kB")
     results["c_1000_changes"]["check"], _ = compare_trees("after (c)")
     results["c_1000_changes"]["pass"] = results["c_1000_changes"]["pass"] and results["c_1000_changes"]["check"]["identical"]

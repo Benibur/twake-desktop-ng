@@ -275,8 +275,8 @@ impl Store {
     /// A deleted subtree comes back (remote change wins over a local `rm -r`).
     fn untrash_subtree(&mut self, n: &Node) -> Result<()> {
         self.conn.execute(
-            "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT x.id FROM nodes x JOIN d ON \
-                   coalesce(x.l_parent_id, x.parent_id) = d.id WHERE x.l_trashed = 1) \
+            "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT x.id FROM d CROSS JOIN nodes x ON \
+                   x.vis_parent = d.id WHERE x.l_trashed = 1) \
                  UPDATE nodes SET l_trashed = NULL WHERE id IN (SELECT id FROM d) \
                    AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND kind = 'trash' \
                                    AND state = 'pending' AND nodes.id != ?1)",
@@ -376,12 +376,12 @@ impl Store {
                 "SELECT a.ino, {p}, {n} FROM nodes a \
                  WHERE (a.id LIKE 'tmp-%' OR a.l_name IS NOT NULL OR a.l_parent_id IS NOT NULL) \
                    AND coalesce(a.l_trashed, a.trashed) = 0 \
-                   AND EXISTS (SELECT 1 FROM nodes b WHERE coalesce(b.l_parent_id, b.parent_id) = {p} \
-                     AND coalesce(b.l_name, b.name) = {n} AND coalesce(b.l_trashed, b.trashed) = 0 \
+                   AND EXISTS (SELECT 1 FROM nodes b WHERE b.vis_parent = {p} \
+                     AND b.vis_name = {n} AND coalesce(b.l_trashed, b.trashed) = 0 \
                      AND b.ino != a.ino AND b.id NOT LIKE 'tmp-%' AND b.l_name IS NULL \
                      AND b.l_parent_id IS NULL)",
-                p = "coalesce(a.l_parent_id, a.parent_id)",
-                n = "coalesce(a.l_name, a.name)"
+                p = "a.vis_parent",
+                n = "a.vis_name"
             );
             let mut st = self.conn.prepare(&sql)?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
