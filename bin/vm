@@ -13,6 +13,7 @@
 #   rdp                  print how to reach the VMs over RDP from Ben's PC
 # VMs: ubuntu (Ubuntu 24.04 + GNOME), fedora (Fedora 45 Workstation). Windows 11: see bin/vm-windows.
 # Ports (127.0.0.1 only): ubuntu ssh 8230 / rdp 8231, fedora ssh 8232 / rdp 8233.
+# Web viewer (noVNC, behind Authelia): https://<vm>.tdesk.dev.sonadresse.com (needs dev-hub).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
@@ -33,7 +34,7 @@ qemu_args() { # $1 vm, $2 disk path (inside container), extra args follow
   echo -enable-kvm -machine q35 -cpu host -smp 4 -m 8192 \
     -drive "file=$disk,if=virtio,cache=writeback,discard=unmap" \
     -netdev "user,id=n0,hostfwd=tcp::2222-:22,hostfwd=tcp::3389-:3389" -device virtio-net-pci,netdev=n0 \
-    -vga virtio -display none -device virtio-rng-pci \
+    -vga virtio -display none -vnc "0.0.0.0:0,websocket=on" -device virtio-rng-pci \
     -qmp "unix:/vm/run/$vm/qmp.sock,server=on,wait=off" \
     -chardev "socket,path=/vm/run/$vm/qga.sock,server=on,wait=off,id=qga0" \
     -device virtio-serial -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0 \
@@ -91,7 +92,10 @@ PY
       rm -f "$disk"; (cd "$VM_DIR/disks" && qemu-img create -q -f qcow2 -b "../base/$vm.qcow2" -F qcow2 "$vm.qcow2")
     fi
     # shellcheck disable=SC2046
+    # On dev-hub's network: dev-hub serves a noVNC web viewer (behind Authelia) on the QEMU VNC websocket
+    # (port 5700 inside the network only, nothing published on the host).
     docker run -d --name "tdesk-vm-$vm" "${KVM[@]}" -v "$VM_DIR:/vm" \
+      --network dev-hub_default --network-alias "tdesk-vm-$vm" \
       -p "127.0.0.1:${SSH_PORT[$vm]}:2222" -p "127.0.0.1:${RDP_PORT[$vm]}:3389" "$IMG" \
       qemu-system-x86_64 $(qemu_args "$vm" "/vm/disks/$vm.qcow2") >/dev/null
     for _ in $(seq 1 90); do

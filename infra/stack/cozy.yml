@@ -24,5 +24,5 @@ office:
   default:
     onlyoffice_url: https://onlyoffice.cozy.tdesk.dev.sonadresse.com/
     # Same JWT secret both ways (OnlyOffice JWT_SECRET), from ~/.config/tdesk/stack.env.
-    onlyoffice_inbox_secret: {{.Env.ONLYOFFICE_JWT_SECRET}}
-    onlyoffice_outbox_secret: {{.Env.ONLYOFFICE_JWT_SECRET}}
+    onlyoffice_inbox_secret: "{{.Env.ONLYOFFICE_JWT_SECRET}}"
+    onlyoffice_outbox_secret: "{{.Env.ONLYOFFICE_JWT_SECRET}}"

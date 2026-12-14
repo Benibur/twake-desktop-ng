@@ -20,6 +20,8 @@ case "${1:-help}" in
       -e RAM_SIZE=8G -e CPU_CORES=4 -e DISK_SIZE=64G -e USER_PORTS=22 \
       -p 127.0.0.1:8234:3389/tcp -p 127.0.0.1:8234:3389/udp -p 127.0.0.1:8235:8006 -p 127.0.0.1:8236:22 \
       -v "$DATA:/storage" -v "$OEM:/oem" docker.io/dockurr/windows >/dev/null
+    # Web viewer (dockur's noVNC on 8006) served by dev-hub behind Authelia: https://windows.tdesk.dev.sonadresse.com
+    docker network connect --alias tdesk-vm-windows dev-hub_default tdesk-vm-windows
     echo "windows starting (first run: ISO download + unattended install, ~1 h). Logs: bin/vm-windows logs"
     ;;
   stop) docker stop -t 120 tdesk-vm-windows >/dev/null && docker rm tdesk-vm-windows >/dev/null && echo stopped ;;
