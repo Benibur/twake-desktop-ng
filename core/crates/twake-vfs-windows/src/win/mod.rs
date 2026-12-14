@@ -1,0 +1,370 @@
+//! Windows adapter: CLI, wiring of the provider (callbacks), engine, watcher and realtime.
+
+mod cf;
+mod engine;
+mod local;
+mod provider;
+mod watcher;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
+use std::time::Duration;
+use twake_core::api::{Client, Credentials};
+use twake_core::store::Store;
+use twake_core::{PERSONAL_FEED, sync};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Twake Desktop NG sync service for Windows (Cloud Files, prototype)"
+)]
+struct Cli {
+    /// Sync root folder (default: %USERPROFILE%\Twake Drive).
+    #[arg(long, global = true)]
+    root: Option<PathBuf>,
+    /// Data directory: twake.db, vfs.db, work files, status.json, token.json
+    /// (default: %LOCALAPPDATA%\TwakeDesktop).
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    /// JSON file with "instance" and "access_token" (default: <data-dir>\token.json).
+    #[arg(long, global = true)]
+    token_file: Option<PathBuf>,
+    /// Also write logs to this file.
+    #[arg(long, global = true)]
+    log_file: Option<PathBuf>,
+    /// Verbose logs (-v: debug, -vv: trace).
+    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    verbose: u8,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Register (or update) the sync root with Windows, then exit.
+    Register,
+    /// Unregister the sync root (files stay on disk; placeholders become plain files).
+    Unregister {
+        /// Sync root id (default: the one of this account).
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// List the sync roots registered for this user.
+    Roots,
+    /// Run the provider: register, connect, sync until killed.
+    Run {
+        /// Seconds between two pulls of the changes feed (0: never).
+        #[arg(long, default_value_t = 30)]
+        poll: u64,
+        /// Do not use the realtime WebSocket (polling only).
+        #[arg(long)]
+        no_realtime: bool,
+        /// Do not set custom states (StorageProviderItemProperty).
+        #[arg(long)]
+        no_custom_states: bool,
+    },
+    /// Pull the remote tree into the local database only (no placeholders).
+    Sync,
+    /// Visible tree of the local database as JSON (same shape as tests/core/walk_server.py).
+    Dump,
+    /// Local operations queued for the server, JSON lines.
+    Ops {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Placeholder states of a path (recursive for a directory), JSON lines.
+    State { path: PathBuf },
+    /// Print the engine status (status.json).
+    Status,
+    /// Set or clear the custom state of one item (identity / API test).
+    SetCustomState {
+        path: PathBuf,
+        /// Text to show; omitted = clear.
+        value: Option<String>,
+    },
+}
+
+fn env_dir(var: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(fallback))
+}
+
+pub fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let level = match cli.verbose {
+        0 => tracing::Level::INFO,
+        1 => tracing::Level::DEBUG,
+        _ => tracing::Level::TRACE,
+    };
+    if let Some(f) = &cli.log_file {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(f)
+            .with_context(|| format!("log file {}", f.display()))?;
+        tracing_subscriber::fmt()
+            .with_writer(std::sync::Mutex::new(file))
+            .with_ansi(false)
+            .with_max_level(level)
+            .init();
+    } else {
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .with_max_level(level)
+            .init();
+    }
+    let root = cli
+        .root
+        .clone()
+        .unwrap_or_else(|| env_dir("USERPROFILE", "C:\\Users\\Public").join("Twake Drive"));
+    let data_dir = cli
+        .data_dir
+        .clone()
+        .unwrap_or_else(|| env_dir("LOCALAPPDATA", "C:\\ProgramData").join("TwakeDesktop"));
+    let token_file = cli
+        .token_file
+        .clone()
+        .unwrap_or_else(|| data_dir.join("token.json"));
+    let creds = || -> Result<Credentials> {
+        let json = std::fs::read_to_string(&token_file)
+            .with_context(|| format!("reading {}", token_file.display()))?;
+        Ok(Credentials::from_json(&json)?)
+    };
+    let db_path = data_dir.join("twake.db");
+    let account = |c: &Credentials| -> String {
+        c.instance
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_owned()
+    };
+
+    match cli.cmd {
+        Cmd::Register => {
+            let c = creds()?;
+            let id = cf::sync_root_id(&account(&c))?;
+            cf::ensure_dir(&root)?;
+            cf::register(&root, &id, "Twake Drive", ICON)?;
+            println!("{}", serde_json::json!({"registered": id, "root": root}));
+        }
+        Cmd::Unregister { id } => {
+            let id = match id {
+                Some(i) => i,
+                None => cf::sync_root_id(&account(&creds()?))?,
+            };
+            cf::unregister(&id)?;
+            println!("{}", serde_json::json!({"unregistered": id}));
+        }
+        Cmd::Roots => {
+            for (id, path) in cf::list_sync_roots()? {
+                println!("{}", serde_json::json!({"id": id, "path": path}));
+            }
+        }
+        Cmd::Run {
+            poll,
+            no_realtime,
+            no_custom_states,
+        } => run(
+            &root,
+            &data_dir,
+            creds().ok(),
+            poll,
+            !no_realtime,
+            !no_custom_states,
+        )?,
+        Cmd::Sync => {
+            let c = Client::new(&creds()?)?;
+            let mut store = Store::open(&db_path)?;
+            let st = sync::pull(&c, &mut store, 2000)?;
+            println!(
+                "{}",
+                serde_json::json!({"pull": st, "tree": store.tree_stats()?})
+            );
+        }
+        Cmd::Dump => {
+            let store = Store::open(&db_path)?;
+            let mut entries = serde_json::Map::new();
+            let root_node = store.resolve("/")?.context("no root")?;
+            dump(&store, &root_node, "", &mut entries)?;
+            let files = entries.values().filter(|e| e["type"] == "file").count();
+            let bytes: u64 = entries.values().filter_map(|e| e["size"].as_u64()).sum();
+            println!(
+                "{}",
+                serde_json::json!({"dirs": entries.len() - files, "files": files, "bytes": bytes, "entries": entries})
+            );
+        }
+        Cmd::Ops { all } => {
+            let store = Store::open(&db_path)?;
+            for op in store.ops(!all)? {
+                println!("{}", serde_json::to_string(&op)?);
+            }
+        }
+        Cmd::State { path } => state(&root, &path)?,
+        Cmd::Status => {
+            let s = std::fs::read_to_string(data_dir.join("status.json"))
+                .context("no status.json (provider not started?)")?;
+            println!("{s}");
+        }
+        Cmd::SetCustomState { path, value } => {
+            let v = value
+                .as_deref()
+                .map(|v| (v, "%SystemRoot%\\System32\\imageres.dll,-1405"));
+            cf::set_custom_state(&path, v)?;
+            cf::shell_refresh(&path);
+            println!("{}", serde_json::json!({"ok": true}));
+        }
+    }
+    Ok(())
+}
+
+/// Icon of the navigation pane entry (a cloud icon of Windows until the app has its own).
+const ICON: &str = "%SystemRoot%\\System32\\imageres.dll,-1043";
+
+fn dump(
+    store: &Store,
+    dir: &twake_core::store::Node,
+    prefix: &str,
+    out: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
+    for c in store.children(&dir.id)? {
+        let p = format!("{prefix}/{}", c.name);
+        out.insert(
+            p.clone(),
+            serde_json::json!({"type": if c.is_dir() {"directory"} else {"file"}, "id": c.id,
+                "size": if c.is_dir() {0} else {c.size}, "md5": c.md5}),
+        );
+        if c.is_dir() {
+            dump(store, &c, &p, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn state(root: &Path, path: &Path) -> Result<()> {
+    let mut stack = vec![path.to_owned()];
+    while let Some(p) = stack.pop() {
+        let md = std::fs::symlink_metadata(&p).with_context(|| format!("{}", p.display()))?;
+        let a = md.file_attributes();
+        let ph = cf::placeholder_info(&p).ok().flatten();
+        let rel = p
+            .strip_prefix(root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| p.to_string_lossy().into_owned());
+        println!(
+            "{}",
+            serde_json::json!({
+                "path": rel, "dir": a & cf::ATTR_DIRECTORY != 0, "size": md.file_size(),
+                "placeholder": ph.is_some(), "ino": ph.as_ref().and_then(|p| p.ino),
+                "in_sync": ph.as_ref().map(|p| p.in_sync), "pin": ph.as_ref().map(|p| p.pin),
+                "on_disk": ph.as_ref().map(|p| p.on_disk),
+                "hydrated": a & (cf::ATTR_RECALL_ON_DATA_ACCESS | cf::ATTR_OFFLINE | cf::ATTR_RECALL_ON_OPEN) == 0,
+                "pinned": a & cf::ATTR_PINNED != 0, "unpinned": a & cf::ATTR_UNPINNED != 0,
+                "attributes": format!("0x{a:08x}"),
+            })
+        );
+        if a & cf::ATTR_DIRECTORY != 0 {
+            let mut children: Vec<PathBuf> =
+                std::fs::read_dir(&p)?.flatten().map(|e| e.path()).collect();
+            children.sort();
+            children.reverse();
+            stack.extend(children);
+        }
+    }
+    Ok(())
+}
+
+fn run(
+    root: &Path,
+    data_dir: &Path,
+    creds: Option<Credentials>,
+    poll: u64,
+    realtime: bool,
+    custom_states: bool,
+) -> Result<()> {
+    let started = std::time::Instant::now();
+    cf::ensure_dir(data_dir)?;
+    let work_dir = cf::ensure_dir(&data_dir.join("work"))?;
+    cf::ensure_dir(root)?;
+    let db_path = data_dir.join("twake.db");
+    let client = creds.as_ref().map(Client::new).transpose()?.map(Arc::new);
+    let Some(c) = &creds else {
+        bail!("no credentials (token file)");
+    };
+    let id = cf::sync_root_id(
+        c.instance
+            .trim_start_matches("https://")
+            .trim_end_matches('/'),
+    )?;
+    cf::register(root, &id, "Twake Drive", ICON)?;
+    tracing::info!(id, root = %root.display(), "sync root registered");
+
+    let mut store = Store::open(&db_path)?;
+    if store.last_seq(PERSONAL_FEED)?.is_none()
+        && let Some(cl) = &client
+    {
+        let st = sync::pull(cl, &mut store, 2000).context("initial sync")?;
+        tracing::info!(
+            changes = st.changes,
+            seconds = st.seconds,
+            "initial sync done"
+        );
+    }
+    let offline_since = Arc::new(AtomicI64::new(0));
+    provider::Provider::install(
+        client.clone(),
+        Store::open(&db_path)?,
+        offline_since.clone(),
+    );
+    let key = provider::connect(root).context("CfConnectSyncRoot")?;
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        "sync root connected"
+    );
+
+    let (tx, rx) = std::sync::mpsc::channel::<engine::Wake>();
+    {
+        let tx = tx.clone();
+        let r = root.to_owned();
+        std::thread::spawn(move || {
+            watcher::watch(&r, |paths| {
+                let relevant = paths.is_empty()
+                    || paths.iter().any(|p| {
+                        let name = p.rsplit('\\').next().unwrap_or(p);
+                        !engine::ignored(name)
+                    });
+                !relevant || tx.send(engine::Wake::Local).is_ok()
+            })
+        });
+    }
+    if realtime && let Some(cl) = client.clone() {
+        let tx = tx.clone();
+        let instance = cl.base_url().to_owned();
+        let token = cl.access_token().to_owned();
+        std::thread::spawn(move || {
+            twake_core::realtime::run(&instance, &token, |sig| {
+                tx.send(engine::Wake::Realtime(sig)).is_ok()
+            })
+        });
+    }
+    let eng = engine::Engine::new(
+        root.to_owned(),
+        client,
+        store,
+        local::LocalDb::open(&data_dir.join("vfs.db"))?,
+        work_dir,
+        data_dir.join("status.json"),
+        offline_since,
+        Duration::from_secs(poll),
+        custom_states,
+    );
+    // The engine runs on this thread until the process is killed.
+    eng.run(rx);
+    provider::disconnect(key);
+    Ok(())
+}

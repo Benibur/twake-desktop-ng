@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Runs a PowerShell script in the Windows VM over SSH (user tdesk), without quoting headaches:
+# the script (stdin, or the arguments joined) is sent as -EncodedCommand (UTF-16LE, base64).
+# Output is UTF-8. Usage: tests/windows/winps 'Get-ChildItem C:\' ; tests/windows/winps < script.ps1
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+if [ $# -gt 0 ]; then script="$*"; else script="$(cat)"; fi
+pre='$ProgressPreference="SilentlyContinue"; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8;'
+enc="$(printf '%s\n%s' "$pre" "$script" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)"
+exec "$here/../../bin/vm-windows" ssh "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc"

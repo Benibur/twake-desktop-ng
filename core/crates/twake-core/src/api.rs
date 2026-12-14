@@ -15,6 +15,7 @@ use std::time::Duration;
 /// network down a `getaddrinfo` call was seen blocking for 30 s.
 const DNS_TIMEOUT: Duration = Duration::from_secs(4);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const TCP_USER_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// System resolver (`getaddrinfo` on a blocking thread) bounded by [`DNS_TIMEOUT`].
@@ -77,14 +78,16 @@ pub struct Downloaded {
 
 impl Client {
     pub fn new(creds: &Credentials) -> Result<Self> {
-        let http = reqwest::blocking::Client::builder()
+        let builder = reqwest::blocking::Client::builder()
             .user_agent(concat!("twake-desktop-ng/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
-            .dns_resolver(Arc::new(TimeoutResolver))
-            // A pooled keep-alive connection whose network went away would otherwise hang
-            // until the kernel retransmission timeout (~30 s seen): abort once sent data
-            // stays unacknowledged for a few seconds.
-            .tcp_user_timeout(TCP_USER_TIMEOUT)
+            .dns_resolver(Arc::new(TimeoutResolver));
+        // A pooled keep-alive connection whose network went away would otherwise hang
+        // until the kernel retransmission timeout (~30 s seen): abort once sent data
+        // stays unacknowledged for a few seconds. (Linux only in reqwest.)
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let builder = builder.tcp_user_timeout(TCP_USER_TIMEOUT);
+        let http = builder
             .tcp_keepalive(Duration::from_secs(15))
             .pool_idle_timeout(Duration::from_secs(60))
             // Whole-request timeout: generous, large downloads stream through it.
