@@ -1,141 +1,183 @@
 {
  "dataset": "large",
  "instance": "large.cozy.tdesk.dev.sonadresse.com",
- "date": "2026-12-14T00:10:56+0000",
+ "date": "2026-12-14T23:43:54+0000",
  "thresholds_s": {
-  "a": 300,
-  "b": 60,
-  "c": 120,
-  "d": "a few seconds"
+  "a": 60,
+  "b": 5,
+  "c": 30,
+  "d": 2
+ },
+ "thresholds_note": "tightened by Ben on 2026-12-14 (were 300 / 60 / 120 / a few seconds), measured with 50 ms RTT",
+ "network": {
+  "rtt_added_ms": 50,
+  "method": "tc qdisc netem delay 50ms on eth0 of the client container (egress only = +50 ms per round trip)",
+  "ping": "rtt min/avg/max/mdev = 50.071/66.757/100.125/23.594 ms",
+  "get_version_s": "0.101217",
+  "path": "internal Docker network: client -> dev-hub Caddy (HTTP) -> cozy-stack, kernel TCP"
  },
  "client_host": {
   "cpus": 16,
   "note": "shared 16-core server, client in a container, server reached through nginx + Caddy (TLS) on the same host"
  },
  "a_initial_sync": {
-  "seconds": 8.402,
+  "seconds": 9.812,
   "process": {
-   "wall_s": 8.402,
-   "user_s": 0.911,
-   "sys_s": 0.419,
-   "max_rss_kb": 21824,
+   "wall_s": 9.812,
+   "user_s": 0.731,
+   "sys_s": 0.612,
+   "max_rss_kb": 25580,
    "rc": 0
   },
   "pull": {
-   "changes": 100003,
-   "db_seconds": 0.38408231500000006,
+   "changes": 100338,
+   "db_seconds": 0.8293754189999999,
    "deletes": 0,
-   "http_seconds": 7.770267786999998,
-   "last_seq": "100017-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHhsGQuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8waAbYoOSkJKNU4yR0bVkAXgAtHg",
-   "pages": 51,
-   "seconds": 8.17609612,
+   "http_seconds": 8.693099496000002,
+   "last_seq": "101126-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHhqGcuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8waC_YoOSkJKNU4yR0bVkAdrQtdw",
+   "pages": 21,
+   "seconds": 9.546207613,
    "since": "0",
    "unchanged": 0,
-   "upserts": 100003
+   "upserts": 100308
   },
   "tree": {
    "cached_files": 0,
-   "local_seq": 100003,
-   "rows": 100003,
-   "trashed_rows": 1,
-   "visible_bytes": 430592908,
-   "visible_dirs": 5001,
-   "visible_files": 95000
+   "local_seq": 100338,
+   "rows": 100308,
+   "trashed_rows": 165,
+   "visible_bytes": 429115325,
+   "visible_dirs": 5106,
+   "visible_files": 95036
   },
   "server_cpu_during_sync": {
    "couchdb": {
-    "mean_cpu_pct": 104.0,
-    "max_cpu_pct": 134.71
+    "mean_cpu_pct": 128.5,
+    "max_cpu_pct": 155.84
    },
    "stack": {
-    "mean_cpu_pct": 59.0,
-    "max_cpu_pct": 77.7
+    "mean_cpu_pct": 31.0,
+    "max_cpu_pct": 41.89
    },
    "samples": 5
   },
   "db_bytes": {
-   "twake.db": 47579136,
+   "twake.db": 50167808,
    "twake.db-wal": 0,
    "twake.db-shm": 0,
-   "total": 47579136
+   "total": 50167808
   },
   "pass": true,
   "check": {
-   "local_dirs": 5001,
-   "local_files": 95000,
-   "server_dirs": 5001,
-   "server_files": 95000,
+   "local_dirs": 5106,
+   "local_files": 95036,
+   "server_dirs": 5106,
+   "server_files": 95036,
    "identical": true,
    "differences": 0,
    "first_differences": [],
-   "server_walk_s": 99.9
+   "server_walk_s": 56.0
   }
  },
  "b_cli_incremental_no_change": {
-  "seconds": 0.264,
+  "seconds": 0.35,
   "pull": {
    "changes": 0,
    "db_seconds": 0.0,
    "deletes": 0,
-   "http_seconds": 0.04250395,
-   "last_seq": "100017-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHhsGQuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8waAbYoOSkJKNU4yR0bVkAXgAtHg",
+   "http_seconds": 0.10579136,
+   "last_seq": "101126-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHhqGcuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8waC_YoOSkJKNU4yR0bVkAdrQtdw",
    "pages": 0,
-   "seconds": 0.04251625,
-   "since": "100017-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHhsGQuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8waAbYoOSkJKNU4yR0bVkAXgAtHg",
+   "seconds": 0.105815981,
+   "since": "101126-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHhqGcuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8waC_YoOSkJKNU4yR0bVkAdrQtdw",
    "unchanged": 0,
    "upserts": 0
   }
  },
  "b_restart_no_change": {
-  "seconds_to_up_to_date": 0.097,
+  "seconds_to_up_to_date": 0.398,
   "status": {
-   "at": 1797207170.2574143,
-   "last_cycle_s": 0.041429548,
+   "at": 1797291907.0658555,
+   "cache_bytes": 0,
+   "cache_files": 0,
+   "cache_limit_bytes": 10000000000,
+   "conflicts": 0,
+   "fetched": 0,
+   "last_cycle_s": 0.31023014,
+   "offline": false,
+   "paused": false,
    "pending_ops": 0,
+   "planner": {
+    "content_conflicts": 0,
+    "examined": 0,
+    "name_clashes": 0,
+    "rebased": 0,
+    "redownloads": 0,
+    "restores": 0,
+    "same_content": 0,
+    "server_wins": 0
+   },
    "pulled": 0,
    "pushed": 0,
    "realtime": false,
-   "since_start_s": 0.041428948,
+   "since_start_s": 0.31022972,
    "state": "up_to_date"
   },
   "process_after": {
-   "pid": 44,
-   "rss_kb": 12056,
-   "hwm_kb": 12056,
-   "user_s": 0.04,
-   "sys_s": 0.01,
-   "threads": 12
+   "pid": 78,
+   "rss_kb": 13908,
+   "hwm_kb": 13908,
+   "user_s": 0.03,
+   "sys_s": 0.03,
+   "threads": 13
   },
   "find_whole_mount": {
-   "entries": 100002,
-   "seconds": 1.34,
+   "entries": 100143,
+   "seconds": 2.59,
    "process_after": {
-    "pid": 44,
-    "rss_kb": 14800,
-    "hwm_kb": 14800,
-    "user_s": 0.92,
-    "sys_s": 0.27,
-    "threads": 12
+    "pid": 78,
+    "rss_kb": 17040,
+    "hwm_kb": 17040,
+    "user_s": 2.1,
+    "sys_s": 0.35,
+    "threads": 13
    }
   },
   "db_bytes": {
-   "twake.db": 47579136,
-   "twake.db-wal": 0,
+   "twake.db": 50167808,
+   "twake.db-wal": 8272,
    "twake.db-shm": 32768,
-   "total": 47611904
+   "total": 50208848
   },
   "pass": true
  },
  "c_1000_changes": {
-  "seconds_to_up_to_date": 8.485,
+  "seconds_to_up_to_date": 21.248,
   "status": {
-   "at": 1797207293.2485635,
-   "last_cycle_s": 8.422117771,
+   "at": 1797292002.675454,
+   "cache_bytes": 3860,
+   "cache_files": 160,
+   "cache_limit_bytes": 10000000000,
+   "conflicts": 0,
+   "fetched": 0,
+   "last_cycle_s": 21.146692946,
+   "offline": false,
+   "paused": false,
    "pending_ops": 0,
+   "planner": {
+    "content_conflicts": 0,
+    "examined": 0,
+    "name_clashes": 0,
+    "rebased": 0,
+    "redownloads": 0,
+    "restores": 0,
+    "same_content": 0,
+    "server_wins": 0
+   },
    "pulled": 989,
    "pushed": 489,
    "realtime": false,
-   "since_start_s": 8.422117201,
+   "since_start_s": 21.146692246,
    "state": "up_to_date"
   },
   "local": {
@@ -151,8 +193,8 @@
     "rmdir": 5,
     "unlink": 84
    },
-   "seconds": 0.128,
-   "wall_s": 0.56
+   "seconds": 0.298,
+   "wall_s": 1.04
   },
   "queued_ops": 489,
   "server": {
@@ -167,85 +209,85 @@
     "move_dir": 10,
     "trash": 80
    },
-   "seconds": 9.746,
+   "seconds": 10.27,
    "latency": {
     "mkdir": {
      "n": 50,
-     "mean_ms": 15.0,
-     "p95_ms": 15.8
+     "mean_ms": 16.5,
+     "p95_ms": 19.3
     },
     "create": {
      "n": 100,
-     "mean_ms": 18.8,
-     "p95_ms": 20.1
+     "mean_ms": 19.5,
+     "p95_ms": 22.0
     },
     "modify": {
      "n": 75,
-     "mean_ms": 21.6,
-     "p95_ms": 23.2
+     "mean_ms": 23.7,
+     "p95_ms": 27.5
     },
     "rename_file": {
      "n": 100,
-     "mean_ms": 18.1,
-     "p95_ms": 20.2
+     "mean_ms": 18.8,
+     "p95_ms": 21.5
     },
     "move_file": {
      "n": 65,
-     "mean_ms": 22.3,
-     "p95_ms": 24.7
+     "mean_ms": 22.9,
+     "p95_ms": 26.1
     },
     "rename_dir": {
      "n": 20,
-     "mean_ms": 27.7,
-     "p95_ms": 30.2
+     "mean_ms": 27.1,
+     "p95_ms": 31.9
     },
     "move_dir": {
      "n": 10,
-     "mean_ms": 31.0,
-     "p95_ms": 31.5
+     "mean_ms": 33.0,
+     "p95_ms": 35.6
     },
     "trash": {
      "n": 80,
-     "mean_ms": 17.0,
-     "p95_ms": 18.3
+     "mean_ms": 18.3,
+     "p95_ms": 21.6
     }
    }
   },
   "process_after": {
-   "pid": 137,
-   "rss_kb": 16032,
-   "hwm_kb": 16032,
-   "user_s": 0.34,
-   "sys_s": 0.08,
-   "threads": 11
+   "pid": 192,
+   "rss_kb": 14556,
+   "hwm_kb": 14556,
+   "user_s": 2.11,
+   "sys_s": 3.58,
+   "threads": 12
   },
   "server_cpu_during_catch_up": {
    "couchdb": {
-    "mean_cpu_pct": 421.7,
-    "max_cpu_pct": 570.35
+    "mean_cpu_pct": 111.1,
+    "max_cpu_pct": 265.36
    },
    "stack": {
-    "mean_cpu_pct": 21.6,
-    "max_cpu_pct": 29.66
+    "mean_cpu_pct": 7.9,
+    "max_cpu_pct": 18.31
    },
-   "samples": 5
+   "samples": 11
   },
   "db_bytes": {
-   "twake.db": 47845376,
-   "twake.db-wal": 6060552,
+   "twake.db": 50806784,
+   "twake.db-wal": 8668512,
    "twake.db-shm": 32768,
-   "total": 53938696
+   "total": 59508064
   },
   "pass": true,
   "check": {
-   "local_dirs": 5106,
-   "local_files": 95036,
-   "server_dirs": 5106,
-   "server_files": 95036,
+   "local_dirs": 5211,
+   "local_files": 95072,
+   "server_dirs": 5211,
+   "server_files": 95072,
    "identical": true,
    "differences": 0,
    "first_differences": [],
-   "server_walk_s": 103.5
+   "server_walk_s": 58.9
   },
   "parked_ops": []
  },
@@ -253,216 +295,216 @@
   "mode": "realtime WebSocket + poll 30 s",
   "create_db": {
    "n": 20,
-   "min": 0.144,
-   "median": 0.148,
-   "p95": 0.15,
-   "max": 0.151
+   "min": 0.293,
+   "median": 0.309,
+   "p95": 0.317,
+   "max": 0.329
   },
   "create_mount": {
    "n": 20,
-   "min": 0.145,
-   "median": 0.148,
-   "p95": 0.15,
-   "max": 0.152
+   "min": 0.273,
+   "median": 0.28,
+   "p95": 0.293,
+   "max": 0.297
   },
   "rename_db": {
    "n": 20,
-   "min": 0.145,
-   "median": 0.146,
-   "p95": 0.15,
-   "max": 0.168
+   "min": 0.301,
+   "median": 0.305,
+   "p95": 0.316,
+   "max": 0.317
   },
   "rename_mount": {
    "n": 20,
-   "min": 0.141,
-   "median": 0.146,
-   "p95": 0.147,
-   "max": 0.15
+   "min": 0.272,
+   "median": 0.276,
+   "p95": 0.285,
+   "max": 0.287
   },
   "samples": {
    "create_db": [
-    0.151,
-    0.148,
-    0.147,
-    0.15,
-    0.148,
-    0.148,
-    0.146,
-    0.148,
-    0.15,
-    0.148,
-    0.15,
-    0.147,
-    0.147,
-    0.144,
-    0.148,
-    0.147,
-    0.147,
-    0.148,
-    0.148,
-    0.148
+    0.31,
+    0.313,
+    0.329,
+    0.317,
+    0.293,
+    0.31,
+    0.313,
+    0.307,
+    0.309,
+    0.312,
+    0.307,
+    0.305,
+    0.309,
+    0.308,
+    0.304,
+    0.304,
+    0.309,
+    0.309,
+    0.314,
+    0.302
    ],
    "create_mount": [
-    0.152,
-    0.148,
-    0.148,
-    0.15,
-    0.149,
-    0.148,
-    0.147,
-    0.148,
-    0.15,
-    0.148,
-    0.15,
-    0.147,
-    0.147,
-    0.145,
-    0.149,
-    0.147,
-    0.148,
-    0.148,
-    0.148,
-    0.148
+    0.281,
+    0.282,
+    0.297,
+    0.288,
+    0.293,
+    0.28,
+    0.281,
+    0.277,
+    0.28,
+    0.282,
+    0.278,
+    0.276,
+    0.28,
+    0.279,
+    0.275,
+    0.275,
+    0.279,
+    0.28,
+    0.285,
+    0.273
    ],
    "rename_db": [
-    0.145,
-    0.146,
-    0.168,
-    0.145,
-    0.147,
-    0.145,
-    0.147,
-    0.146,
-    0.146,
-    0.145,
-    0.15,
-    0.145,
-    0.146,
-    0.147,
-    0.145,
-    0.146,
-    0.147,
-    0.146,
-    0.146,
-    0.145
+    0.31,
+    0.317,
+    0.316,
+    0.315,
+    0.315,
+    0.312,
+    0.305,
+    0.309,
+    0.303,
+    0.305,
+    0.305,
+    0.302,
+    0.304,
+    0.304,
+    0.305,
+    0.301,
+    0.302,
+    0.308,
+    0.302,
+    0.302
    ],
    "rename_mount": [
-    0.145,
-    0.147,
-    0.141,
-    0.145,
-    0.147,
-    0.145,
-    0.147,
-    0.147,
-    0.147,
-    0.145,
-    0.15,
-    0.145,
-    0.146,
-    0.147,
-    0.145,
-    0.146,
-    0.147,
-    0.147,
-    0.146,
-    0.145
+    0.281,
+    0.28,
+    0.287,
+    0.285,
+    0.283,
+    0.283,
+    0.276,
+    0.276,
+    0.274,
+    0.276,
+    0.276,
+    0.273,
+    0.275,
+    0.274,
+    0.275,
+    0.272,
+    0.273,
+    0.273,
+    0.274,
+    0.274
    ]
   },
   "process_after": {
-   "pid": 137,
-   "rss_kb": 16100,
-   "hwm_kb": 16100,
-   "user_s": 0.36,
-   "sys_s": 0.13,
-   "threads": 11
+   "pid": 192,
+   "rss_kb": 14736,
+   "hwm_kb": 14736,
+   "user_s": 3.93,
+   "sys_s": 5.23,
+   "threads": 12
   }
  },
  "d_latency_polling_5s": {
   "mode": "polling every 5 s, no WebSocket",
   "create_db": {
    "n": 10,
-   "min": 4.649,
-   "median": 4.666,
-   "p95": 4.681,
-   "max": 4.943
+   "min": 4.548,
+   "median": 4.569,
+   "p95": 4.576,
+   "max": 4.812
   },
   "create_mount": {
    "n": 10,
-   "min": 4.624,
-   "median": 4.649,
-   "p95": 4.654,
-   "max": 4.917
+   "min": 4.525,
+   "median": 4.554,
+   "p95": 4.576,
+   "max": 4.78
   },
   "rename_db": {
    "n": 10,
-   "min": 4.976,
-   "median": 4.993,
-   "p95": 5.0,
-   "max": 5.008
+   "min": 5.076,
+   "median": 5.097,
+   "p95": 5.11,
+   "max": 5.196
   },
   "rename_mount": {
    "n": 10,
-   "min": 4.96,
-   "median": 4.976,
-   "p95": 4.994,
-   "max": 4.996
+   "min": 5.065,
+   "median": 5.078,
+   "p95": 5.087,
+   "max": 5.196
   },
   "samples": {
    "create_db": [
-    4.943,
-    4.662,
-    4.661,
-    4.65,
-    4.649,
-    4.67,
-    4.681,
-    4.65,
-    4.68,
-    4.676
+    4.812,
+    4.555,
+    4.576,
+    4.576,
+    4.569,
+    4.568,
+    4.56,
+    4.548,
+    4.56,
+    4.57
    ],
    "create_mount": [
-    4.917,
-    4.635,
-    4.634,
-    4.624,
-    4.649,
-    4.643,
-    4.654,
-    4.65,
-    4.653,
-    4.649
+    4.78,
+    4.525,
+    4.547,
+    4.576,
+    4.569,
+    4.538,
+    4.56,
+    4.548,
+    4.56,
+    4.537
    ],
    "rename_db": [
-    4.987,
-    4.994,
-    5.0,
-    4.996,
-    5.008,
-    4.976,
-    4.993,
-    4.993,
-    4.976,
-    4.978
+    5.1,
+    5.086,
+    5.079,
+    5.078,
+    5.107,
+    5.196,
+    5.11,
+    5.094,
+    5.108,
+    5.076
    ],
    "rename_mount": [
-    4.96,
-    4.967,
-    4.973,
-    4.996,
-    4.982,
-    4.976,
-    4.966,
-    4.994,
-    4.977,
-    4.978
+    5.071,
+    5.087,
+    5.079,
+    5.078,
+    5.078,
+    5.196,
+    5.079,
+    5.065,
+    5.078,
+    5.077
    ]
   }
  },
  "db_bytes_final": {
-  "twake.db": 47845376,
-  "twake.db-wal": 6060552,
+  "twake.db": 50806784,
+  "twake.db-wal": 8668512,
   "twake.db-shm": 32768,
-  "total": 53938696
+  "total": 59508064
  }
 }

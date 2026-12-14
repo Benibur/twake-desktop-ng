@@ -1,0 +1,505 @@
+//! Sync engine of the mount: one thread pulls the changes feeds (personal drive and shared
+//! drives), runs the planner, executes the offline queue (file ops 4 at a time), downloads
+//! pinned contents and enforces the cache limit. Woken by FUSE (local change), the realtime
+//! WebSocket, the network watcher, the JSON-RPC API, or its timer.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use twake_core::api::Client;
+use twake_core::cache::ContentCache;
+use twake_core::netwatch::{NetEvent, NetState};
+use twake_core::store::{Share, Store};
+use twake_core::{drive_feed, ops, sync};
+
+/// Why the engine thread wakes up.
+#[derive(Debug, Clone, Copy)]
+pub enum Wake {
+    /// A local change was queued (FUSE).
+    Local,
+    Realtime(twake_core::realtime::Signal),
+    Net(NetEvent),
+    /// JSON-RPC request (pin, resolve, resume, settings…).
+    Api,
+}
+
+/// State shared by the FUSE threads, the engine and the JSON-RPC server.
+pub struct Shared {
+    pub net: NetState,
+    /// Inodes being sent right now (xattr "syncing").
+    pub inflight: Arc<Mutex<HashSet<u64>>>,
+    pub paused: AtomicBool,
+    /// Last status written by the engine (JSON object).
+    pub status: Mutex<serde_json::Value>,
+    pub db_path: PathBuf,
+    pub pending_dir: PathBuf,
+    pub cache: Arc<ContentCache>,
+    pub client: Option<Arc<Client>>,
+    tx: Mutex<Option<Sender<Wake>>>,
+}
+
+impl Shared {
+    pub fn new(
+        db_path: PathBuf,
+        pending_dir: PathBuf,
+        cache: Arc<ContentCache>,
+        client: Option<Arc<Client>>,
+    ) -> Self {
+        Self {
+            net: NetState::default(),
+            inflight: Arc::default(),
+            paused: AtomicBool::new(false),
+            status: Mutex::new(serde_json::json!({"state": "starting"})),
+            db_path,
+            pending_dir,
+            cache,
+            client,
+            tx: Mutex::new(None),
+        }
+    }
+
+    pub fn set_sender(&self, tx: Sender<Wake>) {
+        *self.tx.lock().unwrap() = Some(tx);
+    }
+
+    pub fn wake(&self, w: Wake) {
+        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+            let _ = tx.send(w);
+        }
+    }
+
+    pub fn wake_local(&self) {
+        self.wake(Wake::Local);
+    }
+}
+
+pub struct Engine {
+    pub shared: Arc<Shared>,
+    pub status_path: PathBuf,
+    pub poll: Duration,
+    pub push: bool,
+    pub parallel: usize,
+}
+
+#[derive(Default)]
+struct CycleStats {
+    pulled: u64,
+    pushed: u64,
+    planned: twake_core::planner::PlanStats,
+    fetched: u64,
+}
+
+impl Engine {
+    fn client(&self) -> &Client {
+        self.shared
+            .client
+            .as_deref()
+            .expect("engine needs a client")
+    }
+
+    /// Public name used in conflict copy names (fetched once, cached in `meta`).
+    fn who(&self, store: &Store) -> String {
+        if let Ok(Some(n)) = store.meta_get("public_name") {
+            return n;
+        }
+        match self.client().public_name() {
+            Ok(Some(n)) => {
+                let _ = store.meta_set("public_name", &n);
+                n
+            }
+            _ => "Twake Desktop".into(),
+        }
+    }
+
+    /// Pull every feed, plan, push; again while the push did something (our own echoes,
+    /// 412 replans), until a cycle has nothing left: "up to date" in both directions.
+    fn cycle(&self, store: &mut Store, refresh_shares: bool) -> twake_core::Result<CycleStats> {
+        let mut st = CycleStats::default();
+        if refresh_shares && let Err(e) = discover_shares(self.client(), store) {
+            if e.is_network() {
+                return Err(e);
+            }
+            tracing::warn!("sharings: discovery failed: {e}");
+        }
+        let who = self.who(store);
+        let ctx = ops::Ctx {
+            cache: Some(&self.shared.cache),
+            parallel: self.parallel,
+            inflight: Some(self.shared.inflight.clone()),
+            who: who.clone(),
+        };
+        for round in 0..6 {
+            for feed in store.feeds_to_pull()? {
+                let p = sync::pull_feed(self.client(), store, &feed, sync::PAGE_SIZE)?;
+                st.pulled += p.changes;
+            }
+            let (plan, obsolete) = store.plan(&who)?;
+            for p in obsolete {
+                if !store.path_referenced(&p)? {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+            if plan.changed() {
+                tracing::info!(?plan, "planner");
+            }
+            add_plan(&mut st.planned, &plan);
+            if !self.push {
+                break;
+            }
+            let r = ops::run_pending(self.client(), store, &ctx)?;
+            st.pushed += r.done;
+            if r.done == 0 && r.replan == 0 {
+                break;
+            }
+            if round == 5 {
+                tracing::warn!("still changing after 6 rounds, continuing at the next cycle");
+            }
+        }
+        st.fetched = self.hydrate(store)?;
+        let limit = store.cache_limit()?;
+        self.shared.cache.evict(store, limit)?;
+        Ok(st)
+    }
+
+    /// Downloads the missing or outdated contents of pinned items (4 at a time).
+    fn hydrate(&self, store: &mut Store) -> twake_core::Result<u64> {
+        let mut total = 0;
+        let mut failed: HashSet<u64> = HashSet::new();
+        loop {
+            let todo: Vec<_> = store
+                .pinned_to_fetch(64)?
+                .into_iter()
+                .filter(|n| !failed.contains(&n.ino))
+                .collect();
+            if todo.is_empty() {
+                break;
+            }
+            for chunk in todo.chunks(self.parallel.max(1)) {
+                let cache = &self.shared.cache;
+                let client = self.client();
+                let results: Vec<_> = std::thread::scope(|s| {
+                    let hs: Vec<_> = chunk
+                        .iter()
+                        .map(|n| s.spawn(move || cache.download(client, n)))
+                        .collect();
+                    hs.into_iter().map(|h| h.join()).collect()
+                });
+                for (n, r) in chunk.iter().zip(results) {
+                    match r {
+                        Ok(Ok(e)) => {
+                            if let Some(old) = store.cache_put(&e)? {
+                                let _ = std::fs::remove_file(old);
+                            }
+                            total += 1;
+                        }
+                        Ok(Err(e)) if e.is_network() => return Err(e),
+                        Ok(Err(e)) => {
+                            tracing::error!(name = %n.name, "pinned download failed: {e}");
+                            failed.insert(n.ino);
+                        }
+                        Err(_) => {
+                            failed.insert(n.ino);
+                        }
+                    }
+                }
+            }
+        }
+        if total > 0 {
+            tracing::info!(files = total, "pinned contents downloaded");
+            store.log_activity("pinned_downloaded", serde_json::json!({"files": total}))?;
+        }
+        Ok(total)
+    }
+
+    fn write_status(&self, store: &Store, state: &str, extra: serde_json::Value) {
+        let pending = store.pending_ops().unwrap_or(0);
+        let conflicts = store.conflicts(true).map(|c| c.len()).unwrap_or(0);
+        let (cache_bytes, cache_files) = store.cache_usage().unwrap_or((0, 0));
+        let mut v = serde_json::json!({
+            "state": state,
+            "pending_ops": pending,
+            "conflicts": conflicts,
+            "cache_bytes": cache_bytes,
+            "cache_files": cache_files,
+            "cache_limit_bytes": store.cache_limit().unwrap_or(0),
+            "offline": self.shared.net.recently_offline(),
+            "paused": self.shared.paused.load(Ordering::Relaxed),
+            "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64()).unwrap_or(0.0),
+        });
+        if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+            o.extend(e.clone());
+        }
+        *self.shared.status.lock().unwrap() = v.clone();
+        let tmp = self.status_path.with_extension("json.tmp");
+        if std::fs::write(&tmp, v.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.status_path);
+        }
+    }
+
+    pub fn run(self, rx: Receiver<Wake>) {
+        let mut store = match Store::open(&self.shared.db_path) {
+            Ok(s) => s,
+            Err(e) => return tracing::error!("engine: {e}"),
+        };
+        let t0 = Instant::now();
+        let mut first = true;
+        let mut offline = false;
+        let mut realtime_up = false;
+        let mut last_shares = Instant::now() - Duration::from_secs(3600);
+        loop {
+            let paused = self.shared.paused.load(Ordering::Relaxed);
+            if paused {
+                self.write_status(&store, "paused", serde_json::json!({}));
+            } else if self.shared.net.os_down() {
+                // The OS says there is no network: do not even try (instant, no timeouts).
+                if !offline {
+                    tracing::warn!("offline (network down), local changes stay queued");
+                    offline = true;
+                }
+                self.write_status(&store, "offline", serde_json::json!({}));
+            } else {
+                let t = Instant::now();
+                self.write_status(
+                    &store,
+                    if offline { "offline" } else { "syncing" },
+                    serde_json::json!({}),
+                );
+                let refresh = first || last_shares.elapsed() > Duration::from_secs(60);
+                match self.cycle(&mut store, refresh) {
+                    Ok(st) => {
+                        if refresh {
+                            last_shares = Instant::now();
+                        }
+                        self.shared.net.set_online();
+                        if offline {
+                            tracing::info!("back online");
+                            store.log_activity("online", serde_json::json!({})).ok();
+                            offline = false;
+                        }
+                        let pending = store.pending_ops().unwrap_or(0);
+                        if st.pulled + st.pushed + st.fetched > 0 || first {
+                            tracing::info!(
+                                pulled = st.pulled,
+                                pushed = st.pushed,
+                                fetched = st.fetched,
+                                pending,
+                                ms = t.elapsed().as_millis() as u64,
+                                since_start_ms = t0.elapsed().as_millis() as u64,
+                                "up to date"
+                            );
+                        }
+                        let state = if pending == 0 {
+                            "up_to_date"
+                        } else {
+                            "syncing"
+                        };
+                        self.write_status(&store, state, serde_json::json!({
+                            "since_start_s": t0.elapsed().as_secs_f64(), "last_cycle_s": t.elapsed().as_secs_f64(),
+                            "pulled": st.pulled, "pushed": st.pushed, "fetched": st.fetched,
+                            "planner": st.planned, "realtime": realtime_up}));
+                        first = false;
+                    }
+                    Err(e) if e.is_network() => {
+                        self.shared.net.set_offline();
+                        if !offline {
+                            tracing::warn!("offline, local changes stay queued: {e}");
+                            store
+                                .log_activity(
+                                    "offline",
+                                    serde_json::json!({"error": e.to_string()}),
+                                )
+                                .ok();
+                            offline = true;
+                        }
+                        self.write_status(&store, "offline", serde_json::json!({}));
+                    }
+                    Err(e) => {
+                        tracing::error!("sync cycle failed: {e}");
+                        self.write_status(
+                            &store,
+                            "error",
+                            serde_json::json!({"error": e.to_string()}),
+                        );
+                    }
+                }
+            }
+            // Next wake-up: polling timer (short while offline), held ops, any signal.
+            let mut wait = if paused || self.shared.net.os_down() {
+                Duration::from_secs(3600)
+            } else if offline {
+                Duration::from_secs(5).min(self.poll.max(Duration::from_secs(1)))
+            } else if self.poll.is_zero() {
+                Duration::from_secs(24 * 3600)
+            } else {
+                self.poll
+            };
+            if !paused && let Ok(Some(t)) = store.next_held_op() {
+                let now = twake_core_now();
+                wait = wait.min(Duration::from_secs_f64((t - now).max(0.05) + 0.05));
+            }
+            let wake = match rx.recv_timeout(wait) {
+                Ok(w) => Some(w),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            // Debounce: merge a burst (successive saves of a file, a stream of server events).
+            let delay = match wake {
+                Some(Wake::Local) => Duration::from_millis(500),
+                Some(Wake::Realtime(_)) => Duration::from_millis(100),
+                Some(Wake::Net(_)) => Duration::from_millis(200),
+                Some(Wake::Api) | None => Duration::ZERO,
+            };
+            let mut track = |w: &Wake| match w {
+                Wake::Realtime(sig) => {
+                    realtime_up = *sig != twake_core::realtime::Signal::Disconnected;
+                }
+                Wake::Net(NetEvent::Down) => {
+                    store
+                        .log_activity("offline", serde_json::json!({"source": "os"}))
+                        .ok();
+                }
+                _ => {}
+            };
+            if let Some(w) = &wake {
+                track(w);
+            }
+            std::thread::sleep(delay);
+            while let Ok(w) = rx.try_recv() {
+                track(&w);
+            }
+        }
+    }
+}
+
+fn twake_core_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn add_plan(a: &mut twake_core::planner::PlanStats, b: &twake_core::planner::PlanStats) {
+    a.examined += b.examined;
+    a.rebased += b.rebased;
+    a.content_conflicts += b.content_conflicts;
+    a.same_content += b.same_content;
+    a.restores += b.restores;
+    a.redownloads += b.redownloads;
+    a.server_wins += b.server_wins;
+    a.name_clashes += b.name_clashes;
+}
+
+/// Discovers the sharings the account is a member of (recipient side):
+/// - synchronized folder sharings (`GET /sharings/doctype/io.cozy.files`): the folder lives
+///   in the personal drive (under "Partages reçus"); recorded with its read-only flag (the
+///   server does not refuse writes in a read-only folder sharing: they would just never be
+///   propagated, so the client refuses them, EACCES);
+/// - shared drives (`GET /sharings/drives`): one changes feed each, shown under the local
+///   "Drives partagés" folder.
+pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result<usize> {
+    let me = client.base_url().trim_end_matches('/').to_owned();
+    let mut n = 0;
+    let v = client.get_json("/sharings/doctype/io.cozy.files?shared_docs=false")?;
+    for s in v["data"].as_array().cloned().unwrap_or_default() {
+        let a = &s["attributes"];
+        if a["owner"].as_bool() == Some(true) || a["drive"].as_bool() == Some(true) {
+            continue;
+        }
+        if !a["active"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let sid = s["id"].as_str().unwrap_or_default().to_owned();
+        let Some(read_only) = member_read_only(a, &me) else {
+            continue;
+        };
+        // The recipient's copy of the shared folder references the sharing.
+        let Some(root_id) = shared_root_of(client, &sid)? else {
+            continue;
+        };
+        let name = a["description"].as_str().unwrap_or("").to_owned();
+        store.upsert_share(&Share {
+            sharing_id: sid,
+            kind: "folder".into(),
+            root_id,
+            name,
+            read_only,
+            owner: owner_name(a),
+        })?;
+        n += 1;
+    }
+    let drives = client.get_json("/sharings/drives")?;
+    let mut new_drive = false;
+    for s in drives["data"].as_array().cloned().unwrap_or_default() {
+        let a = &s["attributes"];
+        if a["owner"].as_bool() == Some(true) {
+            continue; // our own drive: an ordinary folder of the personal drive
+        }
+        let sid = s["id"].as_str().unwrap_or_default().to_owned();
+        let Some(root_id) = a["rules"][0]["values"][0].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let read_only = member_read_only(a, &me).unwrap_or(false);
+        let name = a["description"].as_str().unwrap_or("").to_owned();
+        if store.last_seq(&drive_feed(&sid))?.is_none() {
+            new_drive = true;
+        }
+        store.ensure_drive_root(&sid, &root_id, &name)?;
+        store.upsert_share(&Share {
+            sharing_id: sid,
+            kind: "drive".into(),
+            root_id,
+            name,
+            read_only,
+            owner: owner_name(a),
+        })?;
+        n += 1;
+    }
+    if new_drive {
+        tracing::info!("sharings: new shared drive(s), first pull follows");
+    }
+    Ok(n)
+}
+
+/// Read-only flag of our membership (`members[i].read_only`, or no rule synchronized).
+fn member_read_only(a: &serde_json::Value, me: &str) -> Option<bool> {
+    let members = a["members"].as_array()?;
+    let mine = members.iter().find(|m| {
+        m["instance"]
+            .as_str()
+            .is_some_and(|i| i.trim_end_matches('/') == me)
+    })?;
+    let no_sync = a["rules"].as_array().is_some_and(|rules| {
+        !rules
+            .iter()
+            .any(|r| r["update"] == "sync" || r["add"] == "sync")
+    });
+    let drive = a["drive"].as_bool() == Some(true);
+    Some(mine["read_only"].as_bool().unwrap_or(false) || (no_sync && !drive))
+}
+
+fn owner_name(a: &serde_json::Value) -> Option<String> {
+    a["members"][0]["public_name"]
+        .as_str()
+        .or(a["members"][0]["name"].as_str())
+        .map(str::to_owned)
+}
+
+/// Directory of the recipient referencing sharing `sid` (`referenced_by`).
+fn shared_root_of(client: &Client, sid: &str) -> twake_core::Result<Option<String>> {
+    let v = client.get_json(&format!(
+        "/data/io.cozy.sharings/{sid}/relationships/references"
+    ));
+    let v = match v {
+        Ok(v) => v,
+        Err(twake_core::Error::NotFound(_)) => return Ok(None),
+        Err(twake_core::Error::Http { status: 403, .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(v["data"]
+        .as_array()
+        .and_then(|a| a.iter().find_map(|d| d["id"].as_str().map(str::to_owned))))
+}

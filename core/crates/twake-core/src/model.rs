@@ -23,6 +23,32 @@ pub struct Change {
     #[serde(default)]
     pub deleted: bool,
     pub doc: Option<FileDoc>,
+    /// Revisions of the change (`[{"rev": …}]`): the doc rev when `fields` leaves `_rev` out.
+    #[serde(default)]
+    pub changes: Vec<ChangeRev>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChangeRev {
+    pub rev: String,
+}
+
+impl ChangesPage {
+    /// With `fields`, docs come without `_id`/`_rev`: take them from the change row.
+    pub fn fill_ids(&mut self) {
+        for c in &mut self.results {
+            if let Some(d) = c.doc.as_mut() {
+                if d.id.is_empty() {
+                    d.id = c.id.clone();
+                }
+                if d.rev.is_empty()
+                    && let Some(r) = c.changes.first()
+                {
+                    d.rev = r.rev.clone();
+                }
+            }
+        }
+    }
 }
 
 impl Change {
@@ -35,7 +61,7 @@ impl Change {
 /// An `io.cozy.files` document (file or directory), as sent with `include_docs=true`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct FileDoc {
-    #[serde(rename = "_id")]
+    #[serde(rename = "_id", default)]
     pub id: String,
     #[serde(rename = "_rev", default)]
     pub rev: String,

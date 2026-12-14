@@ -5,6 +5,8 @@
 #   up | down | ps          start / stop / status
 #   logs [service]          follow logs (stack, couchdb, onlyoffice, mailpit)
 #   reset [dataset]         destroy and recreate the test instances, then load the dataset (default: small)
+#   reset sharing           like `reset small`, plus a folder and a shared drive shared by alice with bob
+#                           (read-write) and claire (read-only), invitations accepted via Mailpit
 #   reset large             only (re)create the dedicated instance "large" and load 100 000 elements into it
 #                           (alice, bob and claire are left untouched)
 #   reset win               only (re)create the dedicated instance "win" (Windows VM tests, lot 4) and load

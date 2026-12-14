@@ -1,0 +1,801 @@
+//! Planner (architecture § 4.4 and § 4.5): compares the three states of the nodes that
+//! diverged on both sides and decides, without date heuristics. Runs after every pull, on
+//! the dirty set only (nodes with a base, i.e. a local change not yet acknowledged).
+//!
+//! | local (vs base)      | remote (vs base)         | action                                   |
+//! |----------------------|--------------------------|------------------------------------------|
+//! | content modified     | content modified, same md5 | nothing to send, new base              |
+//! | content modified     | content modified         | conflict copy "Nom (conflit X date).ext" uploaded as a new file; the server version keeps the name |
+//! | modified (any)       | trashed / deleted        | restore (POST /files/trash/:id), then send the local change; recreate if gone for good |
+//! | deleted              | modified                 | local delete cancelled: the remote version comes back |
+//! | renamed / moved      | renamed / moved          | the server name wins (local name in the activity log) |
+//! | anything else        | anything else            | no overlap: rebase the pending ops on the new revision |
+//!
+//! Plus: a locally created/renamed item whose name is taken by a remote item gets a conflict
+//! suffix; a dirty item whose parent was trashed on the server gets its parent restored.
+//! Nothing is ever lost: discarded versions stay in the Twake trash or version history.
+
+use crate::store::{Node, Store, TMP_ID_PREFIX, now, now_f, snapshot_base};
+use crate::{Error, Result};
+use rusqlite::params;
+use std::path::Path;
+
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
+pub struct PlanStats {
+    pub examined: u64,
+    pub rebased: u64,
+    pub content_conflicts: u64,
+    pub same_content: u64,
+    pub restores: u64,
+    pub redownloads: u64,
+    pub server_wins: u64,
+    pub name_clashes: u64,
+}
+
+impl PlanStats {
+    pub fn changed(&self) -> bool {
+        self.content_conflicts
+            + self.same_content
+            + self.restores
+            + self.redownloads
+            + self.server_wins
+            + self.name_clashes
+            + self.rebased
+            > 0
+    }
+}
+
+/// "Nom (conflit Claire 2026-12-14).ext" (extension kept; a leading dot is not one).
+pub fn conflict_name(name: &str, who: &str, date: &str) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && i < name.len() - 1 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    format!("{stem} (conflit {who} {date}){ext}")
+}
+
+/// Choice of the user for an open conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolution {
+    /// Keep both files: the conflict mark is removed.
+    KeepBoth,
+    /// The local version (conflict copy) becomes a new version of the original file (the
+    /// server version stays in its history); the copy goes to the trash.
+    Mine,
+    /// The server version stays; the copy goes to the Twake trash (restorable).
+    Server,
+}
+
+impl std::str::FromStr for Resolution {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "keep_both" => Ok(Self::KeepBoth),
+            "mine" => Ok(Self::Mine),
+            "server" => Ok(Self::Server),
+            other => Err(Error::Other(format!(
+                "unknown resolution {other:?} (keep_both | mine | server)"
+            ))),
+        }
+    }
+}
+
+impl Store {
+    /// Free name in `parent_id` derived from `name` with a conflict suffix.
+    pub fn free_conflict_name(&self, parent_id: &str, name: &str, who: &str) -> Result<String> {
+        let date = crate::util::today_utc();
+        let base = conflict_name(name, who, &date);
+        let mut candidate = base.clone();
+        let mut i = 2;
+        while self.child(parent_id, &candidate)?.is_some() {
+            candidate = conflict_name(name, who, &format!("{date} {i}"));
+            i += 1;
+        }
+        Ok(candidate)
+    }
+
+    /// Runs the planner over the dirty set. `who` is the public name used in conflict
+    /// copies. Returns the stats and the pending content files made obsolete.
+    pub fn plan(&mut self, who: &str) -> Result<(PlanStats, Vec<String>)> {
+        let mut stats = PlanStats::default();
+        let mut obsolete = Vec::new();
+        let diverged: Vec<Node> = {
+            let sql = format!(
+                "SELECT {} FROM nodes WHERE b_rev IS NOT NULL AND rev != b_rev",
+                crate::store::NODE_COLS
+            );
+            let mut st = self.conn.prepare(&sql)?;
+            let rows = st.query_map([], |r| {
+                let ino: i64 = r.get("ino")?;
+                Ok(ino)
+            })?;
+            let inos: Vec<i64> = rows.collect::<rusqlite::Result<_>>()?;
+            drop(st);
+            let mut v = Vec::new();
+            for ino in inos {
+                if let Some(n) = self.node_by_ino(ino as u64)? {
+                    v.push(n);
+                }
+            }
+            v
+        };
+        for n in diverged {
+            stats.examined += 1;
+            self.plan_node(&n, who, &mut stats, &mut obsolete)?;
+        }
+        self.restore_trashed_ancestors(&mut stats)?;
+        self.fix_name_clashes(who, &mut stats)?;
+        Ok((stats, obsolete))
+    }
+
+    fn plan_node(
+        &mut self,
+        n: &Node,
+        who: &str,
+        stats: &mut PlanStats,
+        obsolete: &mut Vec<String>,
+    ) -> Result<()> {
+        let Some(b) = n.base.clone() else {
+            return Ok(());
+        };
+        let ino = n.ino as i64;
+        let remote_gone = n.remote.trashed;
+        let r_content = !n.is_dir() && n.remote.md5 != b.md5;
+        let r_moved = n.remote.parent_id != b.parent_id || n.remote.name != b.name;
+        let l_trashed = n.local_trashed == Some(true);
+        let has_ops = self.has_pending_ops(n.ino)?;
+        let path = self.path_of(n)?;
+
+        if l_trashed {
+            if remote_gone {
+                // Deleted on both sides: nothing left to do.
+                self.conn.execute(
+                    "DELETE FROM ops WHERE ino = ?1 AND kind = 'trash' AND state IN ('pending', 'conflict')",
+                    params![ino],
+                )?;
+                self.conn.execute(
+                    "UPDATE nodes SET l_trashed = NULL WHERE ino = ?1",
+                    params![ino],
+                )?;
+                self.clean_if_synced(n.ino)?;
+                return Ok(());
+            }
+            if r_content || r_moved {
+                // Deleted locally, modified on the server: the remote version comes back.
+                self.conn.execute(
+                    "DELETE FROM ops WHERE ino = ?1 AND kind = 'trash' AND state IN ('pending', 'conflict')",
+                    params![ino],
+                )?;
+                self.untrash_subtree(n)?;
+                self.log_activity(
+                    "redownload",
+                    serde_json::json!({"path": path, "id": n.id,
+                        "reason": "deleted locally but modified on the server: server version kept"}),
+                )?;
+                stats.redownloads += 1;
+            }
+            self.rebase(n.ino)?;
+            stats.rebased += 1;
+            return Ok(());
+        }
+
+        if remote_gone {
+            if n.local_content || n.local_moved || has_ops {
+                // Modified locally, trashed (or deleted) on the server: restore, keeping
+                // the local change (sent once restored).
+                // Kept visible at its last synced place (the server moved it to the
+                // trash) until the restore is acknowledged.
+                self.conn.execute(
+                    "UPDATE nodes SET l_trashed = 0, l_parent_id = coalesce(l_parent_id, b_parent_id), \
+                     l_name = coalesce(l_name, b_name) WHERE ino = ?1",
+                    params![ino],
+                )?;
+                if self.enqueue_restore(n.ino)? {
+                    self.log_activity(
+                        "restore",
+                        serde_json::json!({"path": path, "id": n.id,
+                            "reason": "modified locally but deleted on the server: restored"}),
+                    )?;
+                    stats.restores += 1;
+                }
+            } else {
+                self.clean_if_synced(n.ino)?;
+            }
+            return Ok(());
+        }
+
+        if n.local_content && r_content {
+            if n.md5 == n.remote.md5 {
+                // Same content on both sides: nothing to transfer.
+                let paths = self.drop_uploads(n.ino)?;
+                obsolete.extend(paths);
+                self.conn.execute(
+                    "UPDATE nodes SET l_md5 = NULL, l_size = NULL, l_mtime = NULL WHERE ino = ?1",
+                    params![ino],
+                )?;
+                stats.same_content += 1;
+            } else {
+                self.make_conflict_copy(n, who)?;
+                stats.content_conflicts += 1;
+            }
+        }
+        if n.local_moved && r_moved {
+            let local_name = n.name.clone();
+            self.conn.execute(
+                "DELETE FROM ops WHERE ino = ?1 AND kind = 'move' AND state IN ('pending', 'conflict')",
+                params![ino],
+            )?;
+            self.conn.execute(
+                "UPDATE nodes SET l_parent_id = NULL, l_name = NULL WHERE ino = ?1",
+                params![ino],
+            )?;
+            let now_path = self
+                .node_by_ino(n.ino)?
+                .map(|m| self.path_of(&m))
+                .transpose()?;
+            self.log_activity(
+                "rename_conflict",
+                serde_json::json!({"path": now_path, "id": n.id, "local_name": local_name,
+                    "reason": "renamed on both sides: the server name wins, local name proposed"}),
+            )?;
+            stats.server_wins += 1;
+        }
+        self.rebase(n.ino)?;
+        stats.rebased += 1;
+        Ok(())
+    }
+
+    /// New base = current remote state; pending (and 412-parked) ops of `ino` rebased on it.
+    fn rebase(&mut self, ino: u64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ops SET base_rev = (SELECT rev FROM nodes WHERE ino = ?1), state = 'pending', \
+             attempts = 0 WHERE ino = ?1 AND state IN ('pending', 'conflict') AND base_rev IS NOT NULL",
+            params![ino as i64],
+        )?;
+        self.conn.execute(
+            "UPDATE nodes SET b_rev = rev, b_parent_id = parent_id, b_name = name, b_md5 = md5 \
+             WHERE ino = ?1",
+            params![ino as i64],
+        )?;
+        self.clean_if_synced(ino)
+    }
+
+    /// Drops the pending uploads of `ino`; returns their content files.
+    fn drop_uploads(&self, ino: u64) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(
+            "DELETE FROM ops WHERE ino = ?1 AND kind = 'upload' AND state IN ('pending', 'conflict') \
+             RETURNING path",
+        )?;
+        let v = st
+            .query_map(params![ino as i64], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    }
+
+    /// A deleted subtree comes back (remote change wins over a local `rm -r`).
+    fn untrash_subtree(&mut self, n: &Node) -> Result<()> {
+        self.conn.execute(
+            "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT x.id FROM d CROSS JOIN nodes x ON \
+                   x.vis_parent = d.id WHERE x.l_trashed = 1) \
+                 UPDATE nodes SET l_trashed = NULL WHERE id IN (SELECT id FROM d) \
+                   AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND kind = 'trash' \
+                                   AND state = 'pending' AND nodes.id != ?1)",
+            params![n.id],
+        )?;
+        Ok(())
+    }
+
+    /// Content conflict: the local version becomes a new file next to the original, named
+    /// "Nom (conflit <who> <date>).ext", and is uploaded at once; the original keeps the
+    /// server version. Recorded in `conflicts` and in the activity log.
+    fn make_conflict_copy(&mut self, n: &Node, who: &str) -> Result<u64> {
+        let Some(up) = self.pending_upload(n.ino)? else {
+            return Err(Error::Other(format!(
+                "content conflict on {} without local content",
+                n.id
+            )));
+        };
+        let parent = n.parent_id.clone().unwrap_or_default();
+        let copy_name = self.free_conflict_name(&parent, &n.name, who)?;
+        let id = Store::tmp_id();
+        let tx = self.conn.unchecked_transaction()?;
+        let seq = crate::store::bump_seq(&tx)?;
+        tx.execute(
+            "INSERT INTO nodes (id, parent_id, name, kind, size, md5, mime, rev, mtime, local_seq, feed) \
+             VALUES (?1, ?2, ?3, 'file', ?4, ?5, ?6, '', ?7, ?8, ?9)",
+            params![id, parent, copy_name, n.size as i64, n.md5, n.mime, now(), seq, n.feed],
+        )?;
+        let copy_ino = tx.last_insert_rowid() as u64;
+        tx.execute(
+            "UPDATE ops SET ino = ?2, base_rev = NULL, state = 'pending', attempts = 0, last_error = NULL \
+             WHERE id = ?1",
+            params![up.id, copy_ino as i64],
+        )?;
+        tx.execute(
+            "UPDATE nodes SET l_md5 = NULL, l_size = NULL, l_mtime = NULL, local_seq = ?2 WHERE ino = ?1",
+            params![n.ino as i64, seq],
+        )?;
+        tx.commit()?;
+        let cid = self.add_conflict("content", n.ino, copy_ino, &n.name, &copy_name)?;
+        let path = self.path_of(n)?;
+        tracing::warn!(path = %path, copy = %copy_name, "content conflict: local version kept as a conflict copy");
+        self.log_activity(
+            "conflict",
+            serde_json::json!({"conflict_id": cid, "path": path, "copy_name": copy_name,
+                "id": n.id, "reason": "modified on both sides: local version saved as a conflict copy"}),
+        )?;
+        Ok(copy_ino)
+    }
+
+    /// Dirty or new items under a directory trashed on the server: the directory is
+    /// restored (and kept visible meanwhile), so that the local items have a place to go.
+    fn restore_trashed_ancestors(&mut self, stats: &mut PlanStats) -> Result<()> {
+        let inos: Vec<i64> = {
+            let mut st = self.conn.prepare(
+                "SELECT ino FROM nodes WHERE (b_rev IS NOT NULL OR id LIKE 'tmp-%') \
+                 AND coalesce(l_trashed, trashed) = 0",
+            )?;
+            st.query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for ino in inos {
+            let Some(n) = self.node_by_ino(ino as u64)? else {
+                continue;
+            };
+            for a in self.ancestors(&n)? {
+                if a.id == crate::TRASH_DIR_ID {
+                    break; // reached the trash: the item above was trashed itself
+                }
+                if a.is_tmp() || a.local_trashed.is_some() || !a.remote.trashed {
+                    continue;
+                }
+                snapshot_base_now(self, a.ino)?;
+                self.conn.execute(
+                    "UPDATE nodes SET l_trashed = 0 WHERE ino = ?1",
+                    params![a.ino as i64],
+                )?;
+                if self.enqueue_restore(a.ino)? {
+                    let path = self.path_of(&a)?;
+                    self.log_activity(
+                        "restore",
+                        serde_json::json!({"path": path, "id": a.id,
+                            "reason": "folder deleted on the server while it had local changes: restored"}),
+                    )?;
+                    stats.restores += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Items created or renamed locally whose visible name is also taken by another item
+    /// (typically one that arrived from the server): the local one gets a conflict suffix.
+    fn fix_name_clashes(&mut self, who: &str, stats: &mut PlanStats) -> Result<()> {
+        let rows: Vec<(i64, String, String)> = {
+            let sql = format!(
+                "SELECT a.ino, {p}, {n} FROM nodes a \
+                 WHERE (a.id LIKE 'tmp-%' OR a.l_name IS NOT NULL OR a.l_parent_id IS NOT NULL) \
+                   AND coalesce(a.l_trashed, a.trashed) = 0 \
+                   AND EXISTS (SELECT 1 FROM nodes b WHERE b.vis_parent = {p} \
+                     AND b.vis_name = {n} AND coalesce(b.l_trashed, b.trashed) = 0 \
+                     AND b.ino != a.ino AND b.id NOT LIKE 'tmp-%' AND b.l_name IS NULL \
+                     AND b.l_parent_id IS NULL)",
+                p = "a.vis_parent",
+                n = "a.vis_name"
+            );
+            let mut st = self.conn.prepare(&sql)?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (ino, parent, name) in rows {
+            let new_name = self.free_conflict_name(&parent, &name, who)?;
+            self.local_move(ino as u64, &parent, &new_name)?;
+            let n = self.node_by_ino(ino as u64)?;
+            let path = n.as_ref().map(|n| self.path_of(n)).transpose()?;
+            tracing::warn!(name = %name, new_name = %new_name, "name clash with a server item: local item renamed");
+            self.log_activity(
+                "name_clash",
+                serde_json::json!({"path": path, "name": name, "new_name": new_name,
+                    "reason": "name already taken on the server: local item renamed"}),
+            )?;
+            stats.name_clashes += 1;
+        }
+        Ok(())
+    }
+
+    /// A restore (or a creation) was answered 404 / the item is gone for good on the
+    /// server: the local item becomes a new local item (temporary id) carrying the local
+    /// state, created again by the queue. A file without local content is dropped (nothing
+    /// local to keep: only metadata changed). Returns true if the item was kept.
+    pub fn recreate_as_new(&mut self, ino: u64) -> Result<bool> {
+        let Some(n) = self.node_by_ino(ino)? else {
+            return Ok(false);
+        };
+        let has_upload = self.pending_upload(ino)?.is_some();
+        if !n.is_dir() && !has_upload {
+            self.conn
+                .execute("DELETE FROM ops WHERE ino = ?1", params![ino as i64])?;
+            self.conn
+                .execute("DELETE FROM nodes WHERE ino = ?1", params![ino as i64])?;
+            return Ok(false);
+        }
+        let id = Store::tmp_id();
+        let tx = self.conn.unchecked_transaction()?;
+        let seq = crate::store::bump_seq(&tx)?;
+        tx.execute(
+            "UPDATE nodes SET id = ?2, parent_id = coalesce(l_parent_id, parent_id), \
+               name = coalesce(l_name, name), size = coalesce(l_size, size), md5 = coalesce(l_md5, md5), \
+               mtime = coalesce(l_mtime, mtime), trashed = 0, rev = '', local_seq = ?3, \
+               l_parent_id = NULL, l_name = NULL, l_size = NULL, l_md5 = NULL, l_mtime = NULL, \
+               l_trashed = NULL, b_rev = NULL, b_parent_id = NULL, b_name = NULL, b_md5 = NULL \
+             WHERE ino = ?1",
+            params![ino as i64, id, seq],
+        )?;
+        // Children follow the new identity.
+        tx.execute(
+            "UPDATE nodes SET parent_id = ?2 WHERE parent_id = ?1",
+            params![n.id, id],
+        )?;
+        tx.execute(
+            "UPDATE nodes SET l_parent_id = ?2 WHERE l_parent_id = ?1",
+            params![n.id, id],
+        )?;
+        tx.execute(
+            "DELETE FROM ops WHERE ino = ?1 AND kind IN ('move', 'trash', 'restore')",
+            params![ino as i64],
+        )?;
+        tx.execute(
+            "UPDATE ops SET base_rev = NULL, state = 'pending', attempts = 0 WHERE ino = ?1",
+            params![ino as i64],
+        )?;
+        if n.is_dir() {
+            tx.execute(
+                "INSERT INTO ops (kind, ino, path, md5, size, created_at) VALUES ('mkdir', ?1, '', '', 0, ?2)",
+                params![ino as i64, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Applies the user's choice for an open conflict. `pending_dir` receives a copy of the
+    /// local version for [`Resolution::Mine`]; its content must be on the device (pending
+    /// upload of the copy, or cached).
+    pub fn resolve_conflict(
+        &mut self,
+        id: i64,
+        choice: Resolution,
+        pending_dir: &Path,
+    ) -> Result<()> {
+        let c = self
+            .conflict(id)?
+            .ok_or_else(|| Error::NotFound(format!("conflict {id}")))?;
+        if c.state != "open" {
+            return Err(Error::Other(format!("conflict {id} already resolved")));
+        }
+        let copy = self.node_by_ino(c.copy_ino)?;
+        match choice {
+            Resolution::KeepBoth => {}
+            Resolution::Server => {
+                if let Some(copy) = copy {
+                    self.local_trash(copy.ino, 0.0, true)?;
+                }
+            }
+            Resolution::Mine => {
+                let copy = copy.ok_or_else(|| Error::Other("conflict copy is gone".into()))?;
+                let orig = self
+                    .node_by_ino(c.orig_ino)?
+                    .ok_or_else(|| Error::Other("original file is gone".into()))?;
+                let src = self.local_content_path(&copy)?.ok_or_else(|| {
+                    Error::Network("content of the conflict copy not on this device".into())
+                })?;
+                std::fs::create_dir_all(pending_dir)?;
+                let dst = pending_dir.join(format!("resolve-{}-{}", c.id, now_f() as u64));
+                std::fs::copy(&src, &dst)?;
+                let dst_s = dst.to_string_lossy().into_owned();
+                let md5 = copy.md5.clone().unwrap_or_default();
+                self.set_local_content(orig.ino, copy.size, &md5)?;
+                self.enqueue_upload(orig.ino, Some(&orig.rev), &dst_s, &md5, copy.size)?;
+                self.local_trash(copy.ino, 0.0, true)?;
+            }
+        }
+        let label = match choice {
+            Resolution::KeepBoth => "keep_both",
+            Resolution::Mine => "mine",
+            Resolution::Server => "server",
+        };
+        self.close_conflict(id, label)?;
+        self.log_activity(
+            "conflict_resolved",
+            serde_json::json!({"conflict_id": id, "resolution": label, "name": c.orig_name, "copy_name": c.copy_name}),
+        )?;
+        Ok(())
+    }
+
+    /// File holding the visible content of `node` on this device: its pending upload, or
+    /// its cached server content.
+    pub fn local_content_path(&self, node: &Node) -> Result<Option<String>> {
+        if let Some(op) = self.pending_upload(node.ino)?
+            && Some(&op.md5) == node.md5.as_ref()
+        {
+            return Ok(Some(op.path));
+        }
+        if node.local_content {
+            return Ok(None);
+        }
+        Ok(self
+            .cache_valid_for(node)?
+            .map(|e| e.path)
+            .filter(|p| Path::new(p).exists()))
+    }
+
+    /// Ids of temporary items (for diagnostics).
+    pub fn tmp_count(&self) -> Result<u64> {
+        Ok(self.conn.query_row(
+            &format!("SELECT count(*) FROM nodes WHERE id LIKE '{TMP_ID_PREFIX}%'"),
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as u64)
+    }
+}
+
+fn snapshot_base_now(store: &mut Store, ino: u64) -> Result<()> {
+    let tx = store.conn.unchecked_transaction()?;
+    snapshot_base(&tx, ino)?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::tests::{doc, file, file_md5, initial, page};
+
+    fn edit(s: &mut Store, id: &str, md5: &str, path: &str) -> u64 {
+        let n = s.node_by_id(id).unwrap().unwrap();
+        s.set_local_content(n.ino, 4, md5).unwrap();
+        s.enqueue_upload(n.ino, Some(&n.rev), path, md5, 4).unwrap();
+        n.ino
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(
+            conflict_name("Rapport.docx", "Claire", "2026-12-14"),
+            "Rapport (conflit Claire 2026-12-14).docx"
+        );
+        assert_eq!(conflict_name("README", "C", "d"), "README (conflit C d)");
+        assert_eq!(conflict_name(".bashrc", "C", "d"), ".bashrc (conflit C d)");
+        assert_eq!(
+            conflict_name("a.tar.gz", "C", "d"),
+            "a.tar (conflit C d).gz"
+        );
+    }
+
+    #[test]
+    fn content_conflict_makes_a_copy() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let ino = edit(&mut s, "f1", "mine", "/p/1");
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file_md5("f1", "2-f", "d1", "a.txt", "6-a", "theirs")
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("Claire").unwrap();
+        assert_eq!(st.content_conflicts, 1);
+        let orig = s.node_by_ino(ino).unwrap().unwrap();
+        assert_eq!(
+            (orig.md5.as_deref(), orig.local_content),
+            (Some("theirs"), false)
+        );
+        assert!(orig.base.is_none(), "original is clean again: {orig:?}");
+        let date = crate::util::today_utc();
+        let copy = s
+            .resolve(&format!("/Docs/a (conflit Claire {date}).txt"))
+            .unwrap()
+            .expect("conflict copy");
+        assert!(copy.is_tmp() && copy.md5.as_deref() == Some("mine"));
+        let ops = s.ops(true).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(
+            (ops[0].ino, ops[0].base_rev.as_deref(), ops[0].path.as_str()),
+            (copy.ino, None, "/p/1")
+        );
+        let c = s.conflicts(true).unwrap();
+        assert_eq!((c[0].orig_ino, c[0].copy_ino), (ino, copy.ino));
+        assert_eq!(s.activity_recent(1).unwrap()[0].kind, "conflict");
+        // Resolution "server": the copy goes to the trash after its upload (never lost).
+        s.resolve_conflict(c[0].id, Resolution::Server, Path::new("/tmp"))
+            .unwrap();
+        assert!(
+            s.resolve(&format!("/Docs/a (conflit Claire {date}).txt"))
+                .unwrap()
+                .is_none()
+        );
+        let kinds: Vec<_> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, vec!["upload", "trash"]);
+        assert!(s.conflicts(true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn same_content_on_both_sides() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let ino = edit(&mut s, "f1", "same", "/p/1");
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file_md5("f1", "2-f", "d1", "a.txt", "6-a", "same")
+            )),
+        )
+        .unwrap();
+        let (st, obsolete) = s.plan("C").unwrap();
+        assert_eq!((st.same_content, st.content_conflicts), (1, 0));
+        assert_eq!(obsolete, vec!["/p/1".to_string()]);
+        assert!(s.ops(true).unwrap().is_empty());
+        assert!(s.node_by_ino(ino).unwrap().unwrap().base.is_none());
+    }
+
+    #[test]
+    fn local_rename_and_remote_content_change_merge() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_move(f.ino, "d1", "local.txt").unwrap();
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file_md5("f1", "2-f", "d1", "a.txt", "6-a", "new")
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!((st.rebased, st.server_wins), (1, 0));
+        let n = s.resolve("/Docs/local.txt").unwrap().unwrap();
+        assert_eq!(n.md5.as_deref(), Some("new"));
+        let ops = s.ops(true).unwrap();
+        assert_eq!(
+            (ops[0].kind.as_str(), ops[0].base_rev.as_deref()),
+            ("move", Some("2-f"))
+        );
+    }
+
+    #[test]
+    fn rename_rename_server_wins() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_move(f.ino, "d1", "local.txt").unwrap();
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file("f1", "2-f", "d1", "server.txt", "6-a")
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.server_wins, 1);
+        assert!(s.resolve("/Docs/server.txt").unwrap().is_some());
+        assert!(s.ops(true).unwrap().is_empty());
+        let a = &s.activity_recent(1).unwrap()[0];
+        assert_eq!(
+            (a.kind.as_str(), a.data["local_name"].as_str()),
+            ("rename_conflict", Some("local.txt"))
+        );
+    }
+
+    #[test]
+    fn modify_vs_remote_trash_restores() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let ino = edit(&mut s, "f1", "mine", "/p/1");
+        s.apply_page(
+            "personal",
+            &page(&format!(r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                r#"{"id":"f1","seq":"6-a","doc":{"_id":"f1","_rev":"2-f","type":"file","name":"a.txt","dir_id":"io.cozy.files.trash-dir","size":"3","md5sum":"x","trashed":true}}"#)),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.restores, 1);
+        let n = s
+            .resolve("/Docs/a.txt")
+            .unwrap()
+            .expect("kept visible at its place while the restore is pending");
+        assert_eq!(n.ino, ino);
+        let kinds: Vec<_> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, vec!["upload", "restore"]);
+        // Gone for good (404 on restore): recreated as a new file with the local content.
+        assert!(s.recreate_as_new(ino).unwrap());
+        let n = s.node_by_ino(ino).unwrap().unwrap();
+        assert!(
+            n.is_tmp() && n.md5.as_deref() == Some("mine") && n.parent_id.as_deref() == Some("d1")
+        );
+        let ops = s.ops(true).unwrap();
+        assert_eq!((ops.len(), ops[0].base_rev.as_deref()), (1, None));
+    }
+
+    #[test]
+    fn local_delete_vs_remote_modify_redownloads() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_trash(f.ino, 0.0, false).unwrap();
+        assert!(s.resolve("/Docs/a.txt").unwrap().is_none());
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file_md5("f1", "2-f", "d1", "a.txt", "6-a", "new")
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.redownloads, 1);
+        let n = s.resolve("/Docs/a.txt").unwrap().expect("back");
+        assert!(n.base.is_none() && n.md5.as_deref() == Some("new"));
+        assert!(s.ops(true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn name_clash_gets_a_suffix() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let n = s.create_local_file("d1", "b.txt").unwrap();
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file("f2", "1-g", "d1", "b.txt", "6-a")
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("Bob").unwrap();
+        assert_eq!(st.name_clashes, 1);
+        assert_eq!(s.resolve("/Docs/b.txt").unwrap().unwrap().id, "f2");
+        let local = s.node_by_ino(n.ino).unwrap().unwrap();
+        assert!(local.name.starts_with("b (conflit Bob "), "{}", local.name);
+    }
+
+    #[test]
+    fn local_item_in_a_remotely_trashed_dir_restores_it() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.create_local_file("d1", "new.txt").unwrap();
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                crate::store::tests::dir(
+                    "d1",
+                    "2-d",
+                    "io.cozy.files.trash-dir",
+                    "Docs",
+                    "/.cozy_trash/Docs",
+                    "6-a"
+                )
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.restores, 1);
+        let ops = s.ops(true).unwrap();
+        assert_eq!(ops[0].kind, "restore");
+        // Planning again does not queue a second restore.
+        assert_eq!(s.plan("C").unwrap().0.restores, 0);
+        // Restored on the server: clean again.
+        let d1 = s.node_by_id("d1").unwrap().unwrap();
+        s.op_done(ops[0].id).unwrap();
+        s.adopt_remote(d1.ino, &doc(r#"{"_id":"d1","_rev":"3-d","type":"directory","name":"Docs","dir_id":"io.cozy.files.root-dir"}"#))
+            .unwrap();
+        let d1 = s.node_by_id("d1").unwrap().unwrap();
+        assert!(d1.base.is_none() && d1.local_trashed.is_none() && !d1.trashed);
+        assert!(s.resolve("/Docs/new.txt").unwrap().is_some());
+    }
+}

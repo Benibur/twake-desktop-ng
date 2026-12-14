@@ -10,6 +10,10 @@ Usage: srvapi.py <token.json> mkdir <name>          -> prints the new directory 
        srvapi.py <token.json> info <id>             -> prints {"id","rev","name","dir_id","trashed","md5","path"}
        srvapi.py <token.json> exists <path>         -> exit 0 if the path exists (outside the trash), 1 otherwise
        srvapi.py <token.json> ls <path>             -> prints the sorted child names, one per line
+       srvapi.py <token.json> trash <id>            -> move to the trash (no purge)
+       srvapi.py <token.json> restore <id>          -> restore from the trash
+       srvapi.py <token.json> rename <id> <name>    -> rename (If-Match: current rev)
+       srvapi.py <token.json> trash_ls              -> names at the top level of the trash
 """
 import base64
 import hashlib
@@ -74,6 +78,26 @@ elif cmd == "ls":
     while url:
         r = call("GET", url)
         names += [i["attributes"]["name"] for i in r.get("included", [])]
+        url = (r.get("links") or {}).get("next")
+    print("\n".join(sorted(names)))
+elif cmd == "trash":
+    call("DELETE", "/files/" + sys.argv[3])
+    print("trashed")
+elif cmd == "restore":
+    d = call("POST", "/files/trash/" + sys.argv[3])
+    print(d["data"]["id"])
+elif cmd == "rename":
+    fid, name = sys.argv[3], sys.argv[4]
+    cur = call("GET", "/files/" + fid)["data"]["meta"]["rev"]
+    body = json.dumps({"data": {"type": "io.cozy.files", "id": fid, "attributes": {"name": name}}}).encode()
+    call("PATCH", "/files/" + fid, body, {"If-Match": cur, "Content-Type": "application/vnd.api+json"})
+    print("renamed")
+elif cmd == "trash_ls":
+    url = "/files/trash?page%5Blimit%5D=1000"
+    names = []
+    while url:
+        r = call("GET", url)
+        names += [i["attributes"]["name"] for i in r.get("data", [])]
         url = (r.get("links") or {}).get("next")
     print("\n".join(sorted(names)))
 elif cmd == "purge":

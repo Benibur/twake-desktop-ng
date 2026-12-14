@@ -6,6 +6,10 @@ use crate::store::Store;
 use crate::{PERSONAL_FEED, Result};
 use std::time::Instant;
 
+/// Changes per page. With 50 ms of RTT, fewer and bigger pages win (2 000: 0.53 s per page
+/// over kernel TCP; 10 000: 1.09 s): 5 000 balances round trips and server cost per request.
+pub const PAGE_SIZE: u32 = 5000;
+
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct PullStats {
     pub since: String,
@@ -24,23 +28,31 @@ pub struct PullStats {
 /// transaction together with the new feed position, so an interrupted pull resumes
 /// from the last applied page.
 pub fn pull(client: &Client, store: &mut Store, page_size: u32) -> Result<PullStats> {
+    pull_feed(client, store, PERSONAL_FEED, page_size)
+}
+
+/// Pulls every pending change of one feed (personal drive or `drive:<id>`).
+pub fn pull_feed(
+    client: &Client,
+    store: &mut Store,
+    feed: &str,
+    page_size: u32,
+) -> Result<PullStats> {
     let t0 = Instant::now();
-    let mut since = store
-        .last_seq(PERSONAL_FEED)?
-        .unwrap_or_else(|| "0".to_owned());
+    let mut since = store.last_seq(feed)?.unwrap_or_else(|| "0".to_owned());
     let mut stats = PullStats {
         since: since.clone(),
         ..Default::default()
     };
     loop {
         let th = Instant::now();
-        let page = client.changes(&since, page_size)?;
+        let page = client.changes(crate::drive_of(feed), &since, page_size)?;
         stats.http_seconds += th.elapsed().as_secs_f64();
         if page.results.is_empty() && page.last_seq == since {
             break;
         }
         let td = Instant::now();
-        let (applied, obsolete) = store.apply_page(PERSONAL_FEED, &page)?;
+        let (applied, obsolete) = store.apply_page(feed, &page)?;
         stats.db_seconds += td.elapsed().as_secs_f64();
         for path in obsolete {
             let _ = std::fs::remove_file(path);
@@ -93,17 +105,40 @@ pub(crate) mod testserver {
 
     /// Starts the server; returns its base URL and the log of request targets.
     pub fn start(handler: Arc<Handler>) -> (String, Arc<Mutex<Vec<String>>>) {
+        serve(handler, false)
+    }
+
+    /// Same, one thread per connection (concurrent requests).
+    pub fn start_threaded(handler: Arc<Handler>) -> (String, Arc<Mutex<Vec<String>>>) {
+        serve(handler, true)
+    }
+
+    fn serve(handler: Arc<Handler>, threaded: bool) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let log = Arc::new(Mutex::new(Vec::new()));
         let log2 = log.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
+                let Ok(stream) = stream else { continue };
+                let (h, l) = (handler.clone(), log2.clone());
+                if threaded {
+                    std::thread::spawn(move || handle(stream, &h, &l));
+                } else {
+                    handle(stream, &h, &l);
+                }
+            }
+        });
+        (format!("http://{addr}"), log)
+    }
+
+    fn handle(mut stream: std::net::TcpStream, handler: &Arc<Handler>, log2: &Mutex<Vec<String>>) {
+        {
+            {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
                 if reader.read_line(&mut line).is_err() {
-                    continue;
+                    return;
                 }
                 let mut parts = line.split_whitespace();
                 let method = parts.next().unwrap_or("").to_owned();
@@ -142,8 +177,7 @@ pub(crate) mod testserver {
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(&body);
             }
-        });
-        (format!("http://{addr}"), log)
+        }
     }
 }
 
@@ -168,6 +202,7 @@ mod tests {
             assert!(req.target.starts_with("/files/_changes?"), "{}", req.target);
             assert!(req.target.contains("include_docs=true"));
             assert!(!req.target.contains("include_file_path"));
+            assert!(req.target.contains("fields=_id"), "{}", req.target);
             assert_eq!(req.header("authorization"), Some("Bearer t"));
             let body = if req.target.contains("since=0&") {
                 r#"{"last_seq":"2-x","pending":1,"results":[
@@ -175,7 +210,7 @@ mod tests {
                   {"id":"d1","seq":"2-x","doc":{"_id":"d1","_rev":"1-d","type":"directory","name":"D","dir_id":"io.cozy.files.root-dir","path":"/D"}}]}"#
             } else if req.target.contains("since=2-x&") {
                 r#"{"last_seq":"3-x","pending":0,"results":[
-                  {"id":"f1","seq":"3-x","doc":{"_id":"f1","_rev":"1-f","type":"file","name":"a.txt","dir_id":"d1","size":"3","md5sum":"kAFQmDzST7DWlj99KOF/cg=="}}]}"#
+                  {"id":"f1","seq":"3-x","changes":[{"rev":"1-f"}],"doc":{"type":"file","name":"a.txt","dir_id":"d1","size":"3","md5sum":"kAFQmDzST7DWlj99KOF/cg=="}}]}"#
             } else {
                 r#"{"last_seq":"3-x","pending":0,"results":[]}"#
             };
@@ -187,7 +222,12 @@ mod tests {
         let st = pull(&c, &mut s, 2).unwrap();
         assert_eq!((st.pages, st.changes, st.upserts), (2, 3, 3));
         assert_eq!(st.last_seq, "3-x");
-        assert!(s.resolve("/D/a.txt").unwrap().is_some());
+        let f = s.resolve("/D/a.txt").unwrap().expect("file ingested");
+        assert_eq!(
+            (f.id.as_str(), f.rev.as_str()),
+            ("f1", "1-f"),
+            "id/rev from the change row"
+        );
         // Incremental: one request, nothing new.
         let st = pull(&c, &mut s, 2).unwrap();
         assert_eq!((st.pages, st.changes), (0, 0));

@@ -8,12 +8,18 @@ l'arborescence dans FUSE (`mkdir`, renommage/déplacement, enregistrement « ato
 corbeille), moteur de synchro unique (pull + file d'opérations), signal temps réel par WebSocket, jeu `large`
 (100 000 éléments) et mesures du scénario validé par Ben (voir « Mesures sur le jeu `large` »).
 
+**Lot 5 (2026-12-14/15, « moteur de synchronisation complet », branche de travail, non relu par Ben)** : modèle
+à trois états (colonnes *base* et *local*), planificateur et règles de conflit, dossier « en attente d'envoi »,
+`rm -r` en une seule mise à la corbeille, détection rapide du réseau (rtnetlink, NetworkManager), envois
+parallèles, cache LRU et épinglage, API locale JSON-RPC, dossiers partagés et drives partagés, mesures avec
+50 ms de latence. Voir « Lot 5 : moteur de synchronisation » et « API locale du service ».
+
 ## Organisation
 
 | Crate | Rôle |
 |---|---|
-| `crates/twake-core` (bibliothèque) | `api` (client HTTP bloquant, reqwest + rustls), `store` (SQLite WAL), `sync` (ingestion du flux de changements), `cache` (cache de contenu), `ops` (exécuteur de la file d'opérations : envoi, création de dossier, renommage/déplacement, corbeille), `realtime` (WebSocket `/realtime/`, tungstenite + rustls), `model`, `util` |
-| `crates/twake-sync` (binaire) | CLI (`sync`, `ls`, `stats`, `changed-since`, `ops`, `push`, `dump`, `mount`), moteur de synchro du montage (`main.rs`, `Engine`) et système de fichiers FUSE (`fs.rs`, crate `fuser` 0.20 en Rust pur, sans libfuse : il faut seulement `fusermount3`) |
+| `crates/twake-core` (bibliothèque) | `api` (client HTTP bloquant, reqwest + rustls ; Drive personnel et drives partagés), `store` (SQLite WAL, modèle à trois états, file d'opérations, conflits, activité, réglages, partages), `planner` (règles du planificateur et des conflits), `sync` (ingestion des flux de changements), `cache` (cache de contenu, promotion depuis le dossier « en attente d'envoi », éviction LRU), `ops` (exécuteur de la file : envois en parallèle, création de dossier, renommage/déplacement, corbeille, restauration), `netwatch` (détection du réseau : rtnetlink, NetworkManager), `realtime` (WebSocket `/realtime/`, tungstenite + rustls), `model`, `util` |
+| `crates/twake-sync` (binaire) | CLI (`sync`, `ls`, `stats`, `changed-since`, `ops`, `push`, `dump`, `mount`, `pin`, `unpin`, `conflicts`, `rpc`), moteur de synchro du montage (`engine.rs`), API locale JSON-RPC (`rpc.rs`) et système de fichiers FUSE (`fs.rs`, crate `fuser` 0.20 en Rust pur, sans libfuse : il faut seulement `fusermount3`) |
 
 ## Construire et tester
 
@@ -23,7 +29,7 @@ Cache cargo dans le volume Docker `tdesk-cargo` (environ 0,5 Go), sorties dans `
 ```
 docker build -t tdesk-rust:22.04 infra/rust                       # une fois
 docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
-  tdesk-rust:22.04 cargo test                                      # tests unitaires (18)
+  tdesk-rust:22.04 cargo test                                      # tests unitaires (38)
 docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
   tdesk-rust:22.04 cargo build --release                           # binaire core/target/release/twake-sync
 tests/core/run.sh                                                  # tests d'intégration (stack de test)
@@ -34,17 +40,32 @@ l'image `tdesk-e2e:22.04` (`/dev/fuse`, `SYS_ADMIN`, `NET_ADMIN`) :
 - `in-container.sh` contre **alice, en lecture seule** : synchro initiale comparée à un parcours indépendant
   du serveur (`walk_server.py`, API `GET /files/:id`), `ls -R`, lecture à la demande avec contrôle md5,
   attributs étendus, coupure réseau (`ip link set eth0 down`, puis route par défaut restaurée) ;
-- `write-in-container.sh` contre **claire** : création, modification, conflit (412), création hors ligne puis
-  rejeu, dans un dossier temporaire `/tdesk-core-test-<horodatage>` détruit à la fin ;
+- `write-in-container.sh` contre **claire** : création, modification, conflit (copie de conflit), création
+  hors ligne puis rejeu, dans un dossier temporaire `/tdesk-core-test-<horodatage>` détruit à la fin ;
 - `tree-in-container.sh` contre **claire** : `mkdir` imbriqués, renommage, déplacement de dossier,
   enregistrement « atomique » (fichier temporaire + `os.replace` sur l'original ⇒ nouvelle version du même
   fichier serveur), renommage par-dessus avec une source déjà envoyée (source mise à la corbeille), `rmdir`
   d'un dossier non vide refusé, `rm` + `rmdir` vers la corbeille Twake, puis les mêmes opérations **hors ligne**
   (`eth0` coupée) et rejeu ; enfin arbre local == parcours indépendant du serveur. Dossier
   `/tdesk-tree-test-<horodatage>` détruit, éléments mis à la corbeille purgés.
+- Lot 5, `conflicts-in-container.sh` contre **claire** (montage sans temps réel ni scrutation, pour que les deux
+  côtés divergent vraiment) : dossier « en attente d'envoi », conflit de contenu (copie de conflit, état
+  `conflict`, résolutions `mine`, `server` et `keep_both` par l'API), modifié localement / mis à la corbeille sur
+  le serveur, supprimé localement / modifié sur le serveur, renommé des deux côtés, même nom créé des deux
+  côtés, supprimé définitivement sur le serveur, `rm -r` (une seule requête, restauration d'un bloc), arbre local
+  == serveur (40 vérifications) ;
+- Lot 5, `cache-in-container.sh` contre **claire** : épinglage (téléchargement sans lecture, héritage,
+  rafraîchissement), hors ligne (état, `EIO` immédiat, événement `offline_read`), contenu en attente jamais
+  évincé, éviction LRU avec une limite de 100 ko, pause/reprise, `subscribe`, erreurs JSON-RPC (35) ;
+- Lot 5, `sharing-in-container.sh` (jeu `sharing`, sauté s'il est absent) : claire membre en lecture seule
+  (lecture, `EACCES` partout ailleurs), bob en écriture dans le drive partagé (vérifications côté alice), changement
+  d'alice vu par bob, dossier partagé répliqué, déplacement Drive personnel → drive partagé (31) ;
+- Lot 5, `nm-in-container.sh` (lancé à part : `ONLY=nm`) : NetworkManager simulé sur un bus D-Bus privé, lien
+  réseau resté actif : hors ligne détecté par D-Bus seul.
 
 Variables : `TOKEN_FILE` / `TOKEN_FILE_CLAIRE` (réutiliser un jeton au lieu d'en créer un), `READ_ONLY=1`, `SKIP_READ=1`,
-`SKIP_WRITE=1` (ne lance que les tests d'arborescence côté écriture).
+`SKIP_WRITE=1` (ne lance que les tests d'arborescence côté écriture), `SKIP_TREE=1`, `SKIP_LOT5=1`, `ONLY=<nom>`
+(lance seulement `tests/core/<nom>-in-container.sh`, contre claire).
 
 Mesures sur le jeu `large` (voir plus bas) : `bin/stack reset large` (une fois, environ 25 minutes), puis
 `python3 -I tests/core/bench_large.py` (environ 10 minutes ; résultats dans `tests/core/results-large.json`).
@@ -55,10 +76,16 @@ Journaux dans `/tmp/tdesk-core-test/` (contient le jeton : répertoire en 700).
 ```
 twake-sync --token-file tok.json --data-dir D --cache-dir C sync     # synchro (initiale puis incrémentale), JSON
 twake-sync --data-dir D ls -R /                                      # arborescence locale (hors ligne)
+twake-sync --token-file tok.json --data-dir D --cache-dir C sync --all-feeds   # + partages et drives partagés
 twake-sync --token-file tok.json --data-dir D --cache-dir C mount /mnt/twake [--poll 30] [--read-only] [--no-realtime]
+           [--parallel 4] [--no-netwatch]
 twake-sync --data-dir D dump                                         # arbre visible en JSON (comparaison avec le serveur)
 twake-sync --data-dir D ops [--all]                                  # file d'attente hors ligne
-getfattr -n user.twake.state /mnt/twake/Documents/x.docx             # online | cached
+twake-sync --data-dir D pin /mnt/twake/Projets                       # « toujours disponible » (chemin du montage ou du Drive)
+twake-sync --data-dir D unpin /mnt/twake/Projets
+twake-sync --data-dir D conflicts [--resolve ID mine|server|keep_both]
+twake-sync --data-dir D rpc status | rpc activity '{"limit":5}' | rpc subscribe --follow
+getfattr -n user.twake.state /mnt/twake/Documents/x.docx             # online | cached | pinned | pending | syncing | conflict
 ```
 `tok.json` est la sortie de `bin/stack token <instance>` (`instance`, `access_token`). Par défaut, la base est
 dans `~/.local/share/twake-desktop/twake.db` et le cache dans `~/.cache/twake-desktop/`.
@@ -134,6 +161,157 @@ dans `~/.local/share/twake-desktop/twake.db` et le cache dans `~/.cache/twake-de
   (`fusermount3 -u -z`). `AutoUnmount` n'est pas utilisé : il exige fusermount3 3.15 ou `allow_other`
   (Ubuntu 22.04 a la 3.10).
 
+## Lot 5 : moteur de synchronisation
+
+### Modèle à trois états (schéma v3, migré automatiquement)
+
+- Colonnes **distantes** = les colonnes d'origine de `nodes` (`parent_id`, `name`, `size`, `md5`, `rev`, `mtime`,
+  `trashed`) : dernier état vu dans le flux (ou renvoyé par nos requêtes).
+- Colonnes **locales** `l_parent_id`, `l_name`, `l_size`, `l_md5`, `l_mtime`, `l_trashed` : surcharges locales,
+  **NULL quand l'état local égale l'état distant** (cas courant : un arbre propre de 100 000 éléments ne coûte rien
+  de plus).
+- Colonnes **base** `b_rev`, `b_parent_id`, `b_name`, `b_md5` : dernier état synchronisé, photographié au moment où
+  l'état local diverge pour la première fois ; NULL pour un élément propre. `If-Match` = révision de base.
+- État **visible** (ce que montre le montage) = `coalesce(local, distant)`, avec un index d'expression
+  `(coalesce(l_parent_id, parent_id), coalesce(l_name, name))` ; index partiel sur les éléments « sales »
+  (`b_rev IS NOT NULL`) : le planificateur ne parcourt que ceux-là.
+- L'ingestion n'écrit que les colonnes distantes ; une suppression définitive d'un élément qui a des changements
+  locaux le garde (marqué « disparu ») pour que le planificateur le restaure. Une réponse du serveur à nos
+  requêtes (`adopt_remote`) efface les surcharges devenues égales à l'état distant et fixe la nouvelle base.
+- Éléments créés localement (`tmp-…`) : pas d'état distant ; leurs colonnes simples portent l'état local jusqu'à
+  l'attribution de l'identifiant serveur (renommage/suppression pendant l'envoi conservés et rejoués).
+
+### Planificateur (`planner.rs`, après chaque `pull`, sur les éléments sales dont la révision distante a changé)
+
+| Local (local / base) | Serveur (distant / base) | Action |
+|---|---|---|
+| contenu modifié | contenu modifié, même md5 | rien à envoyer, nouvelle base |
+| contenu modifié | contenu modifié | **copie de conflit** « Nom (conflit <nom public> AAAA-MM-JJ).ext » (date UTC) créée dans le même dossier et **envoyée tout de suite** (nouvel élément, l'envoi en attente lui est transféré) ; la version du serveur garde le nom d'origine ; conflit enregistré (`conflicts`), événement `conflict`, état `conflict` sur les deux fichiers |
+| modifié (contenu, nom, opération en attente) | à la corbeille | **restauration** (`POST /files/trash/:id`, l'élément reste visible à sa place en attendant), puis envoi de la modification avec la révision restaurée ; si le serveur l'a supprimé définitivement (404) : recréé comme nouvel élément avec le contenu local |
+| supprimé | modifié | suppression locale annulée : la version du serveur revient (téléchargée à la demande, ou tout de suite si épinglée) ; événement `redownload` |
+| renommé ou déplacé | renommé ou déplacé | le nom du serveur l'emporte ; le nom local est proposé dans l'événement `rename_conflict` |
+| autres combinaisons | | aucun chevauchement : opérations en attente « rebasées » sur la nouvelle révision |
+| créé ou renommé | même nom pris par un élément du serveur | suffixe de conflit sur l'élément local (aussi sur une réponse 409) ; événement `name_clash` |
+| élément local dans un dossier | dossier mis à la corbeille | le dossier est restauré |
+
+Nom public : `GET /settings/instance` (une fois, gardé dans `meta`). Un 412 à l'exécution remet l'opération au
+planificateur (au `pull` suivant) ; après trois 412 de suite, elle est mise de côté (`conflict`). **Rien n'est
+perdu** : les versions écartées restent dans la corbeille Twake ou l'historique des versions ; une suppression
+locale d'un fichier modifié envoie d'abord la modification puis met à la corbeille.
+
+Résolution (API `conflicts.resolve`, CLI `conflicts --resolve`) : `keep_both` enlève la marque ; `mine` envoie le
+contenu de la copie comme nouvelle version du fichier d'origine (la version du serveur reste dans l'historique),
+puis met la copie à la corbeille ; `server` met la copie à la corbeille (restaurable). Une copie pas encore
+envoyée (hors ligne) est envoyée puis mise à la corbeille : jamais supprimée sans trace.
+
+### Dossier « en attente d'envoi » (`<data-dir>/pending/`)
+
+Fichiers de travail des écritures, envois en file et copies de conflit y vivent ; il n'est **jamais évincé**. Après
+l'envoi, le fichier est **déplacé dans le cache** (`<cache>/<id>/<rev>`, copie si autre système de fichiers) : il
+devient le contenu serveur de cette révision. Le cache ne contient donc que des contenus serveur. Lecture :
+contenu local en attente s'il existe, sinon cache valide (md5 distant), sinon téléchargement.
+
+### `rm -r` = une seule mise à la corbeille
+
+Le noyau envoie `unlink` des fichiers puis `rmdir` des dossiers, de bas en haut. Chaque suppression masque
+l'élément tout de suite et met en file un `trash` **retenu** 1,5 s (`ops.not_before`) ; chaque nouvelle
+suppression repousse toutes les suppressions retenues (fin de rafale). Quand le `rmdir` d'un dossier arrive, les
+`trash` de ses descendants supprimés localement sont supprimés de la file : un seul `DELETE /files/:id` du dossier
+part, restaurable d'un bloc. Mesuré : `rm -r` de 16 entrées → 1 requête (contre 16).
+
+### Détection du réseau (`netwatch.rs`)
+
+- **rtnetlink** (toujours, y compris en conteneur, sans privilège) : socket `NETLINK_ROUTE` abonnée aux
+  événements de lien, d'adresse et de route ; à chaque rafale, relecture des routes par défaut
+  (`/proc/net/route`, `/proc/net/ipv6_route`, interface active, route non « reject »). Plus de route ⇒ **hors ligne
+  immédiatement** : les lectures de fichiers non téléchargés échouent en `EIO` sans tenter le réseau, le moteur ne
+  tente plus rien (état `offline`). Retour d'une route ⇒ le moteur sonde le serveur (un `pull`).
+- **NetworkManager** quand il est présent : `gdbus monitor --system` sur `org.freedesktop.NetworkManager`
+  (`StateChanged`) et lecture initiale de `State` ; état < 60 (`CONNECTED_SITE`) ⇒ hors ligne. Pas de
+  bibliothèque D-Bus ajoutée (gdbus est présent sur les bureaux GNOME ; sinon ce canal est simplement inactif).
+- Mesuré : première lecture d'un fichier non téléchargé après `ip link set eth0 down` : **`EIO` en 3 ms**
+  (contre 8,2 s au lot 2) ; retour du réseau vu en 0,5 s. Un Wi-Fi « connecté » sans accès réel reste détecté par
+  l'échec de la sonde (indice de 10 s comme avant).
+- Lecture refusée hors ligne : événement JSON `offline_read` dans le journal d'activité (`{"path", "id", "size",
+  "message"}`), consommé par l'interface (notification).
+
+### Envois parallèles
+
+L'exécuteur prépare chaque opération (lecture SQLite), exécute les requêtes HTTP **par lots de 4 en parallèle**
+(`--parallel`), puis applique les réponses dans l'ordre de la file. Seules les opérations sur des fichiers (envoi,
+renommage/déplacement, corbeille) sont parallélisées, jamais deux opérations du même élément dans un lot ; les
+opérations sur des dossiers et les restaurations sont des barrières (dossier créé avant son contenu, mis à la
+corbeille après que son contenu en est sorti). Un 409 dans un lot (deux renommages qui se croisent) est rejoué
+seul ensuite.
+
+### Cache et épinglage
+
+- Limite de taille (réglage `cache_limit_bytes`, **10 Go** par défaut) ; éviction des contenus les moins récemment
+  lus après chaque téléchargement et à chaque cycle. Jamais évincés : contenus épinglés (y compris par un
+  ancêtre) et contenus en attente d'envoi (hors du cache par construction).
+- Épinglage (`pin`/`unpin`, API ou CLI ; colonne `nodes.pinned`) hérité par les enfants : le moteur télécharge
+  tout ce qui manque ou a changé sous les racines épinglées (4 à la fois), y compris les nouveaux fichiers et les
+  nouvelles versions venues du serveur.
+- `user.twake.state`, par priorité : `conflict` > `syncing` (requête en cours) > `pending` (modification locale ou
+  opération en attente) > `pinned` (épinglé et présent) > `cached` > `online`. Dossiers : `pinned` ou `online`.
+
+### Dossiers partagés et drives partagés
+
+- Découverte (au premier cycle puis toutes les 60 s) : `GET /sharings/doctype/io.cozy.files` (partages
+  synchronisés dont on est destinataire ; dossier local retrouvé par les références du partage) et
+  `GET /sharings/drives` (drives partagés). Membre en **lecture seule** (`read_only`, ou aucune règle `sync`) ⇒
+  **`EACCES`** sur toute modification dans le montage : pour un partage synchronisé, le serveur n'interdit pas
+  l'écriture (elle ne serait simplement jamais propagée), c'est donc au client de refuser.
+- Drive partagé : **un flux par drive** (`GET /sharings/drives/:id/_changes`, position propre dans `feeds`,
+  `nodes.feed = drive:<id>`), toutes les opérations par les routes `/sharings/drives/:id/…` (téléchargement,
+  envoi, `mkdir`, `PATCH`, corbeille, restauration). Le flux ne contient pas la racine du drive : elle est créée
+  localement sous le dossier local **« Drives partagés »** (identifiant `local.shared-drives-dir`, jamais envoyé,
+  non modifiable). Le flux d'un drive signale chaque changement du propriétaire hors du drive comme une
+  suppression : seules les lignes du même flux sont concernées.
+- Déplacement entre le Drive personnel et un drive partagé : `rename(2)` répond `EXDEV`, donc `mv` copie puis
+  supprime (vérifié : le fichier arrive dans le drive, l'original va à la corbeille). `POST /sharings/drives/move`
+  (qui garderait l'identité) reste à brancher.
+- Jeu `sharing` : `bin/stack reset sharing` (jeu `small`, puis alice partage « Projet partagé » et le drive
+  « Drive Équipe » avec bob en écriture et claire en lecture seule ; invitations lues dans Mailpit et acceptées
+  sans navigateur : `infra/datasets/sharing/setup.py`).
+
+## API locale du service (JSON-RPC 2.0)
+
+Pour l'interface Electron (lot 6). Socket Unix `<data-dir>/twake-sync.sock` (par défaut
+`~/.local/share/twake-desktop/twake-sync.sock`), **mode 600**, créé par `mount`, supprimé au démontage. Un objet
+JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. Client minimal :
+`twake-sync rpc <méthode> ['<params JSON>'] [--follow]`.
+
+| Méthode | Paramètres | Résultat |
+|---|---|---|
+| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error` (et `starting`) |
+| `activity` | `{limit?: 50 (≤ 500), after_id?}` | entrées `{id, at, kind, data}`, les plus récentes d'abord (ou à partir de `after_id`, dans l'ordre) |
+| `ops.list` | `{all?: false}` | opérations en attente (avec `all` : aussi mises de côté) `{id, kind, ino, base_rev, state, attempts, last_error, not_before, item_path, …}` |
+| `conflicts.list` | `{all?: false}` | `{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution}` |
+| `conflicts.resolve` | `{id, choice: "keep_both" \| "mine" \| "server"}` | `{resolved: id}` |
+| `pin`, `unpin` | `{id}` ou `{path}` (chemin dans le Drive) | `{id, path, pinned}` |
+| `pause`, `resume` | — | `{paused}` (en pause : ni `pull` ni envoi ; le montage reste utilisable) |
+| `settings.get` | — | `{cache_limit_bytes}` |
+| `settings.set` | `{cache_limit_bytes}` | `{cache_limit_bytes, evicted_files, evicted_bytes}` (éviction immédiate) |
+| `subscribe` | `{after_id?}` | `{subscribed: true}`, puis des notifications `{"method": "event", "params": …}` jusqu'à la déconnexion |
+
+Événements de `subscribe` : `{"type": "activity", "entry": {id, at, kind, data}}` pour chaque nouvelle entrée du
+journal, et `{"type": "status", "status": {…}}` à chaque changement d'état, de file, de conflits, de pause ou de
+réseau. Le journal d'activité (table `activity`, 500 dernières entrées) est la source : rien n'est perdu entre
+deux lectures. Types d'entrées : `offline_read`, `offline`, `online`, `conflict`, `conflict_resolved`,
+`rename_conflict`, `name_clash`, `restore`, `redownload`, `forbidden` (403, lecture seule), `quota_exceeded` (413),
+`pin`, `unpin`, `pause`, `resume`, `pinned_downloaded`.
+
+Erreurs : codes JSON-RPC standard (`-32700` analyse, `-32600` requête invalide, `-32601` méthode inconnue,
+`-32602` paramètres), `-32000` erreur du service, `-32003` hors ligne, `-32004` élément ou conflit introuvable.
+
+```
+$ twake-sync --data-dir D rpc status
+{"id":1,"jsonrpc":"2.0","result":{"state":"up_to_date","pending_ops":0,"conflicts":0,"offline":false,…}}
+$ twake-sync --data-dir D rpc conflicts.resolve '{"id": 3, "choice": "mine"}'
+{"id":1,"jsonrpc":"2.0","result":{"resolved":3}}
+```
+
 ## Résultats (2026-12-14, jeu `small`)
 
 - Synchro initiale d'alice : 42 changements (17 dossiers et 22 fichiers visibles, 178 047 octets, plus la racine, la
@@ -199,23 +377,55 @@ Détails :
   par page et par opération : la file de (c), séquentielle, prendrait environ 489 × RTT, soit 25 s avec 50 ms de RTT ;
   envois en parallèle possibles plus tard) ; métadonnées seulement, comme prévu dans le scénario.
 
+## Mesures avec 50 ms de latence (lot 5, 2026-12-14, seuils resserrés par Ben)
+
+**Conditions** : jeu `large` (100 000 éléments ; l'instance gardait l'état laissé par le (c) du lot 2, les
+scripts de (c) étiquettent désormais leurs noms par exécution), client dans `tdesk-e2e:22.04`, **50 ms ajoutées à
+chaque aller-retour** par `tc qdisc replace dev eth0 root netem delay 50ms` sur le conteneur du client (sortie
+seulement : requêtes et accusés de réception retardés de 50 ms, soit +50 ms de RTT ; levé pendant le parcours de
+contrôle du serveur, qui n'est pas mesuré). Le client passe par le **réseau Docker interne** (Caddy de dev-hub en
+HTTP, puis cozy-stack ; TCP du noyau de bout en bout) :
+`python3 -I tests/core/bench_large.py <dossier> --rtt-ms 50 --internal` (environ 6 minutes). Résultats complets
+dans `tests/core/results-large.json` (champ `network` : méthode, chemin).
+
+| Scénario | Mesure | Seuil | |
+|---|---|---|---|
+| (a) synchro initiale, 100 338 changements | **9,8 s** (21 pages de 5 000 ; HTTP 8,7 s, SQLite 0,8 s ; 25 Mo de RSS) ; arbre local == parcours indépendant (5 106 dossiers, 95 036 fichiers) | 60 s | ✅ |
+| (b) redémarrage sans changement → à jour | **0,40 s** (découverte des partages et `pull` compris ; 14 Mo de RSS) ; `find` sur 100 143 entrées du montage : 2,6 s | 5 s | ✅ |
+| (c) 1 000 changements (500 locaux hors ligne + 500 serveur client arrêté) → à jour dans les deux sens | **21,3 s** (989 changements ingérés, 489 opérations envoyées, 4 en parallèle) ; arbres identiques (5 211 dossiers, 95 072 fichiers), aucune opération mise de côté | 30 s | ✅ |
+| (d) changement serveur → visible dans la base / le montage, en ligne | **0,31 s / 0,28 s** (médianes sur 20 créations et 20 renommages, maximum 0,33 s) ; scrutation seule (5 s) : 4,5 à 5,1 s | 2 s | ✅ |
+
+Ce qui a compté :
+- **Pages plus grosses et plus légères** : `fields` (seulement les champs utilisés : pages 40 % plus petites),
+  pages de 5 000 changements (une page de 2 000 coûte 0,53 s avec 50 ms de RTT, une de 10 000, 1,09 s). Le client
+  accepte gzip, mais les mandataires de la stack de test ne compressent pas.
+- **Envois parallèles** (4) pour (c) : 489 opérations, dont 95 sur des dossiers (barrières, une à une).
+- **Colonnes générées indexées** pour l'état visible : SQLite n'utilise pas un index d'expression dans une
+  jointure ; sans elles, les CTE récursives (statistiques, épinglage, `rm -r`) parcouraient toute la table à chaque
+  niveau (36 s pour 100 000 éléments, 0,11 s avec).
+
+**Par l'adresse publique** (comme au lot 2 : conteneur → relais réseau de Docker rootless → nginx et TLS de
+l'hôte → Caddy → cozy-stack), la même latence de 50 ms plafonne le débit vers 1,2 Mo/s : Docker rootless relaie le
+TCP du conteneur en espace utilisateur (slirp4netns/RootlessKit) avec une petite fenêtre (une page de 2 000
+changements : 1,9 s par ce chemin, 0,56 s par le réseau interne). C'est un artefact de la machine de test : un vrai
+client à 50 ms profite de l'ajustement automatique des fenêtres TCP du noyau. Mesuré quand même : (a) **58,5 s**
+(21 pages ; avant `fields` et les pages de 5 000 : 85,6 s), donc sous le seuil même par ce chemin.
+
 ## Limites connues (prochaines étapes)
 
-- Seul le jeu de colonnes **distant** du modèle à trois états existe ; l'état local est écrit en place. Une
-  modification distante ingérée pendant qu'un envoi est en attente remplace la taille et le md5 affichés (le
-  contenu local reste dans le fichier de l'opération, rien n'est perdu, mais il n'est plus visible). Il faut les
-  colonnes *base* et *local* et la copie de conflit « (conflit … ) ».
-- Toujours sans colonnes *base*/*local* : un `pull` qui ingère une modification serveur d'un élément ayant une
-  opération locale en attente (renommage, suppression) remplace l'état local affiché ; l'opération part ensuite avec
-  l'ancienne révision et finit en 412 (`conflict`, ou suppression annulée) : **le serveur gagne, rien n'est perdu**,
-  mais l'intention locale n'est pas rejouée. Les scénarios mesurés touchent des éléments disjoints.
-- Une source d'enregistrement « atomique » déjà envoyée au serveur (envoi déclenché 500 ms après la fermeture) laisse
-  un fichier temporaire dans la corbeille Twake. Les éditeurs font écriture + renommage en quelques millisecondes,
-  donc en pratique la source est encore locale.
-- `rm -r` d'un gros dossier envoie une opération `trash` par fichier puis par dossier (pas de regroupement en une
-  seule mise à la corbeille du dossier).
-- Pas d'invalidation du cache du noyau sur changement distant (notifications FUSE ; durée de validité 1 s), pas
-  d'éviction du cache, pas d'épinglage.
-- Envois entièrement lus en mémoire (petits fichiers seulement).
-- Un seul flux (Drive personnel) ; les drives partagés (`/sharings/drives/:id/_changes`) restent à faire.
+- Déplacement entre le Drive personnel et un drive partagé : `EXDEV` (le `mv` copie puis supprime, l'identité et
+  l'historique ne suivent pas) ; `POST /sharings/drives/move` à brancher.
+- Pas d'invalidation du cache du noyau sur changement distant (notifications FUSE ; durée de validité 1 s).
+- Une source d'enregistrement « atomique » déjà envoyée au serveur laisse un fichier temporaire dans la corbeille
+  Twake (en pratique, les éditeurs renomment en quelques millisecondes).
+- Envois entièrement lus en mémoire (petits fichiers seulement) ; pas de reprise d'envoi.
+- Fichiers orphelins du dossier « en attente d'envoi » (arrêt brutal entre la création d'un fichier de travail et
+  son enregistrement) : laissés en place, pas encore listés ni nettoyés.
+- Partages : la racine locale d'un partage synchronisé est retrouvée par ses références (une requête par partage
+  toutes les 60 s) ; un partage révoqué n'est pas encore retiré de la table `shares`.
+- Noms incompatibles entre OS, casse, normalisation Unicode, chemins longs : pas encore traités (avec le lot 4).
+- Conflits : la date du nom de la copie est en UTC ; « garder ma version » d'une copie déjà évincée du cache
+  demande le réseau (téléchargement).
+- Connexion limitée (NetworkManager `Metered`) non exploitée ; règles réservées aux clients `desktop` (antivirus) :
+  le client n'est pas encore enregistré comme tel.
 - Jeton fourni par fichier (pas encore d'OAuth `desktop` ni de rafraîchissement).

@@ -17,6 +17,9 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(4);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const TCP_USER_TIMEOUT: Duration = Duration::from_secs(8);
+/// Fields of `io.cozy.files` docs used by the client (changes feed `fields` option).
+const CHANGES_FIELDS: &str =
+    "_id,_rev,_deleted,type,name,dir_id,size,md5sum,mime,trashed,executable,updated_at,path";
 
 /// System resolver (`getaddrinfo` on a blocking thread) bounded by [`DNS_TIMEOUT`].
 struct TimeoutResolver;
@@ -124,13 +127,54 @@ impl Client {
         &self.token
     }
 
+    /// Base of the files routes: `/files` for the personal drive, `/sharings/drives/:id`
+    /// for a shared drive (same sub-routes: `_changes`, `download/:id`, `:dir-id`, `:id`,
+    /// `trash/:id`).
+    fn files_base(&self, drive: Option<&str>) -> String {
+        match drive {
+            None => format!("{}/files", self.base),
+            Some(d) => format!("{}/sharings/drives/{}", self.base, d),
+        }
+    }
+
+    /// GET returning JSON.
+    pub fn get_json(&self, path: &str) -> Result<serde_json::Value> {
+        let resp = self
+            .http
+            .get(format!("{}{}", self.base, path))
+            .bearer_auth(&self.token)
+            .header("Accept", "application/vnd.api+json")
+            .send()?;
+        Ok(Self::check(resp)?.json()?)
+    }
+
+    /// Public name of the account (`GET /settings/instance`), used in conflict copy names.
+    pub fn public_name(&self) -> Result<Option<String>> {
+        let v = self.get_json("/settings/instance")?;
+        Ok(v.pointer("/data/attributes/public_name")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned))
+    }
+
+    /// Restores `id` from the Twake trash (`POST /files/trash/:id`). Returns the restored doc.
+    pub fn restore(&self, drive: Option<&str>, id: &str) -> Result<JsonApiFile> {
+        let url = format!("{}/trash/{}", self.files_base(drive), id);
+        let resp = self.http.post(url).bearer_auth(&self.token).send()?;
+        Ok(Self::check(resp)?.json()?)
+    }
+
     /// One page of the changes feed of the personal drive.
     ///
     /// `include_file_path` is not requested: directories always carry their `path` (enough
     /// to detect the trash), files are placed by `dir_id`, and computing the path of every
     /// file costs the server one directory lookup per file.
-    pub fn changes(&self, since: &str, limit: u32) -> Result<ChangesPage> {
-        let url = format!("{}/files/_changes", self.base);
+    ///
+    /// Only the fields the client uses are requested (`fields`, ~4x smaller pages) and the
+    /// response is gzip-compressed: with a real network latency, the transfer of the pages
+    /// dominates the initial sync. `_id`/`_rev` are then taken from the change rows.
+    pub fn changes(&self, drive: Option<&str>, since: &str, limit: u32) -> Result<ChangesPage> {
+        let url = format!("{}/_changes", self.files_base(drive));
         let limit = limit.to_string();
         let resp = self
             .http
@@ -140,15 +184,18 @@ impl Client {
                 ("since", since),
                 ("limit", limit.as_str()),
                 ("include_docs", "true"),
+                ("fields", CHANGES_FIELDS),
             ])
             .send()?;
         let body = Self::check(resp)?.bytes()?;
-        Ok(serde_json::from_slice(&body)?)
+        let mut page: ChangesPage = serde_json::from_slice(&body)?;
+        page.fill_ids();
+        Ok(page)
     }
 
     /// Streams the content of file `id` into `out`, computing its md5 on the fly.
-    pub fn download<W: Write>(&self, id: &str, out: W) -> Result<Downloaded> {
-        let url = format!("{}/files/download/{}", self.base, id);
+    pub fn download<W: Write>(&self, drive: Option<&str>, id: &str, out: W) -> Result<Downloaded> {
+        let url = format!("{}/download/{}", self.files_base(drive), id);
         let mut resp = Self::check(self.http.get(url).bearer_auth(&self.token).send()?)?;
         let mut w = Md5Writer::new(out);
         resp.copy_to(&mut w)?;
@@ -161,12 +208,13 @@ impl Client {
     /// Creates a file in directory `dir_id` (`POST /files/:dir-id?Type=file&Name=…`).
     pub fn upload_new(
         &self,
+        drive: Option<&str>,
         dir_id: &str,
         name: &str,
         data: Vec<u8>,
         md5: &str,
     ) -> Result<JsonApiFile> {
-        let url = format!("{}/files/{}", self.base, dir_id);
+        let url = format!("{}/{}", self.files_base(drive), dir_id);
         let resp = self
             .http
             .post(url)
@@ -183,12 +231,13 @@ impl Client {
     /// still `if_match` (412 otherwise: someone changed it meanwhile → conflict).
     pub fn upload_update(
         &self,
+        drive: Option<&str>,
         id: &str,
         if_match: &str,
         data: Vec<u8>,
         md5: &str,
     ) -> Result<JsonApiFile> {
-        let url = format!("{}/files/{}", self.base, id);
+        let url = format!("{}/{}", self.files_base(drive), id);
         let resp = self
             .http
             .put(url)
@@ -202,8 +251,8 @@ impl Client {
     }
 
     /// Creates directory `name` in `dir_id` (`POST /files/:dir-id?Type=directory&Name=…`).
-    pub fn mkdir(&self, dir_id: &str, name: &str) -> Result<JsonApiFile> {
-        let url = format!("{}/files/{}", self.base, dir_id);
+    pub fn mkdir(&self, drive: Option<&str>, dir_id: &str, name: &str) -> Result<JsonApiFile> {
+        let url = format!("{}/{}", self.files_base(drive), dir_id);
         let resp = self
             .http
             .post(url)
@@ -216,12 +265,13 @@ impl Client {
     /// Renames and/or moves `id` (`PATCH /files/:id`), only if its revision is still `if_match`.
     pub fn rename_move(
         &self,
+        drive: Option<&str>,
         id: &str,
         if_match: &str,
         name: &str,
         dir_id: &str,
     ) -> Result<JsonApiFile> {
-        let url = format!("{}/files/{}", self.base, id);
+        let url = format!("{}/{}", self.files_base(drive), id);
         let body = serde_json::json!({"data": {"type": "io.cozy.files", "id": id,
             "attributes": {"name": name, "dir_id": dir_id}}});
         let resp = self
@@ -237,8 +287,8 @@ impl Client {
 
     /// Moves `id` to the Twake trash (`DELETE /files/:id`), only if its revision is still
     /// `if_match`. Returns the trashed document.
-    pub fn trash(&self, id: &str, if_match: &str) -> Result<JsonApiFile> {
-        let url = format!("{}/files/{}", self.base, id);
+    pub fn trash(&self, drive: Option<&str>, id: &str, if_match: &str) -> Result<JsonApiFile> {
+        let url = format!("{}/{}", self.files_base(drive), id);
         let resp = self
             .http
             .delete(url)

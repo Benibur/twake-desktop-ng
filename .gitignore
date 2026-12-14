@@ -4,3 +4,4 @@ node_modules/
 core/target/
 infra/datasets/large/tree/
 .claude/
+.tdesk-out/
