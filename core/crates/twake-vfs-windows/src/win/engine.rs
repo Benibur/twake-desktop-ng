@@ -561,6 +561,17 @@ impl Engine {
             Self::remove_files([work]);
             return Ok(false);
         }
+        // Same content already parked as a conflict: do not queue it again every cycle
+        // (conflict copies come with the full engine, lot 5; nothing is lost meanwhile).
+        let parked = self
+            .store
+            .ops(false)?
+            .into_iter()
+            .any(|o| o.ino == ino && o.state != "pending" && o.md5 == md5);
+        if parked {
+            Self::remove_files([work]);
+            return Ok(false);
+        }
         if pending.is_none() && item.md5.as_deref() == Some(md5.as_str()) {
             // Same content as the synced one (metadata change only): back in sync.
             Self::remove_files([work]);
@@ -887,10 +898,10 @@ impl Engine {
             }
             let p = self.abs(&rel);
             let (label, icon) = match state {
-                "conflict" => ("Conflit", "%SystemRoot%\\System32\\imageres.dll,-1402"),
+                "conflict" => ("Conflit", "%SystemRoot%\\System32\\imageres.dll,-1403"),
                 _ => (
                     "En attente d'envoi",
-                    "%SystemRoot%\\System32\\imageres.dll,-1405",
+                    "%SystemRoot%\\System32\\imageres.dll,-1401",
                 ),
             };
             match cf::set_custom_state(&p, Some((label, icon))) {
@@ -934,6 +945,7 @@ impl Engine {
             "state": state,
             "pending_ops": self.store.pending_ops().unwrap_or(0),
             "dirty_items": self.local.dirty().map(|d| d.len()).unwrap_or(0),
+            "parked_ops": self.store.ops(false).map(|o| o.iter().filter(|o| o.state != "pending").count()).unwrap_or(0),
             "at": SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
         });
         if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
@@ -951,6 +963,10 @@ impl Engine {
         let mut realtime_up = false;
         loop {
             let t = Instant::now();
+            let started_at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
             let mut retry = false;
             match self.scan() {
                 Ok((_, r)) => retry = r,
@@ -1007,7 +1023,7 @@ impl Engine {
             }
             self.write_status(
                 state,
-                serde_json::json!({"since_start_s": t0.elapsed().as_secs_f64(),
+                serde_json::json!({"since_start_s": t0.elapsed().as_secs_f64(), "started_at": started_at,
                     "last_cycle_s": t.elapsed().as_secs_f64(), "pulled": pulled, "pushed": pushed,
                     "realtime": realtime_up, "hydrating": self.hydrating.lock().unwrap().len()}),
             );

@@ -1,0 +1,42 @@
+{
+ "ok": true,
+ "at": "2026-12-14T23:31:50",
+ "results": [
+  {
+   "scenario": "pin_and_free_up_space",
+   "ok": true,
+   "pinned_hydrated_after_s": 2.11,
+   "freed_after_s": 0.77,
+   "pinned_state": {
+    "attributes": "0x00080020",
+    "dir": false,
+    "hydrated": true,
+    "in_sync": true,
+    "ino": 41,
+    "on_disk": 4917,
+    "path": "Projets/Lancement 2027/Rétroplanning.xlsx",
+    "pin": 1,
+    "pinned": true,
+    "placeholder": true,
+    "size": 4917,
+    "unpinned": false
+   },
+   "freed_state": {
+    "attributes": "0x00400020",
+    "dir": false,
+    "hydrated": false,
+    "in_sync": true,
+    "ino": 40,
+    "on_disk": 0,
+    "path": "Projets/Lancement 2027/Présentation comité.pptx",
+    "pin": 0,
+    "pinned": false,
+    "placeholder": true,
+    "size": 29142,
+    "unpinned": false
+   },
+   "screenshot": "core/crates/twake-vfs-windows/screenshots/03-epingle-libere.png",
+   "seconds": 26.0
+  }
+ ]
+}

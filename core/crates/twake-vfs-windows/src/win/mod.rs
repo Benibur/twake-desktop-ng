@@ -214,7 +214,7 @@ pub fn main() -> Result<()> {
         Cmd::SetCustomState { path, value } => {
             let v = value
                 .as_deref()
-                .map(|v| (v, "%SystemRoot%\\System32\\imageres.dll,-1405"));
+                .map(|v| (v, "%SystemRoot%\\System32\\imageres.dll,-1401"));
             cf::set_custom_state(&path, v)?;
             cf::shell_refresh(&path);
             println!("{}", serde_json::json!({"ok": true}));
