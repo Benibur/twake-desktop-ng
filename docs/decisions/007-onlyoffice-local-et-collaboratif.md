@@ -41,3 +41,10 @@ L'option retenue a été prototypée (`prototypes/onlyoffice-local/`) : édition
 et pptx dans Electron sans Document Server (faux client socket.io, protocole `oo://`, x2t en
 WebAssembly), 37 vérifications sur 37 ; récupération du document en mémoire (`asc_nativeGetFile`)
 démontrée pour les trois types. Reste à valider contre le serveur en ligne réel.
+
+## Bascule réelle (2026-12-14)
+Bascule en ligne → local → en ligne prouvée contre le Document Server 10.0.0 de la stack (83/83) :
+extraction du document de l'éditeur en ligne (`asc_nativeGetFile` depuis le processus principal), y
+compris le texte non acquitté ; `PUT` + `If-Match` au retour, copie de conflit sur 412. Point ouvert :
+la sauvegarde finale du Document Server arrive 20 à 45 s après la coupure ; il faut une information
+de la plateforme sur l'état de la session (question posée à Ben).

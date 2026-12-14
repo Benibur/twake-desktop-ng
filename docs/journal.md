@@ -210,3 +210,10 @@
   principal : le point le plus risqué de la bascule est levé (à confirmer contre le serveur en ligne).
 - À régler avant toute diffusion : polices Microsoft du Document Server, x2t WebAssembly à recompiler
   depuis ONLYOFFICE/core, avis juridique sur le logo. Ajouté à `docs/todo.md`.
+
+## 2026-12-14 (nuit) — Lot 3 : bascule réelle
+- Agent : bascule en ligne → local → en ligne contre le vrai Document Server de la stack (claire,
+  dossier `/OTL-bascule`), docx/xlsx/pptx, 83/83 ; scénario sans divergence relancé par moi : vert.
+- Découverte : la sauvegarde finale de la session par le DS arrive 20 à 45 s après la coupure (ping
+  socket.io + `savetimeoutdelay`) ; le prototype l'attend (heuristique). Il faudra une information de la
+  plateforme sur l'état des sessions OnlyOffice : question à Ben.

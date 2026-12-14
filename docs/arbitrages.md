@@ -116,7 +116,37 @@ Effort estimé pour un éditeur local de qualité produit avec la bascule : **20
 - le x2t WebAssembly de CryptPad dérive d'Euro-Office : pour la production, le compiler nous-mêmes
   depuis ONLYOFFICE/core.
 
+#### D2 bis. La bascule en ligne → local → en ligne, contre le vrai serveur OnlyOffice — ✅
+
+Dans Electron, pour docx, xlsx et pptx, contre le Document Server 10.0.0 de la stack (instance claire) :
+ouverture en ligne par le flux de la plateforme (`/office/:id/open`), coédition vérifiée entre deux
+fenêtres, vraie coupure réseau du conteneur, **extraction du document de la mémoire de l'éditeur en
+ligne** (y compris le texte tapé juste avant la coupure et non acquitté par le serveur), réouverture dans
+l'éditeur local, puis au retour du réseau : `PUT` avec `If-Match` et réouverture automatique en
+collaboratif ; en cas de divergence (412), copie de conflit « … (conflit Claire 2026-12-14).docx »,
+rien de perdu. 83 vérifications sur 83 par l'agent ; **scénario sans divergence relancé par moi :
+vert** (coupure → éditeur local prêt en 9,5 s, dont 8 s de délai de grâce réglable ; retour du réseau →
+de nouveau en ligne en 3,3 s).
+
+**Constats sur l'éditeur en ligne réel** : la coupure est détectée en environ 15 ms (`onInfo`) ; l'édition
+y est bloquée immédiatement ; sans bascule, au retour du réseau, l'éditeur passe en lecture seule avec
+l'erreur -102 et le texte non acquitté serait perdu. La bascule évite précisément ce cas.
+
+**Problème de fond découvert** : le serveur OnlyOffice ne remarque notre départ qu'au délai de ping
+de socket.io (16 à 41 s), puis enregistre la session 5 s plus tard. Envoyer notre version avant crée une
+fausse divergence. Le prototype attend jusqu'à 55 s cette sauvegarde finale et considère qu'une
+version écrite par OnlyOffice pendant qu'on était seul dans la session n'est pas une divergence : c'est
+une **heuristique, non acceptable en produit** (elle écraserait, sans la perdre, une édition faite par
+quelqu'un d'autre dans OnlyOffice pendant notre absence).
+
 **Questions** :
+- **API côté plateforme** : demander à l'équipe cozy-stack un moyen de savoir si une session OnlyOffice
+  est ouverte ou en cours de fermeture pour un fichier, et de quelle session vient chaque version (ou un
+  envoi qui « reprend » la session) ? C'est la solution propre ; ma recommandation : oui.
+- **Délai de grâce** (8 s avant la bascule) : la détection est quasi immédiate et l'édition est bloquée
+  tout de suite ; je propose de le ramener à 2 ou 3 s.
+
+**Questions (prototype hors ligne)** :
 1. **Logo ONLYOFFICE** dans l'éditeur local : l'éditeur non modifié l'affiche, et le masquer est une
    fonction payante chez OnlyOffice (on ne doit pas faire croire à une licence commerciale). D'accord pour
    l'afficher en attendant un avis juridique ? (Ma recommandation : oui, c'est aussi ce que demandent

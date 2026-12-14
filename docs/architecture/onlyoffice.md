@@ -303,6 +303,17 @@ Sur Linux, avec la stack de test du serveur (Document Server compris), testé se
 5. **Retour en ligne** : envoi avec `If-Match`, copie de conflit quand un autre compte a modifié le
    document, et comportement quand sa session est encore ouverte.
 
+## 9 bis. Résultats des prototypes (2026-12-14)
+
+- Hors ligne sans Document Server : docx, xlsx, pptx ouverts, édités, enregistrés (37/37,
+  `prototypes/onlyoffice-local/`).
+- Bascule réelle contre le Document Server 10.0.0 : **vérifiée** (83/83). La récupération du document
+  dans la mémoire de l'éditeur en ligne fonctionne pour les trois types, y compris le texte non acquitté.
+- Comportement réel de l'éditeur en ligne : coupure détectée en environ 15 ms, édition bloquée aussitôt ;
+  pas de lecture seule pendant 130 s de coupure, mais erreur -102 et lecture seule au retour sans bascule.
+- Nouveau point ouvert : la sauvegarde finale de la session par le Document Server arrive 20 à 45 s après
+  la coupure ; voir `docs/arbitrages.md` § D2 bis.
+
 ## 10. Décisions de Ben et questions restantes (2026-12-13)
 
 1. **Licence** : Twake Desktop NG est publié sous **AGPLv3** (ADR 013).
