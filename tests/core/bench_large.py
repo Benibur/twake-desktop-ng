@@ -15,6 +15,10 @@ Prerequisites: `bin/stack reset large`, image tdesk-e2e:22.04, binary built (don
 Usage: python3 -I tests/core/bench_large.py [outdir] [--changes 1000] [--trials 20] [--skip-a] [--rtt-ms 50]
   --rtt-ms N: adds N ms of latency to every packet leaving the client container (tc netem on eth0,
   egress only), i.e. N ms more round-trip time to the server (thresholds tightened by Ben, 2026-12-14).
+  --internal: the client reaches the stack through the internal Docker network (dev-hub Caddy, plain
+  HTTP), kernel TCP end to end. Through the public URL, rootless Docker relays the client's TCP in
+  userspace (slirp4netns/RootlessKit) with a small window: with 50 ms of latency this caps the
+  throughput near 1.2 MB/s, an artefact of the test host, not of the client.
 Token and logs live in <outdir> (default /tmp/tdesk-large-bench, mode 700).
 """
 import json
@@ -32,6 +36,7 @@ CHANGES = int(args[args.index("--changes") + 1]) if "--changes" in args else 100
 TRIALS = int(args[args.index("--trials") + 1]) if "--trials" in args else 20
 SKIP_A = "--skip-a" in args
 RTT_MS = int(args[args.index("--rtt-ms") + 1]) if "--rtt-ms" in args else 0
+INTERNAL = "--internal" in args
 NAME = "tdesk-core-bench"
 MNT = "/mnt/twake"
 D = ["--data-dir", "/out/data", "--cache-dir", "/out/cache"]
@@ -146,7 +151,12 @@ def proc_stats():
 def compare_trees(label):
     """Local DB dump vs independent server walk (GET /files/:id): full equality."""
     t = time.time()
-    srv = json.loads(dx("python3", "-I", "/tests/walk_server.py", "/out/token.json"))
+    if RTT_MS:  # the walk is the test oracle (one request per folder), not a measurement
+        dx("tc", "qdisc", "del", "dev", "eth0", "root")
+    try:
+        srv = json.loads(dx("python3", "-I", "/tests/walk_server.py", "/out/token-client.json"))
+    finally:
+        netem()
     walk_s = time.time() - t
     loc = json.loads(dx("twake-sync", *D, "dump"))
     pick = lambda e: {p: (v["type"], v["id"], v["size"], v["md5"]) for p, v in e["entries"].items()}
@@ -190,17 +200,32 @@ def main():
         fd = os.open(tokpath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.write(fd, tok.encode())
         os.close(fd)
+    # Token used inside the client container (http:// through Caddy in --internal mode).
+    t = json.load(open(tokpath))
+    if INTERNAL:
+        t["instance"] = t["instance"].replace("https://", "http://")
+    fd = os.open(os.path.join(OUT, "token-client.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.write(fd, json.dumps(t).encode())
+    os.close(fd)
+    netargs = []
+    if INTERNAL:
+        caddy = sh(["docker", "inspect", "-f", '{{(index .NetworkSettings.Networks "dev-hub_default").IPAddress}}',
+                    "dev-hub-caddy-1"]).strip()
+        host = t["instance"].split("//", 1)[1].rstrip("/")
+        netargs = ["--network", "dev-hub_default", "--add-host", f"{host}:{caddy}"]
     subprocess.run(["docker", "rm", "-f", NAME], capture_output=True)
     sh(["docker", "run", "-d", "--name", NAME, "--init", "--device", "/dev/fuse", "--cap-add", "SYS_ADMIN",
-        "--cap-add", "NET_ADMIN", "--security-opt", "apparmor=unconfined",
+        "--cap-add", "NET_ADMIN", "--security-opt", "apparmor=unconfined", *netargs,
         "-v", f"{REPO}/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro",
-        "-v", f"{REPO}/tests/core:/tests:ro", "-v", f"{OUT}:/out", "-e", "TWAKE_TOKEN_FILE=/out/token.json",
+        "-v", f"{REPO}/tests/core:/tests:ro", "-v", f"{OUT}:/out", "-e", "TWAKE_TOKEN_FILE=/out/token-client.json",
         "--entrypoint", "sleep", "tdesk-e2e:22.04", "infinity"])
     dx("mkdir", "-p", MNT)
     netem()
     results["network"] = {"rtt_added_ms": RTT_MS, "method": f"tc qdisc netem delay {RTT_MS}ms on eth0 of the client container (egress only = +{RTT_MS} ms per round trip)",
                           "ping": dx("bash", "-c", "ping -c 3 -q large.cozy.tdesk.dev.sonadresse.com 2>&1 | tail -1 || true").strip(),
-                          "https_get_s": dx("bash", "-c", "curl -s -o /dev/null -w '%{time_total}' https://large.cozy.tdesk.dev.sonadresse.com/version || true").strip()}
+                          "get_version_s": dx("bash", "-c", "curl -s -o /dev/null -w '%{time_total}' " + t["instance"] + "/version || true").strip(),
+                          "path": ("internal Docker network: client -> dev-hub Caddy (HTTP) -> cozy-stack, kernel TCP" if INTERNAL
+                                   else "public URL: client -> rootless Docker userspace relay -> host nginx (TLS) -> Caddy -> cozy-stack")}
     results["client_host"] = {"cpus": os.cpu_count(), "note": "shared 16-core server, client in a container, "
                               "server reached through nginx + Caddy (TLS) on the same host"}
     try:
@@ -284,7 +309,7 @@ def run():
     # --- (d) latency server -> client, mounted and online --------------------------------
     folder = "/Archives"
     log("(d) latency with realtime")
-    lat = json.loads(dx("python3", "-I", "/tests/latency.py", "/out/token.json", "/out/data/twake.db", MNT, folder, str(TRIALS)))
+    lat = json.loads(dx("python3", "-I", "/tests/latency.py", "/out/token-client.json", "/out/data/twake.db", MNT, folder, str(TRIALS)))
     ps = proc_stats()
     results["d_latency_realtime"] = {"mode": "realtime WebSocket + poll 30 s", **{k: v["summary"] for k, v in lat.items()},
                                      "samples": {k: v["samples"] for k, v in lat.items()}, "process_after": ps}
@@ -293,7 +318,7 @@ def run():
     log("(d) latency with polling only (5 s)")
     t0 = start_mount(["--no-realtime", "--poll", "5"])
     wait_up_to_date(t0)
-    lat = json.loads(dx("python3", "-I", "/tests/latency.py", "/out/token.json", "/out/data/twake.db", MNT, folder, str(max(TRIALS // 2, 5))))
+    lat = json.loads(dx("python3", "-I", "/tests/latency.py", "/out/token-client.json", "/out/data/twake.db", MNT, folder, str(max(TRIALS // 2, 5))))
     results["d_latency_polling_5s"] = {"mode": "polling every 5 s, no WebSocket", **{k: v["summary"] for k, v in lat.items()},
                                        "samples": {k: v["samples"] for k, v in lat.items()}}
     log("(d) polling:", {k: v["summary"] for k, v in lat.items()})

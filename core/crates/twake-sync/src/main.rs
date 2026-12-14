@@ -43,7 +43,7 @@ struct Cli {
 enum Cmd {
     /// Pull remote changes into the local database (initial or incremental); prints JSON stats.
     Sync {
-        #[arg(long, default_value_t = 2000)]
+        #[arg(long, default_value_t = sync::PAGE_SIZE)]
         page_size: u32,
         /// Also discover sharings and pull the shared drives.
         #[arg(long)]
@@ -523,7 +523,7 @@ fn mount(
         let c = client
             .as_ref()
             .context("empty database and no credentials: run `sync` first")?;
-        let st = sync::pull(c, &mut store, 2000).context("initial sync")?;
+        let st = sync::pull(c, &mut store, sync::PAGE_SIZE).context("initial sync")?;
         tracing::info!(
             changes = st.changes,
             seconds = st.seconds,

@@ -16,6 +16,9 @@ use std::time::Duration;
 const DNS_TIMEOUT: Duration = Duration::from_secs(4);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const TCP_USER_TIMEOUT: Duration = Duration::from_secs(8);
+/// Fields of `io.cozy.files` docs used by the client (changes feed `fields` option).
+const CHANGES_FIELDS: &str =
+    "_id,_rev,_deleted,type,name,dir_id,size,md5sum,mime,trashed,executable,updated_at,path";
 
 /// System resolver (`getaddrinfo` on a blocking thread) bounded by [`DNS_TIMEOUT`].
 struct TimeoutResolver;
@@ -163,6 +166,10 @@ impl Client {
     /// `include_file_path` is not requested: directories always carry their `path` (enough
     /// to detect the trash), files are placed by `dir_id`, and computing the path of every
     /// file costs the server one directory lookup per file.
+    ///
+    /// Only the fields the client uses are requested (`fields`, ~4x smaller pages) and the
+    /// response is gzip-compressed: with a real network latency, the transfer of the pages
+    /// dominates the initial sync. `_id`/`_rev` are then taken from the change rows.
     pub fn changes(&self, drive: Option<&str>, since: &str, limit: u32) -> Result<ChangesPage> {
         let url = format!("{}/_changes", self.files_base(drive));
         let limit = limit.to_string();
@@ -174,10 +181,13 @@ impl Client {
                 ("since", since),
                 ("limit", limit.as_str()),
                 ("include_docs", "true"),
+                ("fields", CHANGES_FIELDS),
             ])
             .send()?;
         let body = Self::check(resp)?.bytes()?;
-        Ok(serde_json::from_slice(&body)?)
+        let mut page: ChangesPage = serde_json::from_slice(&body)?;
+        page.fill_ids();
+        Ok(page)
     }
 
     /// Streams the content of file `id` into `out`, computing its md5 on the fly.

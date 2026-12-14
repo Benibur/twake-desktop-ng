@@ -6,6 +6,10 @@ use crate::store::Store;
 use crate::{PERSONAL_FEED, Result};
 use std::time::Instant;
 
+/// Changes per page. With 50 ms of RTT, fewer and bigger pages win (2 000: 0.53 s per page
+/// over kernel TCP; 10 000: 1.09 s): 5 000 balances round trips and server cost per request.
+pub const PAGE_SIZE: u32 = 5000;
+
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct PullStats {
     pub since: String,
@@ -198,6 +202,7 @@ mod tests {
             assert!(req.target.starts_with("/files/_changes?"), "{}", req.target);
             assert!(req.target.contains("include_docs=true"));
             assert!(!req.target.contains("include_file_path"));
+            assert!(req.target.contains("fields=_id"), "{}", req.target);
             assert_eq!(req.header("authorization"), Some("Bearer t"));
             let body = if req.target.contains("since=0&") {
                 r#"{"last_seq":"2-x","pending":1,"results":[
@@ -205,7 +210,7 @@ mod tests {
                   {"id":"d1","seq":"2-x","doc":{"_id":"d1","_rev":"1-d","type":"directory","name":"D","dir_id":"io.cozy.files.root-dir","path":"/D"}}]}"#
             } else if req.target.contains("since=2-x&") {
                 r#"{"last_seq":"3-x","pending":0,"results":[
-                  {"id":"f1","seq":"3-x","doc":{"_id":"f1","_rev":"1-f","type":"file","name":"a.txt","dir_id":"d1","size":"3","md5sum":"kAFQmDzST7DWlj99KOF/cg=="}}]}"#
+                  {"id":"f1","seq":"3-x","changes":[{"rev":"1-f"}],"doc":{"type":"file","name":"a.txt","dir_id":"d1","size":"3","md5sum":"kAFQmDzST7DWlj99KOF/cg=="}}]}"#
             } else {
                 r#"{"last_seq":"3-x","pending":0,"results":[]}"#
             };
@@ -217,7 +222,12 @@ mod tests {
         let st = pull(&c, &mut s, 2).unwrap();
         assert_eq!((st.pages, st.changes, st.upserts), (2, 3, 3));
         assert_eq!(st.last_seq, "3-x");
-        assert!(s.resolve("/D/a.txt").unwrap().is_some());
+        let f = s.resolve("/D/a.txt").unwrap().expect("file ingested");
+        assert_eq!(
+            (f.id.as_str(), f.rev.as_str()),
+            ("f1", "1-f"),
+            "id/rev from the change row"
+        );
         // Incremental: one request, nothing new.
         let st = pull(&c, &mut s, 2).unwrap();
         assert_eq!((st.pages, st.changes), (0, 0));

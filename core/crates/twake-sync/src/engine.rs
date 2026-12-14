@@ -133,7 +133,7 @@ impl Engine {
         };
         for round in 0..6 {
             for feed in store.feeds_to_pull()? {
-                let p = sync::pull_feed(self.client(), store, &feed, 2000)?;
+                let p = sync::pull_feed(self.client(), store, &feed, sync::PAGE_SIZE)?;
                 st.pulled += p.changes;
             }
             let (plan, obsolete) = store.plan(&who)?;
