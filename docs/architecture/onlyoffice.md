@@ -314,6 +314,25 @@ Sur Linux, avec la stack de test du serveur (Document Server compris), testé se
 - Nouveau point ouvert : la sauvegarde finale de la session par le Document Server arrive 20 à 45 s après
   la coupure ; voir `docs/arbitrages.md` § D2 bis.
 
+## 9 ter. Piste : prendre l'éditeur chez la plateforme connectée (idée de Ben, 2026-12-14)
+
+Le serveur OnlyOffice de l'instance sert déjà les éditeurs web au navigateur : `api.js`, `web-apps`,
+`sdkjs`, et les polices (`/fonts`), sous l'adresse donnée par `GET /office/:id/open`. Twake Desktop NG
+peut donc les **télécharger depuis la plateforme à laquelle il est connecté**, une fois en ligne, et
+les mettre en cache pour le mode local.
+
+- **Bonne version, automatiquement** : celle du serveur de l'instance (le prototype a montré que les
+  fichiers sont identiques octet pour octet entre le serveur et la copie locale de même version).
+- **Bon moteur** : si l'instance utilise Euro-Office ou ElixirOffice (forks qui gardent la même
+  organisation `web-apps` / `sdkjs`), c'est leur éditeur qui est récupéré. C'est la base naturelle du
+  « moteur au choix » prévu plus tard.
+- **Polices** : téléchargées depuis le serveur de l'utilisateur au lieu d'être livrées avec
+  l'application, ce qui lève le problème des polices non redistribuables.
+- **Limites** : le convertisseur x2t du serveur est un binaire natif, non téléchargeable ; il faut une
+  version WebAssembly **assortie** à chaque version d'éditeur (à livrer ou à télécharger depuis nos
+  propres versions) ; le premier passage en mode local suppose un premier téléchargement en ligne
+  (environ 190 Mo compressés) ; à vérifier pour Euro-Office et ElixirOffice.
+
 ## 10. Décisions de Ben et questions restantes (2026-12-13)
 
 1. **Licence** : Twake Desktop NG est publié sous **AGPLv3** (ADR 013).
@@ -330,6 +349,10 @@ Sur Linux, avec la stack de test du serveur (Document Server compris), testé se
    types de documents.
 5. **Réglages de reconnexion** du serveur OnlyOffice de production : **rien à faire pour l'instant**
    (sur la stack de test, on les règle librement).
+6. (2026-12-14) **API des sessions OnlyOffice** côté plateforme : vrai besoin, **projet indépendant**
+   (`docs/specs/api-sessions-onlyoffice.md`). **Délai de grâce** de la bascule : 3 s. **Logo
+   ONLYOFFICE** affiché dans l'éditeur local, sans avis juridique nécessaire. **Version des éditeurs**
+   alignée sur la production, idéalement récupérée depuis la plateforme connectée (§ 9 ter).
 
 ## Sources
 

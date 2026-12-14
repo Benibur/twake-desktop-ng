@@ -2,7 +2,7 @@
 // OnlyOffice of the Twake test stack (instance claire). The container's network is really cut (ip link set eth0 down).
 // The platform-side actions that must keep working while the container is offline (upload, revision monitor, "other
 // client", checks) go through the host-side helper (scripts/online-helper.mjs) via files in /out/rpc.
-// Scenarios (args): nodiv div observe xlsx pptx     Env: OFFLINE_S (offline duration, default 75), GRACE_MS (8000)
+// Scenarios (args): nodiv div observe xlsx pptx     Env: OFFLINE_S (offline duration, default 75), GRACE_MS (3000)
 import { _electron as electron } from 'playwright-core';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ import path from 'node:path';
 const OUT = process.env.OUT || '/out';
 const DATA = process.env.DATA || '/data';
 const OFFLINE_S = Number(process.env.OFFLINE_S || 75);
-const GRACE_MS = Number(process.env.GRACE_MS || 8000);
+const GRACE_MS = Number(process.env.GRACE_MS || 3000);
 const only = process.argv.slice(2);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(4, 13).replace('T', '-');

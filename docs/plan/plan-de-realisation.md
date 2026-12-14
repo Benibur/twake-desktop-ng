@@ -148,6 +148,10 @@ ligne propagées au retour du réseau, aucun conflit qui perd des données.
     serveur et son apparition sur le poste, **quelques secondes** visées.
   On relève aussi la mémoire et la taille de la base.
   **Mesuré le 2026-12-14 (prototype)** : (a) 8,4 s, (b) 0,1 s, (c) 8,5 s, (d) 0,15 s — voir `docs/arbitrages.md` § D1 bis.
+  **Seuils resserrés à la demande de Ben (2026-12-14)**, mesurés désormais avec une latence réseau
+  simulée de 50 ms aller-retour (`tc netem` dans le conteneur de test) : (a) **< 60 s**, (b) **< 5 s**,
+  (c) **< 30 s**, (d) **< 2 s**. À ajouter plus tard : débit d'envoi d'une série de petits fichiers et
+  d'un gros fichier (seuils à définir).
 - Les applications standard (cp, éditeur de texte, LibreOffice en ligne de commande) lisent et écrivent
   correctement dans le montage.
 

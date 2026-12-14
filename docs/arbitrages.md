@@ -21,6 +21,23 @@
 _Travail autonome de la nuit du 13 au 14 décembre 2026. Ben a autorisé à prendre seul les décisions
 qui paraissent sûres ; elles sont listées ici pour validation après coup. Tout est réversible._
 
+## Réponses de Ben (14 décembre, matin)
+
+- **Lot 1 validé** (« tu testes aussi bien que moi ») → dépôt poussé sur GitHub, CI lancée et corrigée.
+- ISO de bureau supprimées. Visionneuses web des VM derrière Authelia, **sans port ouvert** : Windows
+  (noVNC de `dockur`), et aussi Ubuntu et Fedora (VNC WebSocket de QEMU + noVNC servi par dev-hub) :
+  `https://{ubuntu,fedora,windows}.tdesk.dev.sonadresse.com`.
+- Double connexion RDP Linux : on verra à l'usage. Reconstruction de Windows après 90 jours : d'accord.
+- Lot 2 : pas de dossier « Corbeille » dans le montage ; première lecture lente après une coupure : **à
+  améliorer** ; WebSocket + interrogation toutes les 30 s et envois parallèles (4) : d'accord ; seuils
+  **resserrés** (latence simulée de 50 ms : 60 s / 5 s / 30 s / 2 s), débit d'envoi à ajouter plus tard.
+- Lot 3 : API des sessions OnlyOffice → **projet indépendant** (`docs/specs/api-sessions-onlyoffice.md`) ;
+  délai de grâce **3 s** (fait dans le prototype) ; logo ONLYOFFICE affiché, **pas d'avis juridique** ;
+  version des éditeurs alignée sur la production, idéalement **récupérée depuis la plateforme
+  connectée** (`docs/architecture/onlyoffice.md` § 9 ter).
+- **Décision prise par Claude** (Ben n'a pas tranché) : erreur hors ligne **`EIO`**, accompagnée d'une
+  notification explicite (voir la réponse du 14 décembre).
+
 ## A. Décisions prises seul (à valider ou corriger)
 
 | # | Décision | Pourquoi | Pour revenir en arrière |

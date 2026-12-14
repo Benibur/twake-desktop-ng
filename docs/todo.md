@@ -21,4 +21,9 @@ en parle.
   polices Microsoft non redistribuables) ; régénérer l'index avec `allfontsgen`. Bloquant pour diffuser.
   → `prototypes/onlyoffice-local/NOTES.md`.
 - [ ] **x2t en WebAssembly compilé par nous** depuis ONLYOFFICE/core (celui de CryptPad dérive d'Euro-Office).
-- [ ] **Avis juridique** sur l'affichage du logo ONLYOFFICE et les conditions additionnelles de l'AGPL.
+- [ ] **Projet indépendant : API des sessions OnlyOffice dans cozy-stack** (état de session, clôture
+  synchrone, provenance des versions, envoi qui reprend la session). Attentes spécifiées dans
+  `specs/api-sessions-onlyoffice.md` ; à proposer à l'équipe cozy-stack.
+- [ ] **Récupérer l'éditeur depuis la plateforme connectée** : télécharger (et mettre en cache) les
+  éditeurs web et les polices depuis le serveur OnlyOffice de l'instance, pour avoir la bonne version et
+  le bon moteur (OnlyOffice, Euro-Office, ElixirOffice). → `architecture/onlyoffice.md` § 9 ter.

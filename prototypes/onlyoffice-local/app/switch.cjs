@@ -14,7 +14,7 @@
 //   divergence local editor stays open; button "Ouvrir la version collaborative".
 //
 // Env: OTL_TOKEN_FILE (JSON {instance, access_token}, from bin/stack token), OTL_FILE_ID, OTL_WORK (dir, local copies),
-//      OTL_LOG (JSONL timeline), OTL_GRACE_MS (8000), OTL_NO_SWITCH=1 (observe the online editor only),
+//      OTL_LOG (JSONL timeline), OTL_GRACE_MS (3000, decided by Ben 2026-12-14), OTL_NO_SWITCH=1 (observe the online editor only),
 //      OTL_NO_RETURN=1 (stay local when the network comes back), OTL_SETTLE_MS (55000), OTL_DS (default vendor/ds).
 // Main-process API for the tests: globalThis.otlSwitch (state, openSecondWindow, extract, ...).
 const { app, BrowserWindow, protocol, ipcMain, net } = require('electron');
@@ -29,7 +29,7 @@ const DS = process.env.OTL_DS || path.join(ROOT, 'vendor/ds');
 const WEB = path.join(__dirname, 'web');
 const WORK = process.env.OTL_WORK || path.join(ROOT, 'out/switch-work');
 const LOG = process.env.OTL_LOG;
-const GRACE_MS = Number(process.env.OTL_GRACE_MS || 8000);
+const GRACE_MS = Number(process.env.OTL_GRACE_MS || 3000);
 const PROBE_MS = 1000, PROBE_TIMEOUT_MS = 1500, META_POLL_MS = 5000, WATCH_MS = 500;
 const NO_SWITCH = process.env.OTL_NO_SWITCH === '1';
 const NO_RETURN = process.env.OTL_NO_RETURN === '1';

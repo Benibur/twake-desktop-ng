@@ -225,3 +225,13 @@
   tests d'arborescence relancés par moi : verts.
 - `include_file_path` retiré des requêtes `_changes` (+60 % de coût côté serveur, inutile au client).
 - Bug corrigé : `open(O_TRUNC)` hors ligne d'un fichier jamais téléchargé (FUSE_ATOMIC_O_TRUNC).
+
+## 2026-12-14 — Retours de Ben sur les arbitrages
+- Lot 1 validé → premier envoi de tout le travail sur GitHub. La CI échouait : gabarit Go non
+  entre guillemets dans `infra/stack/cozy.yml` (YAML invalide) et fichier de verrouillage pnpm périmé.
+  Corrigés.
+- Visionneuses web des trois VM derrière Authelia, sans port publié : les conteneurs des VM rejoignent
+  `dev-hub_default` ; QEMU sert son VNC en WebSocket (5700), noVNC 1.7.0 est servi par le Caddy de
+  dev-hub (copie dans `~/vm/novnc`, hors dépôt).
+- Spécification des attentes envers cozy-stack (sessions OnlyOffice) : `docs/specs/`. Délai de grâce de
+  la bascule ramené à 3 s. Seuils du lot 2 resserrés. Piste : récupérer l'éditeur depuis la plateforme.
