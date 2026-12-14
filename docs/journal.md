@@ -238,3 +238,8 @@
 
 ## 2026-12-14 (soir) — Décisions
 - `EIO` hors ligne ; dossier séparé « en attente d'envoi » ; `rm -r` en une seule mise à la corbeille.
+
+## 2026-12-14 (soir) — Point de décision franchi
+- Ben : prototypes concluants ; nuit : lot 5 et lot 4 en parallèle, puis lot 6 ; Claude pousse le
+  travail vérifié une fois la CI verte ; pas de limite de jetons. Agents dans des copies de travail
+  git séparées (branches), fusion par Claude après vérification.

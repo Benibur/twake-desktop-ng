@@ -308,6 +308,15 @@ propres dans les conteneurs Linux et la VM Windows.
 
 ---
 
+## 13 bis. Point de décision franchi (2026-12-14, soir)
+
+Ben considère les prototypes des lots 2 et 3 concluants : on passe aux lots suivants. Cette nuit :
+**lot 5** (moteur de synchro complet) et **lot 4** (VFS Windows) en parallèle, puis **lot 6** (interface
+Electron). Claude Code pousse sur GitHub le travail qu'il a vérifié, une fois la CI verte ; le travail en
+cours reste sur des branches. Dépôt unique : `core/` (Rust), `app/` (Electron, React, cozy-ui),
+`prototypes/` (références), espace de travail pnpm à la racine. Jeu de données avec partages automatisé
+(alice, bob, claire, invitations acceptées via Mailpit). Windows : certificat de test auto-signé dans la VM.
+
 ## 13. Décisions de Ben (2026-12-14)
 
 1. **Lots 2 et 3 en parallèle** : oui.
