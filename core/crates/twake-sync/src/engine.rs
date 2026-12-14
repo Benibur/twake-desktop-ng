@@ -444,6 +444,7 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
         if store.last_seq(&drive_feed(&sid))?.is_none() {
             new_drive = true;
         }
+        store.ensure_drive_root(&sid, &root_id, &name)?;
         store.upsert_share(&Share {
             sharing_id: sid,
             kind: "drive".into(),
@@ -453,9 +454,6 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
             owner: owner_name(a),
         })?;
         n += 1;
-    }
-    if store.shares()?.iter().any(|s| s.kind == "drive") {
-        store.ensure_shared_drives_dir()?;
     }
     if new_drive {
         tracing::info!("sharings: new shared drive(s), first pull follows");

@@ -1158,6 +1158,27 @@ impl Store {
         Ok(())
     }
 
+    /// Root folder of a shared drive, under "Drives partagés" (the drive's changes feed only
+    /// reports its content, not the root itself).
+    pub fn ensure_drive_root(&self, sharing_id: &str, root_id: &str, name: &str) -> Result<()> {
+        self.ensure_shared_drives_dir()?;
+        let seq = self.bump_local_seq()?;
+        self.conn.execute(
+            "INSERT INTO nodes (id, parent_id, name, kind, rev, local_seq, feed) \
+             VALUES (?1, ?2, ?3, 'directory', 'drive-root', ?4, ?5) \
+             ON CONFLICT (id) DO UPDATE SET parent_id = excluded.parent_id, name = excluded.name, \
+               trashed = 0, feed = excluded.feed",
+            params![
+                root_id,
+                crate::SHARED_DRIVES_DIR_ID,
+                name,
+                seq,
+                crate::drive_feed(sharing_id)
+            ],
+        )?;
+        Ok(())
+    }
+
     /// True when the account may not change `node` or its content: inside a folder shared
     /// read-only with us, in a shared drive where we are a read-only member, or the local
     /// "Drives partagés" folder itself.
