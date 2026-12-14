@@ -14,6 +14,7 @@ cozy-stack + CouchDB + serveur OnlyOffice + Mailpit, en Docker rootless, publié
 bin/stack init              # une fois : secrets dans ~/.config/tdesk/stack.env (hors dépôt)
 bin/stack up | down | ps | logs [service]
 bin/stack reset [small]     # recrée alice, bob, claire et charge le jeu de données
+bin/stack reset win         # instance dédiée win (VM Windows, lot 4) avec le jeu small ; les autres intactes
 bin/stack passwords         # adresses et mots de passe des instances
 bin/stack token alice       # client OAuth + jeton pour les tests automatiques (JSON)
 bin/stack cli <args…>       # cozy-stack <args…> dans le conteneur (le port admin 6060 n'est jamais publié)
@@ -61,7 +62,12 @@ bin/vm screenshot ubuntu f.png   # capture de l'écran (QMP)
 bin/vm net ubuntu down|up    # débranche / rebranche la carte réseau (coupure vue par l'OS invité)
 bin/vm stop ubuntu ; bin/vm status ; bin/vm rdp
 bin/vm-windows up | stop | status | logs | ssh [cmd] | rdp
+tests/windows/winps '<PowerShell>'        # PowerShell dans la VM Windows par SSH (script encodé, UTF-8)
+tests/windows/shot.sh f.png [dossier]     # capture du bureau de tdesk (tâche planifiée dans sa session)
+tests/windows/net.sh down|up              # coupure réseau de la VM Windows (iptables dans son conteneur)
 ```
+Windows : compilation croisée depuis Linux dans `infra/rust-windows` (cible GNU, sans MSVC) ; adaptateur
+Cloud Files et ses tests : `core/crates/twake-vfs-windows/README.md`.
 - Images de base immuables (`~/vm/base/<vm>.qcow2`), disques différentiels jetables (`~/vm/disks/`) :
   remise à zéro instantanée. Copie sur écriture btrfs désactivée sur `~/vm/disks` et `~/vm/windows`.
 - **RDP** : GNOME Remote Desktop en mode « connexion à distance » (système) sur les VM Linux ; RDP natif

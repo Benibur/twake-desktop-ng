@@ -1,0 +1,149 @@
+# Adaptateur Windows Cloud Files (`twake-vfs`) — prototype du lot 4
+
+Binaire `twake-vfs.exe` : le Twake Drive dans l'Explorateur Windows (racine de synchronisation, fichiers
+fantômes, téléchargement à l'ouverture, « Toujours conserver sur cet appareil », « Libérer de l'espace »,
+modifications locales renvoyées au serveur, états personnalisés). Il réutilise `twake-core` tel quel
+(client API, SQLite, flux de changements, file d'opérations) ; seule retouche de `twake-core` :
+`tcp_user_timeout` n'existe que sous Linux dans reqwest (protégé par `cfg`).
+État au 2026-12-14 : prototype vérifié dans la VM Windows 11 (build 26300), non relu par Ben.
+
+## Construire (depuis Linux, sans MSVC)
+
+Compilation croisée avec la cible GNU (`x86_64-pc-windows-gnu`, mingw-w64) : aucune licence Microsoft à
+accepter, binaire autonome (seulement des DLL système : `cldapi.dll`, `combase.dll`…), 16 Mo.
+
+```
+docker build -t tdesk-rust-windows:1 infra/rust-windows
+docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
+  tdesk-rust-windows:1 cargo build --release --target x86_64-pc-windows-gnu -p twake-vfs-windows
+# -> core/target/x86_64-pc-windows-gnu/release/twake-vfs.exe
+```
+Sous Linux, la crate compile un binaire vide (tout est derrière `cfg(windows)`) : `cargo test` et
+`cargo clippy` du dépôt ne changent pas. Liaison Cloud Files : `windows-rs` 0.62 directement (Win32
+`cldapi` + WinRT `Windows.Storage.Provider`), pas la crate `cloud-filter` (voir ADR 014).
+
+## Installer et lancer dans la VM
+
+```
+bin/stack reset win                                  # instance dédiée win.cozy.tdesk…, jeu small
+bin/stack token win > ~/.config/tdesk/win-token.json # (répertoire en 700)
+tests/windows/deploy.sh                              # construit, copie, crée la tâche planifiée TwakeVfs
+tests/windows/winps 'Start-ScheduledTask TwakeVfs'   # lance le service dans la session de tdesk
+python3 -I tests/windows/run_tests.py                # scénarios (environ 5 min), captures
+```
+- Données : `%LOCALAPPDATA%\TwakeDesktop` (ACL limitée à tdesk et SYSTEM) : `token.json`, `twake.db`
+  (base de `twake-core`), `vfs.db` (base locale de l'adaptateur), `work\` (contenus envoyés),
+  `status.json`, `twake-vfs.log`.
+- Le service tourne dans la **session interactive** de tdesk (tâche planifiée « Interactive », non élevée,
+  `conhost --headless` : pas de fenêtre). Une session SSH n'a pas de bureau : les captures et les actions de
+  l'Explorateur passent par des tâches planifiées (`tests/windows/shot.sh`, `tests/windows/insession.sh`).
+- CLI : `twake-vfs run | register | unregister | roots | sync | dump | ops [--all] | state <chemin> |
+  status | set-custom-state <chemin> [texte]` (options `--root`, `--data-dir`, `--token-file`, `--log-file`).
+
+## Conception
+
+- **Racine de synchronisation** : `C:\Users\tdesk\Twake Drive`, enregistrée par
+  `StorageProviderSyncRootManager::Register` (WinRT) **sans identité de paquet**. Identifiant
+  `TwakeDesktopNG!<SID>!<instance>`. Effets : entrée « Twake Drive » dans le volet de navigation, colonne
+  **Statut**, commandes « Toujours conserver sur cet appareil » / « Libérer de l'espace » dans le menu
+  contextuel. Hydratation `Full`, peuplement `AlwaysFull` (on crée toute l'arborescence nous-mêmes, pas de
+  rappel `FETCH_PLACEHOLDERS`), déshydratation automatique autorisée (Assistant Stockage). `RecycleBinUri` =
+  corbeille Twake (web).
+- **Fichiers fantômes** : créés depuis l'arbre SQLite (`CfCreatePlaceholders`, taille et date du serveur,
+  marqués « synchronisés »). L'**identité** stockée dans le fichier fantôme est l'`ino` SQLite du nœud : elle
+  ne change jamais (y compris quand un élément créé localement reçoit son identifiant serveur) et survit aux
+  renommages et déplacements.
+- **Hydratation** (`FETCH_DATA`) : le rappel télécharge le fichier en flux (`Client::download` de
+  `twake-core`) et le transmet par blocs de 1 Mio (`CfExecute` / `TRANSFER_DATA`), avec progression ; md5
+  vérifié à la fin. Hors ligne : `STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE` (l'application reçoit « le fournisseur
+  de synchronisation du cloud n'a pas pu effectuer l'opération en raison de l'indisponibilité du réseau ») ;
+  après un échec réseau, les lectures suivantes échouent tout de suite pendant 10 s.
+- **Base locale `vfs.db`** (table `items` : `ino`, chemin relatif, md5 et révision de la dernière synchro,
+  « en attente de confirmation ») : c'est la **base** de la comparaison à deux sens. Sans elle, un nœud qu'on
+  n'a pas pu poser sur le disque (nom interdit sous Windows) passerait pour « supprimé localement ». Elle est
+  séparée de `twake.db` pour ne pas toucher au schéma de `twake-core`.
+- **Modifications locales** (ce sont de vrais fichiers NTFS, elles ne passent pas par le service) :
+  `ReadDirectoryChangesW` sur toute la racine sert de **signal** (regroupé 500 ms), puis un parcours compare
+  le disque à `vfs.db` :
+  - fichier fantôme trouvé à un autre chemin (son identité le désigne) ⇒ renommage/déplacement (`PATCH`) ;
+  - fichier fantôme « non synchronisé » (Windows retire l'état dès qu'on écrit) ⇒ contenu modifié ⇒ envoi
+    (`PUT` avec `Content-MD5` et `If-Match` = révision de base) ;
+  - fichier ordinaire là où la base a un élément ⇒ **enregistrement « atomique »** ⇒ nouvelle version de cet
+    élément (même identifiant serveur) ; deux motifs vérifiés : temporaire renommé par-dessus (`MoveFileEx`
+    REPLACE_EXISTING) et motif Word (original renommé en `~WRL….tmp`, temporaire renommé à sa place, ancien
+    supprimé) ; un fichier fantôme renommé par-dessus un autre passe par `Store::replace_target` ;
+  - fichier ou dossier ordinaire ailleurs ⇒ création (`POST`), puis conversion en fichier fantôme
+    (`CfConvertToPlaceholder`) ;
+  - élément de la base absent **depuis plus de 3 s** ⇒ suppression ⇒ corbeille Twake (un dossier supprimé avec
+    son contenu = une seule mise à la corbeille). Le délai évite de prendre un enregistrement « atomique » en
+    cours pour une suppression.
+  - Noms ignorés : `~$*`, `.~lock.*`, `*.tmp`, `*~`, `desktop.ini`, `Thumbs.db`, `.DS_Store`. Fichier écrit il
+    y a moins d'1 s : repris au parcours suivant (copie en cours).
+  - Une fois l'opération confirmée par le serveur, le fichier est remis « synchronisé » (`CfSetInSyncState`),
+    après vérification que son contenu n'a pas encore changé.
+  - Choix : l'identité du fichier fantôme remplace l'identifiant de fichier NTFS prévu au § 4.3 (même
+    propriété — conservée par un renommage —, mais lue directement, sans table de correspondance).
+- **Modifications distantes** (après chaque `pull`) : l'arbre SQLite est comparé à `vfs.db` : création de
+  fichiers fantômes, renommage/déplacement sur le disque, contenu changé ⇒ `CfUpdatePlaceholder` (nouvelle
+  taille, déshydratation, puis réhydratation si le fichier est épinglé), suppression ⇒ fichier fantôme
+  supprimé. Un fichier modifié localement n'est jamais écrasé ni supprimé (il redevient un nouvel élément ou
+  finit en conflit).
+- **Épinglage** : l'Explorateur ne fait que poser l'attribut (`FILE_ATTRIBUTE_PINNED` /
+  `FILE_ATTRIBUTE_UNPINNED`) ; c'est le service qui hydrate (`CfHydratePlaceholder`) ou libère
+  (`CfDehydratePlaceholder`). Vérifié avec les vraies commandes du menu contextuel (verbes de l'Explorateur
+  invoqués dans la session de l'utilisateur) et avec `attrib +P` / `attrib -P +U`.
+- **États personnalisés** (`StorageProviderItemProperties::SetAsync`, définition déclarée à
+  l'enregistrement) : « En attente d'envoi » (flèches) et « Conflit » (triangle), en plus des états natifs.
+  **Fonctionnent sans identité de paquet** sur ce build (voir capture 06).
+- **Moteur** : un seul fil, un cycle à la fois : parcours local → `pull` → application des changements
+  distants → file d'opérations → (`pull` + application tant qu'on a envoyé quelque chose) → confirmations.
+  Réveillé par le dossier surveillé, le WebSocket temps réel, ou la minuterie (30 s ; 5 s hors ligne ; 1 s si
+  un fichier était occupé). `status.json` : `state` (`up_to_date`, `pending`, `offline`), `pending_ops`,
+  `dirty_items`, `parked_ops`, `started_at`…
+
+## Résultats (2026-12-14, VM Windows 11 Entreprise évaluation, build 26300, instance `win`, jeu `small`)
+
+`tests/windows/run_tests.py` : chaque scénario est vérifié contre l'API du serveur (parcours indépendant
+`GET /files/:id`) ; résultats dans `tests/windows/results.json`, captures dans `screenshots/`.
+
+| Scénario | Résultat |
+|---|---|
+| Arbre initial | 47 éléments locaux = 48 du serveur moins `a:b interdit sous Windows.txt` (laissé en ligne seulement, journalisé) ; chemins jusqu'à 367 caractères ; base locale = serveur |
+| Hydratation à l'ouverture | pptx, pdf, png, nom accentué/japonais, fichier au bout du chemin long : md5 identique au serveur, état « disponible sur cet appareil » ; 8 à 250 ms par fichier côté service (journal) |
+| Toujours conserver / Libérer de l'espace | hydraté en 0,7 à 2 s, coche pleine ; libéré en 0,7 à 2 s (0 octet sur le disque, nuage) |
+| Modifications locales | `mkdir` imbriqués, créations, ajout en fin de fichier, renommages, déplacements de fichiers et de dossiers, enregistrement atomique, motif Word, suppressions (fichier, dossier non vide) : visibles sur le serveur en 0,7 à 1,8 s (4 s pour les suppressions, délai de grâce compris) ; identifiants serveur conservés (renommage, déplacement, enregistrements atomiques = nouvelle révision) ; arbre local = serveur |
+| Modifications distantes | création, nouveau contenu (fichier hydraté : relu avec le nouveau md5), renommage + déplacement, corbeille : visibles en 0,7 à 2 s (WebSocket) |
+| Hors ligne puis rejeu | coupure réseau de la VM : première lecture d'un fichier non téléchargé refusée proprement en environ 20 s (délai de connexion sur les deux adresses IPv4/IPv6), suivantes en moins d'1 s (temps SSH compris) ; fichier épinglé lisible ; navigation complète ; 5 opérations locales en file (« non synchronisé » + « En attente d'envoi ») ; rejeu après retour du réseau en 1,6 à 30 s ; arbre local = serveur |
+| Conflit | modification locale hors ligne + modification serveur : opération mise de côté (412), contenu local conservé, version serveur conservée, icône « Conflit » |
+| Corbeille Windows | suppression vers la Corbeille ⇒ corbeille Twake en 3,6 s ; Windows ne garde pas de copie d'un fichier fantôme dans la Corbeille locale (constaté) |
+
+Captures (`screenshots/`) : 01 racine et volet de navigation, 02 hydratation, 03 épinglé / libéré,
+04 hors ligne avec opérations en attente, 05 retour en ligne, 06 conflit, 07 menu contextuel.
+
+## Identité de paquet
+
+Rien de ce qui précède n'en a eu besoin (enregistrement, volet de navigation, colonne Statut, menu
+contextuel natif, états personnalisés). Pas essayé, et qui pourrait l'exiger : la fenêtre d'état de
+l'Explorateur (`StorageProviderStatusUISource`, Windows 11 22H2+), les commandes de menu propres au fournisseur
+(`IExplorerCommand` déclarées par le paquet), les miniatures fournies par le service et « Afficher en ligne »
+(`StorageProviderUriSource`). Le paquet MSIX clairsemé signé d'un certificat de test n'a donc pas été créé.
+
+## Limites connues
+
+- Le parcours local relit toute l'arborescence à chaque signal (suffisant pour `small`, pas pour 100 000
+  éléments : il faudra exploiter les chemins renvoyés par `ReadDirectoryChangesW` ou le journal USN).
+- Conflits : l'opération reste mise de côté (pas encore de copie « (conflit …) », lot 5) ; les opérations
+  mises de côté s'accumulent dans `ops` (jamais purgées).
+- Hors ligne, chaque cycle attend le délai de connexion de `twake-core` (8 s par adresse) : les changements
+  locaux faits hors ligne sont mis en file avec quelques secondes de retard, et le rejeu peut attendre la fin
+  d'un cycle en cours (jusqu'à 30 s mesurées).
+- Pas d'éviction automatique ; les contenus envoyés restent dans `work\` (comme le cache de `twake-core`).
+- États personnalisés : posés et retirés pendant que le service tourne ; ceux d'une session précédente ne sont
+  pas nettoyés au démarrage.
+- Pilotage d'un vrai éditeur graphique non automatisé : l'ouverture d'un fichier fantôme par le Bloc-notes
+  l'hydrate (vérifié), mais la frappe clavier simulée n'est pas fiable (restauration des onglets du nouveau
+  Bloc-notes) ; les enregistrements d'éditeurs sont reproduits par script (motifs atomique et Word). Pas de
+  Word dans la VM ; WordPad n'existe plus sous Windows 11 24H2+.
+- PowerShell 5.1 ne gère pas les chemins de plus de 260 caractères sans préfixe `\\?\` (les tests
+  l'utilisent) ; l'Explorateur et le service, si.
+- Un seul compte, un seul flux (Drive personnel), jeton fourni par fichier.

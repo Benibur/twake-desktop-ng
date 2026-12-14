@@ -243,3 +243,26 @@
 - Ben : prototypes concluants ; nuit : lot 5 et lot 4 en parallèle, puis lot 6 ; Claude pousse le
   travail vérifié une fois la CI verte ; pas de limite de jetons. Agents dans des copies de travail
   git séparées (branches), fusion par Claude après vérification.
+
+## 2026-12-14 (nuit) — Lot 4 : adaptateur Windows Cloud Files (agent, branche dédiée)
+- Nouvelle crate `core/crates/twake-vfs-windows` (binaire `twake-vfs.exe`), `twake-core` réutilisé tel quel
+  (seule retouche : `tcp_user_timeout`, propre à Linux dans reqwest). Compilation croisée depuis Linux,
+  cible GNU (`infra/rust-windows`) : pas de licence MSVC à accepter. `windows-rs` directement, sans
+  `cloud-filter` (ADR 014).
+- VM Windows 11 (build 26300), instance dédiée `win` (`bin/stack reset win`) : racine « Twake Drive » dans le
+  volet de navigation, colonne Statut, fichiers fantômes depuis SQLite, hydratation à l'ouverture,
+  « Toujours conserver » / « Libérer de l'espace » (menu contextuel réel), modifications locales et
+  distantes, enregistrements atomiques (deux motifs), hors ligne + rejeu, conflit (mis de côté), états
+  personnalisés « En attente d'envoi » / « Conflit ». 9 scénarios automatiques verts
+  (`tests/windows/run_tests.py`), vérifiés contre l'API du serveur ; 7 captures.
+- Découvertes : l'enregistrement par `StorageProviderSyncRootManager` et les états personnalisés marchent
+  **sans identité de paquet** ; l'Explorateur ne fait que poser l'attribut épinglé / non épinglé, c'est au
+  service d'hydrater ou de libérer ; Windows ne garde pas de copie d'un fichier fantôme supprimé dans la
+  Corbeille (d'où `RecycleBinUri` = corbeille Twake).
+- Outils : `tests/windows/winps` (PowerShell par SSH), tâches planifiées dans la session interactive pour
+  le service, les captures et les actions de l'Explorateur, coupure réseau par iptables dans le conteneur
+  de la VM (`tests/windows/net.sh`, dockur n'a pas de QMP).
+- Impasse : piloter le nouveau Bloc-notes au clavier simulé (restauration des onglets) : abandonné, motifs
+  d'enregistrement reproduits par script.
+- Ouvert : parcours local complet à chaque signal (à rendre incrémental pour 100 000 éléments), copies de
+  conflit (lot 5), délai de connexion hors ligne de `twake-core` qui ralentit les cycles (8 s par adresse).
