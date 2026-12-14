@@ -1,0 +1,468 @@
+{
+ "dataset": "large",
+ "instance": "large.cozy.tdesk.dev.sonadresse.com",
+ "date": "2026-12-14T00:10:56+0000",
+ "thresholds_s": {
+  "a": 300,
+  "b": 60,
+  "c": 120,
+  "d": "a few seconds"
+ },
+ "client_host": {
+  "cpus": 16,
+  "note": "shared 16-core server, client in a container, server reached through nginx + Caddy (TLS) on the same host"
+ },
+ "a_initial_sync": {
+  "seconds": 8.402,
+  "process": {
+   "wall_s": 8.402,
+   "user_s": 0.911,
+   "sys_s": 0.419,
+   "max_rss_kb": 21824,
+   "rc": 0
+  },
+  "pull": {
+   "changes": 100003,
+   "db_seconds": 0.38408231500000006,
+   "deletes": 0,
+   "http_seconds": 7.770267786999998,
+   "last_seq": "100017-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHhsGQuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8waAbYoOSkJKNU4yR0bVkAXgAtHg",
+   "pages": 51,
+   "seconds": 8.17609612,
+   "since": "0",
+   "unchanged": 0,
+   "upserts": 100003
+  },
+  "tree": {
+   "cached_files": 0,
+   "local_seq": 100003,
+   "rows": 100003,
+   "trashed_rows": 1,
+   "visible_bytes": 430592908,
+   "visible_dirs": 5001,
+   "visible_files": 95000
+  },
+  "server_cpu_during_sync": {
+   "couchdb": {
+    "mean_cpu_pct": 104.0,
+    "max_cpu_pct": 134.71
+   },
+   "stack": {
+    "mean_cpu_pct": 59.0,
+    "max_cpu_pct": 77.7
+   },
+   "samples": 5
+  },
+  "db_bytes": {
+   "twake.db": 47579136,
+   "twake.db-wal": 0,
+   "twake.db-shm": 0,
+   "total": 47579136
+  },
+  "pass": true,
+  "check": {
+   "local_dirs": 5001,
+   "local_files": 95000,
+   "server_dirs": 5001,
+   "server_files": 95000,
+   "identical": true,
+   "differences": 0,
+   "first_differences": [],
+   "server_walk_s": 99.9
+  }
+ },
+ "b_cli_incremental_no_change": {
+  "seconds": 0.264,
+  "pull": {
+   "changes": 0,
+   "db_seconds": 0.0,
+   "deletes": 0,
+   "http_seconds": 0.04250395,
+   "last_seq": "100017-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHhsGQuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8waAbYoOSkJKNU4yR0bVkAXgAtHg",
+   "pages": 0,
+   "seconds": 0.04251625,
+   "since": "100017-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHhsGQuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8waAbYoOSkJKNU4yR0bVkAXgAtHg",
+   "unchanged": 0,
+   "upserts": 0
+  }
+ },
+ "b_restart_no_change": {
+  "seconds_to_up_to_date": 0.097,
+  "status": {
+   "at": 1797207170.2574143,
+   "last_cycle_s": 0.041429548,
+   "pending_ops": 0,
+   "pulled": 0,
+   "pushed": 0,
+   "realtime": false,
+   "since_start_s": 0.041428948,
+   "state": "up_to_date"
+  },
+  "process_after": {
+   "pid": 44,
+   "rss_kb": 12056,
+   "hwm_kb": 12056,
+   "user_s": 0.04,
+   "sys_s": 0.01,
+   "threads": 12
+  },
+  "find_whole_mount": {
+   "entries": 100002,
+   "seconds": 1.34,
+   "process_after": {
+    "pid": 44,
+    "rss_kb": 14800,
+    "hwm_kb": 14800,
+    "user_s": 0.92,
+    "sys_s": 0.27,
+    "threads": 12
+   }
+  },
+  "db_bytes": {
+   "twake.db": 47579136,
+   "twake.db-wal": 0,
+   "twake.db-shm": 32768,
+   "total": 47611904
+  },
+  "pass": true
+ },
+ "c_1000_changes": {
+  "seconds_to_up_to_date": 8.485,
+  "status": {
+   "at": 1797207293.2485635,
+   "last_cycle_s": 8.422117771,
+   "pending_ops": 0,
+   "pulled": 989,
+   "pushed": 489,
+   "realtime": false,
+   "since_start_s": 8.422117201,
+   "state": "up_to_date"
+  },
+  "local": {
+   "changes": 500,
+   "by_kind": {
+    "mkdir": 60,
+    "create": 100,
+    "modify": 60,
+    "rename_file": 100,
+    "move_file": 61,
+    "rename_dir": 20,
+    "move_dir": 10,
+    "rmdir": 5,
+    "unlink": 84
+   },
+   "seconds": 0.128,
+   "wall_s": 0.56
+  },
+  "queued_ops": 489,
+  "server": {
+   "changes": 500,
+   "by_kind": {
+    "mkdir": 50,
+    "create": 100,
+    "modify": 75,
+    "rename_file": 100,
+    "move_file": 65,
+    "rename_dir": 20,
+    "move_dir": 10,
+    "trash": 80
+   },
+   "seconds": 9.746,
+   "latency": {
+    "mkdir": {
+     "n": 50,
+     "mean_ms": 15.0,
+     "p95_ms": 15.8
+    },
+    "create": {
+     "n": 100,
+     "mean_ms": 18.8,
+     "p95_ms": 20.1
+    },
+    "modify": {
+     "n": 75,
+     "mean_ms": 21.6,
+     "p95_ms": 23.2
+    },
+    "rename_file": {
+     "n": 100,
+     "mean_ms": 18.1,
+     "p95_ms": 20.2
+    },
+    "move_file": {
+     "n": 65,
+     "mean_ms": 22.3,
+     "p95_ms": 24.7
+    },
+    "rename_dir": {
+     "n": 20,
+     "mean_ms": 27.7,
+     "p95_ms": 30.2
+    },
+    "move_dir": {
+     "n": 10,
+     "mean_ms": 31.0,
+     "p95_ms": 31.5
+    },
+    "trash": {
+     "n": 80,
+     "mean_ms": 17.0,
+     "p95_ms": 18.3
+    }
+   }
+  },
+  "process_after": {
+   "pid": 137,
+   "rss_kb": 16032,
+   "hwm_kb": 16032,
+   "user_s": 0.34,
+   "sys_s": 0.08,
+   "threads": 11
+  },
+  "server_cpu_during_catch_up": {
+   "couchdb": {
+    "mean_cpu_pct": 421.7,
+    "max_cpu_pct": 570.35
+   },
+   "stack": {
+    "mean_cpu_pct": 21.6,
+    "max_cpu_pct": 29.66
+   },
+   "samples": 5
+  },
+  "db_bytes": {
+   "twake.db": 47845376,
+   "twake.db-wal": 6060552,
+   "twake.db-shm": 32768,
+   "total": 53938696
+  },
+  "pass": true,
+  "check": {
+   "local_dirs": 5106,
+   "local_files": 95036,
+   "server_dirs": 5106,
+   "server_files": 95036,
+   "identical": true,
+   "differences": 0,
+   "first_differences": [],
+   "server_walk_s": 103.5
+  },
+  "parked_ops": []
+ },
+ "d_latency_realtime": {
+  "mode": "realtime WebSocket + poll 30 s",
+  "create_db": {
+   "n": 20,
+   "min": 0.144,
+   "median": 0.148,
+   "p95": 0.15,
+   "max": 0.151
+  },
+  "create_mount": {
+   "n": 20,
+   "min": 0.145,
+   "median": 0.148,
+   "p95": 0.15,
+   "max": 0.152
+  },
+  "rename_db": {
+   "n": 20,
+   "min": 0.145,
+   "median": 0.146,
+   "p95": 0.15,
+   "max": 0.168
+  },
+  "rename_mount": {
+   "n": 20,
+   "min": 0.141,
+   "median": 0.146,
+   "p95": 0.147,
+   "max": 0.15
+  },
+  "samples": {
+   "create_db": [
+    0.151,
+    0.148,
+    0.147,
+    0.15,
+    0.148,
+    0.148,
+    0.146,
+    0.148,
+    0.15,
+    0.148,
+    0.15,
+    0.147,
+    0.147,
+    0.144,
+    0.148,
+    0.147,
+    0.147,
+    0.148,
+    0.148,
+    0.148
+   ],
+   "create_mount": [
+    0.152,
+    0.148,
+    0.148,
+    0.15,
+    0.149,
+    0.148,
+    0.147,
+    0.148,
+    0.15,
+    0.148,
+    0.15,
+    0.147,
+    0.147,
+    0.145,
+    0.149,
+    0.147,
+    0.148,
+    0.148,
+    0.148,
+    0.148
+   ],
+   "rename_db": [
+    0.145,
+    0.146,
+    0.168,
+    0.145,
+    0.147,
+    0.145,
+    0.147,
+    0.146,
+    0.146,
+    0.145,
+    0.15,
+    0.145,
+    0.146,
+    0.147,
+    0.145,
+    0.146,
+    0.147,
+    0.146,
+    0.146,
+    0.145
+   ],
+   "rename_mount": [
+    0.145,
+    0.147,
+    0.141,
+    0.145,
+    0.147,
+    0.145,
+    0.147,
+    0.147,
+    0.147,
+    0.145,
+    0.15,
+    0.145,
+    0.146,
+    0.147,
+    0.145,
+    0.146,
+    0.147,
+    0.147,
+    0.146,
+    0.145
+   ]
+  },
+  "process_after": {
+   "pid": 137,
+   "rss_kb": 16100,
+   "hwm_kb": 16100,
+   "user_s": 0.36,
+   "sys_s": 0.13,
+   "threads": 11
+  }
+ },
+ "d_latency_polling_5s": {
+  "mode": "polling every 5 s, no WebSocket",
+  "create_db": {
+   "n": 10,
+   "min": 4.649,
+   "median": 4.666,
+   "p95": 4.681,
+   "max": 4.943
+  },
+  "create_mount": {
+   "n": 10,
+   "min": 4.624,
+   "median": 4.649,
+   "p95": 4.654,
+   "max": 4.917
+  },
+  "rename_db": {
+   "n": 10,
+   "min": 4.976,
+   "median": 4.993,
+   "p95": 5.0,
+   "max": 5.008
+  },
+  "rename_mount": {
+   "n": 10,
+   "min": 4.96,
+   "median": 4.976,
+   "p95": 4.994,
+   "max": 4.996
+  },
+  "samples": {
+   "create_db": [
+    4.943,
+    4.662,
+    4.661,
+    4.65,
+    4.649,
+    4.67,
+    4.681,
+    4.65,
+    4.68,
+    4.676
+   ],
+   "create_mount": [
+    4.917,
+    4.635,
+    4.634,
+    4.624,
+    4.649,
+    4.643,
+    4.654,
+    4.65,
+    4.653,
+    4.649
+   ],
+   "rename_db": [
+    4.987,
+    4.994,
+    5.0,
+    4.996,
+    5.008,
+    4.976,
+    4.993,
+    4.993,
+    4.976,
+    4.978
+   ],
+   "rename_mount": [
+    4.96,
+    4.967,
+    4.973,
+    4.996,
+    4.982,
+    4.976,
+    4.966,
+    4.994,
+    4.977,
+    4.978
+   ]
+  }
+ },
+ "db_bytes_final": {
+  "twake.db": 47845376,
+  "twake.db-wal": 6060552,
+  "twake.db-shm": 32768,
+  "total": 53938696
+ }
+}

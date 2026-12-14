@@ -74,9 +74,6 @@ wait_log "ops: uploaded" 3 40 && pass "replayed $(( $(date +%s) - t0 ))s after r
 m=$($API meta "/$DIR/hors-ligne.txt") || m='{}'; echo "server: $m"
 [ "$(jget "$m" md5)" = "$(md5b64 "$G")" ] && pass "server has the offline file (md5 ok)" || fail "offline file on server"
 
-step "unsupported operations fail cleanly"
-mkdir "$MNT/$DIR/sub" 2>&1 | sed 's/^/  /'; mv "$G" "$MNT/$DIR/x.txt" 2>&1 | sed 's/^/  /'
-
 step "cleanup"
 kill -TERM $MPID; wait $MPID
 mountpoint -q $MNT && fail "still mounted" || pass "unmounted"

@@ -5,11 +5,17 @@ Usage: srvapi.py <token.json> mkdir <name>          -> prints the new directory 
        srvapi.py <token.json> content <id>          -> prints the content (utf-8)
        srvapi.py <token.json> put <id> <text>       -> replaces the content (If-Match: current rev)
        srvapi.py <token.json> destroy <id>          -> trash, then delete from the trash
+       srvapi.py <token.json> create <dir-id> <name> <text> -> creates a file, prints its id
+       srvapi.py <token.json> purge <id>            -> delete an item already in the trash
+       srvapi.py <token.json> info <id>             -> prints {"id","rev","name","dir_id","trashed","md5","path"}
+       srvapi.py <token.json> exists <path>         -> exit 0 if the path exists (outside the trash), 1 otherwise
+       srvapi.py <token.json> ls <path>             -> prints the sorted child names, one per line
 """
 import base64
 import hashlib
 import json
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -50,3 +56,32 @@ elif cmd == "destroy":
     call("DELETE", "/files/" + sys.argv[3])
     call("DELETE", "/files/trash/" + sys.argv[3])
     print("destroyed")
+elif cmd == "info":
+    d = call("GET", "/files/" + sys.argv[3])["data"]
+    a = d["attributes"]
+    print(json.dumps({"id": d["id"], "rev": d["meta"]["rev"], "name": a.get("name"), "dir_id": a.get("dir_id"),
+                      "trashed": bool(a.get("trashed")) or (a.get("path") or "").startswith("/.cozy_trash"),
+                      "md5": a.get("md5sum"), "path": a.get("path")}, ensure_ascii=False))
+elif cmd == "exists":
+    try:
+        meta(sys.argv[3])
+    except urllib.error.HTTPError as e:
+        sys.exit(1 if e.code == 404 else 2)
+elif cmd == "ls":
+    d = call("GET", "/files/metadata?Path=" + urllib.parse.quote(sys.argv[3]))
+    url = "/files/" + d["data"]["id"] + "?page%5Blimit%5D=1000"
+    names = []
+    while url:
+        r = call("GET", url)
+        names += [i["attributes"]["name"] for i in r.get("included", [])]
+        url = (r.get("links") or {}).get("next")
+    print("\n".join(sorted(names)))
+elif cmd == "purge":
+    call("DELETE", "/files/trash/" + sys.argv[3])
+    print("purged")
+elif cmd == "create":
+    text = sys.argv[5].encode()
+    md5 = base64.b64encode(hashlib.md5(text).digest()).decode()
+    d = call("POST", "/files/" + sys.argv[3] + "?Type=file&Name=" + urllib.parse.quote(sys.argv[4]), text,
+             {"Content-MD5": md5, "Content-Type": "text/plain"})
+    print(d["data"]["id"])

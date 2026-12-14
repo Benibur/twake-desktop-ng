@@ -5,11 +5,14 @@
 #   up | down | ps          start / stop / status
 #   logs [service]          follow logs (stack, couchdb, onlyoffice, mailpit)
 #   reset [dataset]         destroy and recreate the test instances, then load the dataset (default: small)
+#   reset large             only (re)create the dedicated instance "large" and load 100 000 elements into it
+#                           (alice, bob and claire are left untouched)
 #   instances               list instances
 #   passwords               print the instances' URLs and passwords
 #   token <instance> [scope]  create an OAuth client + access token for automated tests (JSON)
 #   cli <args…>             run `cozy-stack <args…>` inside the stack container
 # Instances: alice, bob, claire -> https://<name>.cozy.tdesk.dev.sonadresse.com (outside the SSO).
+# Extra instance: large (performance tests, dataset "large"), created by `reset large` only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
@@ -18,11 +21,16 @@ CONF_DIR="$HOME/.config/tdesk"
 ENV_FILE="$CONF_DIR/stack.env"
 DOMAIN_SUFFIX="cozy.tdesk.dev.sonadresse.com"
 INSTANCES=(alice bob claire)
+EXTRA_INSTANCES=(large)   # created on demand by `reset <name>`, never by a plain `reset`
 dc() { docker compose -f infra/stack/compose.yml --env-file "$ENV_FILE" "$@"; }
 rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
 need_env() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/stack init' first." >&2; exit 1; }; }
 envval() { sed -n "s/^$1=//p" "$ENV_FILE"; }
 cli() { dc exec -T stack cozy-stack "$@"; }
+# Adds PASSWORD_<name> to the env file if missing (instances added after `init`).
+ensure_password() {
+  [ -n "$(envval "PASSWORD_$1")" ] || { umask 077; echo "PASSWORD_$1=$(rand 18)" >> "$ENV_FILE"; }
+}
 
 wait_stack() {
   for _ in $(seq 1 60); do
@@ -54,12 +62,26 @@ case "$cmd" in
   passwords)
     need_env
     for i in "${INSTANCES[@]}"; do printf '%-8s https://%s.%s  %s\n' "$i" "$i" "$DOMAIN_SUFFIX" "$(envval "PASSWORD_$i")"; done
+    for i in "${EXTRA_INSTANCES[@]}"; do
+      [ -z "$(envval "PASSWORD_$i")" ] || printf '%-8s https://%s.%s  %s\n' "$i" "$i" "$DOMAIN_SUFFIX" "$(envval "PASSWORD_$i")"
+    done
     ;;
   reset)
     need_env
     dataset="${1:-small}"
     [ -d "infra/datasets/$dataset" ] || { echo "unknown dataset: $dataset" >&2; exit 2; }
     wait_stack
+    if [ "$dataset" = large ]; then
+      # Dedicated instance: only this one is destroyed and recreated.
+      ensure_password large
+      d="large.$DOMAIN_SUFFIX"
+      cli instances destroy --force "$d" >/dev/null 2>&1 || true
+      cli instances add "$d" --apps drive,settings,home --locale fr \
+        --email "large@example.invalid" --public-name "Large" --passphrase "$(envval PASSWORD_large)" >/dev/null
+      echo "instance $d recreated"
+      "infra/datasets/large/load.sh" "$ROOT"
+      exit 0
+    fi
     for i in "${INSTANCES[@]}"; do
       d="$i.$DOMAIN_SUFFIX"
       cli instances destroy --force "$d" >/dev/null 2>&1 || true
@@ -81,5 +103,5 @@ case "$cmd" in
     tok="$(cli instances token-oauth "$d" "$cid" "$scope")"
     python3 -c 'import json,sys; print(json.dumps({"instance": sys.argv[1], "client_id": sys.argv[2], "access_token": sys.argv[3]}))' "https://$d" "$cid" "$tok"
     ;;
-  *) sed -n '2,13p' "$0" ;;
+  *) sed -n '2,16p' "$0" ;;
 esac

@@ -3,12 +3,14 @@
 # Builds core/ in release mode in the tdesk-rust:22.04 container, then runs tests/core/in-container.sh
 # in the graphical test image tdesk-e2e:22.04 (FUSE + NET_ADMIN for the offline test).
 # Then (unless READ_ONLY=1) tests/core/write-in-container.sh against claire: create, modify, conflict,
-# offline queue, in a temporary top-level folder destroyed at the end.
+# offline queue, in a temporary top-level folder destroyed at the end; then tests/core/tree-in-container.sh
+# against claire: mkdir, rename/move, rename-over (atomic save), unlink/rmdir to the trash, offline replay.
 # Usage: tests/core/run.sh [outdir]        (default outdir: /tmp/tdesk-core-test)
 # Env:   TOKEN_FILE=<json>         reuse an alice token (output of `bin/stack token alice`)
 #        TOKEN_FILE_CLAIRE=<json>  same for claire
 #        READ_ONLY=1               skip the write tests
 #        SKIP_READ=1               skip the read tests (alice)
+#        SKIP_WRITE=1              skip write-in-container.sh (still runs the tree tests unless READ_ONLY=1)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
@@ -34,6 +36,7 @@ rc=0
 if [ "${READ_ONLY:-0}" != 1 ]; then
   if [ -n "${TOKEN_FILE_CLAIRE:-}" ]; then cp "$TOKEN_FILE_CLAIRE" "$OUT/token-claire.json"
   else bin/stack token claire io.cozy.files > "$OUT/token-claire.json"; fi
-  run /tests/write-in-container.sh || rc=$((rc + $?))
+  [ "${SKIP_WRITE:-0}" = 1 ] || run /tests/write-in-container.sh || rc=$((rc + $?))
+  run /tests/tree-in-container.sh || rc=$((rc + $?))
 fi
 exit $rc

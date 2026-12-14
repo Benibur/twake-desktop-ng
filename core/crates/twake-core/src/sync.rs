@@ -166,10 +166,8 @@ mod tests {
     fn paginated_initial_then_incremental() {
         let handler: Arc<testserver::Handler> = Arc::new(|req| {
             assert!(req.target.starts_with("/files/_changes?"), "{}", req.target);
-            assert!(
-                req.target.contains("include_docs=true")
-                    && req.target.contains("include_file_path=true")
-            );
+            assert!(req.target.contains("include_docs=true"));
+            assert!(!req.target.contains("include_file_path"));
             assert_eq!(req.header("authorization"), Some("Bearer t"));
             let body = if req.target.contains("since=0&") {
                 r#"{"last_seq":"2-x","pending":1,"results":[

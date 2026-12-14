@@ -7,9 +7,13 @@
 //! of each changes feed. `cache` indexes downloaded contents.
 //!
 //! Only the *remote* column set of the three-state model exists in this first slice.
-//! Local writes (FUSE create/write) update the node in place and queue an op in `ops`
-//! (offline queue); the op keeps the base revision used for `If-Match`.
-//! Items created locally get a temporary id (`tmp-…`) until the server assigns one.
+//! Local writes (FUSE create/write/mkdir/rename/unlink) update the node in place and queue
+//! an op in `ops` (offline queue); the op keeps the base revision used for `If-Match`.
+//! Op kinds: `upload` (create or update content), `mkdir`, `move` (rename and/or move),
+//! `trash` (DELETE /files/:id). Ops read the node's current name/parent when they run, so
+//! successive renames of one item collapse into a single PATCH.
+//! Items created locally get a temporary id (`tmp-…`) until the server assigns one; their
+//! children follow when the id is replaced.
 
 use crate::model::{Change, ChangesPage};
 use crate::util::parse_rfc3339;
@@ -18,7 +22,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -51,7 +55,7 @@ CREATE TABLE IF NOT EXISTS feeds (
 );
 CREATE TABLE IF NOT EXISTS ops (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind       TEXT NOT NULL,                 -- 'upload' (create or update content)
+  kind       TEXT NOT NULL,                 -- 'upload' | 'mkdir' | 'move' | 'trash'
   ino        INTEGER NOT NULL,              -- local handle: survives tmp id -> server id
   base_rev   TEXT,                          -- If-Match (NULL: creation)
   path       TEXT NOT NULL,                 -- content to send
@@ -60,9 +64,11 @@ CREATE TABLE IF NOT EXISTS ops (
   state      TEXT NOT NULL DEFAULT 'pending', -- pending | conflict | failed
   attempts   INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  remote_id  TEXT                           -- 'trash' of an item no longer in nodes
 );
 CREATE INDEX IF NOT EXISTS ops_state ON ops (state, id);
+CREATE INDEX IF NOT EXISTS ops_ino ON ops (ino, state);
 CREATE TABLE IF NOT EXISTS cache (
   id          TEXT PRIMARY KEY,             -- server id
   rev         TEXT NOT NULL,                -- revision downloaded
@@ -148,6 +154,8 @@ pub struct Op {
     pub state: String,
     pub attempts: i64,
     pub last_error: Option<String>,
+    /// Server id to trash when the item is gone from `nodes` (replaced by a rename-over).
+    pub remote_id: Option<String>,
 }
 
 /// Prefix of temporary ids given to items created locally, before the server knows them.
@@ -205,7 +213,27 @@ impl Store {
         // WAL: the FUSE threads read while the sync thread writes.
         let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
+        // Schema v1 -> v2: ops.remote_id (must run before SCHEMA, which indexes ops).
+        let has_ops: bool = conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ops'",
+            [],
+            |r| r.get::<_, i64>(0).map(|n| n > 0),
+        )?;
+        if has_ops {
+            let has_col: bool = conn.query_row(
+                "SELECT count(*) FROM pragma_table_info('ops') WHERE name = 'remote_id'",
+                [],
+                |r| r.get::<_, i64>(0).map(|n| n > 0),
+            )?;
+            if !has_col {
+                conn.execute_batch("ALTER TABLE ops ADD COLUMN remote_id TEXT")?;
+            }
+        }
         conn.execute_batch(SCHEMA)?;
+        conn.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+            params![SCHEMA_VERSION.to_string()],
+        )?;
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?1), ('local_seq', '0')",
@@ -498,22 +526,279 @@ impl Store {
         Ok(seq.parse().unwrap_or(0))
     }
 
-    /// Creates an empty local file (temporary id) in directory `parent_id`.
-    pub fn create_local_file(&self, parent_id: &str, name: &str) -> Result<Node> {
+    fn tmp_id() -> String {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let id = format!("{TMP_ID_PREFIX}{nanos:x}-{n}");
+        format!("{TMP_ID_PREFIX}{nanos:x}-{n}")
+    }
+
+    /// Creates an empty local file (temporary id) in directory `parent_id`.
+    pub fn create_local_file(&self, parent_id: &str, name: &str) -> Result<Node> {
+        let id = Self::tmp_id();
         let seq = self.bump_local_seq()?;
         self.conn.execute(
-            "INSERT INTO nodes (id, parent_id, name, kind, size, md5, rev, mtime, local_seq)              VALUES (?1, ?2, ?3, 'file', 0, ?4, '', ?5, ?6)",
-            params![id, parent_id, name, crate::util::md5_base64(b""), now(), seq],
+            "INSERT INTO nodes (id, parent_id, name, kind, size, md5, rev, mtime, local_seq) \
+             VALUES (?1, ?2, ?3, 'file', 0, ?4, '', ?5, ?6)",
+            params![
+                id,
+                parent_id,
+                name,
+                crate::util::md5_base64(b""),
+                now(),
+                seq
+            ],
         )?;
         self.node_by_id(&id)?
             .ok_or_else(|| crate::Error::Other("insert failed".into()))
+    }
+
+    /// Creates a local directory (temporary id) in `parent_id` and queues its creation.
+    pub fn create_local_dir(&mut self, parent_id: &str, name: &str) -> Result<Node> {
+        let id = Self::tmp_id();
+        let tx = self.conn.transaction()?;
+        let seq = bump_seq(&tx)?;
+        tx.execute(
+            "INSERT INTO nodes (id, parent_id, name, kind, rev, mtime, local_seq) \
+             VALUES (?1, ?2, ?3, 'directory', '', ?4, ?5)",
+            params![id, parent_id, name, now(), seq],
+        )?;
+        let ino = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO ops (kind, ino, path, md5, size, created_at) VALUES ('mkdir', ?1, '', '', 0, ?2)",
+            params![ino, now()],
+        )?;
+        tx.commit()?;
+        self.node_by_id(&id)?
+            .ok_or_else(|| crate::Error::Other("insert failed".into()))
+    }
+
+    /// Local rename and/or move of node `ino`. Items not yet on the server need no op (their
+    /// pending creation uses the current name); otherwise one `move` op per item is kept.
+    pub fn local_move(&mut self, ino: u64, new_parent_id: &str, new_name: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let (id, rev): (String, String) = tx.query_row(
+            "SELECT id, rev FROM nodes WHERE ino = ?1",
+            params![ino as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let seq = bump_seq(&tx)?;
+        tx.execute(
+            "UPDATE nodes SET parent_id = ?2, name = ?3, local_seq = ?4 WHERE ino = ?1",
+            params![ino as i64, new_parent_id, new_name, seq],
+        )?;
+        if !id.starts_with(TMP_ID_PREFIX) {
+            let pending: i64 = tx.query_row(
+                "SELECT count(*) FROM ops WHERE ino = ?1 AND kind = 'move' AND state = 'pending'",
+                params![ino as i64],
+                |r| r.get(0),
+            )?;
+            if pending == 0 {
+                tx.execute(
+                    "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
+                     VALUES ('move', ?1, ?2, '', '', 0, ?3)",
+                    params![ino as i64, rev, now()],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Local deletion of node `ino` (unlink / rmdir): the item goes to the Twake trash.
+    /// An item never sent to the server is simply dropped with its pending ops.
+    /// Returns content files made obsolete (work files of dropped uploads, cached content).
+    pub fn local_trash(&mut self, ino: u64) -> Result<Vec<String>> {
+        let tx = self.conn.transaction()?;
+        let (id, rev): (String, String) = tx.query_row(
+            "SELECT id, rev FROM nodes WHERE ino = ?1",
+            params![ino as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut obsolete: Vec<String> = {
+            let mut st = tx.prepare(
+                "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind IN ('upload', 'move', 'mkdir') \
+                 RETURNING path",
+            )?;
+            st.query_map(params![ino as i64], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect()
+        };
+        if id.starts_with(TMP_ID_PREFIX) {
+            tx.execute("DELETE FROM nodes WHERE ino = ?1", params![ino as i64])?;
+            let mut st = tx.prepare("DELETE FROM cache WHERE id = ?1 RETURNING path")?;
+            obsolete.extend(
+                st.query_map(params![id], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+            );
+        } else {
+            let seq = bump_seq(&tx)?;
+            tx.execute(
+                "UPDATE nodes SET trashed = 1, local_seq = ?2 WHERE ino = ?1",
+                params![ino as i64, seq],
+            )?;
+            tx.execute(
+                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
+                 VALUES ('trash', ?1, ?2, '', '', 0, ?3)",
+                params![ino as i64, rev, now()],
+            )?;
+        }
+        tx.commit()?;
+        obsolete.sort();
+        obsolete.dedup();
+        Ok(obsolete)
+    }
+
+    /// Rename-over of a file ("atomic save": write a temp file, rename it onto the target).
+    /// The source row `src_ino` keeps its inode (the kernel now maps the target name to it)
+    /// and takes the **identity of the target** (server id, rev): its content is uploaded as
+    /// a new version of the target (`PUT` with `If-Match: <target rev>`). The target row is
+    /// dropped; a source that already existed on the server is trashed there.
+    /// `content` is the file holding the source content when no upload of it is pending.
+    /// Returns content files made obsolete.
+    pub fn replace_target(
+        &mut self,
+        src_ino: u64,
+        dst_ino: u64,
+        content: Option<(&str, &str, u64)>,
+    ) -> Result<Vec<String>> {
+        let tx = self.conn.transaction()?;
+        let get = |ino: u64| -> rusqlite::Result<(String, String, Option<String>, String)> {
+            tx.query_row(
+                "SELECT id, rev, parent_id, name FROM nodes WHERE ino = ?1",
+                params![ino as i64],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+        };
+        let (src_id, _src_rev, _, _) = get(src_ino)?;
+        let (dst_id, dst_rev, dst_parent, dst_name) = get(dst_ino)?;
+        let mut obsolete = Vec::new();
+        // Target: drop its row, pending uploads (superseded) and cached content; its pending
+        // rename/move/trash ops now apply to the source row, which carries its identity.
+        {
+            let mut st = tx.prepare(
+                "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind = 'upload' RETURNING path",
+            )?;
+            obsolete.extend(
+                st.query_map(params![dst_ino as i64], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+            );
+            let mut st = tx.prepare("DELETE FROM cache WHERE id = ?1 RETURNING path")?;
+            obsolete.extend(
+                st.query_map(params![dst_id], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+            );
+        }
+        tx.execute(
+            "UPDATE ops SET ino = ?2 WHERE ino = ?1 AND state = 'pending'",
+            params![dst_ino as i64, -(src_ino as i64)],
+        )?; // parked under a negative ino while the source ops are rewritten
+        tx.execute("DELETE FROM nodes WHERE ino = ?1", params![dst_ino as i64])?;
+        // Source: its own server identity (if any) is trashed; its pending moves are void.
+        if !src_id.starts_with(TMP_ID_PREFIX) {
+            let src_rev: String = tx.query_row(
+                "SELECT rev FROM nodes WHERE ino = ?1",
+                params![src_ino as i64],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind IN ('move', 'trash')",
+                params![src_ino as i64],
+            )?;
+            tx.execute(
+                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at, remote_id) \
+                 VALUES ('trash', 0, ?1, '', '', 0, ?2, ?3)",
+                params![src_rev, now(), src_id],
+            )?;
+        } else {
+            // Never created on the server: nothing to trash, a pending mkdir cannot exist (file).
+            tx.execute(
+                "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind = 'move'",
+                params![src_ino as i64],
+            )?;
+        }
+        tx.execute(
+            "UPDATE ops SET ino = ?1 WHERE ino = ?2",
+            params![src_ino as i64, -(src_ino as i64)],
+        )?;
+        // Re-key the source's cached content under the target id.
+        tx.execute(
+            "UPDATE cache SET id = ?2 WHERE id = ?1",
+            params![src_id, dst_id],
+        )?;
+        let seq = bump_seq(&tx)?;
+        tx.execute(
+            "UPDATE nodes SET id = ?2, rev = ?3, parent_id = ?4, name = ?5, trashed = 0, \
+             mtime = ?6, local_seq = ?7 WHERE ino = ?1",
+            params![
+                src_ino as i64,
+                dst_id,
+                dst_rev,
+                dst_parent,
+                dst_name,
+                now(),
+                seq
+            ],
+        )?;
+        // The source content becomes a new version of the target.
+        let updated = tx.execute(
+            "UPDATE ops SET base_rev = ?2 WHERE ino = ?1 AND state = 'pending' AND kind = 'upload'",
+            params![src_ino as i64, dst_rev],
+        )?;
+        if updated == 0 {
+            let (path, md5, size) =
+                content.ok_or_else(|| crate::Error::Other("rename-over: no content".into()))?;
+            tx.execute(
+                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
+                 VALUES ('upload', ?1, ?2, ?3, ?4, ?5, ?6)",
+                params![src_ino as i64, dst_rev, path, md5, size as i64, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(obsolete)
+    }
+
+    /// Pending upload op of node `ino`, if any.
+    pub fn pending_upload(&self, ino: u64) -> Result<Option<Op>> {
+        Ok(self
+            .ops(true)?
+            .into_iter()
+            .find(|o| o.ino == ino && o.kind == "upload"))
+    }
+
+    /// Number of pending ops (offline queue length).
+    pub fn pending_ops(&self) -> Result<u64> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM ops WHERE state = 'pending'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as u64)
+    }
+
+    /// Cancels a local deletion refused by the server (412: changed there meanwhile): the
+    /// item becomes visible again, the server version will come with the next pull.
+    pub fn untrash_local(&self, ino: u64) -> Result<()> {
+        let seq = self.bump_local_seq()?;
+        self.conn.execute(
+            "UPDATE nodes SET trashed = 0, local_seq = ?2 WHERE ino = ?1",
+            params![ino as i64, seq],
+        )?;
+        Ok(())
+    }
+
+    /// After a successful trash on the server: the row follows the server doc (in the trash).
+    pub fn adopt_trashed(&self, ino: u64, doc: &crate::model::FileDoc) -> Result<()> {
+        let seq = self.bump_local_seq()?;
+        self.conn.execute(
+            "UPDATE nodes SET trashed = 1, parent_id = ?2, rev = ?3, local_seq = ?4 WHERE ino = ?1",
+            params![ino as i64, doc.dir_id, doc.rev, seq],
+        )?;
+        Ok(())
     }
 
     /// Records new local content for node `ino` (the remote rev stays the base).
@@ -530,12 +815,17 @@ impl Store {
     /// A temporary id becomes the server id; the inode is kept.
     pub fn adopt_remote(&mut self, ino: u64, doc: &crate::model::FileDoc) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let old_id: String = tx.query_row(
-            "SELECT id FROM nodes WHERE ino = ?1",
+        let (old_id, old_rev): (String, String) = tx.query_row(
+            "SELECT id, rev FROM nodes WHERE ino = ?1",
             params![ino as i64],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if old_id != doc.id {
+            // Children of a directory created locally now point to its server id.
+            tx.execute(
+                "UPDATE nodes SET parent_id = ?2 WHERE parent_id = ?1",
+                params![old_id, doc.id],
+            )?;
             // The feed may already have brought the new item: our row wins (same identity).
             tx.execute(
                 "DELETE FROM nodes WHERE id = ?1 AND ino != ?2",
@@ -565,6 +855,14 @@ impl Store {
             "UPDATE cache SET rev = ?2 WHERE id = ?1",
             params![doc.id, doc.rev],
         )?;
+        // Other pending ops of this item were based on the revision we just replaced
+        // ourselves: rebase them, or they would hit a false 412.
+        if !old_rev.is_empty() && old_rev != doc.rev {
+            tx.execute(
+                "UPDATE ops SET base_rev = ?3 WHERE ino = ?1 AND state = 'pending' AND base_rev = ?2",
+                params![ino as i64, old_rev, doc.rev],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -604,7 +902,8 @@ impl Store {
 
     pub fn ops(&self, only_pending: bool) -> Result<Vec<Op>> {
         let sql = format!(
-            "SELECT id, kind, ino, base_rev, path, md5, size, state, attempts, last_error FROM ops {} ORDER BY id",
+            "SELECT id, kind, ino, base_rev, path, md5, size, state, attempts, last_error, remote_id \
+             FROM ops {} ORDER BY id",
             if only_pending {
                 "WHERE state = 'pending'"
             } else {
@@ -624,6 +923,7 @@ impl Store {
                 state: r.get(7)?,
                 attempts: r.get(8)?,
                 last_error: r.get(9)?,
+                remote_id: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -651,6 +951,16 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// Increments `meta.local_seq` inside a transaction and returns the new value.
+fn bump_seq(tx: &rusqlite::Transaction<'_>) -> Result<i64> {
+    let v: String = tx.query_row(
+        "UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'local_seq' RETURNING value",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(v.parse().unwrap_or(0))
 }
 
 fn upsert_doc(
@@ -909,5 +1219,118 @@ mod tests {
         let mut changed = f.clone();
         changed.md5 = Some("y".into());
         assert!(s.cache_valid_for(&changed).unwrap().is_none());
+    }
+
+    #[test]
+    fn local_tree_ops_queue() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        // mkdir (tmp id) with a file created inside, then the dir is renamed: no move op.
+        let d = s.create_local_dir("d1", "Sub").unwrap();
+        let f = s.create_local_file(&d.id, "x.txt").unwrap();
+        s.local_move(d.ino, "d1", "Sub2").unwrap();
+        assert!(s.resolve("/Docs/Sub2/x.txt").unwrap().is_some());
+        let kinds: Vec<_> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, vec!["mkdir"]);
+        // Renaming a server item twice keeps one move op with the original base rev.
+        let f1 = s.node_by_id("f1").unwrap().unwrap();
+        s.local_move(f1.ino, d.id.as_str(), "a2.txt").unwrap();
+        s.local_move(f1.ino, d.id.as_str(), "a3.txt").unwrap();
+        let moves: Vec<_> = s
+            .ops(true)
+            .unwrap()
+            .into_iter()
+            .filter(|o| o.kind == "move")
+            .collect();
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].base_rev.as_deref(), Some("1-f"));
+        assert!(s.resolve("/Docs/Sub2/a3.txt").unwrap().is_some());
+        // Server id assigned to the dir: children follow.
+        let doc: crate::model::FileDoc = serde_json::from_str(
+            r#"{"_id":"srvd","_rev":"1-d","type":"directory","name":"Sub2","dir_id":"d1"}"#,
+        )
+        .unwrap();
+        s.adopt_remote(d.ino, &doc).unwrap();
+        assert_eq!(
+            s.node_by_ino(f.ino).unwrap().unwrap().parent_id.as_deref(),
+            Some("srvd")
+        );
+        assert_eq!(
+            s.node_by_ino(f1.ino).unwrap().unwrap().parent_id.as_deref(),
+            Some("srvd")
+        );
+        // Move done on the server: the rev changes, other pending ops of f1 are rebased.
+        s.enqueue_upload(f1.ino, Some("1-f"), "/w/f1", "m", 1)
+            .unwrap();
+        let doc: crate::model::FileDoc = serde_json::from_str(
+            r#"{"_id":"f1","_rev":"2-f","type":"file","name":"a3.txt","dir_id":"srvd","size":"3","md5sum":"x"}"#,
+        )
+        .unwrap();
+        s.adopt_remote(f1.ino, &doc).unwrap();
+        let up = s.pending_upload(f1.ino).unwrap().unwrap();
+        assert_eq!(up.base_rev.as_deref(), Some("2-f"));
+        // Delete a tmp file: dropped with its ops; delete a server file: trash op.
+        s.enqueue_upload(f.ino, None, "/w/x", "m", 1).unwrap();
+        let obsolete = s.local_trash(f.ino).unwrap();
+        assert_eq!(obsolete, vec!["/w/x".to_string()]);
+        assert!(s.node_by_ino(f.ino).unwrap().is_none());
+        s.local_trash(f1.ino).unwrap();
+        assert!(s.resolve("/Docs/Sub2/a3.txt").unwrap().is_none());
+        let ops = s.ops(true).unwrap();
+        assert!(
+            ops.iter().all(|o| o.ino != f1.ino || o.kind == "trash"),
+            "{ops:?}"
+        );
+        assert_eq!(s.pending_ops().unwrap(), ops.len() as u64);
+    }
+
+    #[test]
+    fn rename_over_is_a_new_version_of_the_target() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let target = s.node_by_id("f1").unwrap().unwrap();
+        // Editor: write "a.txt.tmp" (local, pending upload), rename it onto "a.txt".
+        let tmp = s.create_local_file("d1", "a.txt.tmp").unwrap();
+        s.set_local_content(tmp.ino, 7, "m7").unwrap();
+        s.enqueue_upload(tmp.ino, None, "/w/t", "m7", 7).unwrap();
+        s.replace_target(tmp.ino, target.ino, None).unwrap();
+        let n = s.resolve("/Docs/a.txt").unwrap().unwrap();
+        assert_eq!(
+            n.ino, tmp.ino,
+            "the kernel maps the name to the source inode"
+        );
+        assert_eq!((n.id.as_str(), n.rev.as_str(), n.size), ("f1", "1-f", 7));
+        assert!(s.node_by_ino(target.ino).unwrap().is_none());
+        assert!(s.resolve("/Docs/a.txt.tmp").unwrap().is_none());
+        let ops = s.ops(true).unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(
+            (ops[0].kind.as_str(), ops[0].base_rev.as_deref()),
+            ("upload", Some("1-f"))
+        );
+
+        // Source already on the server (no pending upload): content given, source trashed.
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let p = page(&format!(
+            r#"{{"last_seq":"6-a","results":[{}]}}"#,
+            file("f2", "1-g", "d1", "b.txt", "6-a")
+        ));
+        s.apply_page("personal", &p).unwrap();
+        let src = s.node_by_id("f2").unwrap().unwrap();
+        let dst = s.node_by_id("f1").unwrap().unwrap();
+        s.replace_target(src.ino, dst.ino, Some(("/w/c", "x", 3)))
+            .unwrap();
+        let ops = s.ops(true).unwrap();
+        assert_eq!(ops.len(), 2, "{ops:?}");
+        assert_eq!(
+            (ops[0].kind.as_str(), ops[0].remote_id.as_deref()),
+            ("trash", Some("f2"))
+        );
+        assert_eq!(
+            (ops[1].kind.as_str(), ops[1].ino, ops[1].base_rev.as_deref()),
+            ("upload", src.ino, Some("1-f"))
+        );
+        assert_eq!(s.resolve("/Docs/a.txt").unwrap().unwrap().id, "f1");
     }
 }

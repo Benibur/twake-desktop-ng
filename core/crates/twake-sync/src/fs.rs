@@ -7,8 +7,12 @@
 //!   `user.twake.rev` for debugging.
 //! - write path (simple cases): create / open for writing / write / truncate go to a work
 //!   file in the cache; on `release` the new content is recorded (local_seq bumped) and an
-//!   upload is queued in `ops` (offline queue), executed by the ops thread.
-//!   mkdir, unlink, rmdir and rename are not supported yet (ENOTSUP).
+//!   upload is queued in `ops` (offline queue), executed by the sync engine thread.
+//! - tree operations: mkdir, rename/move, unlink/rmdir (to the Twake trash) are applied to
+//!   SQLite at once (visible immediately, offline included) and queued as ops.
+//!   A rename onto an existing file ("atomic save" of editors: write a temp file, rename
+//!   it over the original) uploads the content as a **new version of the target** (same
+//!   server id, `If-Match`), not as a new file.
 
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner,
@@ -25,6 +29,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use twake_core::api::Client;
 use twake_core::cache::ContentCache;
 use twake_core::store::{Node, Store};
+use twake_core::util::Md5Writer;
 use twake_core::{Error, ROOT_DIR_ID};
 
 const TTL: Duration = Duration::from_secs(1);
@@ -204,9 +209,7 @@ impl TwakeFs {
         for old in obsolete.into_iter().flatten().filter(|p| p != &path) {
             let _ = std::fs::remove_file(old);
         }
-        if let Some(tx) = self.ops_signal.lock().unwrap().as_ref() {
-            let _ = tx.send(());
-        }
+        self.signal_ops();
         Ok(())
     }
 
@@ -308,6 +311,189 @@ impl TwakeFs {
         }
     }
 
+    fn signal_ops(&self) {
+        if let Some(tx) = self.ops_signal.lock().unwrap().as_ref() {
+            let _ = tx.send(());
+        }
+    }
+
+    fn store_err(what: &str, e: Error) -> Errno {
+        tracing::error!("{what}: {e}");
+        errno_of(&e)
+    }
+
+    /// unlink (`dir == false`) or rmdir (`dir == true`) of `name` in `parent`.
+    fn remove(&self, parent: INodeNo, name: &OsStr, dir: bool) -> Result<(), Errno> {
+        let name = name.to_str().ok_or(Errno::ENOENT)?;
+        let p = self.node(parent)?;
+        let obsolete = {
+            let mut store = self.store.lock().unwrap();
+            let n = store
+                .child(&p.id, name)
+                .map_err(|e| Self::store_err("remove", e))?
+                .ok_or(Errno::ENOENT)?;
+            if dir && !n.is_dir() {
+                return Err(Errno::ENOTDIR);
+            }
+            if !dir && n.is_dir() {
+                return Err(Errno::EISDIR);
+            }
+            if dir
+                && !store
+                    .children(&n.id)
+                    .map_err(|e| Self::store_err("rmdir", e))?
+                    .is_empty()
+            {
+                return Err(Errno::ENOTEMPTY);
+            }
+            let obsolete = store
+                .local_trash(n.ino)
+                .map_err(|e| Self::store_err("trash", e))?;
+            tracing::info!(name, id = %n.id, "deleted locally (to the Twake trash)");
+            obsolete
+        };
+        for path in obsolete {
+            if !self.path_in_use(&path) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        self.signal_ops();
+        Ok(())
+    }
+
+    /// True if an open write handle still uses this work file.
+    fn path_in_use(&self, path: &str) -> bool {
+        self.handles.lock().unwrap().values().any(|h| {
+            h.write
+                .as_ref()
+                .is_some_and(|w| w.path.to_str() == Some(path))
+        })
+    }
+
+    fn do_rename(
+        &self,
+        parent: INodeNo,
+        name: &OsStr,
+        newparent: INodeNo,
+        newname: &OsStr,
+        flags: u32,
+    ) -> Result<(), Errno> {
+        if flags & libc::RENAME_EXCHANGE != 0 {
+            return Err(Errno::EINVAL); // not supported
+        }
+        let name = name.to_str().ok_or(Errno::ENOENT)?;
+        let newname = valid_name(newname).ok_or(Errno::EINVAL)?;
+        let p = self.node(parent)?;
+        let np = self.node(newparent)?;
+        if !np.is_dir() {
+            return Err(Errno::ENOTDIR);
+        }
+        let (src, dst) = {
+            let store = self.store.lock().unwrap();
+            let src = store
+                .child(&p.id, name)
+                .map_err(|e| Self::store_err("rename", e))?
+                .ok_or(Errno::ENOENT)?;
+            let dst = store
+                .child(&np.id, newname)
+                .map_err(|e| Self::store_err("rename", e))?;
+            (src, dst)
+        };
+        let Some(dst) = dst else {
+            // Plain rename and/or move.
+            self.store
+                .lock()
+                .unwrap()
+                .local_move(src.ino, &np.id, newname)
+                .map_err(|e| Self::store_err("rename", e))?;
+            tracing::info!(from = name, to = newname, id = %src.id, "renamed/moved locally");
+            self.signal_ops();
+            return Ok(());
+        };
+        if dst.ino == src.ino {
+            return Ok(());
+        }
+        if flags & libc::RENAME_NOREPLACE != 0 {
+            return Err(Errno::EEXIST);
+        }
+        match (src.is_dir(), dst.is_dir()) {
+            (true, false) => return Err(Errno::ENOTDIR),
+            (false, true) => return Err(Errno::EISDIR),
+            (true, true) => {
+                // Directory over an empty directory: trash the target, then move.
+                let mut store = self.store.lock().unwrap();
+                if !store
+                    .children(&dst.id)
+                    .map_err(|e| Self::store_err("rename", e))?
+                    .is_empty()
+                {
+                    return Err(Errno::ENOTEMPTY);
+                }
+                store
+                    .local_trash(dst.ino)
+                    .map_err(|e| Self::store_err("rename", e))?;
+                store
+                    .local_move(src.ino, &np.id, newname)
+                    .map_err(|e| Self::store_err("rename", e))?;
+                drop(store);
+                self.signal_ops();
+                return Ok(());
+            }
+            (false, false) => {}
+        }
+        // File over file: "atomic save". The source content becomes a new version of the
+        // target. If no upload of the source is pending, its content must be at hand
+        // (cached, or downloaded now: fails offline for a never-downloaded file).
+        let pending = self
+            .store
+            .lock()
+            .unwrap()
+            .pending_upload(src.ino)
+            .map_err(|e| Self::store_err("rename", e))?;
+        let content = if pending.is_some() {
+            None
+        } else {
+            let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
+            let path = self.work_path(src.ino, fh);
+            let copied = (|| -> Result<(String, u64), Error> {
+                std::fs::create_dir_all(path.parent().unwrap())?;
+                let mut from = self.open_content(&src)?;
+                let mut to = Md5Writer::new(File::create(&path)?);
+                std::io::copy(&mut from, &mut to)?;
+                let size = to.written;
+                Ok((to.finish().1, size))
+            })();
+            match copied {
+                Ok((md5, size)) => Some((path.to_string_lossy().into_owned(), md5, size)),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&path);
+                    tracing::warn!(name, "rename-over: source content unavailable ({e})");
+                    return Err(errno_of(&e));
+                }
+            }
+        };
+        let obsolete = self
+            .store
+            .lock()
+            .unwrap()
+            .replace_target(
+                src.ino,
+                dst.ino,
+                content
+                    .as_ref()
+                    .map(|(p, m, s)| (p.as_str(), m.as_str(), *s)),
+            )
+            .map_err(|e| Self::store_err("rename-over", e))?;
+        for path in obsolete {
+            if !self.path_in_use(&path) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        tracing::info!(from = name, to = newname, target = %dst.id, "rename-over: new version of the target queued");
+        self.signal_ops();
+        Ok(())
+    }
+
     fn xattr_value(&self, node: &Node, name: &str) -> Result<Option<Vec<u8>>, Errno> {
         Ok(match name {
             XATTR_STATE if !node.is_dir() => {
@@ -333,6 +519,12 @@ impl TwakeFs {
     }
 }
 
+/// Name accepted by the server (no '/', NUL, CR, LF; not "." or "..").
+fn valid_name(name: &OsStr) -> Option<&str> {
+    let s = name.to_str()?;
+    (!s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\0', '\n', '\r'])).then_some(s)
+}
+
 fn base_rev_of(n: &Node) -> Option<String> {
     (!n.id.starts_with(twake_core::store::TMP_ID_PREFIX)).then(|| n.rev.clone())
 }
@@ -348,6 +540,16 @@ fn reply_xattr(reply: ReplyXattr, size: u32, data: &[u8]) {
 }
 
 impl Filesystem for TwakeFs {
+    fn init(&mut self, _req: &Request, config: &mut fuser::KernelConfig) -> std::io::Result<()> {
+        // O_TRUNC passed to open(): otherwise the kernel opens without it (we would copy, or
+        // download, the old content) and truncates afterwards. With it, overwriting a file
+        // that was never downloaded works offline.
+        if let Err(refused) = config.add_capabilities(fuser::InitFlags::FUSE_ATOMIC_O_TRUNC) {
+            tracing::warn!("kernel refused FUSE_ATOMIC_O_TRUNC ({refused:?})");
+        }
+        Ok(())
+    }
+
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let Some(name) = name.to_str() else {
             return reply.error(Errno::ENOENT);
@@ -468,7 +670,7 @@ impl Filesystem for TwakeFs {
         _owner: fuser::Owner,
         reply: fuser::ReplyCreate,
     ) {
-        let Some(name) = name.to_str() else {
+        let Some(name) = valid_name(name) else {
             return reply.error(Errno::EINVAL);
         };
         let p = match self.node(parent) {
@@ -554,36 +756,71 @@ impl Filesystem for TwakeFs {
     fn mkdir(
         &self,
         _req: &Request,
-        _p: INodeNo,
-        _n: &OsStr,
-        _m: u32,
-        _u: u32,
-        _o: fuser::Owner,
+        parent: INodeNo,
+        name: &OsStr,
+        _mode: u32,
+        _umask: u32,
+        _owner: fuser::Owner,
         reply: ReplyEntry,
     ) {
-        reply.error(Errno::from_i32(libc::ENOTSUP));
+        let Some(name) = valid_name(name) else {
+            return reply.error(Errno::EINVAL);
+        };
+        let p = match self.node(parent) {
+            Ok(p) if p.is_dir() => p,
+            Ok(_) => return reply.error(Errno::ENOTDIR),
+            Err(e) => return reply.error(e),
+        };
+        let created = {
+            let mut store = self.store.lock().unwrap();
+            match store.child(&p.id, name) {
+                Ok(Some(_)) => return reply.error(Errno::EEXIST),
+                Ok(None) => store.create_local_dir(&p.id, name),
+                Err(e) => Err(e),
+            }
+        };
+        match created {
+            Ok(n) => {
+                tracing::info!(name, parent = %p.name, "directory created locally");
+                self.signal_ops();
+                reply.entry(&TTL, &self.attr(&n), Generation(0))
+            }
+            Err(e) => {
+                tracing::error!("mkdir {name}: {e}");
+                reply.error(Errno::EIO)
+            }
+        }
     }
 
-    fn unlink(&self, _req: &Request, _p: INodeNo, _n: &OsStr, reply: ReplyEmpty) {
-        reply.error(Errno::from_i32(libc::ENOTSUP));
+    fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        match self.remove(parent, name, false) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
     }
 
-    fn rmdir(&self, _req: &Request, _p: INodeNo, _n: &OsStr, reply: ReplyEmpty) {
-        reply.error(Errno::from_i32(libc::ENOTSUP));
+    fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        match self.remove(parent, name, true) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
     }
 
     fn rename(
         &self,
         _req: &Request,
-        _p: INodeNo,
-        _n: &OsStr,
-        _np: INodeNo,
-        _nn: &OsStr,
-        _f: fuser::RenameFlags,
-        _o: Option<fuser::Owner>,
+        parent: INodeNo,
+        name: &OsStr,
+        newparent: INodeNo,
+        newname: &OsStr,
+        flags: fuser::RenameFlags,
+        _owner: Option<fuser::Owner>,
         reply: ReplyEmpty,
     ) {
-        reply.error(Errno::from_i32(libc::ENOTSUP));
+        match self.do_rename(parent, name, newparent, newname, flags.bits()) {
+            Ok(()) => reply.ok(),
+            Err(e) => reply.error(e),
+        }
     }
 
     fn readdir(
@@ -741,6 +978,17 @@ impl Filesystem for TwakeFs {
         reply: ReplyEmpty,
     ) {
         reply.ok(); // the content is committed on release
+    }
+
+    fn fsync(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        _fh: FileHandle,
+        _datasync: bool,
+        reply: ReplyEmpty,
+    ) {
+        reply.ok(); // the work file is a local file; the content is committed on release
     }
 
     fn release(

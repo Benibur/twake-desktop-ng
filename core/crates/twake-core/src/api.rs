@@ -117,7 +117,15 @@ impl Client {
         })
     }
 
+    pub fn access_token(&self) -> &str {
+        &self.token
+    }
+
     /// One page of the changes feed of the personal drive.
+    ///
+    /// `include_file_path` is not requested: directories always carry their `path` (enough
+    /// to detect the trash), files are placed by `dir_id`, and computing the path of every
+    /// file costs the server one directory lookup per file.
     pub fn changes(&self, since: &str, limit: u32) -> Result<ChangesPage> {
         let url = format!("{}/files/_changes", self.base);
         let limit = limit.to_string();
@@ -129,7 +137,6 @@ impl Client {
                 ("since", since),
                 ("limit", limit.as_str()),
                 ("include_docs", "true"),
-                ("include_file_path", "true"),
             ])
             .send()?;
         let body = Self::check(resp)?.bytes()?;
@@ -187,6 +194,53 @@ impl Client {
             .header("If-Match", if_match)
             .header("Content-Type", "application/octet-stream")
             .body(data)
+            .send()?;
+        Ok(Self::check(resp)?.json()?)
+    }
+
+    /// Creates directory `name` in `dir_id` (`POST /files/:dir-id?Type=directory&Name=…`).
+    pub fn mkdir(&self, dir_id: &str, name: &str) -> Result<JsonApiFile> {
+        let url = format!("{}/files/{}", self.base, dir_id);
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(&self.token)
+            .query(&[("Type", "directory"), ("Name", name)])
+            .send()?;
+        Ok(Self::check(resp)?.json()?)
+    }
+
+    /// Renames and/or moves `id` (`PATCH /files/:id`), only if its revision is still `if_match`.
+    pub fn rename_move(
+        &self,
+        id: &str,
+        if_match: &str,
+        name: &str,
+        dir_id: &str,
+    ) -> Result<JsonApiFile> {
+        let url = format!("{}/files/{}", self.base, id);
+        let body = serde_json::json!({"data": {"type": "io.cozy.files", "id": id,
+            "attributes": {"name": name, "dir_id": dir_id}}});
+        let resp = self
+            .http
+            .patch(url)
+            .bearer_auth(&self.token)
+            .header("If-Match", if_match)
+            .header("Content-Type", "application/vnd.api+json")
+            .body(serde_json::to_vec(&body)?)
+            .send()?;
+        Ok(Self::check(resp)?.json()?)
+    }
+
+    /// Moves `id` to the Twake trash (`DELETE /files/:id`), only if its revision is still
+    /// `if_match`. Returns the trashed document.
+    pub fn trash(&self, id: &str, if_match: &str) -> Result<JsonApiFile> {
+        let url = format!("{}/files/{}", self.base, id);
+        let resp = self
+            .http
+            .delete(url)
+            .bearer_auth(&self.token)
+            .header("If-Match", if_match)
             .send()?;
         Ok(Self::check(resp)?.json()?)
     }
