@@ -24,7 +24,10 @@ node tests/stack/smoke.mjs <file-id> <dossier>   # connexion, Drive, ouverture d
 - `small` : l'arborescence de la maquette (Projets/Lancement 2027 avec docx, xlsx, pptx, pdf, images)
   et des cas limites (accents, nom interdit sous Windows, fichier vide, chemin de plus de 260
   caractères). Généré par `generate-small.py` (voir l'en-tête du script), chargé par `small/load.sh`.
-- À venir : `sharing` (dossier partagé et drive partagé entre alice, bob et claire), `large` (100 000 éléments).
+- `large` : 100 000 éléments (5 000 dossiers, 95 000 petits fichiers aux noms variés), générés par
+  `large/generate.py`, sur une instance dédiée `large.cozy.tdesk…` : `bin/stack reset large` (environ
+  22 min, ne touche pas alice, bob ni claire). Mesures : `tests/core/bench_large.py`.
+- À venir : `sharing` (dossier partagé et drive partagé entre alice, bob et claire, lot 5).
 
 ## Conteneur de test graphique (`infra/e2e/`, `tests/e2e/`)
 Image `tdesk-e2e:22.04` (Ubuntu 22.04, la plus ancienne supportée) : Xvfb, openbox, session D-Bus,

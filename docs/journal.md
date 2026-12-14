@@ -217,3 +217,11 @@
 - Découverte : la sauvegarde finale de la session par le DS arrive 20 à 45 s après la coupure (ping
   socket.io + `savetimeoutdelay`) ; le prototype l'attend (heuristique). Il faudra une information de la
   plateforme sur l'état des sessions OnlyOffice : question à Ben.
+
+## 2026-12-14 (nuit) — Lot 2 : 100 000 éléments et mesures
+- Agent : jeu `large` (générateur déterministe, import en 22 min sur l'instance dédiée `large`),
+  mesures du scénario de Ben : 8,4 s / 0,1 s / 8,5 s / 0,15 s pour des seuils de 5 min / 1 min /
+  2 min / quelques s. Opérations d'arborescence FUSE et WebSocket temps réel. 70/70 tests ; les 32
+  tests d'arborescence relancés par moi : verts.
+- `include_file_path` retiré des requêtes `_changes` (+60 % de coût côté serveur, inutile au client).
+- Bug corrigé : `open(O_TRUNC)` hors ligne d'un fichier jamais téléchargé (FUSE_ATOMIC_O_TRUNC).

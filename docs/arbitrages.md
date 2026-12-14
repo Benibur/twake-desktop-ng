@@ -85,6 +85,27 @@ client HTTP bloquant dans les fils FUSE avec délais DNS 4 s et TCP 8 s ; `fuser
 dans `/tmp` pendant environ 25 minutes (données de test uniquement). Ils ont été révoqués en recréant les
 instances de test (`bin/stack reset`) ; le script range désormais les jetons dans un dossier privé.
 
+#### D1 bis. Lot 2 : jeu de 100 000 éléments et mesures de tes seuils — ✅ très largement sous les seuils
+
+| Mesure (scénario validé) | Résultat | Seuil |
+|---|---|---|
+| (a) synchro initiale de 100 000 éléments | **8,4 s** (21 Mo de mémoire) | 5 min |
+| (b) redémarrage sans changement → à jour | **0,1 s** | 1 min |
+| (c) 1 000 changements (500 serveur + 500 locaux faits hors ligne) → à jour des deux côtés | **8,5 s** | 2 min |
+| (d) en ligne : changement serveur visible sur le poste | **0,15 s** (WebSocket temps réel) | quelques s |
+
+Après (a) et (c), l'arbre local est comparé élément par élément à un parcours indépendant du serveur :
+0 différence. Réserve : client et serveur sur la même machine (pas de latence réseau réelle) ; sur
+Internet, les 489 envois séquentiels de (c) ajouteraient environ 25 s à 50 ms d'aller-retour.
+
+Ajouts : opérations sur l'arborescence dans FUSE (`mkdir`, renommage, déplacement, suppression vers la
+corbeille Twake, enregistrement « atomique » des éditeurs traité comme une nouvelle version), WebSocket
+temps réel comme signal (le flux `_changes` reste la source de vérité). Tests : 70/70 par l'agent ; **les
+32 tests d'arborescence relancés par moi : verts**.
+
+**Questions** : WebSocket + interrogation toutes les 30 s par défaut ? Envois parallèles (4 à la fois)
+pour les serveurs distants ? `rm -r` en une seule mise à la corbeille du dossier ?
+
 ### D2. Lot 3 : OnlyOffice hors ligne (`prototypes/onlyoffice-local/`) — ✅ l'option C fonctionne
 
 Un docx, un xlsx et un pptx s'ouvrent, s'éditent et s'enregistrent **hors ligne dans Electron, sans

@@ -147,6 +147,7 @@ ligne propagées au retour du réseau, aucun conflit qui perd des données.
   - Mesure complémentaire, application ouverte et en ligne : délai entre un changement fait sur le
     serveur et son apparition sur le poste, **quelques secondes** visées.
   On relève aussi la mémoire et la taille de la base.
+  **Mesuré le 2026-12-14 (prototype)** : (a) 8,4 s, (b) 0,1 s, (c) 8,5 s, (d) 0,15 s — voir `docs/arbitrages.md` § D1 bis.
 - Les applications standard (cp, éditeur de texte, LibreOffice en ligne de commande) lisent et écrivent
   correctement dans le montage.
 
