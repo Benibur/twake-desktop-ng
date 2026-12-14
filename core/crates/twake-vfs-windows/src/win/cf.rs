@@ -385,7 +385,13 @@ pub fn init_com() {
 
 /// Registers (or updates) the sync root with the shell (navigation pane entry, status
 /// column, "Always keep on this device" / "Free up space").
-pub fn register(root: &Path, id: &str, display_name: &str, icon: &str) -> Result<()> {
+pub fn register(
+    root: &Path,
+    id: &str,
+    display_name: &str,
+    icon: &str,
+    recycle_bin: Option<&str>,
+) -> Result<()> {
     use windows::Storage::Provider::*;
     use windows::Storage::StorageFolder;
     init_com();
@@ -416,6 +422,10 @@ pub fn register(root: &Path, id: &str, display_name: &str, icon: &str) -> Result
         windows::Security::Cryptography::BinaryStringEncoding::Utf8,
     )?;
     info.SetContext(&ctx)?;
+    // Where Explorer sends the user to recover deleted items: the Twake trash (web).
+    if let Some(url) = recycle_bin {
+        info.SetRecycleBinUri(&windows::Foundation::Uri::CreateUri(&HSTRING::from(url))?)?;
+    }
     let def = StorageProviderItemPropertyDefinition::new()?;
     def.SetId(PROP_STATE)?;
     def.SetDisplayNameResource(&HSTRING::from("État Twake"))?;

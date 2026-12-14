@@ -1,12 +1,53 @@
 {
  "ok": true,
- "at": "2026-12-14T23:31:50",
+ "at": "2026-12-14T23:50:00",
  "results": [
+  {
+   "scenario": "initial_tree",
+   "ok": true,
+   "server_entries": 48,
+   "local_entries": 47,
+   "online_only_invalid_names": [
+    "Cas limites/a:b interdit sous Windows.txt"
+   ],
+   "longest_local_path_chars": 367,
+   "paths_over_260": 3,
+   "status": "up_to_date",
+   "screenshot": null,
+   "seconds": 2.36
+  },
+  {
+   "scenario": "hydration_on_open",
+   "ok": true,
+   "Projets/Lancement 2027/Présentation comité.pptx": {
+    "was_hydrated": false,
+    "md5_ok": true,
+    "read_s_incl_ssh": 0.68
+   },
+   "Documents/Rapport annuel 2025.pdf": {
+    "was_hydrated": false,
+    "md5_ok": true,
+    "read_s_incl_ssh": 0.65
+   },
+   "Photos/2026/Vacances-2026-0002.png": {
+    "was_hydrated": false,
+    "md5_ok": true,
+    "read_s_incl_ssh": 0.67
+   },
+   "Cas limites/Accentué éàüß — 日本語.txt": {
+    "was_hydrated": false,
+    "md5_ok": true,
+    "read_s_incl_ssh": 0.67
+   },
+   "long_path_read_ok": 367,
+   "screenshot": null,
+   "seconds": 16.35
+  },
   {
    "scenario": "pin_and_free_up_space",
    "ok": true,
-   "pinned_hydrated_after_s": 2.11,
-   "freed_after_s": 0.77,
+   "pinned_hydrated_after_s": 0.72,
+   "freed_after_s": 0.73,
    "pinned_state": {
     "attributes": "0x00080020",
     "dir": false,
@@ -35,8 +76,81 @@
     "size": 29142,
     "unpinned": false
    },
-   "screenshot": "core/crates/twake-vfs-windows/screenshots/03-epingle-libere.png",
-   "seconds": 26.0
+   "screenshot": null,
+   "seconds": 7.01
+  },
+  {
+   "scenario": "local_changes",
+   "ok": true,
+   "create_sync_s": 1.82,
+   "modify_sync_s": 1.81,
+   "rename_move_sync_s": 0.67,
+   "atomic_save_sync_s": 1.79,
+   "word_save_sync_s": 1.82,
+   "delete_sync_s": 4.11,
+   "final_tree_equal": true,
+   "seconds": 25.58
+  },
+  {
+   "scenario": "remote_changes",
+   "ok": true,
+   "create_visible_s": 0.73,
+   "update_visible_s": 0.74,
+   "move_visible_s": 0.72,
+   "trash_visible_s": 0.72,
+   "final_tree_equal": true,
+   "seconds": 5.87
+  },
+  {
+   "scenario": "offline_and_replay",
+   "ok": true,
+   "first_read_offline": {
+    "result": "READ_FAILED: Le fournisseur de synchronisation du cloud n’a pas pu effectuer l’opération en raison de l’indisponibilité du réseau.",
+    "seconds": 19.78
+   },
+   "second_read_offline_s": 0.62,
+   "pinned_read_offline_bytes": 4917,
+   "browse_offline_entries": 51,
+   "queued_after_s": 0.63,
+   "offline_status": {
+    "state": "offline",
+    "pending_ops": 5,
+    "dirty_items": 5
+   },
+   "screenshot_offline": null,
+   "replay_s": 0.66,
+   "final_tree_equal": true,
+   "screenshot_after": null,
+   "seconds": 47.38
+  },
+  {
+   "scenario": "conflict",
+   "ok": true,
+   "parked_ops": 6,
+   "local_kept": true,
+   "server_kept": true,
+   "status": {
+    "state": "up_to_date",
+    "pending_ops": 0,
+    "dirty_items": 1,
+    "parked_ops": 6
+   },
+   "screenshot": null,
+   "seconds": 67.77
+  },
+  {
+   "scenario": "recycle_bin",
+   "ok": true,
+   "trashed_after_s": 3.08,
+   "local_gone": true,
+   "recycle_bin_items": 0,
+   "seconds": 9.73
+  },
+  {
+   "scenario": "cleanup",
+   "ok": true,
+   "trashed_and_purged": "Test Windows 20261214-234718",
+   "seconds": 5.63
   }
  ]
 }

@@ -523,6 +523,30 @@ def s_conflict():
             "screenshot": shot("06-conflit.png", win(T), "conflit.txt")}
 
 
+@scenario("recycle_bin")
+def s_recycle():
+    """Delete to the Recycle Bin (what Explorer's Delete does) = Twake trash.
+
+    Observed on Windows 11 26300: the shell does not keep a copy of a deleted placeholder in the
+    local Recycle Bin (it is gone from the sync root); the Twake trash is the way back
+    (RecycleBinUri of the sync root points to it)."""
+    rel = f"{T}/corbeille.txt"
+    t = vm_now()
+    ps(f"[IO.File]::WriteAllText({psq(win(rel))}, 'to the recycle bin`n')")
+    wait_sync(t, conflicts_ok=True)
+    fid = api.meta("/" + rel)["id"]
+    t = vm_now()
+    ps("Add-Type -AssemblyName Microsoft.VisualBasic\n"
+       f"[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile({psq(win(rel))}, 'OnlyErrorDialogs', 'SendToRecycleBin')")
+    out = {"trashed_after_s": round(until(lambda: api.info(fid)["trashed"], timeout=30), 2)}
+    wait_sync(t, conflicts_ok=True)
+    out["local_gone"] = "corbeille.txt" not in local_tree(T)
+    assert out["local_gone"]
+    out["recycle_bin_items"] = int(ps("@((New-Object -ComObject Shell.Application).Namespace(10).Items()).Count").strip())
+    api.purge(fid)
+    return out
+
+
 @scenario("cleanup")
 def s_cleanup():
     if args.keep or not T:
@@ -548,7 +572,7 @@ def main():
     if args.shots:
         os.makedirs(args.shots, exist_ok=True)
     api = Api(args.token)
-    for s in [s_initial, s_hydration, s_pin, s_local, s_remote, s_offline, s_conflict, s_cleanup]:
+    for s in [s_initial, s_hydration, s_pin, s_local, s_remote, s_offline, s_conflict, s_recycle, s_cleanup]:
         s()
     ok = all(r["ok"] for r in results)
     with open(os.path.join(HERE, "results.json"), "w") as f:

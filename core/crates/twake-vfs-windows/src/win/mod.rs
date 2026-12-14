@@ -150,7 +150,7 @@ pub fn main() -> Result<()> {
             let c = creds()?;
             let id = cf::sync_root_id(&account(&c))?;
             cf::ensure_dir(&root)?;
-            cf::register(&root, &id, "Twake Drive", ICON)?;
+            cf::register(&root, &id, "Twake Drive", ICON, trash_url(&c).as_deref())?;
             println!("{}", serde_json::json!({"registered": id, "root": root}));
         }
         Cmd::Unregister { id } => {
@@ -221,6 +221,13 @@ pub fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Twake trash of the account, in the Drive web app (flat subdomains: `<user>-drive.<domain>`).
+fn trash_url(c: &Credentials) -> Option<String> {
+    let host = c.instance.strip_prefix("https://")?.trim_end_matches('/');
+    let (user, domain) = host.split_once('.')?;
+    Some(format!("https://{user}-drive.{domain}/#/trash"))
 }
 
 /// Icon of the navigation pane entry (a cloud icon of Windows until the app has its own).
@@ -301,7 +308,7 @@ fn run(
             .trim_start_matches("https://")
             .trim_end_matches('/'),
     )?;
-    cf::register(root, &id, "Twake Drive", ICON)?;
+    cf::register(root, &id, "Twake Drive", ICON, trash_url(c).as_deref())?;
     tracing::info!(id, root = %root.display(), "sync root registered");
 
     let mut store = Store::open(&db_path)?;

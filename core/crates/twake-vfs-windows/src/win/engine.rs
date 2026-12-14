@@ -402,8 +402,13 @@ impl Engine {
                 match self.store.node_by_ino(ino)? {
                     Some(node) if !node.trashed => {
                         cx.seen.insert(ino);
-                        match self.local.get(ino)? {
-                            None => self.local.upsert(&Item {
+                        let elsewhere_in_db =
+                            node.parent_id.as_deref() != Some(dir_id) || node.name != name;
+                        let tracked = self.local.get(ino)?;
+                        if tracked.is_none() {
+                            // Not in the local base: e.g. restored from the Recycle Bin inside
+                            // a directory created again locally.
+                            self.local.upsert(&Item {
                                 ino,
                                 rel: rel.clone(),
                                 is_dir,
@@ -411,21 +416,18 @@ impl Engine {
                                 rev: node.rev.clone(),
                                 missing_since: None,
                                 dirty: !ph.in_sync,
-                            })?,
-                            Some(it) if it.rel != rel => {
-                                if node.parent_id.as_deref() != Some(dir_id) || node.name != name {
-                                    cx.moves.push((
-                                        ino,
-                                        dir_id.to_owned(),
-                                        name.clone(),
-                                        rel.clone(),
-                                        abs.clone(),
-                                    ));
-                                } else {
-                                    self.local.set_rel(ino, &rel)?;
-                                }
-                            }
-                            Some(_) => {}
+                            })?;
+                        }
+                        match tracked {
+                            Some(it) if it.rel == rel => {}
+                            _ if elsewhere_in_db => cx.moves.push((
+                                ino,
+                                dir_id.to_owned(),
+                                name.clone(),
+                                rel.clone(),
+                                abs.clone(),
+                            )),
+                            _ => self.local.set_rel(ino, &rel)?,
                         }
                         if is_dir {
                             let id = node.id.clone();
@@ -446,9 +448,10 @@ impl Engine {
                         continue;
                     }
                     _ => {
-                        // Its node is gone or trashed (server side). An in-sync copy is
-                        // removed by `apply_remote`; a modified one is kept as a new item.
-                        if ph.in_sync || is_dir {
+                        // Its node is gone or trashed. Still tracked: deleted on the server,
+                        // `apply_remote` removes an in-sync copy. Not tracked (restored from the
+                        // Recycle Bin after a local deletion) or modified: it becomes a new item.
+                        if self.local.get(ino)?.is_some() && (ph.in_sync || is_dir) {
                             continue;
                         }
                         relabel = true;
