@@ -435,6 +435,9 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
     let mut new_drive = false;
     for s in drives["data"].as_array().cloned().unwrap_or_default() {
         let a = &s["attributes"];
+        if a["owner"].as_bool() == Some(true) {
+            continue; // our own drive: an ordinary folder of the personal drive
+        }
         let sid = s["id"].as_str().unwrap_or_default().to_owned();
         let Some(root_id) = a["rules"][0]["values"][0].as_str().map(str::to_owned) else {
             continue;

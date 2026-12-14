@@ -60,12 +60,13 @@ B=/mnt/s-bob
 printf 'écrit par Bob dans le drive\n' > "$B/$DRV/de-bob.txt" && pass "create in the drive" || fail "create in drive"
 mkdir "$B/$DRV/Dossier Bob" && printf 'note\n' > "$B/$DRV/Dossier Bob/note.txt" && pass "mkdir + file in the drive" || fail "mkdir in drive"
 printf 'Charte modifiée par Bob\n' > "$B/$DRV/Charte.txt" && pass "modify a drive file" || fail "modify"
-mv "$B/$DRV/Budget.txt" "$B/$DRV/Réunions/Budget 2027.txt" && pass "move + rename inside the drive" || fail "move"
+printf "à déplacer\n" > "$B/$DRV/A déplacer.txt"; settle /out/s-bob 20
+mv "$B/$DRV/A déplacer.txt" "$B/$DRV/Réunions/Déplacé par Bob.txt" && pass "move + rename inside the drive" || fail "move"
 settle /out/s-bob 30 && pass "bob up to date" || fail "bob settle"
 m=$($ALICE meta "/Drive Équipe/de-bob.txt" 2>/dev/null) && [ "$(jget "$m" md5)" = "$(md5b64 "$B/$DRV/de-bob.txt")" ] && pass "alice's drive: de-bob.txt (md5 ok)" || fail "alice: de-bob.txt"
 $ALICE exists "/Drive Équipe/Dossier Bob/note.txt" && pass "alice's drive: Dossier Bob/note.txt" || fail "alice: Dossier Bob"
 [ "$($ALICE content "$(jget "$A_CHARTE" id)")" = "Charte modifiée par Bob" ] && pass "alice's drive: Charte.txt new version (same id)" || fail "alice: Charte"
-$ALICE exists "/Drive Équipe/Réunions/Budget 2027.txt" && ! $ALICE exists "/Drive Équipe/Budget.txt" && pass "alice's drive: moved/renamed" || fail "alice: move"
+$ALICE exists "/Drive Équipe/Réunions/Déplacé par Bob.txt" && ! $ALICE exists "/Drive Équipe/A déplacer.txt" && pass "alice's drive: moved/renamed" || fail "alice: move"
 rm "$B/$DRV/de-bob.txt" && settle /out/s-bob 20
 DEBOB=$(jget "$m" id)
 [ "$(jget "$($ALICE info "$DEBOB")" trashed)" = True ] && pass "delete in the drive -> alice's trash" || fail "drive delete"
@@ -92,7 +93,7 @@ step "cleanup (bob's and claire's test files; the dataset stays)"
 for m in /mnt/s-claire /mnt/s-bob; do fusermount3 -u -z "$m"; done
 sleep 1; pkill -TERM twake-sync; sleep 1
 $ALICE destroy "$($ALICE meta "/Drive Équipe/Dossier Bob" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" > /dev/null 2>&1
-for p in "/Drive Équipe/d-alice.txt" "/Drive Équipe/perso.txt" "/Projet partagé/Réponse Bob.txt"; do
+for p in "/Drive Équipe/d-alice.txt" "/Drive Équipe/perso.txt" "/Drive Équipe/Réunions/Déplacé par Bob.txt" "/Projet partagé/Réponse Bob.txt"; do
   id=$($ALICE meta "$p" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' 2>/dev/null) && $ALICE destroy "$id" > /dev/null 2>&1
 done
 grep -hE "WARN|ERROR" /out/s-claire.log /out/s-bob.log | cut -c1-200 | sed 's/^/  log: /' | head -20

@@ -14,6 +14,8 @@ import json
 import random
 import sys
 import time
+# Run tag: names stay unique when the scenario is replayed on the same instance.
+TAG = format(int(time.time()) % 1000000, "x")
 import urllib.parse
 import urllib.request
 
@@ -73,14 +75,14 @@ def main():
     for i in range(round(50 * scale)):
         parent = rid(rnd.choice(dirs))
         d = timed("mkdir", lambda: call("POST", f"/files/{parent}?Type=directory&Name="
-                                        + urllib.parse.quote(f"Nouveau dossier serveur {i:03d}")))
+                                        + urllib.parse.quote(f"Nouveau dossier serveur {i:03d}-{TAG}")))
         new_dirs.append(d["data"]["id"])
     for i in range(round(100 * scale)):
         parent = rnd.choice(new_dirs) if i % 3 == 0 else rid(rnd.choice(dirs))
         data = f"créé sur le serveur {i}\n".encode()
         md5 = base64.b64encode(hashlib.md5(data).digest()).decode()
         timed("create", lambda: call("POST", f"/files/{parent}?Type=file&Name="
-                                     + urllib.parse.quote(f"Créé serveur {i:03d}.txt"), data,
+                                     + urllib.parse.quote(f"Créé serveur {i:03d}-{TAG}.txt"), data,
                                      {"Content-MD5": md5, "Content-Type": "text/plain"}))
     for i in range(round(75 * scale)):
         fid = rid(files.pop())
@@ -91,16 +93,16 @@ def main():
     for i in range(round(100 * scale)):
         p = files.pop()
         stem, dot, ext = p.rsplit("/", 1)[1].rpartition(".")
-        name = f"{stem} (renommé serveur {i}).{ext}" if dot else f"{ext} (renommé serveur {i})"
+        name = f"{stem} (renommé serveur {i}-{TAG}).{ext}" if dot else f"{ext} (renommé serveur {i}-{TAG})"
         timed("rename_file", lambda: patch(rid(p), {"name": name}))
     for i in range(round(65 * scale)):
         p = files.pop()
         dest = rid(rnd.choice(dirs))
-        timed("move_file", lambda: patch(rid(p), {"dir_id": dest, "name": f"déplacé serveur {i} - " + p.rsplit("/", 1)[1]}))
+        timed("move_file", lambda: patch(rid(p), {"dir_id": dest, "name": f"déplacé serveur {i}-{TAG} - " + p.rsplit("/", 1)[1]}))
     deep = sorted(reserved)
     for i in range(round(20 * scale)):
         d = deep.pop()
-        timed("rename_dir", lambda: patch(rid(d), {"name": d.rsplit("/", 1)[1] + f" (renommé serveur {i})"}))
+        timed("rename_dir", lambda: patch(rid(d), {"name": d.rsplit("/", 1)[1] + f" (renommé serveur {i}-{TAG})"}))
     for i in range(round(10 * scale)):
         d = deep.pop()
         dest = rnd.choice(new_dirs)

@@ -29,7 +29,7 @@ Cache cargo dans le volume Docker `tdesk-cargo` (environ 0,5 Go), sorties dans `
 ```
 docker build -t tdesk-rust:22.04 infra/rust                       # une fois
 docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
-  tdesk-rust:22.04 cargo test                                      # tests unitaires (40)
+  tdesk-rust:22.04 cargo test                                      # tests unitaires (38)
 docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
   tdesk-rust:22.04 cargo build --release                           # binaire core/target/release/twake-sync
 tests/core/run.sh                                                  # tests d'intégration (stack de test)
@@ -377,23 +377,55 @@ Détails :
   par page et par opération : la file de (c), séquentielle, prendrait environ 489 × RTT, soit 25 s avec 50 ms de RTT ;
   envois en parallèle possibles plus tard) ; métadonnées seulement, comme prévu dans le scénario.
 
+## Mesures avec 50 ms de latence (lot 5, 2026-12-14, seuils resserrés par Ben)
+
+**Conditions** : jeu `large` (100 000 éléments ; l'instance gardait l'état laissé par le (c) du lot 2, les
+scripts de (c) étiquettent désormais leurs noms par exécution), client dans `tdesk-e2e:22.04`, **50 ms ajoutées à
+chaque aller-retour** par `tc qdisc replace dev eth0 root netem delay 50ms` sur le conteneur du client (sortie
+seulement : requêtes et accusés de réception retardés de 50 ms, soit +50 ms de RTT ; levé pendant le parcours de
+contrôle du serveur, qui n'est pas mesuré). Le client passe par le **réseau Docker interne** (Caddy de dev-hub en
+HTTP, puis cozy-stack ; TCP du noyau de bout en bout) :
+`python3 -I tests/core/bench_large.py <dossier> --rtt-ms 50 --internal` (environ 6 minutes). Résultats complets
+dans `tests/core/results-large.json` (champ `network` : méthode, chemin).
+
+| Scénario | Mesure | Seuil | |
+|---|---|---|---|
+| (a) synchro initiale, 100 338 changements | **9,8 s** (21 pages de 5 000 ; HTTP 8,7 s, SQLite 0,8 s ; 25 Mo de RSS) ; arbre local == parcours indépendant (5 106 dossiers, 95 036 fichiers) | 60 s | ✅ |
+| (b) redémarrage sans changement → à jour | **0,40 s** (découverte des partages et `pull` compris ; 14 Mo de RSS) ; `find` sur 100 143 entrées du montage : 2,6 s | 5 s | ✅ |
+| (c) 1 000 changements (500 locaux hors ligne + 500 serveur client arrêté) → à jour dans les deux sens | **21,3 s** (989 changements ingérés, 489 opérations envoyées, 4 en parallèle) ; arbres identiques (5 211 dossiers, 95 072 fichiers), aucune opération mise de côté | 30 s | ✅ |
+| (d) changement serveur → visible dans la base / le montage, en ligne | **0,31 s / 0,28 s** (médianes sur 20 créations et 20 renommages, maximum 0,33 s) ; scrutation seule (5 s) : 4,5 à 5,1 s | 2 s | ✅ |
+
+Ce qui a compté :
+- **Pages plus grosses et plus légères** : `fields` (seulement les champs utilisés : pages 40 % plus petites),
+  pages de 5 000 changements (une page de 2 000 coûte 0,53 s avec 50 ms de RTT, une de 10 000, 1,09 s). Le client
+  accepte gzip, mais les mandataires de la stack de test ne compressent pas.
+- **Envois parallèles** (4) pour (c) : 489 opérations, dont 95 sur des dossiers (barrières, une à une).
+- **Colonnes générées indexées** pour l'état visible : SQLite n'utilise pas un index d'expression dans une
+  jointure ; sans elles, les CTE récursives (statistiques, épinglage, `rm -r`) parcouraient toute la table à chaque
+  niveau (36 s pour 100 000 éléments, 0,11 s avec).
+
+**Par l'adresse publique** (comme au lot 2 : conteneur → relais réseau de Docker rootless → nginx et TLS de
+l'hôte → Caddy → cozy-stack), la même latence de 50 ms plafonne le débit vers 1,2 Mo/s : Docker rootless relaie le
+TCP du conteneur en espace utilisateur (slirp4netns/RootlessKit) avec une petite fenêtre (une page de 2 000
+changements : 1,9 s par ce chemin, 0,56 s par le réseau interne). C'est un artefact de la machine de test : un vrai
+client à 50 ms profite de l'ajustement automatique des fenêtres TCP du noyau. Mesuré quand même : (a) **58,5 s**
+(21 pages ; avant `fields` et les pages de 5 000 : 85,6 s), donc sous le seuil même par ce chemin.
+
 ## Limites connues (prochaines étapes)
 
-- Seul le jeu de colonnes **distant** du modèle à trois états existe ; l'état local est écrit en place. Une
-  modification distante ingérée pendant qu'un envoi est en attente remplace la taille et le md5 affichés (le
-  contenu local reste dans le fichier de l'opération, rien n'est perdu, mais il n'est plus visible). Il faut les
-  colonnes *base* et *local* et la copie de conflit « (conflit … ) ».
-- Toujours sans colonnes *base*/*local* : un `pull` qui ingère une modification serveur d'un élément ayant une
-  opération locale en attente (renommage, suppression) remplace l'état local affiché ; l'opération part ensuite avec
-  l'ancienne révision et finit en 412 (`conflict`, ou suppression annulée) : **le serveur gagne, rien n'est perdu**,
-  mais l'intention locale n'est pas rejouée. Les scénarios mesurés touchent des éléments disjoints.
-- Une source d'enregistrement « atomique » déjà envoyée au serveur (envoi déclenché 500 ms après la fermeture) laisse
-  un fichier temporaire dans la corbeille Twake. Les éditeurs font écriture + renommage en quelques millisecondes,
-  donc en pratique la source est encore locale.
-- `rm -r` d'un gros dossier envoie une opération `trash` par fichier puis par dossier (pas de regroupement en une
-  seule mise à la corbeille du dossier).
-- Pas d'invalidation du cache du noyau sur changement distant (notifications FUSE ; durée de validité 1 s), pas
-  d'éviction du cache, pas d'épinglage.
-- Envois entièrement lus en mémoire (petits fichiers seulement).
-- Un seul flux (Drive personnel) ; les drives partagés (`/sharings/drives/:id/_changes`) restent à faire.
+- Déplacement entre le Drive personnel et un drive partagé : `EXDEV` (le `mv` copie puis supprime, l'identité et
+  l'historique ne suivent pas) ; `POST /sharings/drives/move` à brancher.
+- Pas d'invalidation du cache du noyau sur changement distant (notifications FUSE ; durée de validité 1 s).
+- Une source d'enregistrement « atomique » déjà envoyée au serveur laisse un fichier temporaire dans la corbeille
+  Twake (en pratique, les éditeurs renomment en quelques millisecondes).
+- Envois entièrement lus en mémoire (petits fichiers seulement) ; pas de reprise d'envoi.
+- Fichiers orphelins du dossier « en attente d'envoi » (arrêt brutal entre la création d'un fichier de travail et
+  son enregistrement) : laissés en place, pas encore listés ni nettoyés.
+- Partages : la racine locale d'un partage synchronisé est retrouvée par ses références (une requête par partage
+  toutes les 60 s) ; un partage révoqué n'est pas encore retiré de la table `shares`.
+- Noms incompatibles entre OS, casse, normalisation Unicode, chemins longs : pas encore traités (avec le lot 4).
+- Conflits : la date du nom de la copie est en UTC ; « garder ma version » d'une copie déjà évincée du cache
+  demande le réseau (téléchargement).
+- Connexion limitée (NetworkManager `Metered`) non exploitée ; règles réservées aux clients `desktop` (antivirus) :
+  le client n'est pas encore enregistré comme tel.
 - Jeton fourni par fichier (pas encore d'OAuth `desktop` ni de rafraîchissement).

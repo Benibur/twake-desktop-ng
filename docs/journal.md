@@ -239,6 +239,39 @@
 ## 2026-12-14 (soir) — Décisions
 - `EIO` hors ligne ; dossier séparé « en attente d'envoi » ; `rm -r` en une seule mise à la corbeille.
 
+## 2026-12-14 (nuit) — Lot 5 : moteur de synchronisation complet (branche de travail, non fusionnée)
+- Modèle à trois états en base (schéma v3, migration automatique) : colonnes *locales* et *base*
+  **creuses** (NULL quand rien ne diverge), état visible = `coalesce(local, distant)`. Choix : un arbre
+  propre de 100 000 éléments ne coûte rien de plus, et le planificateur ne parcourt que les éléments sales.
+- Planificateur et conflits (§ 4.4, § 4.5) : copie « Nom (conflit <nom public> date).ext » envoyée tout de
+  suite, restauration (`POST /files/trash/:id`, recréation si supprimé définitivement), suppression locale
+  annulée si le serveur a modifié, le nom du serveur gagne, suffixe sur les noms en double. Résolution par
+  l'API (garder les deux / ma version / celle du serveur), toujours par les versions ou la corbeille.
+- Décisions de Ben appliquées : dossier « en attente d'envoi » jamais évincé (déplacé dans le cache après
+  envoi) ; `rm -r` = une seule mise à la corbeille (suppressions retenues 1,5 s puis regroupées au `rmdir`
+  du parent) ; `EIO` hors ligne + événement `offline_read` ; envois parallèles (4) ; WebSocket + 30 s.
+- Détection du réseau : rtnetlink (toujours) et NetworkManager par `gdbus` (quand présent, sans
+  bibliothèque D-Bus). Première lecture hors ligne : **3 ms au lieu de 8,2 s**.
+- Cache LRU (10 Go par défaut), épinglage hérité avec téléchargement immédiat et rafraîchissement, états
+  `online | cached | pinned | pending | syncing | conflict`. API locale JSON-RPC sur socket Unix (mode 600),
+  documentée dans `core/README.md`.
+- Jeu `sharing` (`bin/stack reset sharing`) : invitations acceptées sans navigateur (Mailpit → découverte →
+  formulaire d'autorisation avec connexion par phrase de passe dérivée pour le dossier ; API `accept` pour le
+  drive). Constat : le serveur **n'interdit pas** l'écriture dans un partage synchronisé en lecture seule (elle
+  n'est juste jamais propagée) : le client refuse (`EACCES`). Drives partagés : un flux par drive, sous
+  « Drives partagés » ; la racine du drive n'est pas dans son flux (créée localement).
+- Mesures avec 50 ms de RTT (jeu `large`) : 9,8 s / 0,40 s / 21,3 s / 0,3 s pour 60 / 5 / 30 / 2 s.
+  Impasses et leçons : (1) SQLite n'utilise pas un index d'expression dans une jointure → CTE récursives en
+  36 s ; colonnes générées indexées → 0,11 s. (2) Par l'adresse publique, Docker rootless relaie le TCP en
+  espace utilisateur avec une petite fenêtre : avec 50 ms, débit plafonné vers 1,2 Mo/s (artefact du banc) ;
+  mesures faites par le réseau Docker interne (TCP du noyau), l'adresse publique donnant quand même 58,5 s
+  pour (a) après passage à `fields` et à des pages de 5 000.
+- Tests : 38 unitaires, 180 vérifications d'intégration (6 suites) + 11 pour NetworkManager simulé ; clippy
+  sans avertissement.
+- Reste : déplacement Drive personnel ↔ drive partagé (`/sharings/drives/move`), invalidation du cache noyau,
+  noms incompatibles entre OS, OAuth `desktop`. ADR proposés (à rédiger après validation) : modèle à trois états
+  creux, `rm -r` regroupé par suppressions retenues, refus local en lecture seule, API JSON-RPC sur socket Unix.
+
 ## 2026-12-14 (soir) — Point de décision franchi
 - Ben : prototypes concluants ; nuit : lot 5 et lot 4 en parallèle, puis lot 6 ; Claude pousse le
   travail vérifié une fois la CI verte ; pas de limite de jetons. Agents dans des copies de travail

@@ -14,6 +14,8 @@ import os
 import random
 import sys
 import time
+# Run tag: names stay unique when the scenario is replayed on the same instance.
+TAG = format(int(time.time()) % 1000000, "x")
 
 
 def main():
@@ -61,13 +63,13 @@ def main():
 
     new_dirs = []
     for i in range(round(60 * scale)):
-        p = os.path.join(rnd.choice(dirs), f"Nouveau dossier local {i:03d}")
+        p = os.path.join(rnd.choice(dirs), f"Nouveau dossier local {i:03d}-{TAG}")
         os.mkdir(p)
         new_dirs.append(p)
         count("mkdir")
     for i in range(round(100 * scale)):
         parent = rnd.choice(new_dirs) if i % 3 == 0 else rnd.choice(dirs)
-        with open(os.path.join(parent, f"Créé localement {i:03d}.txt"), "w") as f:
+        with open(os.path.join(parent, f"Créé localement {i:03d}-{TAG}.txt"), "w") as f:
             f.write(f"nouveau fichier local {i}\n")
         count("create")
     for i in range(round(60 * scale)):
@@ -77,19 +79,19 @@ def main():
     for i in range(round(100 * scale)):
         f = take_file()
         stem, ext = os.path.splitext(os.path.basename(f))
-        os.rename(f, os.path.join(os.path.dirname(f), f"{stem} (renommé {i}){ext}"))
+        os.rename(f, os.path.join(os.path.dirname(f), f"{stem} (renommé {i}-{TAG}){ext}"))
         count("rename_file")
     for i in range(round(60 * scale)):
         f = take_file()
         dest = rnd.choice(dirs)
         if dest == os.path.dirname(f):
             dest = rnd.choice(new_dirs)
-        os.rename(f, os.path.join(dest, f"déplacé {i} - " + os.path.basename(f)))
+        os.rename(f, os.path.join(dest, f"déplacé {i}-{TAG} - " + os.path.basename(f)))
         count("move_file")
     # Folders: the reserved leaf folders (depth 4).
     for i in range(round(20 * scale)):
         d = deep.pop()
-        os.rename(d, d + f" (renommé {i})")
+        os.rename(d, d + f" (renommé {i}-{TAG})")
         count("rename_dir")
     for i in range(round(10 * scale)):
         d = deep.pop()
