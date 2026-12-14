@@ -1,5 +1,23 @@
 # Arbitrages en attente de Ben
 
+## En bref (pour le réveil du 14 décembre)
+
+- **Lot 1 (environnement de test) : terminé et vérifié.** Stack Twake de test, conteneur de test
+  graphique, VM Ubuntu 24.04, Fedora 45 et Windows 11 (évaluation) pilotables par SSH, RDP et QMP. CI
+  écrite, pas encore poussée. → Section C.
+- **Lot 2 (prototype synchro + VFS Linux) : tes quatre seuils sont tenus très largement** sur
+  100 000 éléments (8,4 s, 0,1 s, 8,5 s, 0,15 s). → Sections D1 et D1 bis.
+- **Lot 3 (prototype OnlyOffice) : l'option C fonctionne.** Édition hors ligne sans serveur OnlyOffice,
+  et **bascule réelle** en ligne → local → en ligne contre le serveur OnlyOffice de la stack, sans perte.
+  Un problème de fond est identifié (moment de la sauvegarde finale du serveur). → Sections D2 et D2 bis.
+- **Ce que j'attends de toi** : valider ou corriger les décisions de la section A, répondre aux
+  questions des sections B, D1, D1 bis, D2 et D2 bis, et me dire si je pousse sur GitHub (ce qui
+  lancera la CI).
+- **Pour voir par toi-même** : la VM Ubuntu en RDP (`bin/vm rdp` donne la marche à suivre), les captures
+  dans `prototypes/onlyoffice-local/screenshots/`, les rapports dans
+  `prototypes/onlyoffice-local/out/`.
+- **Disque** : 131 Go utilisés sur `/` (235 Go libres), dont 44 Go de VM.
+
 _Travail autonome de la nuit du 13 au 14 décembre 2026. Ben a autorisé à prendre seul les décisions
 qui paraissent sûres ; elles sont listées ici pour validation après coup. Tout est réversible._
 
