@@ -5,6 +5,20 @@
   const status = t => { document.getElementById('status').textContent = t; document.body.dataset.status = t; };
   const ev = name => data => { window.otl.log('editor:' + name, data && data.data !== undefined ? { data: data.data } : {}); };
   const docUrl = `oo://editor/doc/${info.key}/Editor.bin`;
+  // Online <-> local switch (switch.cjs): banner text and action buttons set by the main process (also in place).
+  window.otlSetBanner = (text, cls, actions) => {
+    const bar = document.getElementById('bar');
+    bar.querySelector('b').textContent = text;
+    bar.className = cls || '';
+    bar.querySelectorAll('button').forEach(b => b.remove());
+    for (const a of actions || []) {
+      const b = document.createElement('button');
+      b.textContent = a.label; b.id = 'action-' + a.id;
+      b.onclick = () => window.otl.action(a.id);
+      bar.insertBefore(b, bar.querySelector('.credit'));
+    }
+  };
+  if (info.banner) window.otlSetBanner(info.banner, info.bannerClass, info.actions);
 
   const editorApi = () => {
     const w = document.querySelector('iframe[name="frameEditor"]').contentWindow;
@@ -44,9 +58,9 @@
       mode: 'edit',
       lang: 'fr',
       region: 'fr-FR',
-      user: { id: 'local-user', name: 'Utilisateur local' },
+      user: { id: 'local-user', name: info.userName || 'Utilisateur local' },
       coEditing: { mode: 'fast', change: false },
-      customization: { forcesave: true, compactHeader: false, help: false, feedback: false, chat: false, comments: true, plugins: false, macros: false, uiTheme: 'theme-light' },
+      customization: { forcesave: true, compactHeader: !!info.compactHeader, help: false, feedback: false, chat: false, comments: true, plugins: false, macros: false, uiTheme: 'theme-light' },
     },
     width: '100%',
     height: '100%',

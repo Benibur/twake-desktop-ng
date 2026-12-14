@@ -4,4 +4,5 @@ contextBridge.exposeInMainWorld('otl', {
   info: () => ipcRenderer.invoke('otl:info'),
   save: (key, bin) => ipcRenderer.invoke('otl:save', { key, bin }),
   log: (event, data) => ipcRenderer.send('otl:log', event, data),
+  action: (name) => ipcRenderer.invoke('otl:action', name),   // switch.cjs only
 });

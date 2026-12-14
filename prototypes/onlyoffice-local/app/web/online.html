@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>OnlyOffice en ligne (spike)</title>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: sans-serif; }
+    #bar { height: 28px; display: flex; align-items: center; gap: 12px; padding: 0 10px; background: #1e8449; color: #fff; font-size: 13px; }
+    #bar .credit { margin-left: auto; opacity: .8; }
+    #wrap { position: absolute; top: 28px; left: 0; right: 0; bottom: 0; }
+  </style>
+</head>
+<body>
+  <div id="bar"><b>En ligne (collaboratif)</b> <span id="status">chargement…</span>
+    <span class="credit">Serveur OnlyOffice de la plateforme Twake</span></div>
+  <div id="wrap"><div id="placeholder"></div></div>
+  <script src="/local/online.js"></script>
+</body>
+</html>

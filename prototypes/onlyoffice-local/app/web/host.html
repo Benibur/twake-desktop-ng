@@ -6,6 +6,10 @@
   <style>
     html, body { margin: 0; height: 100%; font-family: sans-serif; }
     #bar { height: 28px; display: flex; align-items: center; gap: 12px; padding: 0 10px; background: #2c3e50; color: #fff; font-size: 13px; }
+    #bar.divergence { background: #b9770e; }
+    #bar.divergence #status { display: none; }
+    #bar b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #bar button { font-size: 12px; }
     #bar .credit { margin-left: auto; opacity: .8; }
     #wrap { position: absolute; top: 28px; left: 0; right: 0; bottom: 0; }
   </style>

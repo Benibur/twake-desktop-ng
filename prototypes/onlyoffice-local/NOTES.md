@@ -214,3 +214,144 @@ node scripts/x2t-node.cjs in.docx out.bin out.bin back.docx  # x2t-wasm seul
 ```
 
 Dernier rapport : `out/e2e-last/report.md` (captures et journaux par scénario dans `out/e2e-last/<scénario>/`).
+
+## 8. Bascule en ligne → local → en ligne contre le vrai OnlyOffice de la stack (2026-12-14)
+
+_Session autonome de Claude Code. Rien n'est commité. Instance **claire** uniquement (dossier `/OTL-bascule`, copies
+de test créées par le test ; alice et bob non touchés, aucune réinitialisation)._
+
+### 8.1 Résultat
+
+**La bascule complète fonctionne contre le vrai Document Server 10.0.0 de la stack, dans Electron, pour docx, xlsx
+et pptx.** Dernier passage : **83 vérifications sur 83** (`out/online-last/report.md`), 5 scénarios, avec une vraie
+coupure réseau du conteneur `tdesk-e2e` (`ip link set eth0 down`, route par défaut sauvegardée puis restaurée par
+`ip route replace`). Plus un scénario d'observation sans bascule (`out/online-last/report-observe.md`, 7/7).
+
+| Scénario | Ce qui est prouvé |
+|---|---|
+| `nodiv` (docx, coupure 75 s) | ouverture par le flux de la plateforme ; **coédition** (2e fenêtre, même clé, texte visible en 275 ms) ; Ctrl+S → nouvelle version (204 ms) ; coupure → local → retour automatique sans divergence ; rééditer en ligne après le retour |
+| `div` (docx, 75 s) | un autre client (API, claire) modifie le fichier pendant la coupure → `PUT` `If-Match` → **412** → copie « Bascule div … (conflit Claire 2026-12-14).docx » ; rien de perdu (la copie a toutes nos saisies, l'original garde celle de l'autre) ; bouton « Ouvrir la version collaborative » |
+| `court` (docx, 15 s) | coupure brève : la session du DS est encore ouverte au retour (voir § 8.3) |
+| `xlsx`, `pptx` (20 s) | même parcours pour le tableur et la présentation |
+| `observe` (docx, 140 s, sans bascule) | comportement réel de l'éditeur en ligne seul (§ 8.2) |
+
+Dans chaque scénario : le texte **tapé juste avant la coupure** (non acquitté : `onDocumentStateChange(true)` 0,8 s
+avant la coupure) est dans le document extrait de la mémoire de l'éditeur **en ligne** (origine
+`https://onlyoffice.cozy.tdesk.dev.sonadresse.com`, depuis le processus principal par `webFrameMain.executeJavaScript`),
+dans la copie locale produite par x2t-wasm, puis dans la version envoyée sur la plateforme.
+
+**Compatibilité des versions** : `DocsAPI.DocEditor.version()` = 10.0.0 des deux côtés, même préfixe de build
+`10.0.0-89fc3643…`, et `sdk-all-min.js` (word, cell, slide) et `documenteditor/main/app.js` **identiques octet pour
+octet** entre le DS en ligne et `vendor/ds`. Le format extrait (`DOCY;v5`, `XLSY;v2`, `PPTY;v1`) est lu sans erreur
+par x2t-wasm 9.3.2.
+
+### 8.2 Comportement réel de l'éditeur en ligne à la coupure (scénario `observe`)
+
+- **Détection immédiate** : Chromium ferme la WebSocket dès que l'interface tombe. L'API publique `onInfo` envoie
+  `{connection: "disconnected"}` puis `{connection: "reconnecting"}` **16 à 34 ms** après la coupure (signal officiel
+  de DocsAPI, le plus rapide) ; le rappel sdkjs `asc_onStartAction(Disconnect)` arrive entre 36 et 465 ms ; la sonde
+  `GET /version` échoue après 1,5 à 2,5 s. À vérifier : une coupure « molle » (Wi-Fi qui ne répond plus sans que
+  l'interface tombe) ne serait vue qu'au délai de ping de socket.io (jusqu'à 45 s), d'où la sonde.
+- **L'édition est bloquée dès la détection** (bandeau « La connexion est perdue ») : une saisie tentée 300 ms après la
+  coupure n'est **pas** prise. Ce qui compte est donc le texte tapé *avant* et pas encore acquitté, et il est bien
+  récupéré.
+- **Pas de passage en lecture seule pendant 130 s de coupure** (l'éditeur reste en « reconnexion »). L'extraction
+  marche encore après 130 s.
+- **Au retour du réseau, sans bascule** : l'éditeur se reconnecte, le DS a entre-temps fermé la session et enregistré
+  la version (40 s après la coupure ici), donc il refuse : `asc_onCoAuthoringDisconnect` + erreur **-102
+  (UpdateVersion)**, message « Version a été modifiée … vous devez télécharger le fichier ou copier son contenu »,
+  lecture seule (`screenshots/bascule-sans-bascule-retour-reseau.png`). **Le texte non acquitté serait perdu** sans
+  copier-coller manuel : c'est exactement ce que la bascule évite.
+
+### 8.3 Découverte : la sauvegarde finale du DS après la coupure
+
+Côté serveur, le DS ne voit le départ de notre connexion qu'au délai de ping de socket.io (`pingInterval` 25 s +
+`pingTimeout` 20 s, mesuré entre 16 et 41 s), puis il enregistre la session après `savetimeoutdelay` (5 s) : la
+plateforme reçoit une **nouvelle version écrite par `onlyoffice-server`** qui contient nos modifications acquittées
+avant la coupure (un sous-ensemble de notre copie locale). Deux conséquences, gérées dans le prototype :
+
+1. **Ce n'est pas une divergence.** Règle appliquée : si la version actuelle diffère de R0 (dernière révision vue en
+   ligne) mais a été écrite par `onlyoffice-server` et que nous étions **seuls** dans la session au moment de la
+   coupure (participants vus par `asc_onAuthParticipantsChanged`), on envoie avec `If-Match` sur cette révision.
+   Sinon `If-Match: R0`, et le 412 mène à la copie de conflit. C'est une **heuristique** : si une autre session
+   OnlyOffice (quelqu'un d'autre) s'ouvre et enregistre pendant notre absence, la version est aussi écrite par
+   `onlyoffice-server` ; on ne sait pas la distinguer, on écraserait ses modifications (elles restent dans
+   l'historique des versions, mais ce n'est pas acceptable en produit).
+2. **Coupure brève (< ~50 s)** : au retour, la session est encore ouverte ou en cours de fermeture côté DS. La lecture
+   du fichier force bien un enregistrement (`SaveOpenSession` de cozy-stack, 520 ms), mais **ne ferme pas la session** ;
+   ou bien elle est refusée (« document is not live », erreur 3 du service de commandes) si la fermeture est en cours.
+   Un `PUT` à ce moment est suivi de la sauvegarde finale, que cozy-stack range dans une copie **« Nom (2).docx »**
+   (vu lors des premiers essais : `court`, `xlsx`, `pptx`). Correctif du prototype : jusqu'à 55 s après la coupure
+   (`OTL_SETTLE_MS`), on attend la version suivante écrite par OnlyOffice (la sauvegarde finale) avant d'envoyer.
+   Coût mesuré : retour en ligne en 7,8 à 12 s après le rétablissement au lieu de 2,8 s. Si le DS n'a rien à
+   enregistrer, on attend toute la fenêtre.
+
+**Pistes plus propres, à discuter avec l'équipe cozy-stack** (question pour Ben) : une API qui dit si une session
+OnlyOffice est ouverte ou en fermeture pour un fichier, et quelles versions viennent de quelle session (la clé) ; ou un
+`PUT` qui « reprend » la session (cozy-stack jetterait la sauvegarde finale d'une session dont le contenu est
+remplacé par une version issue de cette même session).
+
+### 8.4 Mesures (dernier passage, serveur 16 cœurs, stack chargée en parallèle par un autre agent)
+
+| Étape | Valeur |
+|---|---|
+| Ouverture en ligne (lancement d'Electron → `onDocumentReady`) | 1,8 à 2,4 s |
+| Coédition : saisie dans la fenêtre 1 visible dans la fenêtre 2 | 275 ms |
+| Ctrl+S en ligne → nouvelle version sur la plateforme | 204 ms |
+| Détection de la coupure (`onInfo`) | 16 à 34 ms |
+| Délai de grâce (réglable, `OTL_GRACE_MS`) | 8 s |
+| Extraction `asc_nativeGetFile` (aller-retour depuis le processus principal) | 7 à 44 ms |
+| x2t-wasm interne → OOXML | 26 à 131 ms |
+| Réouverture dans l'éditeur local (OOXML → Editor.bin + chargement) | 1,13 à 1,29 s |
+| **Coupure → éditeur local prêt** | **9,2 à 9,6 s** (dont 8 s de grâce) |
+| Détection du retour du réseau (2 sondes réussies) | 1,2 à 2,3 s |
+| Envoi (lecture forçant l'enregistrement + `GET` + `PUT`), coupure longue | 150 ms (dont `PUT` 22 ms) |
+| Envoi, coupure brève (attente de la sauvegarde finale du DS) | 4,2 à 8,6 s |
+| Réouverture en ligne (nouvelle clé de session) | 1,2 à 1,5 s |
+| **Rétablissement → de nouveau en ligne** | **2,8 s** (coupure longue) ; 7,8 à 12 s (brève) |
+| `PUT` refusé (412) puis copie de conflit | 9 ms + envoi |
+
+### 8.5 Limites, non vérifié
+
+- **Curseur, sélection et historique d'annulation perdus** à chaque bascule (document rouvert à neuf) ; le curseur
+  revient au début.
+- Images : la conversion locale utilise les images du fichier téléchargé à l'ouverture. Une image **insérée en ligne
+  pendant la session** n'est pas dans ce cache : non testé, probablement perdue dans la copie locale (à prévoir :
+  récupérer les `media/*` du DS pendant qu'on est en ligne).
+- Heuristique « nos propres sauvegardes » (§ 8.3) : non sûre quand d'autres éditent la même session ou rouvrent le
+  document pendant la coupure. Non testé : coupure avec un autre participant dans la session (on traite alors toute
+  nouvelle version comme une divergence, ce qui est prudent).
+- Pas testé : coupure « molle » (paquets perdus sans chute de l'interface), Windows et macOS, gros documents en
+  ligne, commentaires et suivi des modifications pendant la bascule, retour du réseau **pendant** la bascule.
+- Divergence : on reste dans l'éditeur local sur notre version (déjà envoyée comme copie de conflit) ; pas d'écran de
+  comparaison.
+- Le « service de synchronisation » est simulé dans le processus principal (`app/switch.cjs`) ; un seul document.
+
+### 8.6 Fichiers et commandes
+
+```
+app/switch.cjs            processus principal de la bascule (états, sonde, extraction, envoi, conflit)
+app/ooproto.cjs           protocole oo:// partagé (extrait de main.cjs, comportement inchangé)
+app/web/online.html|js    page hôte de l'éditeur EN LIGNE (config de GET /office/:id/open, comme Twake Drive)
+app/web/host.js|html      page hôte locale : + bandeau et boutons réglables (otlSetBanner), nom d'utilisateur
+scripts/online-e2e.sh     lance le test (conteneur tdesk-e2e avec NET_ADMIN + assistant côté hôte)
+scripts/run-online-e2e.mjs  scénarios Playwright pour Electron (dans le conteneur)
+scripts/online-helper.mjs   côté hôte (garde le réseau) : envoi des copies, suivi des révisions, « autre client », vérifications
+scripts/ooxml-text.py, docx-append.py   texte d'un OOXML ; ajout d'un paragraphe (autre client)
+screenshots/bascule-*.png les états : en ligne, coédition, coupure, local, retour, divergence, et sans bascule
+out/online-last/          dernier rapport, captures, journaux (app.log = chronologie JSONL, monitor.jsonl = révisions)
+```
+
+Jeton : client OAuth de claire (`bin/stack token claire io.cozy.files` ; cette portée suffit pour `/office/:id/open`,
+qui vérifie les droits VFS en lecture/écriture), gardé dans `~/.config/tdesk/otl/` (mode 700), monté en lecture seule
+dans le conteneur ; recréé seulement s'il ne marche plus.
+
+```sh
+cd ~/dev/twake-desktop/prototypes/onlyoffice-local
+scripts/online-e2e.sh                         # nodiv div court xlsx pptx (≈ 12 min), rapport dans /tmp/otl-online/report.md
+scripts/online-e2e.sh court                   # un scénario
+OFFLINE_S=120 GRACE_MS=5000 scripts/online-e2e.sh nodiv
+scripts/online-e2e.sh observe                 # éditeur en ligne seul, sans bascule (≈ 3 min)
+OTL_DS=/repo/vendor/ds-min scripts/e2e.sh     # non-régression hors ligne (37/37 relancé après le découpage de main.cjs)
+```
+Les copies de test restent dans `/OTL-bascule` sur claire (fichiers « Bascule <scénario> <date> »).
