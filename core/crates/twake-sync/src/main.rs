@@ -1,9 +1,12 @@
 //! `twake-sync`: Twake Desktop NG sync service prototype (Linux).
 //!
 //! Commands: `sync` (pull the remote tree into SQLite), `ls` (browse the local tree, offline),
-//! `stats`, `changed-since`, `mount` (FUSE 3 mount, with periodic pull).
+//! `stats`, `changed-since`, `mount` (FUSE 3 mount + sync engine + JSON-RPC API), `pin` /
+//! `unpin`, `conflicts`, `rpc` (tiny JSON-RPC client), `ops`, `push`, `dump`.
 
+mod engine;
 mod fs;
+mod rpc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -18,7 +21,8 @@ use twake_core::{PERSONAL_FEED, sync};
 #[derive(Parser)]
 #[command(version, about = "Twake Desktop NG sync service (prototype)")]
 struct Cli {
-    /// Directory of the SQLite database (default: ~/.local/share/twake-desktop).
+    /// Directory of the SQLite database, pending folder and API socket
+    /// (default: ~/.local/share/twake-desktop).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     /// Content cache directory (default: ~/.cache/twake-desktop).
@@ -41,6 +45,9 @@ enum Cmd {
     Sync {
         #[arg(long, default_value_t = 2000)]
         page_size: u32,
+        /// Also discover sharings and pull the shared drives.
+        #[arg(long)]
+        all_feeds: bool,
     },
     /// List a directory of the local tree (works offline).
     Ls {
@@ -64,18 +71,25 @@ enum Cmd {
     /// Mount the drive with FUSE 3 until SIGINT/SIGTERM or an external unmount.
     Mount {
         mountpoint: PathBuf,
-        /// Seconds between two pulls of the changes feed (0: never).
+        /// Seconds between two pulls of the changes feed (0: never). The realtime
+        /// WebSocket triggers pulls in between.
         #[arg(long, default_value_t = 30)]
         poll: u64,
         /// FUSE worker threads (a download does not block browsing).
         #[arg(long, default_value_t = 4)]
         threads: usize,
+        /// Concurrent requests when sending file changes.
+        #[arg(long, default_value_t = 4)]
+        parallel: usize,
         /// Mount read-only (no local changes).
         #[arg(long)]
         read_only: bool,
         /// Do not use the realtime WebSocket (polling only).
         #[arg(long)]
         no_realtime: bool,
+        /// Do not watch the network state (rtnetlink / NetworkManager).
+        #[arg(long)]
+        no_netwatch: bool,
     },
     /// Visible tree of the local database as JSON (same shape as tests/core/walk_server.py).
     Dump,
@@ -87,6 +101,26 @@ enum Cmd {
     },
     /// Run the pending ops once (upload local changes); prints JSON stats.
     Push,
+    /// Keep an item (and everything below it) always available offline. PATH is a path in
+    /// the mount (its `user.twake.id` is used) or a drive path ("/Documents/x").
+    Pin { path: PathBuf },
+    /// Remove the "always available" flag.
+    Unpin { path: PathBuf },
+    /// Open conflicts (JSON lines), or resolve one: `conflicts --resolve ID mine|server|keep_both`.
+    Conflicts {
+        #[arg(long, num_args = 2, value_names = ["ID", "CHOICE"])]
+        resolve: Option<Vec<String>>,
+    },
+    /// Call the running service's JSON-RPC API: `rpc status`, `rpc activity '{"limit":5}'`,
+    /// `rpc subscribe --follow`.
+    Rpc {
+        method: String,
+        #[arg(default_value = "{}")]
+        params: String,
+        /// Keep printing notifications (for `subscribe`).
+        #[arg(long)]
+        follow: bool,
+    },
 }
 
 fn home() -> PathBuf {
@@ -136,12 +170,28 @@ fn main() -> Result<()> {
     let db_path = data_dir.join("twake.db");
 
     match &cli.cmd {
-        Cmd::Sync { page_size } => {
+        Cmd::Sync {
+            page_size,
+            all_feeds,
+        } => {
             let c = client(&cli)?;
             let mut store = Store::open(&db_path)?;
-            let st = sync::pull(&c, &mut store, *page_size)?;
+            if *all_feeds {
+                engine::discover_shares(&c, &mut store)?;
+            }
+            let mut stats = Vec::new();
+            for feed in store.feeds_to_pull()? {
+                if feed != PERSONAL_FEED && !*all_feeds {
+                    continue;
+                }
+                stats.push(sync::pull_feed(&c, &mut store, &feed, *page_size)?);
+            }
             let tree = store.tree_stats()?;
-            println!("{}", serde_json::json!({ "pull": st, "tree": tree }));
+            let st = stats.remove(0);
+            println!(
+                "{}",
+                serde_json::json!({ "pull": st, "drives": stats, "tree": tree })
+            );
         }
         Cmd::Ls { path, recursive } => {
             let store = Store::open(&db_path)?;
@@ -156,7 +206,9 @@ fn main() -> Result<()> {
             let last_seq = store.last_seq(PERSONAL_FEED)?;
             println!(
                 "{}",
-                serde_json::json!({ "tree": tree, "last_seq": last_seq, "journal_mode": store.journal_mode()? })
+                serde_json::json!({ "tree": tree, "last_seq": last_seq, "journal_mode": store.journal_mode()?,
+                    "schema_version": store.schema_version()?, "cache": store.cache_usage()?,
+                    "shares": store.shares()? })
             );
         }
         Cmd::ChangedSince { local_seq } => {
@@ -173,17 +225,23 @@ fn main() -> Result<()> {
             mountpoint,
             poll,
             threads,
+            parallel,
             read_only,
             no_realtime,
+            no_netwatch,
         } => mount(
             &cli,
-            &db_path,
+            &data_dir,
             &cache_dir,
             mountpoint,
-            *poll,
-            *threads,
-            *read_only,
-            !*no_realtime,
+            MountOpts {
+                poll: *poll,
+                threads: *threads,
+                parallel: *parallel,
+                read_only: *read_only,
+                realtime: !*no_realtime,
+                netwatch: !*no_netwatch,
+            },
         )?,
         Cmd::Dump => {
             let store = Store::open(&db_path)?;
@@ -206,11 +264,102 @@ fn main() -> Result<()> {
         Cmd::Push => {
             let c = client(&cli)?;
             let mut store = Store::open(&db_path)?;
-            let st = twake_core::ops::run_pending(&c, &mut store)?;
+            let cache = ContentCache::new(&cache_dir)?;
+            let ctx = twake_core::ops::Ctx {
+                cache: Some(&cache),
+                ..Default::default()
+            };
+            let st = twake_core::ops::run_pending(&c, &mut store, &ctx)?;
             println!("{}", serde_json::to_string(&st)?);
+        }
+        Cmd::Pin { path } | Cmd::Unpin { path } => {
+            let pin = matches!(cli.cmd, Cmd::Pin { .. });
+            let params = item_params(path);
+            let sock = rpc::socket_path(&data_dir);
+            let method = if pin { "pin" } else { "unpin" };
+            if sock.exists() {
+                let resp = rpc::call(&sock, method, params, false)?;
+                println!("{resp}");
+                if resp.get("error").is_some() {
+                    std::process::exit(1);
+                }
+            } else {
+                // Service not running: write the flag, the next start downloads.
+                let store = Store::open(&db_path)?;
+                let n = match params["id"].as_str() {
+                    Some(id) => store.node_by_id(id)?,
+                    None => store.resolve(params["path"].as_str().unwrap_or("/"))?,
+                }
+                .context("no such item")?;
+                store.set_pinned(n.ino, pin)?;
+                println!(
+                    "{}",
+                    serde_json::json!({"id": n.id, "path": store.path_of(&n)?, "pinned": pin})
+                );
+            }
+        }
+        Cmd::Conflicts { resolve } => {
+            let sock = rpc::socket_path(&data_dir);
+            match resolve {
+                Some(v) => {
+                    let id: i64 = v[0].parse().context("conflict id")?;
+                    let resp = rpc::call(
+                        &sock,
+                        "conflicts.resolve",
+                        serde_json::json!({"id": id, "choice": v[1]}),
+                        false,
+                    )?;
+                    println!("{resp}");
+                }
+                None => {
+                    let store = Store::open(&db_path)?;
+                    for c in store.conflicts(true)? {
+                        println!("{}", serde_json::to_string(&c)?);
+                    }
+                }
+            }
+        }
+        Cmd::Rpc {
+            method,
+            params,
+            follow,
+        } => {
+            let params: serde_json::Value =
+                serde_json::from_str(params).context("params must be JSON")?;
+            let resp = rpc::call(&rpc::socket_path(&data_dir), method, params, *follow)?;
+            if !*follow {
+                println!("{resp}");
+            }
+            if resp.get("error").is_some() {
+                std::process::exit(1);
+            }
         }
     }
     Ok(())
+}
+
+/// `{"id": …}` from the `user.twake.id` xattr of a path in the mount, else `{"path": …}`.
+fn item_params(path: &Path) -> serde_json::Value {
+    if path.exists()
+        && let Some(id) = getxattr(path, "user.twake.id")
+    {
+        return serde_json::json!({ "id": id });
+    }
+    serde_json::json!({ "path": path.to_string_lossy() })
+}
+
+fn getxattr(path: &Path, name: &str) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let p = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let n = std::ffi::CString::new(name).ok()?;
+    let mut buf = vec![0u8; 512];
+    // SAFETY: valid NUL-terminated strings and a writable buffer of buf.len() bytes.
+    let len = unsafe { libc::getxattr(p.as_ptr(), n.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    if len <= 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    String::from_utf8(buf).ok()
 }
 
 /// Synthetic tree: 1 directory per 50 files, nested 3 levels, JSON parsed like real pages.
@@ -292,6 +441,8 @@ fn ls(
     for c in store.children(&dir.id)? {
         let state = if c.is_dir() {
             "dir"
+        } else if c.local_content || c.is_tmp() {
+            "pending"
         } else if store.cache_valid_for(&c)?.is_some() {
             "cached"
         } else {
@@ -334,161 +485,21 @@ fn dump(
     Ok(())
 }
 
-/// Why the engine thread wakes up.
-enum Wake {
-    /// A local change was queued (FUSE).
-    Local,
-    Realtime(twake_core::realtime::Signal),
-}
-
-struct Engine {
-    client: Arc<Client>,
-    db_path: PathBuf,
-    status_path: PathBuf,
-    net: fs::NetState,
-    poll: Duration,
-    push: bool,
-}
-
-impl Engine {
-    /// Pull, push, pull again if something was pushed (our own echoes, server-side effects),
-    /// until a cycle has nothing left: then the client is "up to date" in both directions.
-    fn cycle(&self, store: &mut Store) -> twake_core::Result<(u64, u64, u64)> {
-        let (mut pulled, mut pushed) = (0, 0);
-        loop {
-            let st = sync::pull(&self.client, store, 2000)?;
-            pulled += st.changes;
-            if !self.push {
-                break;
-            }
-            let ops = twake_core::ops::run_pending(&self.client, store)?;
-            pushed += ops.done;
-            if ops.done == 0 {
-                break;
-            }
-        }
-        Ok((pulled, pushed, store.pending_ops()?))
-    }
-
-    fn write_status(&self, state: &str, pending: u64, extra: serde_json::Value) {
-        let mut v = serde_json::json!({
-            "state": state,
-            "pending_ops": pending,
-            "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs_f64()).unwrap_or(0.0),
-        });
-        if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
-            o.extend(e.clone());
-        }
-        let tmp = self.status_path.with_extension("json.tmp");
-        if std::fs::write(&tmp, v.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.status_path);
-        }
-    }
-
-    fn run(self, rx: std::sync::mpsc::Receiver<Wake>) {
-        use std::sync::mpsc::RecvTimeoutError;
-        let mut store = match Store::open(&self.db_path) {
-            Ok(s) => s,
-            Err(e) => return tracing::error!("engine: {e}"),
-        };
-        let t0 = std::time::Instant::now();
-        let mut first = true;
-        let mut offline = false;
-        let mut realtime_up = false;
-        loop {
-            let t = std::time::Instant::now();
-            self.write_status(
-                if offline { "offline" } else { "syncing" },
-                store.pending_ops().unwrap_or(0),
-                serde_json::json!({}),
-            );
-            match self.cycle(&mut store) {
-                Ok((pulled, pushed, pending)) => {
-                    self.net.set_online();
-                    if offline {
-                        tracing::info!("back online");
-                        offline = false;
-                    }
-                    if pulled + pushed > 0 || first {
-                        tracing::info!(
-                            pulled,
-                            pushed,
-                            pending,
-                            ms = t.elapsed().as_millis() as u64,
-                            since_start_ms = t0.elapsed().as_millis() as u64,
-                            "up to date"
-                        );
-                    }
-                    let state = if pending == 0 {
-                        "up_to_date"
-                    } else {
-                        "pending_conflicts_or_deferred"
-                    };
-                    self.write_status(state, pending, serde_json::json!({
-                        "since_start_s": t0.elapsed().as_secs_f64(), "last_cycle_s": t.elapsed().as_secs_f64(),
-                        "pulled": pulled, "pushed": pushed, "realtime": realtime_up}));
-                    first = false;
-                }
-                Err(e) if e.is_network() => {
-                    self.net.set_offline();
-                    if !offline {
-                        tracing::warn!("offline, local changes stay queued: {e}");
-                        offline = true;
-                    }
-                    self.write_status(
-                        "offline",
-                        store.pending_ops().unwrap_or(0),
-                        serde_json::json!({}),
-                    );
-                }
-                Err(e) => tracing::error!("sync cycle failed: {e}"),
-            }
-            // Next wake-up: polling timer (short while offline), any signal otherwise.
-            let wait = if offline {
-                Duration::from_secs(5).min(self.poll.max(Duration::from_secs(1)))
-            } else if self.poll.is_zero() {
-                Duration::from_secs(24 * 3600)
-            } else {
-                self.poll
-            };
-            let wake = match rx.recv_timeout(wait) {
-                Ok(w) => Some(w),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
-            };
-            // Debounce: merge a burst (successive saves of a file, a stream of server events).
-            let delay = match wake {
-                Some(Wake::Local) => Duration::from_millis(500),
-                Some(Wake::Realtime(_)) => Duration::from_millis(100),
-                None => Duration::ZERO,
-            };
-            let mut track = |w: &Wake| {
-                if let Wake::Realtime(sig) = w {
-                    realtime_up = *sig != twake_core::realtime::Signal::Disconnected;
-                }
-            };
-            if let Some(w) = &wake {
-                track(w);
-            }
-            std::thread::sleep(delay);
-            while let Ok(w) = rx.try_recv() {
-                track(&w);
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn mount(
-    cli: &Cli,
-    db_path: &Path,
-    cache_dir: &Path,
-    mountpoint: &Path,
+struct MountOpts {
     poll: u64,
     threads: usize,
+    parallel: usize,
     read_only: bool,
     realtime: bool,
+    netwatch: bool,
+}
+
+fn mount(
+    cli: &Cli,
+    data_dir: &Path,
+    cache_dir: &Path,
+    mountpoint: &Path,
+    o: MountOpts,
 ) -> Result<()> {
     // Block SIGINT/SIGTERM before any thread is spawned (threads inherit the mask);
     // a dedicated thread waits for them and unmounts.
@@ -502,10 +513,10 @@ fn mount(
         set
     };
     let started = std::time::Instant::now();
-    let net = fs::NetState::default();
+    let db_path = data_dir.join("twake.db");
     let creds = credentials(cli)?;
     let client = creds.as_ref().map(Client::new).transpose()?.map(Arc::new);
-    let mut store = Store::open(db_path)?;
+    let mut store = Store::open(&db_path)?;
 
     // First launch: the tree must be known before mounting.
     if store.last_seq(PERSONAL_FEED)?.is_none() {
@@ -520,53 +531,53 @@ fn mount(
         );
     }
 
-    let cache = ContentCache::new(cache_dir)?;
-    let fs = fs::TwakeFs::new(store, client.clone(), cache, net.clone());
+    let cache = Arc::new(ContentCache::new(cache_dir)?);
+    let pending_dir = data_dir.join("pending");
+    let shared = Arc::new(engine::Shared::new(
+        db_path.clone(),
+        pending_dir.clone(),
+        cache.clone(),
+        client.clone(),
+    ));
+    let (tx, rx) = std::sync::mpsc::channel::<engine::Wake>();
+    shared.set_sender(tx.clone());
+    if o.netwatch {
+        let s2 = shared.clone();
+        twake_core::netwatch::spawn(shared.net.clone(), move |ev| s2.wake(engine::Wake::Net(ev)));
+    }
+    let fs = fs::TwakeFs::new(store, client.clone(), cache, pending_dir, shared.clone());
+    rpc::serve(&rpc::socket_path(data_dir), shared.clone()).context("JSON-RPC socket")?;
 
-    // Sync engine: one thread pulls the changes feed and runs the offline queue, on its own
-    // SQLite connection (WAL: FUSE readers are not blocked). Woken by FUSE (local change
-    // queued), by the realtime WebSocket (server change), or by the polling timer.
+    // Sync engine: its own SQLite connection (WAL: FUSE readers are not blocked).
     if let Some(c) = client.clone() {
-        let (tx, rx) = std::sync::mpsc::channel::<Wake>();
-        if !read_only {
-            let (ftx, frx) = std::sync::mpsc::channel::<()>();
-            fs.set_ops_signal(ftx);
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                while frx.recv().is_ok() {
-                    if tx.send(Wake::Local).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        if realtime {
+        if o.realtime {
             let tx = tx.clone();
             let instance = c.base_url().to_owned();
             let token = c.access_token().to_owned();
             std::thread::spawn(move || {
                 twake_core::realtime::run(&instance, &token, |sig| {
-                    tx.send(Wake::Realtime(sig)).is_ok()
+                    tx.send(engine::Wake::Realtime(sig)).is_ok()
                 })
             });
         }
-        let engine = Engine {
-            client: c,
-            db_path: db_path.to_owned(),
+        let engine = engine::Engine {
+            shared: shared.clone(),
             status_path: db_path.with_file_name("status.json"),
-            net: net.clone(),
-            poll: Duration::from_secs(poll),
-            push: !read_only,
+            poll: Duration::from_secs(o.poll),
+            push: !o.read_only,
+            parallel: o.parallel,
         };
         std::thread::spawn(move || engine.run(rx));
     }
 
     let mp = mountpoint.to_owned();
+    let sock = rpc::socket_path(data_dir);
     std::thread::spawn(move || {
         let mut sig = 0;
         // SAFETY: `set` is a valid, initialized sigset_t.
         unsafe { libc::sigwait(&set, &mut sig) };
         tracing::info!("signal {sig}: unmounting");
+        let _ = std::fs::remove_file(&sock);
         let status = std::process::Command::new("fusermount3")
             .arg("-u")
             .arg("-z")
@@ -585,16 +596,17 @@ fn mount(
         fuser::MountOption::DefaultPermissions,
         fuser::MountOption::NoAtime,
     ]);
-    if read_only {
+    if o.read_only {
         cfg.mount_options.push(fuser::MountOption::RO);
     }
-    cfg.n_threads = Some(threads.max(1));
+    cfg.n_threads = Some(o.threads.max(1));
     if !mountpoint.is_dir() {
         bail!("{}: not a directory", mountpoint.display());
     }
     let session = fuser::spawn_mount(fs, mountpoint, &cfg).context("mount failed")?;
     tracing::info!(mountpoint = %mountpoint.display(), ms = started.elapsed().as_millis() as u64, "mounted");
     session.join()?;
+    let _ = std::fs::remove_file(rpc::socket_path(data_dir));
     tracing::info!("unmounted");
     Ok(())
 }

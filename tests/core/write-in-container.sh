@@ -47,17 +47,23 @@ m=$($API meta "/$DIR/note.txt"); echo "server: $m"
   && pass "server content updated: rev $REV1 -> $(jget "$m" rev), md5 ok" || fail "update"
 $API content "$(jget "$m" id)"
 
-step "concurrent change: server modified, then local edit on the stale base -> 412 conflict"
+step "concurrent change: server modified, then local edit on the stale base -> conflict copy"
 FID=$(jget "$m" id)
 $API put "$FID" $'Version modifiée sur le serveur\n' > /dev/null && pass "server-side change via API"
 printf 'Modif locale sur base périmée\n' >> "$F"
-wait_log "ops: conflict" 1 15 && pass "conflict detected (412)" || fail "no conflict"
-twake-sync $D ops --all | tee /out/w-ops.txt
-grep -q '"state":"conflict"' /out/w-ops.txt && pass "op parked as conflict" || fail "op state"
+COPY="note (conflit Claire $(date -u +%F)).txt"
+wait_log "content conflict" 1 15 && pass "content conflict detected" || fail "no conflict"
+wait_log "ops: uploaded" 3 15 && pass "conflict copy uploaded" || fail "conflict copy not uploaded"
 srvc=$($API content "$FID"); echo "server content: $srvc"
-[ "$srvc" = "Version modifiée sur le serveur" ] && pass "server version not overwritten" || fail "server content"
-op_path=$(python3 -c 'import json; print(json.loads(open("/out/w-ops.txt").readline())["path"])')
-grep -q "Modif locale" "$op_path" && pass "local version kept in $op_path" || fail "local version lost"
+[ "$srvc" = "Version modifiée sur le serveur" ] && pass "server version not overwritten (keeps the name)" || fail "server content"
+sleep 1.5  # kernel attribute cache (TTL 1 s)
+[ "$(cat "$F")" = "Version modifiée sur le serveur" ] && pass "local note.txt now shows the server version" || fail "local original: $(cat "$F")"
+grep -q "Modif locale" "$MNT/$DIR/$COPY" && pass "local version kept as \"$COPY\"" || fail "local version lost"
+cm=$($API meta "/$DIR/$COPY") || cm='{}'
+[ "$(jget "$cm" md5)" = "$(md5b64 "$MNT/$DIR/$COPY")" ] && pass "server: conflict copy uploaded as a new file" || fail "server copy"
+[ "$(getfattr --only-values -n user.twake.state "$MNT/$DIR/$COPY")" = conflict ] && pass "xattr state of the copy: conflict" || fail "copy state"
+twake-sync $D conflicts | tee /out/w-conflicts.txt
+grep -q "\"copy_name\":\"$COPY\"" /out/w-conflicts.txt && pass "conflict recorded" || fail "conflict not recorded"
 
 step "offline: create a file while eth0 is down, replay when back"
 DEF4=$(ip route show default)
@@ -70,7 +76,7 @@ grep -q 'hors-ligne\|"state":"pending"' /out/w-ops-offline.txt && pass "upload q
 cat "$G" && pass "readable locally while offline"
 ip link set eth0 up; [ -n "$DEF4" ] && ip route replace $DEF4
 t0=$(date +%s)
-wait_log "ops: uploaded" 3 40 && pass "replayed $(( $(date +%s) - t0 ))s after reconnection" || fail "no replay"
+wait_log "ops: uploaded" 4 40 && pass "replayed $(( $(date +%s) - t0 ))s after reconnection" || fail "no replay"
 m=$($API meta "/$DIR/hors-ligne.txt") || m='{}'; echo "server: $m"
 [ "$(jget "$m" md5)" = "$(md5b64 "$G")" ] && pass "server has the offline file (md5 ok)" || fail "offline file on server"
 

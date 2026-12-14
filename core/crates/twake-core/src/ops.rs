@@ -1,18 +1,31 @@
 //! Executor of the offline queue (`ops` table): sends local changes to the server.
 //!
-//! Kinds: `upload` (POST new / PUT new version), `mkdir` (POST Type=directory), `move`
-//! (PATCH name + dir_id), `trash` (DELETE /files/:id = Twake trash). All updates carry
-//! `If-Match: <base rev>`.
+//! Kinds: `restore` (POST /files/trash/:id), `upload` (POST new / PUT new version), `mkdir`
+//! (POST Type=directory), `move` (PATCH name + dir_id), `trash` (DELETE /files/:id = Twake
+//! trash). Updates carry `If-Match: <base rev>`; uploads carry `Content-MD5`.
 //!
-//! Uploads use `Content-MD5` (the server checks integrity) and, for updates,
-//! `If-Match: <base rev>`: a 412 means the file changed on the server meanwhile, the op
-//! is then parked as 'conflict' with its content kept (conflict copies come later).
-//! A network error stops the run and leaves the op pending: it is replayed later.
+//! Each op is **prepared** (read the store), **executed** (HTTP only) and **applied** (write
+//! the store). File ops (uploads, file moves and trashes) run in parallel batches of
+//! [`Ctx::parallel`] (4 by default), never two ops of the same item in one batch; directory
+//! ops and restores are barriers, run alone in queue order (a folder created locally is
+//! created before its content, a folder is trashed after its content moved out). A 409 in a
+//! batch (two renames racing for a name) is retried alone afterwards.
+//!
+//! Errors: network → the op stays pending, the run stops (replayed later); 412 → the server
+//! changed meanwhile: replanned after the next pull (the planner decides), parked as
+//! `conflict` after 3 attempts; 409 on a creation/rename → the local name gets a conflict
+//! suffix; 403 → read-only (shared folder or drive): parked `failed`, logged in the activity;
+//! 413 → quota: stays pending, logged. Held ops (`not_before`, rm -r collapsing) are skipped.
 
 use crate::api::Client;
-use crate::store::{CacheEntry, Op, Store, TMP_ID_PREFIX};
+use crate::cache::ContentCache;
+use crate::model::FileDoc;
+use crate::model::JsonApiFile;
+use crate::store::{Op, Store, TMP_ID_PREFIX, now_f};
 use crate::util::md5_base64;
-use crate::{Error, Result};
+use crate::{Error, Result, drive_of};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Default, Clone, Copy, serde::Serialize)]
 pub struct RunStats {
@@ -20,6 +33,32 @@ pub struct RunStats {
     pub conflicts: u64,
     pub failed: u64,
     pub deferred: u64,
+    /// Ops answered 412/409 and left for the planner / a retry: run again after a pull.
+    pub replan: u64,
+    pub held: u64,
+}
+
+/// Execution context.
+pub struct Ctx<'a> {
+    /// Uploaded pending files move into this cache.
+    pub cache: Option<&'a ContentCache>,
+    /// Concurrent requests per batch of file ops.
+    pub parallel: usize,
+    /// Inodes being sent right now (xattr state "syncing").
+    pub inflight: Option<Arc<Mutex<HashSet<u64>>>>,
+    /// Public name used in conflict suffixes.
+    pub who: String,
+}
+
+impl Default for Ctx<'_> {
+    fn default() -> Self {
+        Self {
+            cache: None,
+            parallel: 4,
+            inflight: None,
+            who: "local".into(),
+        }
+    }
 }
 
 /// What happened to one op.
@@ -28,35 +67,215 @@ enum Outcome {
     Deferred,
     Conflict,
     Failed,
+    Replan,
+    /// 409 inside a parallel batch: retried alone.
+    RetryAlone,
 }
 
-/// Runs every pending op once, in order. Returns `Err(Network)` as soon as the server is
-/// unreachable (remaining ops stay pending).
-///
-/// Order matters and is the queue order: a directory created locally is created on the
-/// server before the items queued inside it (their parent id is rewritten on adoption).
-pub fn run_pending(client: &Client, store: &mut Store) -> Result<RunStats> {
-    let mut stats = RunStats::default();
-    for op in store.ops(true)? {
-        let outcome = match op.kind.as_str() {
-            "upload" => run_upload(client, store, &op),
-            "mkdir" => run_mkdir(client, store, &op),
-            "move" => run_move(client, store, &op),
-            "trash" => run_trash(client, store, &op),
-            other => {
-                store.op_error(op.id, "failed", &format!("unknown op kind {other}"))?;
-                Ok(Outcome::Failed)
-            }
+/// A prepared request (no store access needed to execute it).
+#[derive(Debug, Clone)]
+enum Req {
+    UploadNew {
+        drive: Option<String>,
+        parent: String,
+        name: String,
+        data: Arc<Vec<u8>>,
+        md5: String,
+    },
+    UploadUpdate {
+        drive: Option<String>,
+        id: String,
+        base: String,
+        data: Arc<Vec<u8>>,
+        md5: String,
+    },
+    Mkdir {
+        drive: Option<String>,
+        parent: String,
+        name: String,
+    },
+    Move {
+        drive: Option<String>,
+        id: String,
+        base: String,
+        name: String,
+        parent: String,
+    },
+    Trash {
+        drive: Option<String>,
+        id: String,
+        base: String,
+    },
+    Restore {
+        drive: Option<String>,
+        id: String,
+    },
+}
+
+impl Req {
+    fn execute(&self, c: &Client) -> Result<FileDoc> {
+        let r: Result<JsonApiFile> = match self {
+            Req::UploadNew {
+                drive,
+                parent,
+                name,
+                data,
+                md5,
+            } => c.upload_new(drive.as_deref(), parent, name, data.as_ref().clone(), md5),
+            Req::UploadUpdate {
+                drive,
+                id,
+                base,
+                data,
+                md5,
+            } => c.upload_update(drive.as_deref(), id, base, data.as_ref().clone(), md5),
+            Req::Mkdir {
+                drive,
+                parent,
+                name,
+            } => c.mkdir(drive.as_deref(), parent, name),
+            Req::Move {
+                drive,
+                id,
+                base,
+                name,
+                parent,
+            } => c.rename_move(drive.as_deref(), id, base, name, parent),
+            Req::Trash { drive, id, base } => c.trash(drive.as_deref(), id, base),
+            Req::Restore { drive, id } => c.restore(drive.as_deref(), id),
         };
-        match outcome {
-            Ok(Outcome::Done) => stats.done += 1,
-            Ok(Outcome::Deferred) => stats.deferred += 1,
-            Ok(Outcome::Conflict) => stats.conflicts += 1,
-            Ok(Outcome::Failed) => stats.failed += 1,
-            Err(e) if e.is_network() => {
-                store.op_error(op.id, "pending", &e.to_string())?;
-                return Err(e);
+        r?.into_doc()
+    }
+}
+
+enum Prep {
+    /// Nothing to send (already handled in the store).
+    Skip(Outcome),
+    Send(Req),
+}
+
+/// Runs every pending op once. Returns `Err(Network)` as soon as the server is unreachable
+/// (remaining ops stay pending).
+pub fn run_pending(client: &Client, store: &mut Store, ctx: &Ctx<'_>) -> Result<RunStats> {
+    let mut stats = RunStats::default();
+    let now = now_f();
+    let mut ops: Vec<Op> = Vec::new();
+    for op in store.ops(true)? {
+        if op.not_before > now {
+            stats.held += 1;
+        } else {
+            ops.push(op);
+        }
+    }
+    // Restores first: the items they bring back are the targets of the other ops.
+    ops.sort_by_key(|o| (o.kind != "restore", o.id));
+    let mut batch: Vec<Op> = Vec::new();
+    let mut retry: Vec<Op> = Vec::new();
+    let mut net_err: Option<Error> = None;
+    let parallel = ctx.parallel.max(1);
+    for op in ops {
+        if net_err.is_some() {
+            break;
+        }
+        let barrier = is_barrier(store, &op)?;
+        if barrier
+            || batch.len() >= parallel
+            || batch.iter().any(|b| b.ino == op.ino && op.ino != 0)
+        {
+            run_batch(
+                client,
+                store,
+                ctx,
+                std::mem::take(&mut batch),
+                &mut stats,
+                &mut retry,
+                &mut net_err,
+            )?;
+            if net_err.is_some() {
+                break;
             }
+        }
+        if barrier {
+            run_batch(
+                client,
+                store,
+                ctx,
+                vec![op],
+                &mut stats,
+                &mut retry,
+                &mut net_err,
+            )?;
+        } else {
+            batch.push(op);
+        }
+    }
+    if net_err.is_none() {
+        run_batch(
+            client,
+            store,
+            ctx,
+            batch,
+            &mut stats,
+            &mut retry,
+            &mut net_err,
+        )?;
+    }
+    // 409s of parallel batches, alone and in order.
+    for op in retry {
+        if net_err.is_some() {
+            break;
+        }
+        if let Some(op) = store.op(op.id)? {
+            let mut none = Vec::new();
+            run_batch(
+                client,
+                store,
+                ctx,
+                vec![op],
+                &mut stats,
+                &mut none,
+                &mut net_err,
+            )?;
+        }
+    }
+    match net_err {
+        Some(e) => Err(e),
+        None => Ok(stats),
+    }
+}
+
+/// Directory ops and restores run alone.
+fn is_barrier(store: &Store, op: &Op) -> Result<bool> {
+    Ok(match op.kind.as_str() {
+        "upload" => false,
+        "move" | "trash" => match store.node_by_ino(op.ino)? {
+            Some(n) => n.is_dir(),
+            None => false,
+        },
+        _ => true,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_batch(
+    client: &Client,
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    batch: Vec<Op>,
+    stats: &mut RunStats,
+    retry: &mut Vec<Op>,
+    net_err: &mut Option<Error>,
+) -> Result<()> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let alone = batch.len() == 1;
+    // Prepare (store reads; trivial cases resolved here).
+    let mut sends: Vec<(Op, Req)> = Vec::new();
+    for op in batch {
+        match prepare(store, &op) {
+            Ok(Prep::Skip(o)) => count(stats, o, &op, retry),
+            Ok(Prep::Send(req)) => sends.push((op, req)),
             Err(e) => {
                 tracing::error!(op = op.id, kind = %op.kind, "op failed: {e}");
                 store.op_error(op.id, "failed", &e.to_string())?;
@@ -64,189 +283,438 @@ pub fn run_pending(client: &Client, store: &mut Store) -> Result<RunStats> {
             }
         }
     }
-    Ok(stats)
+    if sends.is_empty() {
+        return Ok(());
+    }
+    if let Some(inf) = &ctx.inflight {
+        inf.lock().unwrap().extend(sends.iter().map(|(o, _)| o.ino));
+    }
+    // Execute (HTTP only), in parallel.
+    let results: Vec<Result<FileDoc>> = if sends.len() == 1 {
+        vec![sends[0].1.execute(client)]
+    } else {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = sends
+                .iter()
+                .map(|(_, req)| s.spawn(move || req.execute(client)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(Error::Other("request thread panicked".into())))
+                })
+                .collect()
+        })
+    };
+    if let Some(inf) = &ctx.inflight {
+        let mut inf = inf.lock().unwrap();
+        for (o, _) in &sends {
+            inf.remove(&o.ino);
+        }
+    }
+    // Apply (store writes), in queue order.
+    for ((op, req), res) in sends.into_iter().zip(results) {
+        match res {
+            Err(e) if e.is_network() => {
+                store.op_error(op.id, "pending", &e.to_string())?;
+                if net_err.is_none() {
+                    *net_err = Some(e);
+                }
+            }
+            res => match apply(store, ctx, &op, &req, res, alone) {
+                Ok(o) => count(stats, o, &op, retry),
+                Err(e) => {
+                    tracing::error!(op = op.id, kind = %op.kind, "op failed: {e}");
+                    store.op_error(op.id, "failed", &e.to_string())?;
+                    stats.failed += 1;
+                }
+            },
+        }
+    }
+    Ok(())
 }
 
-fn run_upload(client: &Client, store: &mut Store, op: &Op) -> Result<Outcome> {
+fn count(stats: &mut RunStats, o: Outcome, op: &Op, retry: &mut Vec<Op>) {
+    match o {
+        Outcome::Done => stats.done += 1,
+        Outcome::Deferred => stats.deferred += 1,
+        Outcome::Conflict => stats.conflicts += 1,
+        Outcome::Failed => stats.failed += 1,
+        Outcome::Replan => stats.replan += 1,
+        Outcome::RetryAlone => retry.push(op.clone()),
+    }
+}
+
+fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
+    let node = store.node_by_ino(op.ino)?;
+    match op.kind.as_str() {
+        "upload" => {
+            let Some(node) = node else {
+                store.op_done(op.id)?; // item gone: nothing to send
+                return Ok(Prep::Skip(Outcome::Done));
+            };
+            let data = match std::fs::read(&op.path) {
+                Ok(d) => d,
+                Err(e) => {
+                    // Replaced by a newer save in the meantime: the merged op is retried.
+                    store.op_error(op.id, "pending", &format!("reading {}: {e}", op.path))?;
+                    return Ok(Prep::Skip(Outcome::Deferred));
+                }
+            };
+            let md5 = md5_base64(&data);
+            if md5 != op.md5 {
+                store.op_error(op.id, "pending", "content changed since queued")?;
+                return Ok(Prep::Skip(Outcome::Deferred));
+            }
+            let parent = node.parent_id.clone().unwrap_or_default();
+            if parent.starts_with(TMP_ID_PREFIX) {
+                return Ok(Prep::Skip(Outcome::Deferred)); // parent not created yet
+            }
+            let drive = drive_of(&node.feed).map(str::to_owned);
+            let data = Arc::new(data);
+            Ok(Prep::Send(if node.is_tmp() {
+                Req::UploadNew {
+                    drive,
+                    parent,
+                    name: node.name.clone(),
+                    data,
+                    md5,
+                }
+            } else {
+                let base = op
+                    .base_rev
+                    .clone()
+                    .or(node.base.as_ref().map(|b| b.rev.clone()))
+                    .unwrap_or_else(|| node.rev.clone());
+                Req::UploadUpdate {
+                    drive,
+                    id: node.id.clone(),
+                    base,
+                    data,
+                    md5,
+                }
+            }))
+        }
+        "mkdir" => {
+            let Some(node) = node else {
+                store.op_done(op.id)?;
+                return Ok(Prep::Skip(Outcome::Done));
+            };
+            if !node.is_tmp() {
+                store.op_done(op.id)?; // already created
+                return Ok(Prep::Skip(Outcome::Done));
+            }
+            let parent = node.parent_id.clone().unwrap_or_default();
+            if parent.starts_with(TMP_ID_PREFIX) {
+                return Ok(Prep::Skip(Outcome::Deferred));
+            }
+            Ok(Prep::Send(Req::Mkdir {
+                drive: drive_of(&node.feed).map(str::to_owned),
+                parent,
+                name: node.name.clone(),
+            }))
+        }
+        "move" => {
+            let Some(node) = node else {
+                store.op_done(op.id)?;
+                return Ok(Prep::Skip(Outcome::Done));
+            };
+            if node.is_tmp() {
+                store.op_done(op.id)?; // its creation carries the name
+                return Ok(Prep::Skip(Outcome::Done));
+            }
+            let parent = node.parent_id.clone().unwrap_or_default();
+            if parent.starts_with(TMP_ID_PREFIX) {
+                return Ok(Prep::Skip(Outcome::Deferred));
+            }
+            if parent == node.remote.parent_id.clone().unwrap_or_default()
+                && node.name == node.remote.name
+            {
+                store.op_done(op.id)?; // nothing left to rename
+                store.clean_if_synced(op.ino)?;
+                return Ok(Prep::Skip(Outcome::Done));
+            }
+            let base = op.base_rev.clone().unwrap_or_else(|| node.rev.clone());
+            Ok(Prep::Send(Req::Move {
+                drive: drive_of(&node.feed).map(str::to_owned),
+                id: node.id.clone(),
+                base,
+                name: node.name.clone(),
+                parent,
+            }))
+        }
+        "trash" => {
+            // Either a node trashed locally, or a server id with no row left (rename-over source).
+            let (id, drive) = match (&op.remote_id, &node) {
+                (Some(rid), _) => (rid.clone(), None),
+                (None, Some(n)) => (n.id.clone(), drive_of(&n.feed).map(str::to_owned)),
+                (None, None) => {
+                    store.op_done(op.id)?;
+                    return Ok(Prep::Skip(Outcome::Done));
+                }
+            };
+            if id.starts_with(TMP_ID_PREFIX) {
+                // Creation not sent yet (kept for conflict copies): wait for it.
+                if store
+                    .ops_of(op.ino)?
+                    .iter()
+                    .any(|o| o.kind == "upload" || o.kind == "mkdir")
+                {
+                    return Ok(Prep::Skip(Outcome::Deferred));
+                }
+                store.op_done(op.id)?;
+                return Ok(Prep::Skip(Outcome::Done));
+            }
+            let base = op
+                .base_rev
+                .clone()
+                .or_else(|| node.as_ref().map(|n| n.rev.clone()))
+                .unwrap_or_default();
+            Ok(Prep::Send(Req::Trash { drive, id, base }))
+        }
+        "restore" => {
+            let Some(node) = node else {
+                store.op_done(op.id)?;
+                return Ok(Prep::Skip(Outcome::Done));
+            };
+            if node.is_tmp() || !node.remote.trashed {
+                store.op_done(op.id)?;
+                return Ok(Prep::Skip(Outcome::Done));
+            }
+            Ok(Prep::Send(Req::Restore {
+                drive: drive_of(&node.feed).map(str::to_owned),
+                id: node.id.clone(),
+            }))
+        }
+        other => {
+            store.op_error(op.id, "failed", &format!("unknown op kind {other}"))?;
+            Ok(Prep::Skip(Outcome::Failed))
+        }
+    }
+}
+
+/// 412: the server changed since our base. Replanned after the next pull; parked as a
+/// conflict after 3 attempts (the planner could not reconcile).
+fn on_412(store: &Store, op: &Op, body: &str) -> Result<Outcome> {
+    if op.attempts >= 2 {
+        tracing::warn!(op = op.id, kind = %op.kind, "412 again: parked as conflict");
+        store.op_error(op.id, "conflict", &format!("412: {body}"))?;
+        return Ok(Outcome::Conflict);
+    }
+    tracing::info!(op = op.id, kind = %op.kind, "412: changed on the server meanwhile, replanning");
+    store.op_error(op.id, "pending", &format!("412: {body}"))?;
+    Ok(Outcome::Replan)
+}
+
+/// 409 on a creation or rename: the name is taken on the server. Alone: the local item
+/// gets a conflict suffix and the op is retried; in a parallel batch: retried alone first.
+fn on_409(store: &mut Store, ctx: &Ctx<'_>, op: &Op, alone: bool) -> Result<Outcome> {
+    if !alone {
+        return Ok(Outcome::RetryAlone);
+    }
     let Some(node) = store.node_by_ino(op.ino)? else {
-        store.op_done(op.id)?; // item gone (deleted remotely): nothing to send
+        store.op_done(op.id)?;
         return Ok(Outcome::Done);
     };
-    let data = match std::fs::read(&op.path) {
-        Ok(d) => d,
-        Err(e) => {
-            // Replaced by a newer save in the meantime: the merged op is retried next run.
-            store.op_error(op.id, "pending", &format!("reading {}: {e}", op.path))?;
-            return Ok(Outcome::Deferred);
-        }
-    };
-    let md5 = md5_base64(&data);
-    if md5 != op.md5 {
-        store.op_error(op.id, "pending", "content changed since queued")?;
+    let parent = node.parent_id.clone().unwrap_or_default();
+    let new_name = store.free_conflict_name(&parent, &node.name, &ctx.who)?;
+    store.local_move(node.ino, &parent, &new_name)?;
+    store.op_error(op.id, "pending", "409: name taken on the server, renamed")?;
+    let path = store.path_of(&store.node_by_ino(op.ino)?.unwrap_or(node.clone()))?;
+    tracing::warn!(name = %node.name, new_name = %new_name, "409: name taken on the server, local item renamed");
+    store.log_activity(
+        "name_clash",
+        serde_json::json!({"path": path, "name": node.name, "new_name": new_name,
+            "reason": "name already taken on the server: local item renamed"}),
+    )?;
+    Ok(Outcome::Replan)
+}
+
+fn on_forbidden(store: &Store, op: &Op, status: u16, body: &str) -> Result<Outcome> {
+    let node = store.node_by_ino(op.ino)?;
+    let path = node.as_ref().map(|n| store.path_of(n)).transpose()?;
+    if status == 413 {
+        tracing::error!(op = op.id, "413: quota exceeded, op stays pending");
+        store.op_error(op.id, "pending", &format!("413: {body}"))?;
+        store.log_activity("quota_exceeded", serde_json::json!({"path": path}))?;
         return Ok(Outcome::Deferred);
     }
-    let parent = node.parent_id.clone().unwrap_or_default();
-    if parent.starts_with(TMP_ID_PREFIX) {
-        return Ok(Outcome::Deferred); // parent not created on the server yet
-    }
-    let size = data.len() as u64;
-    let result = if node.id.starts_with(TMP_ID_PREFIX) {
-        client.upload_new(&parent, &node.name, data, &md5)
-    } else {
-        let base = op.base_rev.clone().unwrap_or_else(|| node.rev.clone());
-        client.upload_update(&node.id, &base, data, &md5)
-    };
-    match result {
-        Ok(resp) => {
-            let doc = resp.into_doc()?;
+    tracing::error!(op = op.id, kind = %op.kind, "403: not allowed (read-only share?)");
+    store.op_error(op.id, "failed", &format!("{status}: {body}"))?;
+    store.log_activity(
+        "forbidden",
+        serde_json::json!({"path": path, "kind": op.kind,
+            "reason": "the server refused the change (read-only shared folder or drive?)"}),
+    )?;
+    Ok(Outcome::Failed)
+}
+
+fn apply(
+    store: &mut Store,
+    ctx: &Ctx<'_>,
+    op: &Op,
+    req: &Req,
+    res: Result<FileDoc>,
+    alone: bool,
+) -> Result<Outcome> {
+    match (req, res) {
+        // ---------------------------------------------------------------- uploads
+        (Req::UploadNew { md5, .. } | Req::UploadUpdate { md5, .. }, Ok(doc)) => {
             if doc.md5sum.as_deref() != Some(md5.as_str()) {
                 store.op_error(op.id, "failed", "server md5 differs after upload")?;
                 return Ok(Outcome::Failed);
             }
-            store.adopt_remote(op.ino, &doc)?;
-            let old = store.cache_put(&CacheEntry {
-                id: doc.id.clone(),
-                rev: doc.rev.clone(),
-                md5,
-                size,
-                path: op.path.clone(),
-            })?;
-            if let Some(old) = old {
-                let _ = std::fs::remove_file(old);
+            // A newer save may have been merged into this op while we were sending.
+            let current = store.op(op.id)?;
+            let superseded = current
+                .as_ref()
+                .is_some_and(|c| c.md5 != *md5 || c.path != op.path);
+            if !superseded {
+                store.op_done(op.id)?;
             }
-            store.op_done(op.id)?;
-            tracing::info!(id = %doc.id, rev = %doc.rev, name = %node.name, bytes = size, "uploaded");
+            store.adopt_remote(op.ino, &doc)?;
+            // The uploaded content is now the server content: into the cache.
+            if let Some(cache) = ctx.cache
+                && !store.path_referenced(&op.path)?
+                && std::path::Path::new(&op.path).exists()
+            {
+                let size = doc.size.unwrap_or(0);
+                match cache.promote(&op.path, &doc.id, &doc.rev, md5, size) {
+                    Ok(e) => {
+                        if let Some(old) = store.cache_put(&e)? {
+                            let _ = std::fs::remove_file(old);
+                        }
+                    }
+                    Err(e) => tracing::warn!("could not move {} into the cache: {e}", op.path),
+                }
+            }
+            let name = doc.name.clone().unwrap_or_default();
+            tracing::info!(id = %doc.id, rev = %doc.rev, name = %name, bytes = doc.size.unwrap_or(0), "uploaded");
             Ok(Outcome::Done)
         }
-        Err(Error::Http { status: 412, body }) => {
-            tracing::warn!(name = %node.name, "conflict: changed on the server since rev {:?}", op.base_rev);
-            store.op_error(op.id, "conflict", &format!("412: {body}"))?;
-            Ok(Outcome::Conflict)
-        }
-        Err(Error::Http { status: 409, body }) => {
-            tracing::warn!(name = %node.name, "conflict: name already taken on the server");
-            store.op_error(op.id, "conflict", &format!("409: {body}"))?;
-            Ok(Outcome::Conflict)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn run_mkdir(client: &Client, store: &mut Store, op: &Op) -> Result<Outcome> {
-    let Some(node) = store.node_by_ino(op.ino)? else {
-        store.op_done(op.id)?;
-        return Ok(Outcome::Done);
-    };
-    if !node.id.starts_with(TMP_ID_PREFIX) {
-        store.op_done(op.id)?; // already created
-        return Ok(Outcome::Done);
-    }
-    let parent = node.parent_id.clone().unwrap_or_default();
-    if parent.starts_with(TMP_ID_PREFIX) {
-        return Ok(Outcome::Deferred);
-    }
-    match client.mkdir(&parent, &node.name) {
-        Ok(resp) => {
-            let doc = resp.into_doc()?;
+        (Req::UploadNew { .. } | Req::UploadUpdate { .. }, Err(e)) => match e {
+            Error::Http { status: 412, body } => on_412(store, op, &body),
+            Error::Http { status: 409, .. } => on_409(store, ctx, op, alone),
+            Error::Http {
+                status: s @ (403 | 413),
+                body,
+            } => on_forbidden(store, op, s, &body),
+            Error::NotFound(_) => {
+                // The file (update) or its folder (creation) is gone on the server.
+                if store.node_by_ino(op.ino)?.is_some_and(|n| !n.is_tmp()) {
+                    store.recreate_as_new(op.ino)?;
+                    Ok(Outcome::Replan)
+                } else {
+                    store.op_error(op.id, "pending", "404: destination folder not found")?;
+                    Ok(Outcome::Replan)
+                }
+            }
+            e => Err(e),
+        },
+        // ---------------------------------------------------------------- mkdir
+        (Req::Mkdir { name, .. }, Ok(doc)) => {
             store.adopt_remote(op.ino, &doc)?;
             store.op_done(op.id)?;
-            tracing::info!(id = %doc.id, name = %node.name, "directory created");
+            tracing::info!(id = %doc.id, name = %name, "directory created");
             Ok(Outcome::Done)
         }
-        Err(Error::Http { status: 409, body }) => {
-            tracing::warn!(name = %node.name, "conflict: directory name already taken on the server");
-            store.op_error(op.id, "conflict", &format!("409: {body}"))?;
-            Ok(Outcome::Conflict)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn run_move(client: &Client, store: &mut Store, op: &Op) -> Result<Outcome> {
-    let Some(node) = store.node_by_ino(op.ino)? else {
-        store.op_done(op.id)?;
-        return Ok(Outcome::Done);
-    };
-    if node.id.starts_with(TMP_ID_PREFIX) {
-        store.op_done(op.id)?; // its creation carries the name
-        return Ok(Outcome::Done);
-    }
-    let parent = node.parent_id.clone().unwrap_or_default();
-    if parent.starts_with(TMP_ID_PREFIX) {
-        return Ok(Outcome::Deferred);
-    }
-    let base = op.base_rev.clone().unwrap_or_else(|| node.rev.clone());
-    match client.rename_move(&node.id, &base, &node.name, &parent) {
-        Ok(resp) => {
-            let doc = resp.into_doc()?;
+        (Req::Mkdir { .. }, Err(e)) => match e {
+            Error::Http { status: 409, .. } => on_409(store, ctx, op, true),
+            Error::Http {
+                status: s @ (403 | 413),
+                body,
+            } => on_forbidden(store, op, s, &body),
+            e => Err(e),
+        },
+        // ---------------------------------------------------------------- move
+        (Req::Move { name, .. }, Ok(doc)) => {
+            store.op_done(op.id)?;
             store.adopt_remote(op.ino, &doc)?;
-            store.op_done(op.id)?;
-            tracing::info!(id = %doc.id, name = %node.name, "renamed/moved");
+            tracing::info!(id = %doc.id, name = %name, "renamed/moved");
             Ok(Outcome::Done)
         }
-        Err(Error::NotFound(_)) => {
-            // Gone on the server (or its new parent is): the next pull reconciles.
-            tracing::warn!(name = %node.name, "move: item or destination not found on the server");
-            store.op_error(op.id, "failed", "404")?;
-            Ok(Outcome::Failed)
-        }
-        Err(Error::Http {
-            status: s @ (409 | 412),
-            body,
-        }) => {
-            tracing::warn!(name = %node.name, "conflict on rename/move ({s})");
-            store.op_error(op.id, "conflict", &format!("{s}: {body}"))?;
-            Ok(Outcome::Conflict)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn run_trash(client: &Client, store: &mut Store, op: &Op) -> Result<Outcome> {
-    // Either a node trashed locally, or a server id with no row left (rename-over source).
-    let node = store.node_by_ino(op.ino)?;
-    let (id, label) = match (&op.remote_id, &node) {
-        (Some(rid), _) => (rid.clone(), rid.clone()),
-        (None, Some(n)) => (n.id.clone(), n.name.clone()),
-        (None, None) => {
+        (Req::Move { name, .. }, Err(e)) => match e {
+            Error::NotFound(_) => {
+                tracing::warn!(name = %name, "move: item or destination not found on the server");
+                store.op_error(op.id, "failed", "404")?;
+                Ok(Outcome::Failed)
+            }
+            Error::Http { status: 412, body } => on_412(store, op, &body),
+            Error::Http { status: 409, .. } => on_409(store, ctx, op, alone),
+            Error::Http {
+                status: s @ (403 | 413),
+                body,
+            } => on_forbidden(store, op, s, &body),
+            e => Err(e),
+        },
+        // ---------------------------------------------------------------- trash
+        (Req::Trash { id, .. }, Ok(doc)) => {
             store.op_done(op.id)?;
-            return Ok(Outcome::Done);
-        }
-    };
-    if id.starts_with(TMP_ID_PREFIX) {
-        store.op_done(op.id)?;
-        return Ok(Outcome::Done);
-    }
-    let base = op
-        .base_rev
-        .clone()
-        .or_else(|| node.as_ref().map(|n| n.rev.clone()))
-        .unwrap_or_default();
-    match client.trash(&id, &base) {
-        Ok(resp) => {
-            let doc = resp.into_doc()?;
             if op.remote_id.is_none() {
                 store.adopt_trashed(op.ino, &doc)?;
             }
-            store.op_done(op.id)?;
-            tracing::info!(id = %id, name = %label, "moved to the Twake trash");
+            tracing::info!(id = %id, "moved to the Twake trash");
             Ok(Outcome::Done)
         }
-        Err(Error::NotFound(_)) => {
-            store.op_done(op.id)?; // already gone on the server
-            Ok(Outcome::Done)
-        }
-        Err(Error::Http { status: 412, .. }) => {
-            // Changed on the server since: the server version wins, nothing is lost; the
-            // local deletion is cancelled and the next pull brings the new version.
-            tracing::warn!(name = %label, "not trashed: changed on the server meanwhile, kept");
-            if op.remote_id.is_none() {
-                store.untrash_local(op.ino)?;
+        (Req::Trash { id, .. }, Err(e)) => match e {
+            Error::NotFound(_) => {
+                store.op_done(op.id)?; // already gone on the server
+                Ok(Outcome::Done)
             }
+            Error::Http { status: 412, body } => {
+                if op.attempts >= 2 {
+                    // The server version wins, nothing is lost: the local deletion is cancelled.
+                    tracing::warn!(id = %id, "not trashed: changed on the server meanwhile, kept");
+                    if op.remote_id.is_none() {
+                        store.untrash_local(op.ino)?;
+                    }
+                    store.op_done(op.id)?;
+                    return Ok(Outcome::Conflict);
+                }
+                on_412(store, op, &body)
+            }
+            Error::Http {
+                status: s @ (403 | 413),
+                body,
+            } => {
+                // Read-only: the item comes back locally.
+                if op.remote_id.is_none() {
+                    store.untrash_local(op.ino)?;
+                }
+                on_forbidden(store, op, s, &body)
+            }
+            e => Err(e),
+        },
+        // ---------------------------------------------------------------- restore
+        (Req::Restore { id, .. }, Ok(doc)) => {
             store.op_done(op.id)?;
-            Ok(Outcome::Conflict)
+            store.adopt_remote(op.ino, &doc)?;
+            // The pending changes now apply to the restored revision.
+            store.transaction(|tx| {
+                tx.execute(
+                    "UPDATE ops SET base_rev = ?2 WHERE ino = ?1 AND state = 'pending' AND base_rev IS NOT NULL",
+                    rusqlite::params![op.ino as i64, doc.rev],
+                )?;
+                Ok(())
+            })?;
+            tracing::info!(id = %id, "restored from the Twake trash");
+            Ok(Outcome::Done)
         }
-        Err(e) => Err(e),
+        (Req::Restore { id, .. }, Err(e)) => match e {
+            Error::NotFound(_) | Error::Http { status: 400, .. } => {
+                // Gone for good (trash emptied): recreated from the local data.
+                store.op_done(op.id)?;
+                let kept = store.recreate_as_new(op.ino)?;
+                tracing::warn!(id = %id, kept, "cannot restore (gone for good): recreated from the local data");
+                Ok(Outcome::Replan)
+            }
+            Error::Http {
+                status: s @ (403 | 413),
+                body,
+            } => on_forbidden(store, op, s, &body),
+            e => Err(e),
+        },
     }
 }
 
@@ -255,10 +723,17 @@ mod tests {
     use super::*;
     use crate::api::Credentials;
     use crate::sync::testserver;
-    use std::sync::{Arc, Mutex};
 
     /// (method, target, Content-MD5, If-Match, body)
     type Seen = Vec<(String, String, Option<String>, Option<String>, Vec<u8>)>;
+
+    fn file_json(id: &str, rev: &str, name: &str, size: usize, md5: &str) -> Vec<u8> {
+        format!(
+            r#"{{"data":{{"type":"io.cozy.files","id":"{id}","meta":{{"rev":"{rev}"}},
+              "attributes":{{"type":"file","name":"{name}","dir_id":"io.cozy.files.root-dir","size":"{size}","md5sum":"{md5}"}}}}}}"#
+        )
+        .into_bytes()
+    }
 
     #[test]
     fn create_then_update_with_md5_and_if_match() {
@@ -277,14 +752,9 @@ mod tests {
                 return (412, br#"{"errors":[{"status":"412"}]}"#.to_vec());
             }
             let rev = if req.method == "POST" { "1-s" } else { "2-s" };
-            let body = format!(
-                r#"{{"data":{{"type":"io.cozy.files","id":"srv1","meta":{{"rev":"{rev}"}},
-                  "attributes":{{"type":"file","name":"n.txt","dir_id":"io.cozy.files.root-dir","size":"{}","md5sum":"{md5}"}}}}}}"#,
-                req.body.len()
-            );
             (
                 if req.method == "POST" { 201 } else { 200 },
-                body.into_bytes(),
+                file_json("srv1", rev, "n.txt", req.body.len(), &md5),
             )
         }));
         let c = Client::new(&Credentials {
@@ -295,8 +765,13 @@ mod tests {
         let mut s = Store::open_in_memory().unwrap();
         let dir = std::env::temp_dir().join(format!("twake-ops-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let cache = ContentCache::new(&dir.join("cache")).unwrap();
+        let ctx = Ctx {
+            cache: Some(&cache),
+            ..Default::default()
+        };
 
-        // Creation.
+        // Creation: the pending file moves into the cache once uploaded.
         let n = s.create_local_file(crate::ROOT_DIR_ID, "n.txt").unwrap();
         let p1 = dir.join("1");
         std::fs::write(&p1, b"hello").unwrap();
@@ -304,10 +779,13 @@ mod tests {
             .unwrap();
         s.enqueue_upload(n.ino, None, p1.to_str().unwrap(), &md5_base64(b"hello"), 5)
             .unwrap();
-        let st = run_pending(&c, &mut s).unwrap();
+        let st = run_pending(&c, &mut s, &ctx).unwrap();
         assert_eq!(st.done, 1);
         let node = s.node_by_ino(n.ino).unwrap().unwrap();
         assert_eq!((node.id.as_str(), node.rev.as_str()), ("srv1", "1-s"));
+        assert!(!p1.exists(), "pending file promoted");
+        let e = s.cache_valid_for(&node).unwrap().unwrap();
+        assert_eq!(std::fs::read(&e.path).unwrap(), b"hello");
 
         // Update: If-Match carries the base rev.
         let p2 = dir.join("2");
@@ -322,21 +800,30 @@ mod tests {
             11,
         )
         .unwrap();
-        assert_eq!(run_pending(&c, &mut s).unwrap().done, 1);
+        assert_eq!(run_pending(&c, &mut s, &ctx).unwrap().done, 1);
         assert_eq!(s.node_by_ino(n.ino).unwrap().unwrap().rev, "2-s");
 
-        // Stale base rev → 412 → parked as conflict, content kept.
+        // Stale base rev → 412 → replanned twice, then parked as conflict, content kept.
+        let p3 = dir.join("3");
+        std::fs::write(&p3, b"hello world").unwrap();
         s.enqueue_upload(
             n.ino,
             Some("1-s-old"),
-            p2.to_str().unwrap(),
+            p3.to_str().unwrap(),
             &md5_base64(b"hello world"),
             11,
         )
         .unwrap();
-        assert_eq!(run_pending(&c, &mut s).unwrap().conflicts, 1);
+        s.transaction(|tx| {
+            tx.execute("UPDATE ops SET base_rev = '1-s-old'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(run_pending(&c, &mut s, &ctx).unwrap().replan, 1);
+        assert_eq!(run_pending(&c, &mut s, &ctx).unwrap().replan, 1);
+        assert_eq!(run_pending(&c, &mut s, &ctx).unwrap().conflicts, 1);
         assert_eq!(s.ops(false).unwrap()[0].state, "conflict");
-        assert!(p2.exists());
+        assert!(p3.exists());
 
         let seen = seen.lock().unwrap();
         assert_eq!(seen[0].0, "POST");
@@ -358,6 +845,46 @@ mod tests {
     }
 
     #[test]
+    fn uploads_run_in_parallel() {
+        // Each request sleeps 300 ms: 8 uploads in batches of 4 take ~0.6 s, not 2.4 s.
+        let (base, log) = testserver::start_threaded(Arc::new(|req| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let md5 = req.header("content-md5").unwrap_or("").to_owned();
+            let name = req.target.split("Name=").nth(1).unwrap_or("x").to_owned();
+            (
+                201,
+                file_json(&format!("srv-{name}"), "1-s", &name, req.body.len(), &md5),
+            )
+        }));
+        let c = Client::new(&Credentials {
+            instance: base,
+            access_token: "t".into(),
+        })
+        .unwrap();
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-par-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..8 {
+            let n = s
+                .create_local_file(crate::ROOT_DIR_ID, &format!("f{i}"))
+                .unwrap();
+            let p = dir.join(format!("{i}"));
+            std::fs::write(&p, format!("c{i}")).unwrap();
+            let md5 = md5_base64(format!("c{i}").as_bytes());
+            s.set_local_content(n.ino, 2, &md5).unwrap();
+            s.enqueue_upload(n.ino, None, p.to_str().unwrap(), &md5, 2)
+                .unwrap();
+        }
+        let t = std::time::Instant::now();
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        let el = t.elapsed().as_secs_f64();
+        assert_eq!(st.done, 8);
+        assert!(el < 1.5, "took {el:.2}s");
+        assert_eq!(log.lock().unwrap().len(), 8);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn offline_keeps_op_pending() {
         let c = Client::new(&Credentials {
             instance: "http://127.0.0.1:1".into(),
@@ -372,9 +899,33 @@ mod tests {
         let n = s.create_local_file(crate::ROOT_DIR_ID, "x.txt").unwrap();
         s.enqueue_upload(n.ino, None, p.to_str().unwrap(), &md5_base64(b"x"), 1)
             .unwrap();
-        assert!(run_pending(&c, &mut s).unwrap_err().is_network());
+        assert!(
+            run_pending(&c, &mut s, &Ctx::default())
+                .unwrap_err()
+                .is_network()
+        );
         let ops = s.ops(true).unwrap();
         assert_eq!((ops.len(), ops[0].attempts), (1, 1));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn held_trash_ops_wait() {
+        let c = Client::new(&Credentials {
+            instance: "http://127.0.0.1:1".into(),
+            access_token: "t".into(),
+        })
+        .unwrap();
+        let mut s = Store::open_in_memory().unwrap();
+        crate::store::tests::initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_trash(f.ino, 30.0, false).unwrap();
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!(
+            (st.held, st.done),
+            (1, 0),
+            "held op not sent (no network error either)"
+        );
+        assert!(s.next_held_op().unwrap().is_some());
     }
 }

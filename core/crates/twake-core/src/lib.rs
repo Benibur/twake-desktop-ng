@@ -1,10 +1,15 @@
 //! Twake Desktop NG core library.
 //!
-//! - [`api`]: blocking client for the Twake (cozy-stack) files API.
-//! - [`store`]: local SQLite store (WAL): remote tree keyed by server id, feeds, content cache index.
-//! - [`sync`]: ingest of the remote changes feed (`/files/_changes`) into the store.
-//! - [`cache`]: on-demand content cache (download, md5 check, atomic install).
-//! - [`ops`]: executor of the offline queue (uploads, mkdir, rename/move, trash; If-Match).
+//! - [`api`]: blocking client for the Twake (cozy-stack) files API (personal and shared drives).
+//! - [`store`]: local SQLite store (WAL): sparse three-state tree keyed by server id, feeds,
+//!   content cache index, offline queue, conflicts, activity log, settings.
+//! - [`sync`]: ingest of the remote changes feeds (`/files/_changes`, shared drives) into the store.
+//! - [`planner`]: three-state comparison and conflict rules (architecture § 4.4, § 4.5).
+//! - [`cache`]: on-demand content cache (download, md5 check, atomic install), pending
+//!   folder promotion, LRU eviction.
+//! - [`ops`]: executor of the offline queue (uploads in parallel, mkdir, rename/move, trash,
+//!   restore; If-Match).
+//! - [`netwatch`]: fast offline detection (rtnetlink; NetworkManager over D-Bus when present).
 //! - [`realtime`]: WebSocket `/realtime/` subscription to `io.cozy.files`, used as a signal.
 //!
 //! Identity of an item is always its server id, never its path (ADR 003).
@@ -13,7 +18,9 @@ pub mod api;
 pub mod cache;
 pub mod error;
 pub mod model;
+pub mod netwatch;
 pub mod ops;
+pub mod planner;
 pub mod realtime;
 pub mod store;
 pub mod sync;
@@ -25,5 +32,19 @@ pub use error::{Error, Result};
 pub const ROOT_DIR_ID: &str = "io.cozy.files.root-dir";
 /// Server id of the trash directory (hidden from the mount).
 pub const TRASH_DIR_ID: &str = "io.cozy.files.trash-dir";
+/// Id of the local-only folder holding the shared drives ("Drives partagés"); never sent.
+pub const SHARED_DRIVES_DIR_ID: &str = "local.shared-drives-dir";
+/// Name of that folder in the mount.
+pub const SHARED_DRIVES_DIR_NAME: &str = "Drives partagés";
 /// Feed name of the personal drive in the `feeds` table.
 pub const PERSONAL_FEED: &str = "personal";
+
+/// Shared drive id of a feed name (`drive:<sharing id>`), None for the personal drive.
+pub fn drive_of(feed: &str) -> Option<&str> {
+    feed.strip_prefix("drive:")
+}
+
+/// Feed name of a shared drive.
+pub fn drive_feed(sharing_id: &str) -> String {
+    format!("drive:{sharing_id}")
+}

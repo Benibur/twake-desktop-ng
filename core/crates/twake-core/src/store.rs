@@ -1,28 +1,38 @@
 //! Local SQLite store (one file per account, WAL mode).
 //!
-//! `nodes` holds the remote tree, keyed by **server id** (ADR 003); the integer `ino`
-//! is a stable local handle used as FUSE inode number (never reused: AUTOINCREMENT).
-//! Every write to a node bumps a monotonically increasing `local_seq`, so
-//! "what changed locally since X" is an indexed query. `feeds` keeps the `last_seq`
-//! of each changes feed. `cache` indexes downloaded contents.
+//! `nodes` holds the tree, keyed by **server id** (ADR 003); the integer `ino` is a stable
+//! local handle used as FUSE inode number (never reused: AUTOINCREMENT). Every write to a
+//! node bumps a monotonically increasing `local_seq`, so "what changed locally since X" is an
+//! indexed query. `feeds` keeps the `last_seq` of each changes feed. `cache` indexes the
+//! downloaded **server** contents (never local edits: those live in the pending folder).
 //!
-//! Only the *remote* column set of the three-state model exists in this first slice.
-//! Local writes (FUSE create/write/mkdir/rename/unlink) update the node in place and queue
-//! an op in `ops` (offline queue); the op keeps the base revision used for `If-Match`.
-//! Op kinds: `upload` (create or update content), `mkdir`, `move` (rename and/or move),
-//! `trash` (DELETE /files/:id). Ops read the node's current name/parent when they run, so
-//! successive renames of one item collapse into a single PATCH.
-//! Items created locally get a temporary id (`tmp-…`) until the server assigns one; their
-//! children follow when the id is replaced.
+//! ## Three-state model (architecture § 4.1, ADR 003), stored sparsely
+//!
+//! - **remote** = the plain columns (`parent_id`, `name`, `size`, `md5`, `rev`, `mtime`,
+//!   `trashed`): the last state seen in the changes feed (or returned by our own requests).
+//! - **local** = `l_*` columns: local overrides, NULL when the local state equals the remote
+//!   one (the common case: a clean tree costs nothing).
+//! - **base** = `b_*` columns: the last synchronized state, snapshotted from the remote
+//!   columns when the local state first diverges; NULL when the node is clean.
+//!
+//! The visible state (what the mount shows) is `coalesce(l_x, x)`. Comparing local to base
+//! tells what changed on the device, remote to base what changed on the server (see
+//! `planner`). Items created locally (temporary id `tmp-…`) have no remote state: their plain
+//! columns hold the local state until the server assigns an id.
+//!
+//! Local writes queue an op in `ops` (offline queue): `upload` (create or update content),
+//! `mkdir`, `move` (rename and/or move), `trash` (DELETE /files/:id), `restore` (POST
+//! /files/trash/:id). Ops read the node's current visible name/parent when they run, so
+//! successive renames collapse into a single PATCH.
 
 use crate::model::{Change, ChangesPage};
 use crate::util::parse_rfc3339;
-use crate::{ROOT_DIR_ID, Result, TRASH_DIR_ID};
+use crate::{PERSONAL_FEED, ROOT_DIR_ID, Result, TRASH_DIR_ID};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -32,21 +42,25 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS nodes (
   ino        INTEGER PRIMARY KEY AUTOINCREMENT,
   id         TEXT NOT NULL UNIQUE,          -- server id (identity)
-  parent_id  TEXT,                          -- server dir_id (NULL for the root)
-  name       TEXT NOT NULL,
+  parent_id  TEXT,                          -- remote: server dir_id (NULL for the root)
+  name       TEXT NOT NULL,                 -- remote
   kind       TEXT NOT NULL CHECK (kind IN ('file', 'directory')),
-  size       INTEGER NOT NULL DEFAULT 0,
-  md5        TEXT,                          -- base64, as on the server
+  size       INTEGER NOT NULL DEFAULT 0,    -- remote
+  md5        TEXT,                          -- remote, base64 as on the server
   mime       TEXT,
   executable INTEGER NOT NULL DEFAULT 0,
-  rev        TEXT NOT NULL,                 -- server _rev (If-Match)
-  mtime      INTEGER NOT NULL DEFAULT 0,    -- updated_at, Unix seconds
-  trashed    INTEGER NOT NULL DEFAULT 0,
+  rev        TEXT NOT NULL,                 -- remote _rev
+  mtime      INTEGER NOT NULL DEFAULT 0,    -- remote updated_at, Unix seconds
+  trashed    INTEGER NOT NULL DEFAULT 0,    -- remote
   remote_seq TEXT,                          -- seq of the last change applied
   local_seq  INTEGER NOT NULL,              -- local change counter
-  feed       TEXT NOT NULL DEFAULT 'personal'
+  feed       TEXT NOT NULL DEFAULT 'personal',
+  -- local overrides (NULL = same as remote)
+  l_parent_id TEXT, l_name TEXT, l_size INTEGER, l_md5 TEXT, l_mtime INTEGER, l_trashed INTEGER,
+  -- base = last synchronized state (NULL = clean node)
+  b_rev TEXT, b_parent_id TEXT, b_name TEXT, b_md5 TEXT,
+  pinned     INTEGER NOT NULL DEFAULT 0     -- "always available" (inherited by children)
 );
-CREATE INDEX IF NOT EXISTS nodes_parent_name ON nodes (parent_id, name);
 CREATE INDEX IF NOT EXISTS nodes_local_seq ON nodes (local_seq);
 CREATE TABLE IF NOT EXISTS feeds (
   feed       TEXT PRIMARY KEY,
@@ -55,17 +69,18 @@ CREATE TABLE IF NOT EXISTS feeds (
 );
 CREATE TABLE IF NOT EXISTS ops (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind       TEXT NOT NULL,                 -- 'upload' | 'mkdir' | 'move' | 'trash'
+  kind       TEXT NOT NULL,                 -- upload | mkdir | move | trash | restore
   ino        INTEGER NOT NULL,              -- local handle: survives tmp id -> server id
-  base_rev   TEXT,                          -- If-Match (NULL: creation)
-  path       TEXT NOT NULL,                 -- content to send
+  base_rev   TEXT,                          -- If-Match (NULL: creation / current rev)
+  path       TEXT NOT NULL,                 -- content to send (pending folder)
   md5        TEXT NOT NULL,
   size       INTEGER NOT NULL,
   state      TEXT NOT NULL DEFAULT 'pending', -- pending | conflict | failed
   attempts   INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
   created_at INTEGER NOT NULL,
-  remote_id  TEXT                           -- 'trash' of an item no longer in nodes
+  remote_id  TEXT,                          -- 'trash' of an item no longer in nodes
+  not_before REAL NOT NULL DEFAULT 0        -- held until (Unix seconds): rm -r collapsing
 );
 CREATE INDEX IF NOT EXISTS ops_state ON ops (state, id);
 CREATE INDEX IF NOT EXISTS ops_ino ON ops (ino, state);
@@ -77,7 +92,66 @@ CREATE TABLE IF NOT EXISTS cache (
   path        TEXT NOT NULL,                -- file in the content cache dir
   last_access INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS cache_lru ON cache (last_access);
+CREATE TABLE IF NOT EXISTS conflicts (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind        TEXT NOT NULL,                -- content | name
+  orig_ino    INTEGER NOT NULL,             -- item that keeps the original name (server version)
+  copy_ino    INTEGER NOT NULL,             -- conflict copy (local version)
+  orig_name   TEXT NOT NULL,
+  copy_name   TEXT NOT NULL,
+  created_at  REAL NOT NULL,
+  state       TEXT NOT NULL DEFAULT 'open', -- open | resolved
+  resolution  TEXT
+);
+CREATE TABLE IF NOT EXISTS activity (
+  id    INTEGER PRIMARY KEY AUTOINCREMENT,
+  at    REAL NOT NULL,
+  kind  TEXT NOT NULL,
+  data  TEXT NOT NULL                       -- JSON object
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS shares (
+  sharing_id TEXT PRIMARY KEY,
+  kind       TEXT NOT NULL,                 -- folder (synchronized sharing) | drive (shared drive)
+  root_id    TEXT NOT NULL,                 -- shared directory (personal feed) / drive root
+  name       TEXT NOT NULL,
+  read_only  INTEGER NOT NULL DEFAULT 0,
+  owner      TEXT
+);
 "#;
+
+/// Indexes on the visible state (created after the v3 columns exist).
+const VISIBLE_INDEXES: &str = r#"
+DROP INDEX IF EXISTS nodes_parent_name;
+CREATE INDEX IF NOT EXISTS nodes_vis ON nodes (coalesce(l_parent_id, parent_id), coalesce(l_name, name));
+CREATE INDEX IF NOT EXISTS nodes_dirty ON nodes (ino) WHERE b_rev IS NOT NULL;
+CREATE INDEX IF NOT EXISTS nodes_pinned ON nodes (ino) WHERE pinned = 1;
+CREATE INDEX IF NOT EXISTS nodes_tmp ON nodes (id) WHERE id LIKE 'tmp-%';
+"#;
+
+/// Columns added by schema v3 (migration of older databases).
+const V3_NODE_COLUMNS: &[(&str, &str)] = &[
+    ("l_parent_id", "TEXT"),
+    ("l_name", "TEXT"),
+    ("l_size", "INTEGER"),
+    ("l_md5", "TEXT"),
+    ("l_mtime", "INTEGER"),
+    ("l_trashed", "INTEGER"),
+    ("b_rev", "TEXT"),
+    ("b_parent_id", "TEXT"),
+    ("b_name", "TEXT"),
+    ("b_md5", "TEXT"),
+    ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+];
+
+/// Maximum number of rows kept in `activity` (ring buffer).
+pub const ACTIVITY_KEEP: i64 = 500;
+/// Default cache size limit (10 GB).
+pub const DEFAULT_CACHE_LIMIT: u64 = 10 * 1000 * 1000 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -85,10 +159,31 @@ pub enum Kind {
     Directory,
 }
 
+/// Remote column set of a node.
+#[derive(Debug, Clone, Default)]
+pub struct Remote {
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub size: u64,
+    pub md5: Option<String>,
+    pub trashed: bool,
+}
+
+/// Base column set (last synchronized state) of a dirty node.
+#[derive(Debug, Clone, Default)]
+pub struct Base {
+    pub rev: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub md5: Option<String>,
+}
+
+/// A node as the mount sees it (visible state), plus its remote and base states.
 #[derive(Debug, Clone)]
 pub struct Node {
     pub ino: u64,
     pub id: String,
+    /// Visible parent (local override or remote).
     pub parent_id: Option<String>,
     pub name: String,
     pub kind: Kind,
@@ -96,38 +191,78 @@ pub struct Node {
     pub md5: Option<String>,
     pub mime: Option<String>,
     pub executable: bool,
+    /// Remote revision (If-Match).
     pub rev: String,
     pub mtime: i64,
     pub trashed: bool,
     pub remote_seq: Option<String>,
     pub local_seq: i64,
+    pub remote: Remote,
+    pub base: Option<Base>,
+    /// The visible content is a local edit (not the remote content).
+    pub local_content: bool,
+    /// The visible name/parent is a local override.
+    pub local_moved: bool,
+    /// Local override of the trashed flag (Some(true): deleted locally; Some(false): kept
+    /// visible while a restore is pending).
+    pub local_trashed: Option<bool>,
+    pub pinned: bool,
+    pub feed: String,
 }
 
 impl Node {
     pub fn is_dir(&self) -> bool {
         self.kind == Kind::Directory
     }
+    /// Created locally, not yet known by the server.
+    pub fn is_tmp(&self) -> bool {
+        self.id.starts_with(TMP_ID_PREFIX)
+    }
     fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
         let kind: String = r.get("kind")?;
+        let b_rev: Option<String> = r.get("b_rev")?;
+        let base = match b_rev {
+            Some(rev) => Some(Base {
+                rev,
+                parent_id: r.get("b_parent_id")?,
+                name: r.get::<_, Option<String>>("b_name")?.unwrap_or_default(),
+                md5: r.get("b_md5")?,
+            }),
+            None => None,
+        };
         Ok(Node {
             ino: r.get::<_, i64>("ino")? as u64,
             id: r.get("id")?,
-            parent_id: r.get("parent_id")?,
-            name: r.get("name")?,
+            parent_id: r.get("v_parent_id")?,
+            name: r.get("v_name")?,
             kind: if kind == "directory" {
                 Kind::Directory
             } else {
                 Kind::File
             },
-            size: r.get::<_, i64>("size")? as u64,
-            md5: r.get("md5")?,
+            size: r.get::<_, i64>("v_size")? as u64,
+            md5: r.get("v_md5")?,
             mime: r.get("mime")?,
             executable: r.get("executable")?,
             rev: r.get("rev")?,
-            mtime: r.get("mtime")?,
-            trashed: r.get("trashed")?,
+            mtime: r.get("v_mtime")?,
+            trashed: r.get("v_trashed")?,
             remote_seq: r.get("remote_seq")?,
             local_seq: r.get("local_seq")?,
+            remote: Remote {
+                parent_id: r.get("parent_id")?,
+                name: r.get("name")?,
+                size: r.get::<_, i64>("size")? as u64,
+                md5: r.get("md5")?,
+                trashed: r.get("trashed")?,
+            },
+            base,
+            local_content: r.get::<_, Option<String>>("l_md5")?.is_some(),
+            local_moved: r.get::<_, Option<String>>("l_parent_id")?.is_some()
+                || r.get::<_, Option<String>>("l_name")?.is_some(),
+            local_trashed: r.get::<_, Option<bool>>("l_trashed")?,
+            pinned: r.get("pinned")?,
+            feed: r.get("feed")?,
         })
     }
 }
@@ -156,6 +291,42 @@ pub struct Op {
     pub last_error: Option<String>,
     /// Server id to trash when the item is gone from `nodes` (replaced by a rename-over).
     pub remote_id: Option<String>,
+    pub not_before: f64,
+}
+
+/// An open or resolved conflict.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Conflict {
+    pub id: i64,
+    pub kind: String,
+    pub orig_ino: u64,
+    pub copy_ino: u64,
+    pub orig_name: String,
+    pub copy_name: String,
+    pub created_at: f64,
+    pub state: String,
+    pub resolution: Option<String>,
+}
+
+/// A sharing the account is a member of (recipient side).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Share {
+    pub sharing_id: String,
+    /// "folder" (synchronized into the personal drive) or "drive" (shared drive).
+    pub kind: String,
+    pub root_id: String,
+    pub name: String,
+    pub read_only: bool,
+    pub owner: Option<String>,
+}
+
+/// One entry of the activity log (JSON events consumed by the UI).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Activity {
+    pub id: i64,
+    pub at: f64,
+    pub kind: String,
+    pub data: serde_json::Value,
 }
 
 /// Prefix of temporary ids given to items created locally, before the server knows them.
@@ -183,18 +354,83 @@ pub struct TreeStats {
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
 
-const NODE_COLS: &str = "ino, id, parent_id, name, kind, size, md5, mime, executable, rev, mtime, \
-                         trashed, remote_seq, local_seq";
+pub(crate) fn now_f() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Visible-state expressions (the `nodes_vis` index matches these exactly).
+pub(crate) const V_PARENT: &str = "coalesce(l_parent_id, parent_id)";
+pub(crate) const V_NAME: &str = "coalesce(l_name, name)";
+pub(crate) const V_TRASHED: &str = "coalesce(l_trashed, trashed)";
+
+pub(crate) const NODE_COLS: &str = "ino, id, coalesce(l_parent_id, parent_id) AS v_parent_id, \
+    coalesce(l_name, name) AS v_name, kind, coalesce(l_size, size) AS v_size, \
+    coalesce(l_md5, md5) AS v_md5, mime, executable, rev, coalesce(l_mtime, mtime) AS v_mtime, \
+    coalesce(l_trashed, trashed) AS v_trashed, remote_seq, local_seq, parent_id, name, size, md5, \
+    trashed, b_rev, b_parent_id, b_name, b_md5, l_md5, l_parent_id, l_name, l_trashed, pinned, feed";
+
+const OP_COLS: &str = "id, kind, ino, base_rev, path, md5, size, state, attempts, last_error, \
+                       remote_id, not_before";
+
+fn op_from_row(r: &Row<'_>) -> rusqlite::Result<Op> {
+    Ok(Op {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        ino: r.get::<_, i64>(2)? as u64,
+        base_rev: r.get(3)?,
+        path: r.get(4)?,
+        md5: r.get(5)?,
+        size: r.get::<_, i64>(6)? as u64,
+        state: r.get(7)?,
+        attempts: r.get(8)?,
+        last_error: r.get(9)?,
+        remote_id: r.get(10)?,
+        not_before: r.get(11)?,
+    })
+}
+
+fn conflict_from_row(r: &Row<'_>) -> rusqlite::Result<Conflict> {
+    Ok(Conflict {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        orig_ino: r.get::<_, i64>(2)? as u64,
+        copy_ino: r.get::<_, i64>(3)? as u64,
+        orig_name: r.get(4)?,
+        copy_name: r.get(5)?,
+        created_at: r.get(6)?,
+        state: r.get(7)?,
+        resolution: r.get(8)?,
+    })
+}
+
+fn column_exists(conn: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT count(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        params![table, col],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )
+}
+
+fn table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![table],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -213,23 +449,28 @@ impl Store {
         // WAL: the FUSE threads read while the sync thread writes.
         let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
-        // Schema v1 -> v2: ops.remote_id (must run before SCHEMA, which indexes ops).
-        let has_ops: bool = conn.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'ops'",
-            [],
-            |r| r.get::<_, i64>(0).map(|n| n > 0),
-        )?;
-        if has_ops {
-            let has_col: bool = conn.query_row(
-                "SELECT count(*) FROM pragma_table_info('ops') WHERE name = 'remote_id'",
-                [],
-                |r| r.get::<_, i64>(0).map(|n| n > 0),
-            )?;
-            if !has_col {
+        // Migrations of older databases (before SCHEMA, which indexes the new columns).
+        if table_exists(&conn, "ops")? {
+            // v1 -> v2: ops.remote_id; v2 -> v3: ops.not_before.
+            if !column_exists(&conn, "ops", "remote_id")? {
                 conn.execute_batch("ALTER TABLE ops ADD COLUMN remote_id TEXT")?;
+            }
+            if !column_exists(&conn, "ops", "not_before")? {
+                conn.execute_batch(
+                    "ALTER TABLE ops ADD COLUMN not_before REAL NOT NULL DEFAULT 0",
+                )?;
+            }
+        }
+        if table_exists(&conn, "nodes")? {
+            // v2 -> v3: local and base column sets, pinning.
+            for (col, ty) in V3_NODE_COLUMNS {
+                if !column_exists(&conn, "nodes", col)? {
+                    conn.execute_batch(&format!("ALTER TABLE nodes ADD COLUMN {col} {ty}"))?;
+                }
             }
         }
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(VISIBLE_INDEXES)?;
         conn.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
             params![SCHEMA_VERSION.to_string()],
@@ -255,6 +496,15 @@ impl Store {
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))?)
     }
 
+    pub fn schema_version(&self) -> Result<i64> {
+        let v: String = self.conn.query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(v.parse().unwrap_or(0))
+    }
+
     pub fn last_seq(&self, feed: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -275,9 +525,28 @@ impl Store {
         Ok(v.parse().unwrap_or(0))
     }
 
+    pub fn meta_get(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn meta_set(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     /// Applies one page of the changes feed and moves the feed position, atomically:
     /// after a crash we either replay the whole page or none of it.
-    /// Returns the stats and the cache files made obsolete by deletions.
+    /// Only the remote columns are written: local overrides and the base stay, the planner
+    /// compares them afterwards. Returns the stats and the cache files made obsolete.
     pub fn apply_page(
         &mut self,
         feed: &str,
@@ -306,7 +575,28 @@ impl Store {
                    local_seq = excluded.local_seq, feed = excluded.feed \
                  WHERE nodes.rev IS NOT excluded.rev",
             )?;
-            let mut delete = tx.prepare_cached("DELETE FROM nodes WHERE id = ?1")?;
+            // A clean node is dropped; a node with local changes is kept as "gone on the
+            // server" (remote trashed, empty rev): the planner restores it with the local data.
+            // (A shared drive feed reports every change of the owner outside the drive as a
+            // deletion: only rows of this feed are concerned.)
+            let mut delete = tx.prepare_cached(
+                "DELETE FROM nodes WHERE id = ?1 AND feed = ?2 AND b_rev IS NULL \
+                 AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND state != 'failed')",
+            )?;
+            let mut gone = tx.prepare_cached(
+                "UPDATE nodes SET trashed = 1, rev = '', local_seq = ?2 WHERE id = ?1 AND feed = ?3",
+            )?;
+            // Root of a shared drive: shown under the local "Drives partagés" folder.
+            let drive_root: Option<String> = match crate::drive_of(feed) {
+                Some(sid) => tx
+                    .query_row(
+                        "SELECT root_id FROM shares WHERE sharing_id = ?1",
+                        params![sid],
+                        |r| r.get(0),
+                    )
+                    .optional()?,
+                None => None,
+            };
             let mut del_cache =
                 tx.prepare_cached("DELETE FROM cache WHERE id = ?1 RETURNING path")?;
             for change in &page.results {
@@ -315,7 +605,13 @@ impl Store {
                     if change.id == ROOT_DIR_ID {
                         continue; // never drop the root
                     }
-                    stats.deletes += delete.execute(params![change.id])? as u64;
+                    let n = delete.execute(params![change.id, feed])? as u64;
+                    if n == 0 {
+                        seq += 1;
+                        gone.execute(params![change.id, seq, feed])?;
+                        continue;
+                    }
+                    stats.deletes += n;
                     let paths: Vec<String> = del_cache
                         .query_map(params![change.id], |r| r.get(0))?
                         .collect::<rusqlite::Result<_>>()?;
@@ -326,7 +622,15 @@ impl Store {
                     continue;
                 };
                 seq += 1;
-                let n = upsert_doc(&mut upsert, change, doc, seq, feed)?;
+                let n = if drive_root.as_deref() == Some(change.id.as_str()) {
+                    let mut d = doc.clone();
+                    d.dir_id = Some(crate::SHARED_DRIVES_DIR_ID.to_owned());
+                    d.trashed = false;
+                    d.path = None;
+                    upsert_doc(&mut upsert, change, &d, seq, feed)?
+                } else {
+                    upsert_doc(&mut upsert, change, doc, seq, feed)?
+                };
                 if n == 1 {
                     stats.upserts += 1
                 } else {
@@ -368,8 +672,8 @@ impl Store {
     /// Visible child `name` of directory `parent_id` (trash excluded).
     pub fn child(&self, parent_id: &str, name: &str) -> Result<Option<Node>> {
         let sql = format!(
-            "SELECT {NODE_COLS} FROM nodes WHERE parent_id = ?1 AND name = ?2 AND trashed = 0 \
-             AND id != ?3 ORDER BY ino LIMIT 1"
+            "SELECT {NODE_COLS} FROM nodes WHERE {V_PARENT} = ?1 AND {V_NAME} = ?2 \
+             AND {V_TRASHED} = 0 AND id != ?3 ORDER BY ino LIMIT 1"
         );
         Ok(self
             .conn
@@ -381,8 +685,8 @@ impl Store {
     /// Visible children of directory `parent_id`, sorted by name.
     pub fn children(&self, parent_id: &str) -> Result<Vec<Node>> {
         let sql = format!(
-            "SELECT {NODE_COLS} FROM nodes WHERE parent_id = ?1 AND trashed = 0 AND id != ?2 \
-             ORDER BY name"
+            "SELECT {NODE_COLS} FROM nodes WHERE {V_PARENT} = ?1 AND {V_TRASHED} = 0 AND id != ?2 \
+             ORDER BY v_name"
         );
         let mut st = self.conn.prepare_cached(&sql)?;
         let rows = st.query_map(params![parent_id, TRASH_DIR_ID], Node::from_row)?;
@@ -397,7 +701,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Path computed from the names up to the root (a mere attribute, never a key).
+    /// Path computed from the visible names up to the root (a mere attribute, never a key).
     pub fn path_of(&self, node: &Node) -> Result<String> {
         let mut parts = Vec::new();
         let mut cur = node.clone();
@@ -420,6 +724,25 @@ impl Store {
         Ok(format!("/{}", parts.join("/")))
     }
 
+    /// Visible ancestors of `node`, nearest first (root excluded).
+    pub fn ancestors(&self, node: &Node) -> Result<Vec<Node>> {
+        let mut out = Vec::new();
+        let mut pid = node.parent_id.clone();
+        while let Some(p) = pid {
+            if p == ROOT_DIR_ID || out.len() > 4096 {
+                break;
+            }
+            match self.node_by_id(&p)? {
+                Some(n) => {
+                    pid = n.parent_id.clone();
+                    out.push(n);
+                }
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
     /// Resolves a "/a/b/c" path from the root, through visible nodes only.
     pub fn resolve(&self, path: &str) -> Result<Option<Node>> {
         let mut cur = match self.node_by_id(ROOT_DIR_ID)? {
@@ -437,14 +760,15 @@ impl Store {
 
     pub fn tree_stats(&self) -> Result<TreeStats> {
         let mut s = TreeStats::default();
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "WITH RECURSIVE t(id, kind, size) AS ( \
                SELECT id, kind, size FROM nodes WHERE id = ?1 \
                UNION ALL \
-               SELECT n.id, n.kind, n.size FROM nodes n JOIN t ON n.parent_id = t.id \
-               WHERE n.trashed = 0 AND n.id != ?2 AND t.kind = 'directory') \
-             SELECT kind, count(*), coalesce(sum(size), 0) FROM t WHERE id != ?1 GROUP BY kind",
-        )?;
+               SELECT n.id, n.kind, coalesce(n.l_size, n.size) FROM nodes n JOIN t \
+                 ON coalesce(n.l_parent_id, n.parent_id) = t.id \
+               WHERE {V_TRASHED} = 0 AND n.id != ?2 AND t.kind = 'directory') \
+             SELECT kind, count(*), coalesce(sum(size), 0) FROM t WHERE id != ?1 GROUP BY kind"
+        ))?;
         let rows = st.query_map(params![ROOT_DIR_ID, TRASH_DIR_ID], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -478,6 +802,8 @@ impl Store {
         Ok(s)
     }
 
+    // ---------------------------------------------------------------- content cache
+
     pub fn cache_get(&self, id: &str) -> Result<Option<CacheEntry>> {
         Ok(self
             .conn
@@ -494,15 +820,15 @@ impl Store {
             .optional()?)
     }
 
-    /// Cached content usable for `node`: same md5 as the current remote content.
+    /// Cached **server** content usable for `node`: same md5 as its remote content.
     /// (A rename changes the rev but not the content: no re-download.)
     pub fn cache_valid_for(&self, node: &Node) -> Result<Option<CacheEntry>> {
         Ok(self
             .cache_get(&node.id)?
-            .filter(|c| Some(&c.md5) == node.md5.as_ref()))
+            .filter(|c| Some(&c.md5) == node.remote.md5.as_ref()))
     }
 
-    /// Records a downloaded content; returns the path it replaces, if any.
+    /// Records a cached content; returns the path it replaces, if any.
     pub fn cache_put(&self, e: &CacheEntry) -> Result<Option<String>> {
         let old = self
             .cache_get(&e.id)?
@@ -517,7 +843,376 @@ impl Store {
         Ok(old)
     }
 
-    fn bump_local_seq(&self) -> Result<i64> {
+    pub fn cache_touch(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE cache SET last_access = ?2 WHERE id = ?1",
+            params![id, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Total size of the content cache (bytes) and number of entries.
+    pub fn cache_usage(&self) -> Result<(u64, u64)> {
+        Ok(self.conn.query_row(
+            "SELECT coalesce(sum(size), 0), count(*) FROM cache",
+            [],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+        )?)
+    }
+
+    /// Cache entries in eviction order (least recently used first), excluding the contents
+    /// of pinned items (explicitly or through an ancestor).
+    pub fn cache_eviction_candidates(&self, limit: usize) -> Result<Vec<CacheEntry>> {
+        let sql = format!(
+            "WITH RECURSIVE p(id) AS ( \
+               SELECT id FROM nodes WHERE pinned = 1 \
+               UNION SELECT n.id FROM nodes n JOIN p ON {V_PARENT} = p.id) \
+             SELECT c.id, c.rev, c.md5, c.size, c.path FROM cache c \
+             WHERE c.id NOT IN (SELECT id FROM p) ORDER BY c.last_access, c.rowid LIMIT ?1"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params![limit as i64], |r| {
+            Ok(CacheEntry {
+                id: r.get(0)?,
+                rev: r.get(1)?,
+                md5: r.get(2)?,
+                size: r.get::<_, i64>(3)? as u64,
+                path: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn cache_remove(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "DELETE FROM cache WHERE id = ?1 RETURNING path",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    // ---------------------------------------------------------------- settings, pinning
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Cache size limit in bytes (setting `cache_limit_bytes`, default 10 GB).
+    pub fn cache_limit(&self) -> Result<u64> {
+        Ok(self
+            .setting("cache_limit_bytes")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_CACHE_LIMIT))
+    }
+
+    /// Sets or clears the "always available" flag of a node.
+    pub fn set_pinned(&self, ino: u64, pinned: bool) -> Result<()> {
+        let seq = self.bump_local_seq()?;
+        self.conn.execute(
+            "UPDATE nodes SET pinned = ?2, local_seq = ?3 WHERE ino = ?1",
+            params![ino as i64, pinned, seq],
+        )?;
+        Ok(())
+    }
+
+    /// True when the node or one of its visible ancestors is pinned.
+    pub fn is_pinned(&self, node: &Node) -> Result<bool> {
+        if node.pinned {
+            return Ok(true);
+        }
+        Ok(self.ancestors(node)?.iter().any(|a| a.pinned))
+    }
+
+    /// Visible files under pinned roots whose content is not on the device (or outdated):
+    /// to download eagerly. Files with a local edit are skipped (their content is local).
+    pub fn pinned_to_fetch(&self, limit: usize) -> Result<Vec<Node>> {
+        let sql = format!(
+            "WITH RECURSIVE p(ino) AS ( \
+               SELECT ino FROM nodes WHERE pinned = 1 AND {V_TRASHED} = 0 \
+               UNION SELECT n.ino FROM nodes n JOIN nodes d ON coalesce(n.l_parent_id, n.parent_id) = d.id \
+                 JOIN p ON d.ino = p.ino WHERE coalesce(n.l_trashed, n.trashed) = 0) \
+             SELECT {NODE_COLS} FROM nodes WHERE ino IN (SELECT ino FROM p) \
+               AND kind = 'file' AND l_md5 IS NULL AND id NOT LIKE 'tmp-%' AND size > 0 \
+               AND NOT EXISTS (SELECT 1 FROM cache c WHERE c.id = nodes.id AND c.md5 = nodes.md5) \
+             LIMIT ?1"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params![limit as i64], Node::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Number of pinned roots and of files under them.
+    pub fn pinned_counts(&self) -> Result<(u64, u64)> {
+        let sql = format!(
+            "WITH RECURSIVE p(id, kind) AS ( \
+               SELECT id, kind FROM nodes WHERE pinned = 1 \
+               UNION SELECT n.id, n.kind FROM nodes n JOIN p ON {V_PARENT} = p.id \
+                 WHERE {V_TRASHED} = 0) \
+             SELECT (SELECT count(*) FROM nodes WHERE pinned = 1), \
+                    (SELECT count(*) FROM p WHERE kind = 'file')"
+        );
+        Ok(self.conn.query_row(&sql, [], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+        })?)
+    }
+
+    // ---------------------------------------------------------------- activity log
+
+    /// Appends a JSON event to the activity log (ring buffer of [`ACTIVITY_KEEP`] rows).
+    pub fn log_activity(&self, kind: &str, data: serde_json::Value) -> Result<i64> {
+        let id = self.conn.query_row(
+            "INSERT INTO activity (at, kind, data) VALUES (?1, ?2, ?3) RETURNING id",
+            params![now_f(), kind, data.to_string()],
+            |r| r.get::<_, i64>(0),
+        )?;
+        if id % 50 == 0 {
+            self.conn.execute(
+                "DELETE FROM activity WHERE id <= ?1",
+                params![id - ACTIVITY_KEEP],
+            )?;
+        }
+        Ok(id)
+    }
+
+    /// Activity entries after `after_id` (oldest first), at most `limit`.
+    pub fn activity_since(&self, after_id: i64, limit: usize) -> Result<Vec<Activity>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT id, at, kind, data FROM activity WHERE id > ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![after_id, limit as i64], |r| {
+            let data: String = r.get(3)?;
+            Ok(Activity {
+                id: r.get(0)?,
+                at: r.get(1)?,
+                kind: r.get(2)?,
+                data: serde_json::from_str(&data).unwrap_or_default(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The `limit` most recent activity entries (newest first).
+    pub fn activity_recent(&self, limit: usize) -> Result<Vec<Activity>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT id, at, kind, data FROM activity ORDER BY id DESC LIMIT ?1")?;
+        let rows = st.query_map(params![limit as i64], |r| {
+            let data: String = r.get(3)?;
+            Ok(Activity {
+                id: r.get(0)?,
+                at: r.get(1)?,
+                kind: r.get(2)?,
+                data: serde_json::from_str(&data).unwrap_or_default(),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn last_activity_id(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT coalesce(max(id), 0) FROM activity", [], |r| {
+                r.get(0)
+            })?)
+    }
+
+    // ---------------------------------------------------------------- conflicts
+
+    pub fn conflicts(&self, only_open: bool) -> Result<Vec<Conflict>> {
+        let sql = format!(
+            "SELECT id, kind, orig_ino, copy_ino, orig_name, copy_name, created_at, state, resolution \
+             FROM conflicts {} ORDER BY id",
+            if only_open {
+                "WHERE state = 'open'"
+            } else {
+                ""
+            }
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map([], conflict_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn conflict(&self, id: i64) -> Result<Option<Conflict>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, kind, orig_ino, copy_ino, orig_name, copy_name, created_at, state, resolution \
+                 FROM conflicts WHERE id = ?1",
+                params![id],
+                conflict_from_row,
+            )
+            .optional()?)
+    }
+
+    /// True when `ino` is the original or the copy of an open conflict.
+    pub fn in_open_conflict(&self, ino: u64) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM conflicts WHERE state = 'open' AND (orig_ino = ?1 OR copy_ino = ?1)",
+            params![ino as i64],
+            |r| r.get::<_, i64>(0).map(|n| n > 0),
+        )?)
+    }
+
+    pub fn add_conflict(
+        &self,
+        kind: &str,
+        orig_ino: u64,
+        copy_ino: u64,
+        orig_name: &str,
+        copy_name: &str,
+    ) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "INSERT INTO conflicts (kind, orig_ino, copy_ino, orig_name, copy_name, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+            params![
+                kind,
+                orig_ino as i64,
+                copy_ino as i64,
+                orig_name,
+                copy_name,
+                now_f()
+            ],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn close_conflict(&self, id: i64, resolution: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE conflicts SET state = 'resolved', resolution = ?2 WHERE id = ?1",
+            params![id, resolution],
+        )?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- sharings
+
+    /// Records (or updates) a sharing the account is a member of.
+    pub fn upsert_share(&self, s: &Share) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO shares (sharing_id, kind, root_id, name, read_only, owner) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (sharing_id) DO UPDATE SET \
+             kind = excluded.kind, root_id = excluded.root_id, name = excluded.name, \
+             read_only = excluded.read_only, owner = excluded.owner",
+            params![
+                s.sharing_id,
+                s.kind,
+                s.root_id,
+                s.name,
+                s.read_only,
+                s.owner
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn shares(&self) -> Result<Vec<Share>> {
+        let mut st = self.conn.prepare(
+            "SELECT sharing_id, kind, root_id, name, read_only, owner FROM shares ORDER BY name",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(Share {
+                sharing_id: r.get(0)?,
+                kind: r.get(1)?,
+                root_id: r.get(2)?,
+                name: r.get(3)?,
+                read_only: r.get(4)?,
+                owner: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The local "Drives partagés" folder (only once the account is member of a drive).
+    pub fn ensure_shared_drives_dir(&self) -> Result<()> {
+        let seq = self.bump_local_seq()?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO nodes (id, parent_id, name, kind, rev, local_seq, feed) \
+             VALUES (?1, ?2, ?3, 'directory', 'local', ?4, 'local')",
+            params![
+                crate::SHARED_DRIVES_DIR_ID,
+                ROOT_DIR_ID,
+                crate::SHARED_DRIVES_DIR_NAME,
+                seq
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// True when the account may not change `node` or its content: inside a folder shared
+    /// read-only with us, in a shared drive where we are a read-only member, or the local
+    /// "Drives partagés" folder itself.
+    pub fn is_read_only(&self, node: &Node) -> Result<bool> {
+        if node.id == crate::SHARED_DRIVES_DIR_ID {
+            return Ok(true);
+        }
+        if let Some(sid) = crate::drive_of(&node.feed) {
+            let ro: Option<bool> = self
+                .conn
+                .query_row(
+                    "SELECT read_only FROM shares WHERE sharing_id = ?1",
+                    params![sid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            return Ok(ro.unwrap_or(false));
+        }
+        let any_ro: bool = self.conn.query_row(
+            "SELECT count(*) FROM shares WHERE read_only = 1 AND kind = 'folder'",
+            [],
+            |r| r.get::<_, i64>(0).map(|n| n > 0),
+        )?;
+        if !any_ro {
+            return Ok(false);
+        }
+        let mut ids = vec![node.id.clone()];
+        ids.extend(self.ancestors(node)?.into_iter().map(|a| a.id));
+        let mut st = self.conn.prepare_cached(
+            "SELECT count(*) FROM shares WHERE read_only = 1 AND kind = 'folder' AND root_id = ?1",
+        )?;
+        for id in ids {
+            if st.query_row(params![id], |r| r.get::<_, i64>(0))? > 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Feeds to pull: the personal drive, then each shared drive.
+    pub fn feeds_to_pull(&self) -> Result<Vec<String>> {
+        let mut v = vec![PERSONAL_FEED.to_owned()];
+        let mut st = self
+            .conn
+            .prepare("SELECT sharing_id FROM shares WHERE kind = 'drive' ORDER BY sharing_id")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        for r in rows {
+            v.push(crate::drive_feed(&r?));
+        }
+        Ok(v)
+    }
+
+    // ---------------------------------------------------------------- local changes
+
+    pub(crate) fn bump_local_seq(&self) -> Result<i64> {
         let seq: String = self.conn.query_row(
             "UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'local_seq' RETURNING value",
             [],
@@ -526,7 +1221,7 @@ impl Store {
         Ok(seq.parse().unwrap_or(0))
     }
 
-    fn tmp_id() -> String {
+    pub(crate) fn tmp_id() -> String {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -540,31 +1235,47 @@ impl Store {
     pub fn create_local_file(&self, parent_id: &str, name: &str) -> Result<Node> {
         let id = Self::tmp_id();
         let seq = self.bump_local_seq()?;
+        let feed = self.feed_of(parent_id)?;
         self.conn.execute(
-            "INSERT INTO nodes (id, parent_id, name, kind, size, md5, rev, mtime, local_seq) \
-             VALUES (?1, ?2, ?3, 'file', 0, ?4, '', ?5, ?6)",
+            "INSERT INTO nodes (id, parent_id, name, kind, size, md5, rev, mtime, local_seq, feed) \
+             VALUES (?1, ?2, ?3, 'file', 0, ?4, '', ?5, ?6, ?7)",
             params![
                 id,
                 parent_id,
                 name,
                 crate::util::md5_base64(b""),
                 now(),
-                seq
+                seq,
+                feed
             ],
         )?;
         self.node_by_id(&id)?
             .ok_or_else(|| crate::Error::Other("insert failed".into()))
     }
 
+    /// Feed (personal drive or shared drive) a new child of `parent_id` belongs to.
+    pub fn feed_of(&self, parent_id: &str) -> Result<String> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT feed FROM nodes WHERE id = ?1",
+                params![parent_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| PERSONAL_FEED.to_owned()))
+    }
+
     /// Creates a local directory (temporary id) in `parent_id` and queues its creation.
     pub fn create_local_dir(&mut self, parent_id: &str, name: &str) -> Result<Node> {
         let id = Self::tmp_id();
+        let feed = self.feed_of(parent_id)?;
         let tx = self.conn.transaction()?;
         let seq = bump_seq(&tx)?;
         tx.execute(
-            "INSERT INTO nodes (id, parent_id, name, kind, rev, mtime, local_seq) \
-             VALUES (?1, ?2, ?3, 'directory', '', ?4, ?5)",
-            params![id, parent_id, name, now(), seq],
+            "INSERT INTO nodes (id, parent_id, name, kind, rev, mtime, local_seq, feed) \
+             VALUES (?1, ?2, ?3, 'directory', '', ?4, ?5, ?6)",
+            params![id, parent_id, name, now(), seq, feed],
         )?;
         let ino = tx.last_insert_rowid();
         tx.execute(
@@ -586,68 +1297,116 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let seq = bump_seq(&tx)?;
-        tx.execute(
-            "UPDATE nodes SET parent_id = ?2, name = ?3, local_seq = ?4 WHERE ino = ?1",
-            params![ino as i64, new_parent_id, new_name, seq],
-        )?;
-        if !id.starts_with(TMP_ID_PREFIX) {
+        if id.starts_with(TMP_ID_PREFIX) {
+            tx.execute(
+                "UPDATE nodes SET parent_id = ?2, name = ?3, local_seq = ?4 WHERE ino = ?1",
+                params![ino as i64, new_parent_id, new_name, seq],
+            )?;
+        } else {
+            snapshot_base(&tx, ino)?;
+            // A local value equal to the remote one is no override (NULL).
+            tx.execute(
+                "UPDATE nodes SET l_parent_id = nullif(?2, parent_id), l_name = nullif(?3, name), \
+                 local_seq = ?4 WHERE ino = ?1",
+                params![ino as i64, new_parent_id, new_name, seq],
+            )?;
             let pending: i64 = tx.query_row(
                 "SELECT count(*) FROM ops WHERE ino = ?1 AND kind = 'move' AND state = 'pending'",
                 params![ino as i64],
                 |r| r.get(0),
             )?;
             if pending == 0 {
+                let base: String = tx.query_row(
+                    "SELECT coalesce(b_rev, rev) FROM nodes WHERE ino = ?1",
+                    params![ino as i64],
+                    |r| r.get(0),
+                )?;
+                let _ = rev;
                 tx.execute(
                     "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
                      VALUES ('move', ?1, ?2, '', '', 0, ?3)",
-                    params![ino as i64, rev, now()],
+                    params![ino as i64, base, now()],
                 )?;
             }
+            clean_if_synced(&tx, ino)?;
         }
         tx.commit()?;
         Ok(())
     }
 
     /// Local deletion of node `ino` (unlink / rmdir): the item goes to the Twake trash.
-    /// An item never sent to the server is simply dropped with its pending ops.
-    /// Returns content files made obsolete (work files of dropped uploads, cached content).
-    pub fn local_trash(&mut self, ino: u64) -> Result<Vec<String>> {
+    ///
+    /// - An item never sent to the server is simply dropped with its pending ops (unless
+    ///   `keep_upload`: its creation is still sent, then trashed — used by conflict
+    ///   resolution so that a conflict copy is never lost).
+    /// - A server item is hidden at once and a `trash` op is queued, **held** for `hold_s`
+    ///   seconds (and every held trash op is pushed back): `rm -r` unlinks the children
+    ///   first, then removes the directory; when the `rmdir` of the parent arrives, the
+    ///   children's ops are collapsed into a single trash of the directory (restorable as
+    ///   one item). A pending content upload is kept and sent before the trash, so a local
+    ///   edit ends up in the Twake trash (and its version history), not lost.
+    ///
+    /// Returns content files made obsolete (work files of dropped uploads).
+    pub fn local_trash(&mut self, ino: u64, hold_s: f64, keep_upload: bool) -> Result<Vec<String>> {
         let tx = self.conn.transaction()?;
-        let (id, rev): (String, String) = tx.query_row(
-            "SELECT id, rev FROM nodes WHERE ino = ?1",
+        let (id, is_dir): (String, bool) = tx.query_row(
+            "SELECT id, kind = 'directory' FROM nodes WHERE ino = ?1",
             params![ino as i64],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let mut obsolete: Vec<String> = {
+        let mut obsolete: Vec<String> = Vec::new();
+        let not_before = now_f() + hold_s;
+        if id.starts_with(TMP_ID_PREFIX) && !keep_upload {
             let mut st = tx.prepare(
-                "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind IN ('upload', 'move', 'mkdir') \
-                 RETURNING path",
+                "DELETE FROM ops WHERE ino = ?1 AND state IN ('pending', 'conflict') RETURNING path",
             )?;
-            st.query_map(params![ino as i64], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-                .into_iter()
-                .filter(|p| !p.is_empty())
-                .collect()
-        };
-        if id.starts_with(TMP_ID_PREFIX) {
-            tx.execute("DELETE FROM nodes WHERE ino = ?1", params![ino as i64])?;
-            let mut st = tx.prepare("DELETE FROM cache WHERE id = ?1 RETURNING path")?;
             obsolete.extend(
-                st.query_map(params![id], |r| r.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?,
+                st.query_map(params![ino as i64], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+                    .into_iter()
+                    .filter(|p| !p.is_empty()),
             );
-        } else {
+            drop(st);
+            tx.execute("DELETE FROM nodes WHERE ino = ?1", params![ino as i64])?;
+        } else if id.starts_with(TMP_ID_PREFIX) {
+            // Keep the creation; trash right after it (ops run in queue order).
             let seq = bump_seq(&tx)?;
             tx.execute(
                 "UPDATE nodes SET trashed = 1, local_seq = ?2 WHERE ino = ?1",
                 params![ino as i64, seq],
             )?;
             tx.execute(
-                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
-                 VALUES ('trash', ?1, ?2, '', '', 0, ?3)",
-                params![ino as i64, rev, now()],
+                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at, not_before) \
+                 VALUES ('trash', ?1, NULL, '', '', 0, ?2, ?3)",
+                params![ino as i64, now(), not_before],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind IN ('move', 'trash')",
+                params![ino as i64],
+            )?;
+            snapshot_base(&tx, ino)?;
+            let seq = bump_seq(&tx)?;
+            tx.execute(
+                "UPDATE nodes SET l_trashed = 1, local_seq = ?2 WHERE ino = ?1",
+                params![ino as i64, seq],
+            )?;
+            if is_dir {
+                // rm -r: the children deleted just before are covered by this trash.
+                collapse_children(&tx, &id)?;
+            }
+            tx.execute(
+                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at, not_before) \
+                 SELECT 'trash', ino, coalesce(b_rev, rev), '', '', 0, ?2, ?3 FROM nodes WHERE ino = ?1",
+                params![ino as i64, now(), not_before],
             )?;
         }
+        // Every held trash op waits for the end of the burst.
+        tx.execute(
+            "UPDATE ops SET not_before = ?1 WHERE kind = 'trash' AND state = 'pending' AND not_before > 0 \
+             AND not_before < ?1",
+            params![not_before],
+        )?;
         tx.commit()?;
         obsolete.sort();
         obsolete.dedup();
@@ -656,10 +1415,10 @@ impl Store {
 
     /// Rename-over of a file ("atomic save": write a temp file, rename it onto the target).
     /// The source row `src_ino` keeps its inode (the kernel now maps the target name to it)
-    /// and takes the **identity of the target** (server id, rev): its content is uploaded as
-    /// a new version of the target (`PUT` with `If-Match: <target rev>`). The target row is
-    /// dropped; a source that already existed on the server is trashed there.
-    /// `content` is the file holding the source content when no upload of it is pending.
+    /// and takes the **identity of the target** (server id, remote state, base): its content
+    /// is uploaded as a new version of the target (`PUT` with `If-Match: <target base rev>`).
+    /// The target row is dropped; a source that already existed on the server is trashed.
+    /// `content` is the pending file holding the source content when no upload is pending.
     /// Returns content files made obsolete.
     pub fn replace_target(
         &mut self,
@@ -667,19 +1426,16 @@ impl Store {
         dst_ino: u64,
         content: Option<(&str, &str, u64)>,
     ) -> Result<Vec<String>> {
+        let src = self
+            .node_by_ino(src_ino)?
+            .ok_or_else(|| crate::Error::NotFound(format!("ino {src_ino}")))?;
+        let dst = self
+            .node_by_ino(dst_ino)?
+            .ok_or_else(|| crate::Error::NotFound(format!("ino {dst_ino}")))?;
         let tx = self.conn.transaction()?;
-        let get = |ino: u64| -> rusqlite::Result<(String, String, Option<String>, String)> {
-            tx.query_row(
-                "SELECT id, rev, parent_id, name FROM nodes WHERE ino = ?1",
-                params![ino as i64],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-        };
-        let (src_id, _src_rev, _, _) = get(src_ino)?;
-        let (dst_id, dst_rev, dst_parent, dst_name) = get(dst_ino)?;
         let mut obsolete = Vec::new();
-        // Target: drop its row, pending uploads (superseded) and cached content; its pending
-        // rename/move/trash ops now apply to the source row, which carries its identity.
+        // Target: pending uploads are superseded; its other pending ops (move/trash) now
+        // apply to the source row, which carries its identity.
         {
             let mut st = tx.prepare(
                 "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind = 'upload' RETURNING path",
@@ -688,24 +1444,14 @@ impl Store {
                 st.query_map(params![dst_ino as i64], |r| r.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?,
             );
-            let mut st = tx.prepare("DELETE FROM cache WHERE id = ?1 RETURNING path")?;
-            obsolete.extend(
-                st.query_map(params![dst_id], |r| r.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?,
-            );
         }
         tx.execute(
             "UPDATE ops SET ino = ?2 WHERE ino = ?1 AND state = 'pending'",
             params![dst_ino as i64, -(src_ino as i64)],
         )?; // parked under a negative ino while the source ops are rewritten
         tx.execute("DELETE FROM nodes WHERE ino = ?1", params![dst_ino as i64])?;
-        // Source: its own server identity (if any) is trashed; its pending moves are void.
-        if !src_id.starts_with(TMP_ID_PREFIX) {
-            let src_rev: String = tx.query_row(
-                "SELECT rev FROM nodes WHERE ino = ?1",
-                params![src_ino as i64],
-                |r| r.get(0),
-            )?;
+        if !src.is_tmp() {
+            // The source's own server identity is trashed; its pending moves are void.
             tx.execute(
                 "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind IN ('move', 'trash')",
                 params![src_ino as i64],
@@ -713,10 +1459,16 @@ impl Store {
             tx.execute(
                 "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at, remote_id) \
                  VALUES ('trash', 0, ?1, '', '', 0, ?2, ?3)",
-                params![src_rev, now(), src_id],
+                params![
+                    src.base
+                        .as_ref()
+                        .map(|b| b.rev.clone())
+                        .unwrap_or(src.rev.clone()),
+                    now(),
+                    src.id
+                ],
             )?;
         } else {
-            // Never created on the server: nothing to trash, a pending mkdir cannot exist (file).
             tx.execute(
                 "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind = 'move'",
                 params![src_ino as i64],
@@ -726,29 +1478,78 @@ impl Store {
             "UPDATE ops SET ino = ?1 WHERE ino = ?2",
             params![src_ino as i64, -(src_ino as i64)],
         )?;
-        // Re-key the source's cached content under the target id.
-        tx.execute(
-            "UPDATE cache SET id = ?2 WHERE id = ?1",
-            params![src_id, dst_id],
-        )?;
+        // Source row: identity and remote state of the target; visible content = source
+        // content (local edit); visible location = the target's; base = the target's base.
+        let (b_rev, b_parent, b_name, b_md5) = match &dst.base {
+            Some(b) => (
+                b.rev.clone(),
+                b.parent_id.clone(),
+                b.name.clone(),
+                b.md5.clone(),
+            ),
+            None => (
+                dst.rev.clone(),
+                dst.remote.parent_id.clone(),
+                dst.remote.name.clone(),
+                dst.remote.md5.clone(),
+            ),
+        };
         let seq = bump_seq(&tx)?;
+        let dst_tmp = dst.is_tmp();
         tx.execute(
-            "UPDATE nodes SET id = ?2, rev = ?3, parent_id = ?4, name = ?5, trashed = 0, \
-             mtime = ?6, local_seq = ?7 WHERE ino = ?1",
+            "UPDATE nodes SET id = ?2, rev = ?3, parent_id = ?4, name = ?5, size = ?6, md5 = ?7, \
+               trashed = ?8, mime = ?9, feed = ?10, local_seq = ?11, \
+               l_parent_id = NULL, l_name = NULL, l_trashed = NULL, \
+               l_size = ?12, l_md5 = ?13, l_mtime = ?14, \
+               b_rev = ?15, b_parent_id = ?16, b_name = ?17, b_md5 = ?18 WHERE ino = ?1",
             params![
                 src_ino as i64,
-                dst_id,
-                dst_rev,
-                dst_parent,
-                dst_name,
+                dst.id,
+                dst.rev,
+                dst.remote.parent_id,
+                dst.remote.name,
+                dst.remote.size as i64,
+                dst.remote.md5,
+                dst.remote.trashed,
+                dst.mime,
+                dst.feed,
+                seq,
+                src.size as i64,
+                src.md5,
                 now(),
-                seq
+                b_rev,
+                b_parent,
+                b_name,
+                b_md5,
             ],
         )?;
+        if dst_tmp {
+            // Target never sent: plain columns are its local state; no base.
+            tx.execute(
+                "UPDATE nodes SET size = ?2, md5 = ?3, parent_id = ?4, name = ?5, mtime = ?6, \
+                 l_size = NULL, l_md5 = NULL, l_mtime = NULL, b_rev = NULL, b_parent_id = NULL, \
+                 b_name = NULL, b_md5 = NULL WHERE ino = ?1",
+                params![
+                    src_ino as i64,
+                    src.size as i64,
+                    src.md5,
+                    dst.parent_id,
+                    dst.name,
+                    now()
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE nodes SET l_parent_id = nullif(?2, parent_id), l_name = nullif(?3, name) \
+                 WHERE ino = ?1",
+                params![src_ino as i64, dst.parent_id, dst.name],
+            )?;
+        }
+        let base = if dst_tmp { None } else { Some(b_rev) };
         // The source content becomes a new version of the target.
         let updated = tx.execute(
             "UPDATE ops SET base_rev = ?2 WHERE ino = ?1 AND state = 'pending' AND kind = 'upload'",
-            params![src_ino as i64, dst_rev],
+            params![src_ino as i64, base],
         )?;
         if updated == 0 {
             let (path, md5, size) =
@@ -756,19 +1557,50 @@ impl Store {
             tx.execute(
                 "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
                  VALUES ('upload', ?1, ?2, ?3, ?4, ?5, ?6)",
-                params![src_ino as i64, dst_rev, path, md5, size as i64, now()],
+                params![src_ino as i64, base, path, md5, size as i64, now()],
             )?;
         }
         tx.commit()?;
         Ok(obsolete)
     }
 
-    /// Pending upload op of node `ino`, if any.
+    /// Pending (or parked) upload op of node `ino`, if any: its file holds the local content.
     pub fn pending_upload(&self, ino: u64) -> Result<Option<Op>> {
+        let sql = format!(
+            "SELECT {OP_COLS} FROM ops WHERE ino = ?1 AND kind = 'upload' \
+             AND state IN ('pending', 'conflict') ORDER BY id DESC LIMIT 1"
+        );
         Ok(self
-            .ops(true)?
-            .into_iter()
-            .find(|o| o.ino == ino && o.kind == "upload"))
+            .conn
+            .prepare_cached(&sql)?
+            .query_row(params![ino as i64], op_from_row)
+            .optional()?)
+    }
+
+    /// Pending ops of node `ino` (any kind).
+    pub fn ops_of(&self, ino: u64) -> Result<Vec<Op>> {
+        let sql =
+            format!("SELECT {OP_COLS} FROM ops WHERE ino = ?1 AND state = 'pending' ORDER BY id");
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let rows = st.query_map(params![ino as i64], op_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// True when node `ino` has pending ops (sync state "pending").
+    pub fn has_pending_ops(&self, ino: u64) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT count(*) FROM ops WHERE ino = ?1 AND state = 'pending'")?
+            .query_row(params![ino as i64], |r| r.get::<_, i64>(0).map(|n| n > 0))?)
+    }
+
+    /// True when some op still references this content file (never delete it then).
+    pub fn path_referenced(&self, path: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM ops WHERE path = ?1",
+            params![path],
+            |r| r.get::<_, i64>(0).map(|n| n > 0),
+        )?)
     }
 
     /// Number of pending ops (offline queue length).
@@ -780,50 +1612,102 @@ impl Store {
         )? as u64)
     }
 
-    /// Cancels a local deletion refused by the server (412: changed there meanwhile): the
-    /// item becomes visible again, the server version will come with the next pull.
-    pub fn untrash_local(&self, ino: u64) -> Result<()> {
-        let seq = self.bump_local_seq()?;
-        self.conn.execute(
-            "UPDATE nodes SET trashed = 0, local_seq = ?2 WHERE ino = ?1",
+    /// Earliest `not_before` of held pending ops (when the engine must wake up), if any.
+    pub fn next_held_op(&self) -> Result<Option<f64>> {
+        Ok(self.conn.query_row(
+            "SELECT min(not_before) FROM ops WHERE state = 'pending' AND not_before > 0",
+            [],
+            |r| r.get::<_, Option<f64>>(0),
+        )?)
+    }
+
+    /// Cancels a local deletion (refused by the server, or overridden by a remote change):
+    /// the item becomes visible again.
+    pub fn untrash_local(&mut self, ino: u64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let seq = bump_seq(&tx)?;
+        tx.execute(
+            "UPDATE nodes SET l_trashed = NULL, local_seq = ?2 WHERE ino = ?1",
             params![ino as i64, seq],
         )?;
+        tx.execute(
+            "UPDATE nodes SET trashed = 0 WHERE ino = ?1 AND id LIKE 'tmp-%'",
+            params![ino as i64],
+        )?;
+        clean_if_synced(&tx, ino)?;
+        tx.commit()?;
         Ok(())
     }
 
     /// After a successful trash on the server: the row follows the server doc (in the trash).
-    pub fn adopt_trashed(&self, ino: u64, doc: &crate::model::FileDoc) -> Result<()> {
-        let seq = self.bump_local_seq()?;
-        self.conn.execute(
-            "UPDATE nodes SET trashed = 1, parent_id = ?2, rev = ?3, local_seq = ?4 WHERE ino = ?1",
+    pub fn adopt_trashed(&mut self, ino: u64, doc: &crate::model::FileDoc) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let seq = bump_seq(&tx)?;
+        tx.execute(
+            "UPDATE nodes SET trashed = 1, parent_id = ?2, rev = ?3, local_seq = ?4, \
+             l_trashed = NULL, l_parent_id = NULL, l_name = NULL WHERE ino = ?1",
             params![ino as i64, doc.dir_id, doc.rev, seq],
         )?;
+        // The trashed item is synced; children deleted with it (rm -r) are synced too.
+        clean_if_synced(&tx, ino)?;
+        tx.commit()?;
         Ok(())
     }
 
-    /// Records new local content for node `ino` (the remote rev stays the base).
-    pub fn set_local_content(&self, ino: u64, size: u64, md5: &str) -> Result<()> {
-        let seq = self.bump_local_seq()?;
-        self.conn.execute(
-            "UPDATE nodes SET size = ?2, md5 = ?3, mtime = ?4, local_seq = ?5 WHERE ino = ?1",
-            params![ino as i64, size as i64, md5, now(), seq],
+    /// Records new local content for node `ino` (the base keeps the synced state).
+    pub fn set_local_content(&mut self, ino: u64, size: u64, md5: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let seq = bump_seq(&tx)?;
+        let id: String = tx.query_row(
+            "SELECT id FROM nodes WHERE ino = ?1",
+            params![ino as i64],
+            |r| r.get(0),
         )?;
+        if id.starts_with(TMP_ID_PREFIX) {
+            tx.execute(
+                "UPDATE nodes SET size = ?2, md5 = ?3, mtime = ?4, local_seq = ?5 WHERE ino = ?1",
+                params![ino as i64, size as i64, md5, now(), seq],
+            )?;
+        } else {
+            snapshot_base(&tx, ino)?;
+            tx.execute(
+                "UPDATE nodes SET l_size = ?2, l_md5 = ?3, l_mtime = ?4, local_seq = ?5 WHERE ino = ?1",
+                params![ino as i64, size as i64, md5, now(), seq],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
-    /// After a successful upload: node `ino` takes the server state (id, rev, md5…).
-    /// A temporary id becomes the server id; the inode is kept.
+    /// After a successful request: node `ino` takes the server state (id, rev, name, md5…).
+    /// A temporary id becomes the server id; the inode is kept. Local overrides equal to
+    /// the new remote state are cleared; others (changed meanwhile) stay, rebased.
     pub fn adopt_remote(&mut self, ino: u64, doc: &crate::model::FileDoc) -> Result<()> {
         let tx = self.conn.transaction()?;
-        let (old_id, old_rev): (String, String) = tx.query_row(
-            "SELECT id, rev FROM nodes WHERE ino = ?1",
+        type Row6 = (String, String, Option<String>, String, bool, Option<String>);
+        let (old_id, old_rev, old_parent, old_name, old_trashed, old_md5): Row6 = tx.query_row(
+            "SELECT id, rev, parent_id, name, trashed, md5 FROM nodes WHERE ino = ?1",
             params![ino as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )?;
+        let was_tmp = old_id.starts_with(TMP_ID_PREFIX);
         if old_id != doc.id {
             // Children of a directory created locally now point to its server id.
             tx.execute(
                 "UPDATE nodes SET parent_id = ?2 WHERE parent_id = ?1",
+                params![old_id, doc.id],
+            )?;
+            tx.execute(
+                "UPDATE nodes SET l_parent_id = ?2 WHERE l_parent_id = ?1",
                 params![old_id, doc.id],
             )?;
             // The feed may already have brought the new item: our row wins (same identity).
@@ -832,25 +1716,66 @@ impl Store {
                 params![doc.id, ino as i64],
             )?;
             tx.execute("DELETE FROM cache WHERE id = ?1", params![doc.id])?;
-            tx.execute(
-                "UPDATE cache SET id = ?2 WHERE id = ?1",
-                params![old_id, doc.id],
-            )?;
         }
-        let v: String = tx.query_row(
-            "UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'local_seq' RETURNING value",
-            [],
-            |r| r.get(0),
-        )?;
+        let seq = bump_seq(&tx)?;
         let mtime = doc
             .updated_at
             .as_deref()
             .and_then(parse_rfc3339)
             .unwrap_or_else(now);
+        let parent = doc.dir_id.clone().or(old_parent.clone());
+        let name = doc.name.clone().unwrap_or(old_name.clone());
+        let md5 = doc.md5sum.clone().or(old_md5.clone());
         tx.execute(
-            "UPDATE nodes SET id = ?2, rev = ?3, size = ?4, md5 = ?5, mtime = ?6, local_seq = ?7 WHERE ino = ?1",
-            params![ino as i64, doc.id, doc.rev, doc.size.unwrap_or(0) as i64, doc.md5sum, mtime, v.parse::<i64>().unwrap_or(0)],
+            "UPDATE nodes SET id = ?2, rev = ?3, size = ?4, md5 = ?5, mtime = ?6, local_seq = ?7, \
+             parent_id = ?8, name = ?9, trashed = ?10 WHERE ino = ?1",
+            params![
+                ino as i64,
+                doc.id,
+                doc.rev,
+                doc.size.unwrap_or(0) as i64,
+                md5,
+                mtime,
+                seq,
+                parent,
+                name,
+                doc.is_in_trash(),
+            ],
         )?;
+        if was_tmp {
+            // Renamed/moved/deleted locally while the creation was in flight: keep the
+            // local state as overrides, and queue what is still to send.
+            tx.execute(
+                "UPDATE nodes SET l_parent_id = nullif(?2, parent_id), l_name = nullif(?3, name), \
+                 l_trashed = CASE WHEN ?4 THEN 1 END WHERE ino = ?1",
+                params![ino as i64, old_parent, old_name, old_trashed],
+            )?;
+            let moved: bool = tx.query_row(
+                "SELECT l_parent_id IS NOT NULL OR l_name IS NOT NULL FROM nodes WHERE ino = ?1",
+                params![ino as i64],
+                |r| r.get(0),
+            )?;
+            if moved {
+                tx.execute(
+                    "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
+                     VALUES ('move', ?1, ?2, '', '', 0, ?3)",
+                    params![ino as i64, doc.rev, now()],
+                )?;
+            }
+        } else {
+            tx.execute(
+                "UPDATE nodes SET \
+                   l_parent_id = CASE WHEN l_parent_id = parent_id THEN NULL ELSE l_parent_id END, \
+                   l_name = CASE WHEN l_name = name THEN NULL ELSE l_name END, \
+                   l_trashed = CASE WHEN l_trashed = trashed THEN NULL ELSE l_trashed END WHERE ino = ?1",
+                params![ino as i64],
+            )?;
+            tx.execute(
+                "UPDATE nodes SET l_md5 = NULL, l_size = NULL, l_mtime = NULL \
+                 WHERE ino = ?1 AND l_md5 = md5",
+                params![ino as i64],
+            )?;
+        }
         tx.execute(
             "UPDATE cache SET rev = ?2 WHERE id = ?1",
             params![doc.id, doc.rev],
@@ -863,6 +1788,13 @@ impl Store {
                 params![ino as i64, old_rev, doc.rev],
             )?;
         }
+        // The node is synced up to this revision: new base (or clean).
+        tx.execute(
+            "UPDATE nodes SET b_rev = rev, b_parent_id = parent_id, b_name = name, b_md5 = md5 \
+             WHERE ino = ?1",
+            params![ino as i64],
+        )?;
+        clean_if_synced(&tx, ino)?;
         tx.commit()?;
         Ok(())
     }
@@ -893,17 +1825,49 @@ impl Store {
             )?;
             return Ok(Some(old_path).filter(|p| p != path));
         }
+        // The If-Match of a server item is its base revision (last synced state).
+        let base: Option<String> = match base_rev {
+            None => None,
+            Some(b) => Some(
+                self.conn
+                    .query_row(
+                        "SELECT b_rev FROM nodes WHERE ino = ?1",
+                        params![ino as i64],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten()
+                    .unwrap_or_else(|| b.to_owned()),
+            ),
+        };
         self.conn.execute(
             "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) VALUES ('upload', ?1, ?2, ?3, ?4, ?5, ?6)",
-            params![ino as i64, base_rev, path, md5, size as i64, now()],
+            params![ino as i64, base, path, md5, size as i64, now()],
         )?;
         Ok(None)
     }
 
+    /// Queues a restore from the Twake trash (`POST /files/trash/:id`) for node `ino`,
+    /// unless one is already pending. Returns true if queued.
+    pub fn enqueue_restore(&self, ino: u64) -> Result<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT count(*) FROM ops WHERE ino = ?1 AND kind = 'restore' AND state = 'pending'",
+            params![ino as i64],
+            |r| r.get(0),
+        )?;
+        if n > 0 {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "INSERT INTO ops (kind, ino, path, md5, size, created_at) VALUES ('restore', ?1, '', '', 0, ?2)",
+            params![ino as i64, now()],
+        )?;
+        Ok(true)
+    }
+
     pub fn ops(&self, only_pending: bool) -> Result<Vec<Op>> {
         let sql = format!(
-            "SELECT id, kind, ino, base_rev, path, md5, size, state, attempts, last_error, remote_id \
-             FROM ops {} ORDER BY id",
+            "SELECT {OP_COLS} FROM ops {} ORDER BY id",
             if only_pending {
                 "WHERE state = 'pending'"
             } else {
@@ -911,22 +1875,16 @@ impl Store {
             }
         );
         let mut st = self.conn.prepare(&sql)?;
-        let rows = st.query_map([], |r| {
-            Ok(Op {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                ino: r.get::<_, i64>(2)? as u64,
-                base_rev: r.get(3)?,
-                path: r.get(4)?,
-                md5: r.get(5)?,
-                size: r.get::<_, i64>(6)? as u64,
-                state: r.get(7)?,
-                attempts: r.get(8)?,
-                last_error: r.get(9)?,
-                remote_id: r.get(10)?,
-            })
-        })?;
+        let rows = st.query_map([], op_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn op(&self, id: i64) -> Result<Option<Op>> {
+        let sql = format!("SELECT {OP_COLS} FROM ops WHERE id = ?1");
+        Ok(self
+            .conn
+            .query_row(&sql, params![id], op_from_row)
+            .optional()?)
     }
 
     pub fn op_done(&self, id: i64) -> Result<()> {
@@ -944,23 +1902,91 @@ impl Store {
         Ok(())
     }
 
-    pub fn cache_touch(&self, id: &str) -> Result<()> {
+    /// Delays a pending op (retry later).
+    pub fn op_hold(&self, id: i64, until: f64) -> Result<()> {
         self.conn.execute(
-            "UPDATE cache SET last_access = ?2 WHERE id = ?1",
-            params![id, now()],
+            "UPDATE ops SET not_before = ?2 WHERE id = ?1",
+            params![id, until],
         )?;
         Ok(())
+    }
+
+    /// Clears the local and base column sets of `ino` when nothing is left to sync.
+    pub fn clean_if_synced(&mut self, ino: u64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        clean_if_synced(&tx, ino)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Runs `f` inside one transaction (several store calls applied atomically).
+    pub fn transaction<T>(
+        &mut self,
+        f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self.conn.transaction()?;
+        let v = f(&tx)?;
+        tx.commit()?;
+        Ok(v)
     }
 }
 
 /// Increments `meta.local_seq` inside a transaction and returns the new value.
-fn bump_seq(tx: &rusqlite::Transaction<'_>) -> Result<i64> {
+pub(crate) fn bump_seq(tx: &rusqlite::Transaction<'_>) -> Result<i64> {
     let v: String = tx.query_row(
         "UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'local_seq' RETURNING value",
         [],
         |r| r.get(0),
     )?;
     Ok(v.parse().unwrap_or(0))
+}
+
+/// First local divergence of a clean node: the base is the current remote state.
+pub(crate) fn snapshot_base(tx: &rusqlite::Transaction<'_>, ino: u64) -> Result<()> {
+    tx.execute(
+        "UPDATE nodes SET b_rev = rev, b_parent_id = parent_id, b_name = name, b_md5 = md5 \
+         WHERE ino = ?1 AND b_rev IS NULL AND id NOT LIKE 'tmp-%'",
+        params![ino as i64],
+    )?;
+    Ok(())
+}
+
+/// A node with no local override and no pending op is clean: base dropped.
+pub(crate) fn clean_if_synced(tx: &rusqlite::Transaction<'_>, ino: u64) -> Result<()> {
+    tx.execute(
+        "UPDATE nodes SET b_rev = NULL, b_parent_id = NULL, b_name = NULL, b_md5 = NULL \
+         WHERE ino = ?1 AND l_parent_id IS NULL AND l_name IS NULL AND l_md5 IS NULL \
+           AND l_trashed IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND state IN ('pending', 'conflict'))",
+        params![ino as i64],
+    )?;
+    Ok(())
+}
+
+/// `rm -r`: when directory `dir_id` is deleted locally, the held trash ops of its locally
+/// deleted descendants are dropped (the directory's trash covers them). Their rows stay
+/// `l_trashed` until the directory's trash is acknowledged.
+fn collapse_children(tx: &rusqlite::Transaction<'_>, dir_id: &str) -> Result<usize> {
+    let n = tx.execute(
+        &format!(
+            "WITH RECURSIVE d(id) AS ( \
+               SELECT ?1 \
+               UNION SELECT n.id FROM nodes n JOIN d ON {V_PARENT} = d.id \
+                 WHERE n.kind = 'directory' AND n.l_trashed = 1) \
+             DELETE FROM ops WHERE kind = 'trash' AND state = 'pending' AND remote_id IS NULL \
+               AND ino IN (SELECT n.ino FROM nodes n JOIN d ON {V_PARENT} = d.id \
+                           WHERE n.l_trashed = 1)"
+        ),
+        params![dir_id],
+    )?;
+    if n > 0 {
+        tracing::info!(
+            dir = dir_id,
+            collapsed = n,
+            "rm -r: children trash ops collapsed into the directory's"
+        );
+    }
+    Ok(n)
 }
 
 fn upsert_doc(
@@ -1000,27 +2026,44 @@ fn upsert_doc(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn page(json: &str) -> ChangesPage {
+    pub(crate) fn page(json: &str) -> ChangesPage {
         serde_json::from_str(json).unwrap()
     }
 
-    fn file(id: &str, rev: &str, dir: &str, name: &str, seq: &str) -> String {
+    pub(crate) fn file(id: &str, rev: &str, dir: &str, name: &str, seq: &str) -> String {
+        file_md5(id, rev, dir, name, seq, "x")
+    }
+    pub(crate) fn file_md5(
+        id: &str,
+        rev: &str,
+        dir: &str,
+        name: &str,
+        seq: &str,
+        md5: &str,
+    ) -> String {
         format!(
             r#"{{"id":"{id}","seq":"{seq}","doc":{{"_id":"{id}","_rev":"{rev}","type":"file",
-            "name":"{name}","dir_id":"{dir}","size":"3","md5sum":"x","trashed":false}}}}"#
+            "name":"{name}","dir_id":"{dir}","size":"3","md5sum":"{md5}","trashed":false}}}}"#
         )
     }
-    fn dir(id: &str, rev: &str, parent: &str, name: &str, path: &str, seq: &str) -> String {
+    pub(crate) fn dir(
+        id: &str,
+        rev: &str,
+        parent: &str,
+        name: &str,
+        path: &str,
+        seq: &str,
+    ) -> String {
         format!(
             r#"{{"id":"{id}","seq":"{seq}","doc":{{"_id":"{id}","_rev":"{rev}","type":"directory",
             "name":"{name}","dir_id":"{parent}","path":"{path}"}}}}"#
         )
     }
 
-    fn initial(store: &mut Store) {
+    pub(crate) fn initial(store: &mut Store) {
         let p = page(&format!(
             r#"{{"last_seq":"5-a","pending":0,"results":[{},{},{},{}]}}"#,
             r#"{"id":"io.cozy.files.root-dir","seq":"1-a","doc":{"_id":"io.cozy.files.root-dir","_rev":"1-r","type":"directory","path":"/"}}"#,
@@ -1038,13 +2081,54 @@ mod tests {
         store.apply_page("personal", &p).unwrap();
     }
 
+    pub(crate) fn doc(json: &str) -> crate::model::FileDoc {
+        serde_json::from_str(json).unwrap()
+    }
+
     #[test]
     fn wal_and_root() {
         let dir = std::env::temp_dir().join(format!("twake-store-test-{}", std::process::id()));
         let store = Store::open(&dir.join("t.db")).unwrap();
         assert_eq!(store.journal_mode().unwrap(), "wal");
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let root = store.node_by_ino(1).unwrap().unwrap();
         assert_eq!(root.id, ROOT_DIR_ID);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn migrates_a_v2_database() {
+        let dir = std::env::temp_dir().join(format!("twake-store-mig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v2.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO meta VALUES ('schema_version', '2'), ('local_seq', '3');
+                 CREATE TABLE nodes (ino INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                   parent_id TEXT, name TEXT NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0,
+                   md5 TEXT, mime TEXT, executable INTEGER NOT NULL DEFAULT 0, rev TEXT NOT NULL,
+                   mtime INTEGER NOT NULL DEFAULT 0, trashed INTEGER NOT NULL DEFAULT 0, remote_seq TEXT,
+                   local_seq INTEGER NOT NULL, feed TEXT NOT NULL DEFAULT 'personal');
+                 CREATE INDEX nodes_parent_name ON nodes (parent_id, name);
+                 INSERT INTO nodes (ino, id, parent_id, name, kind, rev, local_seq)
+                   VALUES (1, 'io.cozy.files.root-dir', NULL, '', 'directory', '1-r', 0),
+                          (2, 'f1', 'io.cozy.files.root-dir', 'a.txt', 'file', '1-f', 1);
+                 CREATE TABLE ops (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, ino INTEGER NOT NULL,
+                   base_rev TEXT, path TEXT NOT NULL, md5 TEXT NOT NULL, size INTEGER NOT NULL,
+                   state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+                   last_error TEXT, created_at INTEGER NOT NULL, remote_id TEXT);
+                 INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at)
+                   VALUES ('move', 2, '1-f', '', '', 0, 0);",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 3);
+        let n = s.resolve("/a.txt").unwrap().unwrap();
+        assert!(n.base.is_none() && !n.pinned);
+        assert_eq!(s.ops(true).unwrap()[0].not_before, 0.0);
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -1151,6 +2235,24 @@ mod tests {
     }
 
     #[test]
+    fn hard_delete_of_a_dirty_node_keeps_it() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.set_local_content(f.ino, 5, "m5").unwrap();
+        s.enqueue_upload(f.ino, Some("1-f"), "/p/1", "m5", 5)
+            .unwrap();
+        let p = page(
+            r#"{"last_seq":"9-a","results":[
+            {"id":"f1","seq":"9-a","deleted":true,"doc":{"_id":"f1","_rev":"2-f","_deleted":true}}]}"#,
+        );
+        let (stats, _) = s.apply_page("personal", &p).unwrap();
+        assert_eq!(stats.deletes, 0);
+        let n = s.node_by_ino(f.ino).unwrap().unwrap();
+        assert!(n.remote.trashed && n.rev.is_empty() && n.local_content);
+    }
+
+    #[test]
     fn local_create_queue_and_adopt() {
         let mut s = Store::open_in_memory().unwrap();
         initial(&mut s);
@@ -1173,24 +2275,19 @@ mod tests {
         let ops = s.ops(true).unwrap();
         assert_eq!(ops.len(), 1);
         assert_eq!((ops[0].path.as_str(), ops[0].size), ("/w/2", 6));
-        s.cache_put(&CacheEntry {
-            id: n.id.clone(),
-            rev: "".into(),
-            md5: "m2".into(),
-            size: 6,
-            path: "/w/2".into(),
-        })
-        .unwrap();
         // Upload done: the server id replaces the tmp id, the inode stays.
-        let doc: crate::model::FileDoc = serde_json::from_str(
-            r#"{"_id":"srv1","_rev":"1-s","type":"file","name":"new.txt","dir_id":"d1","size":"6","md5sum":"m2"}"#,
+        s.op_done(ops[0].id).unwrap();
+        s.adopt_remote(
+            n.ino,
+            &doc(r#"{"_id":"srv1","_rev":"1-s","type":"file","name":"new.txt","dir_id":"d1","size":"6","md5sum":"m2"}"#),
         )
         .unwrap();
-        s.adopt_remote(n.ino, &doc).unwrap();
-        s.op_done(ops[0].id).unwrap();
         let a = s.node_by_ino(n.ino).unwrap().unwrap();
         assert_eq!((a.id.as_str(), a.rev.as_str()), ("srv1", "1-s"));
-        assert_eq!(s.cache_valid_for(&a).unwrap().unwrap().rev, "1-s");
+        assert!(
+            a.base.is_none() && !a.local_content,
+            "clean after adoption: {a:?}"
+        );
         assert!(s.ops(true).unwrap().is_empty());
         // The feed echo of our own upload is a no-op.
         let p = page(
@@ -1202,7 +2299,30 @@ mod tests {
     }
 
     #[test]
-    fn cache_validity_follows_md5() {
+    fn three_states_local_edit_then_remote_rename() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        // Local edit: base snapshot, local content visible, remote untouched.
+        s.set_local_content(f.ino, 9, "m9").unwrap();
+        let n = s.node_by_ino(f.ino).unwrap().unwrap();
+        assert_eq!(n.base.as_ref().unwrap().rev, "1-f");
+        assert_eq!((n.size, n.md5.as_deref()), (9, Some("m9")));
+        assert_eq!(n.remote.md5.as_deref(), Some("x"));
+        // Remote rename ingested: remote columns change, the local edit stays visible.
+        let p = page(&format!(
+            r#"{{"last_seq":"6-a","results":[{}]}}"#,
+            file("f1", "2-f", "d1", "renamed.txt", "6-a")
+        ));
+        s.apply_page("personal", &p).unwrap();
+        let n = s.resolve("/Docs/renamed.txt").unwrap().unwrap();
+        assert_eq!((n.ino, n.md5.as_deref()), (f.ino, Some("m9")));
+        assert_eq!(n.base.as_ref().unwrap().rev, "1-f");
+        assert_eq!(n.rev, "2-f");
+    }
+
+    #[test]
+    fn cache_validity_follows_remote_md5() {
         let mut s = Store::open_in_memory().unwrap();
         initial(&mut s);
         let f = s.node_by_id("f1").unwrap().unwrap();
@@ -1217,7 +2337,7 @@ mod tests {
         .unwrap();
         assert!(s.cache_valid_for(&f).unwrap().is_some());
         let mut changed = f.clone();
-        changed.md5 = Some("y".into());
+        changed.remote.md5 = Some("y".into());
         assert!(s.cache_valid_for(&changed).unwrap().is_none());
     }
 
@@ -1245,12 +2365,12 @@ mod tests {
         assert_eq!(moves.len(), 1);
         assert_eq!(moves[0].base_rev.as_deref(), Some("1-f"));
         assert!(s.resolve("/Docs/Sub2/a3.txt").unwrap().is_some());
-        // Server id assigned to the dir: children follow.
-        let doc: crate::model::FileDoc = serde_json::from_str(
-            r#"{"_id":"srvd","_rev":"1-d","type":"directory","name":"Sub2","dir_id":"d1"}"#,
+        // Server id assigned to the dir: children follow (plain and local parents).
+        s.adopt_remote(
+            d.ino,
+            &doc(r#"{"_id":"srvd","_rev":"1-d","type":"directory","name":"Sub2","dir_id":"d1"}"#),
         )
         .unwrap();
-        s.adopt_remote(d.ino, &doc).unwrap();
         assert_eq!(
             s.node_by_ino(f.ino).unwrap().unwrap().parent_id.as_deref(),
             Some("srvd")
@@ -1262,26 +2382,66 @@ mod tests {
         // Move done on the server: the rev changes, other pending ops of f1 are rebased.
         s.enqueue_upload(f1.ino, Some("1-f"), "/w/f1", "m", 1)
             .unwrap();
-        let doc: crate::model::FileDoc = serde_json::from_str(
-            r#"{"_id":"f1","_rev":"2-f","type":"file","name":"a3.txt","dir_id":"srvd","size":"3","md5sum":"x"}"#,
+        s.adopt_remote(
+            f1.ino,
+            &doc(r#"{"_id":"f1","_rev":"2-f","type":"file","name":"a3.txt","dir_id":"srvd","size":"3","md5sum":"x"}"#),
         )
         .unwrap();
-        s.adopt_remote(f1.ino, &doc).unwrap();
         let up = s.pending_upload(f1.ino).unwrap().unwrap();
         assert_eq!(up.base_rev.as_deref(), Some("2-f"));
-        // Delete a tmp file: dropped with its ops; delete a server file: trash op.
+        let n = s.node_by_ino(f1.ino).unwrap().unwrap();
+        assert!(!n.local_moved, "local name equals the remote one now");
+        // Delete a tmp file: dropped with its ops; delete a server file: held trash op,
+        // the pending upload is kept (sent before the trash).
         s.enqueue_upload(f.ino, None, "/w/x", "m", 1).unwrap();
-        let obsolete = s.local_trash(f.ino).unwrap();
+        let obsolete = s.local_trash(f.ino, 1.0, false).unwrap();
         assert_eq!(obsolete, vec!["/w/x".to_string()]);
         assert!(s.node_by_ino(f.ino).unwrap().is_none());
-        s.local_trash(f1.ino).unwrap();
+        s.local_trash(f1.ino, 1.0, false).unwrap();
         assert!(s.resolve("/Docs/Sub2/a3.txt").unwrap().is_none());
-        let ops = s.ops(true).unwrap();
-        assert!(
-            ops.iter().all(|o| o.ino != f1.ino || o.kind == "trash"),
-            "{ops:?}"
+        let kinds: Vec<_> = s
+            .ops(true)
+            .unwrap()
+            .into_iter()
+            .filter(|o| o.ino == f1.ino)
+            .map(|o| (o.kind, o.not_before > 0.0))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![("upload".to_string(), false), ("trash".to_string(), true)]
         );
-        assert_eq!(s.pending_ops().unwrap(), ops.len() as u64);
+    }
+
+    #[test]
+    fn rm_r_collapses_into_one_trash() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let p = page(&format!(
+            r#"{{"last_seq":"6-a","results":[{},{},{}]}}"#,
+            dir("d2", "1-d", "d1", "Sub", "/Docs/Sub", "6-a"),
+            file("f2", "1-g", "d2", "b.txt", "7-a"),
+            file("f3", "1-h", "d2", "c.txt", "8-a"),
+        ));
+        s.apply_page("personal", &p).unwrap();
+        // rm -r /Docs: children first (files, then Sub), then Docs.
+        for id in ["f2", "f3", "d2", "f1", "d1"] {
+            let n = s.node_by_id(id).unwrap().unwrap();
+            s.local_trash(n.ino, 1.5, false).unwrap();
+        }
+        let ops = s.ops(true).unwrap();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert_eq!(ops[0].ino, s.node_by_id("d1").unwrap().unwrap().ino);
+        assert!(s.resolve("/Docs").unwrap().is_none());
+        // Server acknowledges the directory trash: it is clean, children stay hidden.
+        let d1 = s.node_by_id("d1").unwrap().unwrap();
+        s.op_done(ops[0].id).unwrap();
+        s.adopt_trashed(
+            d1.ino,
+            &doc(r#"{"_id":"d1","_rev":"2-d","type":"directory","name":"Docs","dir_id":"io.cozy.files.trash-dir"}"#),
+        )
+        .unwrap();
+        assert!(s.node_by_id("d1").unwrap().unwrap().base.is_none());
+        assert_eq!(s.tree_stats().unwrap().visible_files, 0);
     }
 
     #[test]
@@ -1300,6 +2460,7 @@ mod tests {
             "the kernel maps the name to the source inode"
         );
         assert_eq!((n.id.as_str(), n.rev.as_str(), n.size), ("f1", "1-f", 7));
+        assert!(n.local_content && n.base.as_ref().unwrap().rev == "1-f");
         assert!(s.node_by_ino(target.ino).unwrap().is_none());
         assert!(s.resolve("/Docs/a.txt.tmp").unwrap().is_none());
         let ops = s.ops(true).unwrap();
@@ -1332,5 +2493,45 @@ mod tests {
             ("upload", src.ino, Some("1-f"))
         );
         assert_eq!(s.resolve("/Docs/a.txt").unwrap().unwrap().id, "f1");
+    }
+
+    #[test]
+    fn activity_settings_pins() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let id = s
+            .log_activity("offline_read", serde_json::json!({"path": "/Docs/a.txt"}))
+            .unwrap();
+        let a = s.activity_since(0, 10).unwrap();
+        assert_eq!(
+            (a.len(), a[0].id, a[0].data["path"].as_str()),
+            (1, id, Some("/Docs/a.txt"))
+        );
+        assert_eq!(s.cache_limit().unwrap(), DEFAULT_CACHE_LIMIT);
+        s.set_setting("cache_limit_bytes", "1000").unwrap();
+        assert_eq!(s.cache_limit().unwrap(), 1000);
+        let d1 = s.node_by_id("d1").unwrap().unwrap();
+        let f1 = s.node_by_id("f1").unwrap().unwrap();
+        assert!(!s.is_pinned(&f1).unwrap());
+        s.set_pinned(d1.ino, true).unwrap();
+        assert!(s.is_pinned(&f1).unwrap(), "inherited from the parent");
+        let todo = s.pinned_to_fetch(10).unwrap();
+        assert_eq!(todo.len(), 1);
+        assert_eq!(s.pinned_counts().unwrap(), (1, 1));
+        s.cache_put(&CacheEntry {
+            id: "f1".into(),
+            rev: "1-f".into(),
+            md5: "x".into(),
+            size: 3,
+            path: "/c/1".into(),
+        })
+        .unwrap();
+        assert!(s.pinned_to_fetch(10).unwrap().is_empty());
+        assert!(
+            s.cache_eviction_candidates(10).unwrap().is_empty(),
+            "pinned content is never evicted"
+        );
+        s.set_pinned(d1.ino, false).unwrap();
+        assert_eq!(s.cache_eviction_candidates(10).unwrap().len(), 1);
     }
 }

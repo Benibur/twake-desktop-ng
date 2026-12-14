@@ -1768,6 +1768,7 @@ name = "twake-core"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "libc",
  "md-5",
  "reqwest",
  "rusqlite",
