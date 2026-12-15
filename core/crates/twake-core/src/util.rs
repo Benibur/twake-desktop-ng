@@ -99,6 +99,7 @@ pub fn today_local() -> String {
     // SAFETY: localtime_r only writes into `tm`, which outlives the call.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+        #[allow(clippy::unnecessary_cast)] // time_t is i32 on some targets
         let (y, m, d) = civil_from_days((secs as i64).div_euclid(86400));
         return format!("{y:04}-{m:02}-{d:02}");
     }
@@ -188,7 +189,12 @@ mod tests {
     fn today_is_local_date() {
         let ours = |tz: &str| {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "util::tests::print_today_local", "--ignored", "--nocapture"])
+                .args([
+                    "--exact",
+                    "util::tests::print_today_local",
+                    "--ignored",
+                    "--nocapture",
+                ])
                 .env("TZ", tz)
                 .output()
                 .unwrap();
@@ -217,6 +223,9 @@ mod tests {
             seen.push(got);
         }
         assert_eq!(seen.len(), 2, "{seen:?}");
-        assert_ne!(seen[0], seen[1], "UTC+14 and UTC-12 give the same day: not local time");
+        assert_ne!(
+            seen[0], seen[1],
+            "UTC+14 and UTC-12 give the same day: not local time"
+        );
     }
 }

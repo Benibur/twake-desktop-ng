@@ -40,6 +40,11 @@ pub use error::{Error, Result};
 pub const ROOT_DIR_ID: &str = "io.cozy.files.root-dir";
 /// Server id of the trash directory (hidden from the mount).
 pub const TRASH_DIR_ID: &str = "io.cozy.files.trash-dir";
+/// Server id of the platform's technical folder holding received folder sharings ("Partages
+/// reçus"): hidden from the mount, its content shown at the root (Ben, 2026-12-15, 2.3).
+pub const SHARED_WITH_ME_DIR_ID: &str = "io.cozy.files.shared-with-me-dir";
+/// Mime type of the `.url` shortcuts the platform drops (shared drives, pending sharings).
+pub const SHORTCUT_MIME: &str = "application/internet-shortcut";
 /// Id of the local-only folder holding the shared drives ("Drives partagés"); never sent.
 pub const SHARED_DRIVES_DIR_ID: &str = "local.shared-drives-dir";
 /// Name of that folder in the mount.
