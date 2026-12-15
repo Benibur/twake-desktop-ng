@@ -1,6 +1,6 @@
 # 016 — Éditeur Office et service de synchronisation : un seul envoyeur par document
 
-_Date : 2026-12-15 — Statut : proposé (lot 7, agent ; à valider par Ben). Détail : `app/README-office.md` § 6._
+_Date : 2026-12-15 — Statut : proposé (lot 7, agent ; à valider par Ben). Détail : `app/README-office.md` § 6. — **Accepté par Ben le 2026-12-15.**_
 
 ## Contexte
 Un document Office du Drive peut être modifié par trois chemins : l'éditeur en ligne (le Document Server écrit

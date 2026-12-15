@@ -398,3 +398,8 @@
   empaquetée n'était plus masquée, mes deuxième et troisième essais l'ont démarrée puis arrêtée sous son vrai nom :
   corrigé, les scripts ne touchent plus du tout à `twake-sync.service`.
 - Ouvert : dépôt apt/dnf signé, Windows et macOS (signature), icône de barre système sous Fedora (extension).
+
+## 2026-12-15 — Retour de Ben
+- ADR 015, 016 et 017 acceptés. Visionneuse Ubuntu : 404 du VNC de QEMU sur `/websockify` (il
+  n'accepte que `/`) ; réécriture dans Caddy. Trousseau verrouillé de la VM mis de côté à la demande de Ben
+  (refusé à l'agent par le contrôle de permissions) ; parcours complet dans la VM : 9/9.

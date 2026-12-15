@@ -1,6 +1,6 @@
 # 015 — Jetons OAuth : un seul compte dans le coffre du système, partagé par l'interface et le service
 
-_Date : 2026-12-15 — Statut : proposé (intégration du lot 6, branche de travail)_
+_Date : 2026-12-15 — Statut : proposé (intégration du lot 6, branche de travail) — **Accepté par Ben le 2026-12-15.**_
 
 ## Contexte
 L'assistant de l'interface (Electron) obtient les jetons OAuth ; le service `twake-sync` les lisait dans un

@@ -1,6 +1,6 @@
 # 017 — Paquets Linux et canal de mise à jour « test » protégé par jeton
 
-_Date : 2026-12-15 — Statut : proposé (lot 9, partie Linux). Précise l'ADR 012 (§ 10 de l'environnement de test)._
+_Date : 2026-12-15 — Statut : proposé (lot 9, partie Linux). Précise l'ADR 012 (§ 10 de l'environnement de test). — **Accepté par Ben le 2026-12-15.**_
 
 ## Contexte
 Il faut des paquets Linux reproductibles (deb, rpm, AppImage, ADR 006) contenant l'interface Electron et le
