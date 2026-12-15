@@ -18,10 +18,13 @@
 //! 413 → quota: stays pending, logged. Held ops (`not_before`, rm -r collapsing) are skipped.
 
 use crate::api::Client;
+use crate::api::UploadSource;
 use crate::cache::ContentCache;
+use crate::drives::Zone;
 use crate::model::FileDoc;
 use crate::model::JsonApiFile;
 use crate::store::{Op, Store, TMP_ID_PREFIX, now_f};
+#[cfg(test)]
 use crate::util::md5_base64;
 use crate::{Error, Result, drive_of};
 use std::collections::HashSet;
@@ -79,15 +82,24 @@ enum Req {
         drive: Option<String>,
         parent: String,
         name: String,
-        data: Arc<Vec<u8>>,
+        src: UploadSource,
         md5: String,
     },
     UploadUpdate {
         drive: Option<String>,
         id: String,
         base: String,
-        data: Arc<Vec<u8>>,
+        src: UploadSource,
         md5: String,
+    },
+    /// Move across a shared drive boundary (`POST /sharings/drives/move`).
+    DriveMove {
+        source: Option<(String, String)>,
+        id: String,
+        is_dir: bool,
+        dest: Option<(String, String)>,
+        dest_dir: String,
+        dest_zone: Option<Zone>,
     },
     Mkdir {
         drive: Option<String>,
@@ -114,29 +126,49 @@ enum Req {
 
 impl Req {
     fn execute(&self, c: &Client) -> Result<FileDoc> {
-        // Uploads are listed in the status "transfer" (the body is sent in one piece: the
-        // progress jumps to 100 % when the server answers).
-        let size = match self {
-            Req::UploadNew { data, .. } | Req::UploadUpdate { data, .. } => Some(data.len() as u64),
-            _ => None,
-        };
-        let transfer =
-            size.map(|s| crate::transfer::transfers().start(crate::transfer::Direction::Upload, s));
+        // Uploads are streamed from the pending folder and counted in the status "transfer"
+        // (and per item: `progress_bytes` in ops.list) as the body is sent.
         let r: Result<JsonApiFile> = match self {
             Req::UploadNew {
                 drive,
                 parent,
                 name,
-                data,
-                md5,
-            } => c.upload_new(drive.as_deref(), parent, name, data.as_ref().clone(), md5),
+                src,
+                ..
+            } => c.upload_new(drive.as_deref(), parent, name, src),
             Req::UploadUpdate {
                 drive,
                 id,
                 base,
-                data,
-                md5,
-            } => c.upload_update(drive.as_deref(), id, base, data.as_ref().clone(), md5),
+                src,
+                ..
+            } => c.upload_update(drive.as_deref(), id, base, src),
+            Req::DriveMove {
+                source,
+                id,
+                is_dir,
+                dest,
+                dest_dir,
+                dest_zone,
+            } => {
+                let r = c.drive_move(
+                    source.as_ref().map(|(i, d)| (i.as_str(), d.as_str())),
+                    id,
+                    *is_dir,
+                    dest.as_ref().map(|(i, d)| (i.as_str(), d.as_str())),
+                    dest_dir,
+                )?;
+                let doc = r.into_doc()?;
+                if !doc.rev.is_empty() {
+                    return Ok(doc);
+                }
+                // Cross-stack answers are minimal (no revision): read the item back.
+                let drive = dest_zone
+                    .as_ref()
+                    .filter(|z| z.member)
+                    .map(|z| z.sharing_id.clone());
+                c.file_meta(drive.as_deref(), &doc.id)
+            }
             Req::Mkdir {
                 drive,
                 parent,
@@ -152,13 +184,20 @@ impl Req {
             Req::Trash { drive, id, base } => c.trash(drive.as_deref(), id, base),
             Req::Restore { drive, id } => c.restore(drive.as_deref(), id),
         };
-        if let (Some(t), Some(s), Ok(_)) = (&transfer, size, &r) {
-            t.advance(s);
-        }
         r?.into_doc()
     }
 }
 
+/// md5 (base64) and size of a file, streamed.
+fn file_md5(path: &str) -> std::io::Result<(String, u64)> {
+    let mut f = std::fs::File::open(path)?;
+    let mut w = crate::util::Md5Writer::new(std::io::sink());
+    std::io::copy(&mut f, &mut w)?;
+    let size = w.written;
+    Ok((w.finish().1, size))
+}
+
+#[allow(clippy::large_enum_variant)] // short-lived, one per op
 enum Prep {
     /// Nothing to send (already handled in the store).
     Skip(Outcome),
@@ -365,15 +404,17 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                 store.op_done(op.id)?; // item gone: nothing to send
                 return Ok(Prep::Skip(Outcome::Done));
             };
-            let data = match std::fs::read(&op.path) {
-                Ok(d) => d,
+            // The content is streamed from disk; its md5 is checked first (streamed too), so
+            // that a file replaced meanwhile is not sent under the queued md5.
+            let md5 = match file_md5(&op.path) {
+                Ok((md5, size)) if size == op.size => md5,
+                Ok(_) => String::new(),
                 Err(e) => {
                     // Replaced by a newer save in the meantime: the merged op is retried.
                     store.op_error(op.id, "pending", &format!("reading {}: {e}", op.path))?;
                     return Ok(Prep::Skip(Outcome::Deferred));
                 }
             };
-            let md5 = md5_base64(&data);
             if md5 != op.md5 {
                 store.op_error(op.id, "pending", "content changed since queued")?;
                 return Ok(Prep::Skip(Outcome::Deferred));
@@ -382,14 +423,22 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
             if parent.starts_with(TMP_ID_PREFIX) {
                 return Ok(Prep::Skip(Outcome::Deferred)); // parent not created yet
             }
-            let drive = drive_of(&node.feed).map(str::to_owned);
-            let data = Arc::new(data);
+            let src = UploadSource {
+                path: op.path.clone().into(),
+                size: op.size,
+                md5: md5.clone(),
+                ino: Some(op.ino),
+            };
+            if node.is_tmp() && store.release_held_trash(&parent, &node.name, node.ino)? > 0 {
+                return Ok(Prep::Skip(Outcome::Replan)); // the deletion of the old one first
+            }
             Ok(Prep::Send(if node.is_tmp() {
                 Req::UploadNew {
-                    drive,
+                    // The parent's drive (it may have moved across drives meanwhile).
+                    drive: store.creation_drive(&parent)?,
                     parent,
                     name: node.name.clone(),
-                    data,
+                    src,
                     md5,
                 }
             } else {
@@ -399,10 +448,10 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                     .or(node.base.as_ref().map(|b| b.rev.clone()))
                     .unwrap_or_else(|| node.rev.clone());
                 Req::UploadUpdate {
-                    drive,
+                    drive: drive_of(&node.feed).map(str::to_owned),
                     id: node.id.clone(),
                     base,
-                    data,
+                    src,
                     md5,
                 }
             }))
@@ -420,8 +469,11 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
             if parent.starts_with(TMP_ID_PREFIX) {
                 return Ok(Prep::Skip(Outcome::Deferred));
             }
+            if store.release_held_trash(&parent, &node.name, node.ino)? > 0 {
+                return Ok(Prep::Skip(Outcome::Replan));
+            }
             Ok(Prep::Send(Req::Mkdir {
-                drive: drive_of(&node.feed).map(str::to_owned),
+                drive: store.creation_drive(&parent)?,
                 parent,
                 name: node.name.clone(),
             }))
@@ -445,6 +497,35 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                 store.op_done(op.id)?; // nothing left to rename
                 store.clean_if_synced(op.ino)?;
                 return Ok(Prep::Skip(Outcome::Done));
+            }
+            if store.release_held_trash(&parent, &node.name, node.ino)? > 0 {
+                return Ok(Prep::Skip(Outcome::Replan));
+            }
+            if let Some((from, to)) = store.drive_crossing(&node)? {
+                let across_instances = from.as_ref().is_some_and(|z| z.member)
+                    || to.as_ref().is_some_and(|z| z.member);
+                if node.is_dir() && across_instances && store.descendants_with_ops(&node.id)? > 0 {
+                    // The content gets new ids on the other side: send its changes first.
+                    return Ok(Prep::Skip(Outcome::Deferred));
+                }
+                let side = |z: &Option<Zone>| -> Result<Option<(String, String)>> {
+                    match z {
+                        None => Ok(None),
+                        Some(z) if z.instance.is_empty() => Err(Error::Other(format!(
+                            "shared drive {} has no known instance",
+                            z.sharing_id
+                        ))),
+                        Some(z) => Ok(Some((z.instance.clone(), z.sharing_id.clone()))),
+                    }
+                };
+                return Ok(Prep::Send(Req::DriveMove {
+                    source: side(&from)?,
+                    id: node.id.clone(),
+                    is_dir: node.is_dir(),
+                    dest: side(&to)?,
+                    dest_dir: parent,
+                    dest_zone: to,
+                }));
             }
             let base = op.base_rev.clone().unwrap_or_else(|| node.rev.clone());
             Ok(Prep::Send(Req::Move {
@@ -664,9 +745,29 @@ fn apply(
         // ---------------------------------------------------------------- move
         (Req::Move { name, .. }, Ok(doc)) => {
             store.op_done(op.id)?;
+            // Where it was on the server (activity `from`).
+            let before = store.node_by_ino(op.ino)?;
+            let from = match &before {
+                Some(n) => match n.remote.parent_id.as_deref().map(|p| store.node_by_id(p)) {
+                    Some(Ok(Some(p))) => {
+                        let pp = store.path_of(&p)?;
+                        Some(format!("{}/{}", pp.trim_end_matches('/'), n.remote.name))
+                    }
+                    _ => None,
+                },
+                None => None,
+            };
+            let moved = before
+                .as_ref()
+                .is_some_and(|n| n.remote.parent_id != doc.dir_id);
             store.adopt_remote(op.ino, &doc)?;
             tracing::info!(id = %doc.id, name = %name, "renamed/moved");
-            log_done(store, "renamed", op.ino, serde_json::json!({}));
+            log_done(
+                store,
+                if moved { "moved" } else { "renamed" },
+                op.ino,
+                serde_json::json!({"from": from}),
+            );
             Ok(Outcome::Done)
         }
         (Req::Move { name, .. }, Err(e)) => match e {
@@ -681,6 +782,51 @@ fn apply(
                 status: s @ (403 | 413),
                 body,
             } => on_forbidden(store, op, s, &body),
+            e => Err(e),
+        },
+        // ---------------------------------------------------------------- drive move
+        (Req::DriveMove { id, dest_zone, .. }, Ok(doc)) => {
+            store.op_done(op.id)?;
+            let from = store
+                .node_by_ino(op.ino)?
+                .map(|n| n.feed)
+                .unwrap_or_default();
+            let renamed = store.adopt_drive_move(op.ino, &doc, dest_zone)?;
+            tracing::info!(old = %id, new = %doc.id, kept = (*id == doc.id), renamed,
+                "moved across a shared drive boundary");
+            log_done(
+                store,
+                "moved",
+                op.ino,
+                serde_json::json!({"from_drive": crate::drive_of(&from),
+                    "to_drive": dest_zone.as_ref().map(|z| z.sharing_id.clone()),
+                    "same_id": *id == doc.id}),
+            );
+            Ok(Outcome::Done)
+        }
+        (Req::DriveMove { id, .. }, Err(e)) => match e {
+            Error::Http {
+                status: s @ (403 | 413),
+                body,
+            } => on_forbidden(store, op, s, &body),
+            Error::NotFound(body)
+            | Error::Http {
+                status: 400 | 422,
+                body,
+            } => {
+                tracing::error!(id = %id, "move across drives refused: {body}");
+                store.op_error(op.id, "failed", &body)?;
+                let path = store
+                    .node_by_ino(op.ino)?
+                    .map(|n| store.path_of(&n))
+                    .transpose()?;
+                store.log_activity(
+                    "forbidden",
+                    serde_json::json!({"path": path, "kind": "move",
+                        "reason": "the server refused the move across shared drives"}),
+                )?;
+                Ok(Outcome::Failed)
+            }
             e => Err(e),
         },
         // ---------------------------------------------------------------- trash
@@ -944,6 +1090,37 @@ mod tests {
         );
         let ops = s.ops(true).unwrap();
         assert_eq!((ops.len(), ops[0].attempts), (1, 1));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn new_item_releases_the_held_deletion_of_its_name() {
+        // `rm a.txt; echo x > a.txt`: the held trash of the old a.txt must go first.
+        let c = Client::new(&Credentials {
+            instance: "http://127.0.0.1:1".into(),
+            access_token: "t".into(),
+        })
+        .unwrap();
+        let mut s = Store::open_in_memory().unwrap();
+        crate::store::tests::initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_trash(f.ino, 30.0, false).unwrap();
+        let n = s.create_local_file("d1", "a.txt").unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-rel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("1");
+        std::fs::write(&p, b"x").unwrap();
+        s.enqueue_upload(n.ino, None, p.to_str().unwrap(), &md5_base64(b"x"), 1)
+            .unwrap();
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.replan, st.held), (1, 1));
+        let trash = s
+            .ops(true)
+            .unwrap()
+            .into_iter()
+            .find(|o| o.kind == "trash")
+            .unwrap();
+        assert_eq!(trash.not_before, 0.0, "released");
         std::fs::remove_dir_all(dir).ok();
     }
 

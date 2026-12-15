@@ -130,6 +130,52 @@ impl ContentCache {
     /// Evicts least recently used contents until the cache fits in `limit` bytes. Pinned
     /// contents are never evicted (nor pending ones: they are not in the cache).
     /// Returns (files evicted, bytes freed).
+    /// Every eviction rule of the settings: size limit, free space threshold on the
+    /// cache's file system, age (not opened for `evict_after_days`). Pinned contents are
+    /// never evicted; pending local contents are not in the cache.
+    pub fn evict_policy(&self, store: &Store, s: &crate::settings::Settings) -> Result<(u64, u64)> {
+        let (mut files, mut bytes) = self.evict(store, s.cache_limit_bytes)?;
+        if s.min_free_bytes > 0
+            && let Some(free) = crate::settings::free_bytes(&self.dir)
+            && free < s.min_free_bytes
+        {
+            let (used, _) = store.cache_usage()?;
+            let target = used.saturating_sub(s.min_free_bytes - free);
+            tracing::warn!(
+                free,
+                min = s.min_free_bytes,
+                "low disk space: evicting cached contents"
+            );
+            let (f, b) = self.evict(store, target)?;
+            files += f;
+            bytes += b;
+        }
+        if s.evict_after_days > 0 {
+            let cutoff = crate::store::now() - (s.evict_after_days * 86_400) as i64;
+            loop {
+                let batch = store.cache_eviction_candidates_before(cutoff, 64)?;
+                if batch.is_empty() {
+                    break;
+                }
+                for e in batch {
+                    self.remove_entry(store, &e)?;
+                    files += 1;
+                    bytes += e.size;
+                }
+            }
+        }
+        Ok((files, bytes))
+    }
+
+    fn remove_entry(&self, store: &Store, e: &crate::store::CacheEntry) -> Result<()> {
+        if Path::new(&e.path).starts_with(&self.dir) {
+            let _ = fs::remove_file(&e.path);
+            let _ = fs::remove_dir(Path::new(&e.path).parent().unwrap_or(&self.dir));
+        }
+        store.cache_remove(&e.id)?;
+        Ok(())
+    }
+
     pub fn evict(&self, store: &Store, limit: u64) -> Result<(u64, u64)> {
         let (mut used, _) = store.cache_usage()?;
         let (mut files, mut freed) = (0, 0);

@@ -14,12 +14,18 @@ corbeille), moteur de synchro unique (pull + file d'opérations), signal temps r
 parallèles, cache LRU et épinglage, API locale JSON-RPC, dossiers partagés et drives partagés, mesures avec
 50 ms de latence. Voir « Lot 5 : moteur de synchronisation » et « API locale du service ».
 
+**Comblement des manques (2026-12-15, branche de travail, non relu par Ben)** : déplacements entre Drive
+personnel et drives partagés (ADR 019), invalidation du cache du noyau (ADR 022), noms entre systèmes (ADR 020),
+rapprochement après plantage et partages retirés (ADR 021), connexion limitée, envois en flux (2 Go avec 19 Mo de
+RSS), progression en octets, réglages du service, auteur et `deleted_remote` dans les conflits. Voir « Comblement
+des manques ».
+
 ## Organisation
 
 | Crate | Rôle |
 |---|---|
-| `crates/twake-core` (bibliothèque) | `api` (client HTTP bloquant, reqwest + rustls ; Drive personnel et drives partagés), `store` (SQLite WAL, modèle à trois états, file d'opérations, conflits, activité, réglages, partages), `planner` (règles du planificateur et des conflits), `sync` (ingestion des flux de changements), `cache` (cache de contenu, promotion depuis le dossier « en attente d'envoi », éviction LRU), `ops` (exécuteur de la file : envois en parallèle, création de dossier, renommage/déplacement, corbeille, restauration), `netwatch` (détection du réseau : rtnetlink, NetworkManager), `realtime` (WebSocket `/realtime/`, tungstenite + rustls), `model`, `util` |
-| `crates/twake-sync` (binaire) | CLI (`sync`, `ls`, `stats`, `changed-since`, `ops`, `push`, `dump`, `mount`, `pin`, `unpin`, `conflicts`, `rpc`), moteur de synchro du montage (`engine.rs`), API locale JSON-RPC (`rpc.rs`) et système de fichiers FUSE (`fs.rs`, crate `fuser` 0.20 en Rust pur, sans libfuse : il faut seulement `fusermount3`) |
+| `crates/twake-core` (bibliothèque) | `api` (client HTTP bloquant, reqwest + rustls ; Drive personnel et drives partagés ; envois en flux), `store` (SQLite WAL, modèle à trois états, file d'opérations, conflits, activité, réglages, partages), `planner` (règles du planificateur et des conflits), `sync` (ingestion des flux de changements), `cache` (cache de contenu, promotion depuis le dossier « en attente d'envoi », éviction LRU, espace libre, ancienneté), `ops` (exécuteur de la file : envois en parallèle, création de dossier, renommage/déplacement, déplacement entre drives, corbeille, restauration), `drives` (zones et déplacements entre drives), `names` (noms entre systèmes), `recovery` (rapprochement après plantage, partages retirés, « Récupérés »), `settings` (réglages du service), `transfer` (progression, limites de débit), `netwatch` (détection du réseau : rtnetlink, NetworkManager, connexion limitée), `realtime` (WebSocket `/realtime/`, tungstenite + rustls), `model`, `util` |
+| `crates/twake-sync` (binaire) | CLI (`sync`, `ls`, `stats`, `changed-since`, `ops`, `push`, `dump`, `mount`, `pin`, `unpin`, `conflicts`, `rpc`), moteur de synchro du montage (`engine.rs`), API locale JSON-RPC (`rpc.rs`), système de fichiers FUSE (`fs.rs`, crate `fuser` 0.20 en Rust pur, sans libfuse : il faut seulement `fusermount3`) et invalidation du cache du noyau (`kcache.rs`) |
 
 ## Construire et tester
 
@@ -29,7 +35,7 @@ Cache cargo dans le volume Docker `tdesk-cargo` (environ 0,5 Go), sorties dans `
 ```
 docker build -t tdesk-rust:22.04 infra/rust                       # une fois
 docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
-  tdesk-rust:22.04 cargo test                                      # tests unitaires (38)
+  tdesk-rust:22.04 cargo test                                      # tests unitaires (57)
 docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
   tdesk-rust:22.04 cargo build --release                           # binaire core/target/release/twake-sync
 tests/core/run.sh                                                  # tests d'intégration (stack de test)
@@ -67,6 +73,16 @@ l'image `tdesk-e2e:22.04` (`/dev/fuse`, `SYS_ADMIN`, `NET_ADMIN`) :
   `--token-file`, jeton d'accès corrompu → rafraîchi et réécrit dans le coffre, effacement, refus de démarrer
   sans compte (15 vérifications).
 
+- 2026-12-15, comblement des manques (lancés à part, `ONLY=<nom>`) : `drives` (jeu `sharing`, bob et alice :
+  déplacements entre Drive personnel et drives partagés, entre deux drives, dossier, hors ligne, remplacement,
+  côté propriétaire ; 27), `inval` (claire : délai d'un changement serveur à travers le cache du noyau, trois
+  modes ; 4), `names` (claire : NFC/NFD, casse, noms Windows ; 16), `recovery` (claire : arrêt brutal pendant des
+  écritures, envoi dont le contenu a disparu ; 14), `bigfile` (claire : envoi en flux de 2 Gio, RSS, progression ;
+  `SIZE_MB`, dossier de sortie sur disque, pas `/tmp` en tmpfs ; 9), `revoke` (bob : drive retiré avec des
+  modifications non envoyées ; **destructif**, `bin/stack reset sharing` ensuite ; 9) ; `nm` vérifie aussi la
+  connexion limitée (16), `conflicts` l'auteur, `deleted_remote` et l'événement `conflicts`.
+  `CORE_TEST_NAME=<nom>` : nom du conteneur (plusieurs lancements en parallèle).
+
 Variables : `TOKEN_FILE` / `TOKEN_FILE_CLAIRE` (réutiliser un jeton au lieu d'en créer un), `READ_ONLY=1`, `SKIP_READ=1`,
 `SKIP_WRITE=1` (ne lance que les tests d'arborescence côté écriture), `SKIP_TREE=1`, `SKIP_LOT5=1`, `ONLY=<nom>`
 (lance seulement `tests/core/<nom>-in-container.sh`, contre claire).
@@ -82,7 +98,7 @@ twake-sync --token-file tok.json --data-dir D --cache-dir C sync     # synchro (
 twake-sync --data-dir D ls -R /                                      # arborescence locale (hors ligne)
 twake-sync --token-file tok.json --data-dir D --cache-dir C sync --all-feeds   # + partages et drives partagés
 twake-sync --token-file tok.json --data-dir D --cache-dir C mount /mnt/twake [--poll 30] [--read-only] [--no-realtime]
-           [--parallel 4] [--no-netwatch]
+           [--parallel 4] [--no-netwatch] [--ttl 5] [--no-kernel-inval]
 twake-sync --data-dir D dump                                         # arbre visible en JSON (comparaison avec le serveur)
 twake-sync --data-dir D ops [--all]                                  # file d'attente hors ligne
 twake-sync --data-dir D pin /mnt/twake/Projets                       # « toujours disponible » (chemin du montage ou du Drive)
@@ -273,9 +289,9 @@ seul ensuite.
   localement sous le dossier local **« Drives partagés »** (identifiant `local.shared-drives-dir`, jamais envoyé,
   non modifiable). Le flux d'un drive signale chaque changement du propriétaire hors du drive comme une
   suppression : seules les lignes du même flux sont concernées.
-- Déplacement entre le Drive personnel et un drive partagé : `rename(2)` répond `EXDEV`, donc `mv` copie puis
-  supprime (vérifié : le fichier arrive dans le drive, l'original va à la corbeille). `POST /sharings/drives/move`
-  (qui garderait l'identité) reste à brancher.
+- Déplacement entre le Drive personnel et un drive partagé, ou entre deux drives : `POST /sharings/drives/move`
+  (ADR 019, voir « Comblement des manques »). Les drives qu'on possède sont enregistrés (`owned_drive`) : un
+  déplacement à travers leur frontière passe aussi par cette route (un `PATCH` reçoit 422).
 - Jeu `sharing` : `bin/stack reset sharing` (jeu `small`, puis alice partage « Projet partagé » et le drive
   « Drive Équipe » avec bob en écriture et claire en lecture seule ; invitations lues dans Mailpit et acceptées
   sans navigateur : `infra/datasets/sharing/setup.py`).
@@ -289,15 +305,15 @@ JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. C
 
 | Méthode | Paramètres | Résultat |
 |---|---|---|
-| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error` (et `starting`). Depuis l'intégration du lot 6 : `transfer {items, uploads, downloads, done_bytes, total_bytes, eta_s?}` (absent au repos ; un envoi passe à 100 % d'un coup, le corps part en une fois), `last_sync_at`, `offline_since` (hors ligne seulement), `quota {used_bytes, total_bytes}` (portée `io.cozy.settings`, `GET /settings/disk-usage`, relu toutes les 60 s), `items`, `pinned_bytes`, `db_bytes`, `paused_until`, `error_kind` (`auth_expired`, `service`) |
+| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error` (et `starting`). Depuis l'intégration du lot 6 : `transfer {items, uploads, downloads, done_bytes, total_bytes, eta_s?}` (absent au repos ; les envois progressent octet par octet depuis le 2026-12-15), `last_sync_at`, `offline_since` (hors ligne seulement), `quota {used_bytes, total_bytes}` (portée `io.cozy.settings`, `GET /settings/disk-usage`, relu toutes les 60 s), `items`, `pinned_bytes`, `db_bytes`, `paused_until`, `error_kind` (`auth_expired`, `disk_full`, `service`) ; depuis le 2026-12-15 : `metered` (connexion limitée), `prefetch_suspended`, `kernel_cache {known_inodes, notifications}` |
 | `activity` | `{limit?: 50 (≤ 500), after_id?}` | entrées `{id, at, kind, data}`, les plus récentes d'abord (ou à partir de `after_id`, dans l'ordre) |
-| `ops.list` | `{all?: false}` | opérations en attente (avec `all` : aussi mises de côté) `{id, kind, ino, base_rev, state, attempts, last_error, not_before, item_path, …}` |
-| `conflicts.list` | `{all?: false}` | `{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution, local: {modified_at, size}, remote: {modified_at, size, trashed}}` (`local` = la copie de conflit, faite du contenu de cet appareil ; `remote` = la version du serveur ; pas encore d'auteur `modified_by`) |
-| `conflicts.resolve` | `{id, choice: "keep_both" \| "mine" \| "server"}` | `{resolved: id}` |
+| `ops.list` | `{all?: false}` | opérations en attente (avec `all` : aussi mises de côté) `{id, kind, ino, base_rev, size, state, attempts, last_error, not_before, item_path, progress_bytes?, …}` (`progress_bytes` : octets déjà envoyés de l'envoi en cours) |
+| `conflicts.list` | `{all?: false}` | `{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution, modified_by, local: {modified_at, size}, remote: {modified_at, size, trashed, modified_by}}` (`local` = la copie de conflit, faite du contenu de cet appareil ; `remote` = la version du serveur ; `kind` ∈ `content`, `name`, `deleted_remote` ; `modified_by` : auteur d'après le serveur, `null` s'il ne le dit pas, voir plus bas) |
+| `conflicts.resolve` | `{id, choice: "keep_both" \| "mine" \| "server"}` | `{resolved: id}` ; pour `deleted_remote` : `keep_both`/`mine` gardent l'élément restauré, `server` le remet à la corbeille (la version locale dans son historique) |
 | `pin`, `unpin` | `{id}` ou `{path}` (chemin dans le Drive) | `{id, path, pinned}` |
 | `pause`, `resume` | `pause {duration_s?}` | `{paused, paused_until}` (en pause : ni `pull` ni envoi ; le montage reste utilisable ; avec `duration_s`, reprise automatique) |
-| `settings.get` | — | `{cache_limit_bytes}` |
-| `settings.set` | `{cache_limit_bytes}` | `{cache_limit_bytes, evicted_files, evicted_bytes}` (éviction immédiate) |
+| `settings.get` | — | `{cache_limit_bytes, min_free_bytes, evict_after_days, upload_limit_bps, download_limit_bps, prefetch_on_metered}` (défauts : 10 Go, 1 Go, 0 = jamais, 0 = illimité, 0, `false`) |
+| `settings.set` | sous-ensemble de ces champs | les réglages + `{evicted_files, evicted_bytes}` (éviction immédiate) ; clé inconnue ou mauvais type : `-32602`, rien n'est écrit |
 | `tree.list` | `{path \| id, files?: false}` | enfants d'un dossier (dossiers seulement, sauf `files`) : `{id, path, name, type, size, files, pinned, pinned_by_parent, partially_pinned, offline_state: none \| downloading \| up_to_date, progress?, has_children}` ; `size` = total des fichiers du sous-arbre |
 | `cache.list` | `{limit?: 20}` | plus gros fichiers en cache : `{id, path, size, last_open_at, pinned}` |
 | `cache.evict` | `{path \| id}` ou `{all: true}` | `{evicted_files, evicted_bytes}` : « Libérer de l'espace » (retire l'épinglage de l'élément puis ses contenus en cache ; refusé, `-32000`, si un dossier parent est épinglé) ; `all` : tout le cache non épinglé. Les contenus en attente d'envoi ne sont jamais dans le cache |
@@ -312,7 +328,12 @@ deux lectures. Types d'entrées : `offline_read`, `offline`, `online`, `conflict
 `pin`, `unpin`, `pause`, `resume`, `pinned_downloaded` ; depuis l'intégration du lot 6 : `uploaded` (`size`, `new`),
 `created` (dossier), `renamed`, `trashed` (modification locale arrivée sur le serveur), `downloaded` (nouvelle version
 d'un fichier épinglé, donc modifié sur le serveur), `evicted` (`files`, `bytes`), `resync`. Un changement de `transfer`
-ou d'`error_kind` déclenche aussi un événement `status`.
+ou d'`error_kind` déclenche aussi un événement `status`. Depuis le 2026-12-15 : `renamed` et `moved` portent `from`
+(ancien chemin), `moved` aussi `from_drive`, `to_drive`, `same_id` (déplacement entre drives), `downloaded` porte `by` ;
+nouveaux types `name_warning` (`name`, `reasons` : `windows`, `case`, `clashes_with`), `recovered`, `upload_lost`,
+`share_removed` (`name`, `kind`, `recovered`), `prefetch_suspended` / `prefetch_resumed`, `conflict` avec
+`kind: deleted_remote`. Événement `{"type": "conflicts", "conflicts": [...]}` (même contenu que `conflicts.list`)
+quand la liste des conflits ouverts change (nouveau, résolu, auteur trouvé).
 
 ## Compte et jetons (coffre du système, ADR 015)
 
@@ -449,23 +470,74 @@ changements : 1,9 s par ce chemin, 0,56 s par le réseau interne). C'est un arte
 client à 50 ms profite de l'ajustement automatique des fenêtres TCP du noyau. Mesuré quand même : (a) **58,5 s**
 (21 pages ; avant `fields` et les pages de 5 000 : 85,6 s), donc sous le seuil même par ce chemin.
 
+## Comblement des manques (2026-12-15)
+
+### Déplacements entre drives (ADR 019)
+`rename(2)` à travers une frontière de drive (Drive personnel ↔ drive partagé, drive ↔ drive) est un déplacement
+local ordinaire (même inode, hors ligne compris) ; à l'envoi, l'exécuteur compare la zone du parent distant et du
+parent visible et passe par `POST /sharings/drives/move` (`drives.rs`). Même instance (propriétaire, ou deux drives
+du même propriétaire) : même identifiant. Entre instances : le serveur copie puis détruit la source, la ligne prend
+le **nouvel identifiant** (cache conservé) ; un dossier attend que ses descendants n'aient plus d'opération, puis
+leurs lignes reviennent par le flux du drive de destination. Remplacement par-dessus un élément d'un autre drive :
+`EXDEV`. Une suppression retenue (`rm -r`) est libérée dès qu'un nouvel élément prend son nom (plus de 409 ni de
+suffixe pour `rm a; echo > a` ou `mv -f`).
+
+### Cache du noyau (ADR 022)
+Après chaque cycle, `inval_entry` / `inval_inode` pour ce qui a changé hors du noyau (lignes dont `local_seq` a avancé,
+lignes supprimées par le flux), limité aux inodes que le noyau connaît (`lookup`/`forget` suivis). Durée de validité
+5 s (`--ttl`), `--no-kernel-inval` pour comparer. Mesuré (`ONLY=inval`, 20 essais, temps réel, claire) :
+
+| Changement serveur (fichier déjà regardé) | Notifications, TTL 5 s | Sans, TTL 5 s | Avant (sans, TTL 1 s) | Base locale |
+|---|---|---|---|---|
+| nouvelle taille (`stat`) | **0,14 s** (max 0,15) | 5,0 s | 1,0 s | 0,13 s |
+| renommage (ancien nom disparu) | **0,14 s** (max 0,17) | 5,0 s | 1,0 s | 0,13 s |
+| mise à la corbeille | **0,14 s** (max 0,18) | 5,0 s | 1,0 s | 0,13 s |
+
+### Noms (ADR 020, `names.rs`)
+Noms envoyés en NFC ; noms du serveur montrés tels quels, recherche de repli par équivalence canonique ; casse
+respectée (deux fichiers), avertissement `name_warning` pour les paires de casse et les noms invalides sous Windows ;
+noms impossibles sous Linux (`/`, NUL, `.`, `..`, plus de 255 octets) montrés sous un nom de substitution, nom du
+serveur conservé.
+
+### Rien n'est perdu (ADR 021, `recovery.rs`)
+Au démarrage du montage, le dossier « en attente d'envoi » est rapproché de la file (nouveau fichier jamais fermé :
+gardé en place ; fichier existant modifié jamais fermé : « Récupérés » ; inchangé : supprimé ; envoi sans contenu :
+retiré, `upload_lost`). Drive partagé retiré (absent de la liste et refusé par son flux, ou flux en 403/404) : envois
+non faits dans « Récupérés/<drive> », puis lignes, flux et cache supprimés, `share_removed`. La découverte des
+partages a lieu aussi au retour du réseau.
+
+### Connexion limitée, envois en flux, réglages
+- NetworkManager `Metered` (lu au départ, suivi par `PropertiesChanged`) : oui/probablement oui ⇒ plus de
+  préchargement des éléments épinglés (`prefetch_suspended`, activité), les envois et les ouvertures continuent ;
+  réglage `prefetch_on_metered`.
+- Envois **en flux** depuis le dossier « en attente d'envoi » (md5 vérifié en flux, corps `Body::sized`, rejoué
+  avec un corps rouvert après un rafraîchissement du jeton, délai de requête de 24 h pour les transferts) ;
+  progression en octets (`ops.list.progress_bytes`, `status.transfer`) ; limites de débit globales par sens (seau à
+  jetons). Mesuré (`ONLY=bigfile`, claire, adresse publique) : **2 Gio envoyés en 44 s (46 Mio/s), RSS maximal du
+  service 18,6 Mo** (avant : le fichier entier en mémoire, deux fois), md5 identique, contenu promu dans le cache
+  sans copie.
+- Réglages du service (`settings.rs`) : `min_free_bytes` (éviction sous le seuil d'espace libre du système de
+  fichiers du cache), `evict_after_days`, `upload_limit_bps`, `download_limit_bps`, `prefetch_on_metered`.
+- Conflits : `modified_by` (d'après `cozyMetadata.uploadedBy` : nom du client OAuth, ou application, sinon instance
+  d'envoi rapportée au membre du partage ; souvent inconnu, le serveur ne note pas la personne), `deleted_remote`
+  (modifié ici, supprimé sur le serveur : restauré, et proposé à l'utilisateur), événement `conflicts`.
+
 ## Limites connues (prochaines étapes)
 
-- Déplacement entre le Drive personnel et un drive partagé : `EXDEV` (le `mv` copie puis supprime, l'identité et
-  l'historique ne suivent pas) ; `POST /sharings/drives/move` à brancher.
-- Pas d'invalidation du cache du noyau sur changement distant (notifications FUSE ; durée de validité 1 s).
+- Déplacement entre instances : nouvel identifiant, historique perdu (limite de cozy-stack) ; contenus en cache
+  d'un dossier déplacé vers une autre instance retéléchargés à la demande.
+- Noms : suffixe local pour les paires de casse et les noms invalides à faire dans les VFS Windows et macOS (le
+  VFS Windows laisse aujourd'hui ces éléments en ligne seulement) ; noms de plus de 255 octets et `/` non testés de
+  bout en bout (la stack de test, en stockage disque, les refuse).
+- `modified_by` : le serveur ne garde pas l'auteur d'un envoi dans un drive partagé ; reste souvent `null`.
+- Pas de reprise d'un envoi interrompu (l'API n'en propose pas) : un envoi coupé repart de zéro.
 - Une source d'enregistrement « atomique » déjà envoyée au serveur laisse un fichier temporaire dans la corbeille
   Twake (en pratique, les éditeurs renomment en quelques millisecondes).
-- Envois entièrement lus en mémoire (petits fichiers seulement) ; pas de reprise d'envoi.
-- Fichiers orphelins du dossier « en attente d'envoi » (arrêt brutal entre la création d'un fichier de travail et
-  son enregistrement) : laissés en place, pas encore listés ni nettoyés.
 - Partages : la racine locale d'un partage synchronisé est retrouvée par ses références (une requête par partage
-  toutes les 60 s) ; un partage révoqué n'est pas encore retiré de la table `shares`.
-- Noms incompatibles entre OS, casse, normalisation Unicode, chemins longs : pas encore traités (avec le lot 4).
+  toutes les 60 s).
 - Conflits : la date du nom de la copie est en UTC ; « garder ma version » d'une copie déjà évincée du cache
   demande le réseau (téléchargement).
-- Connexion limitée (NetworkManager `Metered`) non exploitée ; règles réservées aux clients `desktop` (antivirus) :
-  le client n'est pas encore enregistré comme tel.
+- Règles réservées aux clients `desktop` (antivirus) : le client n'est pas encore enregistré comme tel.
 - Compte dans le coffre du système et rafraîchissement : faits (voir « Compte et jetons ») ; Windows non essayé dans
   la VM ; un seul compte par session.
-- Progression d'un envoi : 0 puis 100 % (corps envoyé en une fois) ; `ops.list` n'a pas encore `progress_bytes`.
+

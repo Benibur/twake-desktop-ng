@@ -6,6 +6,7 @@
 
 mod engine;
 mod fs;
+mod kcache;
 mod rpc;
 
 use anyhow::{Context, Result, bail};
@@ -96,6 +97,13 @@ enum Cmd {
         /// Seconds to wait for the secret store (session bus, keyring) at start.
         #[arg(long, default_value_t = 60)]
         wait_account: u64,
+        /// Do not push remote changes into the kernel cache (FUSE notifications):
+        /// they become visible after the entry/attribute validity (`--ttl`).
+        #[arg(long)]
+        no_kernel_inval: bool,
+        /// Validity of entries and attributes in the kernel cache, in seconds.
+        #[arg(long, default_value_t = 5.0)]
+        ttl: f64,
     },
     /// Visible tree of the local database as JSON (same shape as tests/core/walk_server.py).
     Dump,
@@ -337,6 +345,8 @@ fn main() -> Result<()> {
             no_realtime,
             no_netwatch,
             wait_account,
+            no_kernel_inval,
+            ttl,
         } => mount(
             &cli,
             &data_dir,
@@ -350,6 +360,8 @@ fn main() -> Result<()> {
                 realtime: !*no_realtime,
                 netwatch: !*no_netwatch,
                 wait_account: *wait_account,
+                kernel_inval: !*no_kernel_inval,
+                ttl: *ttl,
             },
         )
         .map(|()| {
@@ -609,6 +621,8 @@ struct MountOpts {
     realtime: bool,
     netwatch: bool,
     wait_account: u64,
+    kernel_inval: bool,
+    ttl: f64,
 }
 
 fn mount(
@@ -683,7 +697,19 @@ fn mount(
         let s2 = shared.clone();
         twake_core::netwatch::spawn(shared.net.clone(), move |ev| s2.wake(engine::Wake::Net(ev)));
     }
-    let fs = fs::TwakeFs::new(store, client.clone(), cache, pending_dir, shared.clone());
+    // Leftovers of a crash in the pending folder, ops without content (ADR 021).
+    match twake_core::recovery::reconcile_pending(&mut store, &pending_dir) {
+        Ok(r) if r.changed() => tracing::warn!(?r, "pending folder reconciled after a crash"),
+        Ok(_) => {}
+        Err(e) => tracing::error!("pending folder reconciliation failed: {e}"),
+    }
+    shared.kernel.set_watermark(store.local_seq()?);
+    shared
+        .kernel
+        .disabled
+        .store(!o.kernel_inval, std::sync::atomic::Ordering::Relaxed);
+    let mut fs = fs::TwakeFs::new(store, client.clone(), cache, pending_dir, shared.clone());
+    fs.ttl = Duration::from_secs_f64(o.ttl.max(0.0));
     rpc::serve(&rpc::socket_path(data_dir), shared.clone()).context("JSON-RPC socket")?;
 
     // Sync engine: its own SQLite connection (WAL: FUSE readers are not blocked).
@@ -743,6 +769,7 @@ fn mount(
         bail!("{}: not a directory", mountpoint.display());
     }
     let session = fuser::spawn_mount(fs, mountpoint, &cfg).context("mount failed")?;
+    shared.kernel.set_notifier(session.notifier());
     tracing::info!(mountpoint = %mountpoint.display(), ms = started.elapsed().as_millis() as u64, "mounted");
     session.join()?;
     let _ = std::fs::remove_file(rpc::socket_path(data_dir));

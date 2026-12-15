@@ -170,11 +170,11 @@ Erreurs : `-32700`, `-32600`, `-32601`, `-32602`, `-32000` (service), `-32003` (
 | ✅ `resync` | « Revérifier tous les fichiers » |
 | ✅ `pause {duration_s}` + `status.paused_until` | pause temporaire, « Reprise automatique dans 1 h 52 » |
 | ✅ champs de `status` (`error_kind` : `auth_expired`, `service` ; pas encore `disk_full`) : `transfer {items, done_bytes, total_bytes, eta_s}`, `last_sync_at`, `offline_since`, `quota {used_bytes, total_bytes}`, `pinned_bytes`, `items`, `db_bytes`, `error_kind` (`disk_full`…) | textes de la maquette (« Envoi de 7,9 Mo · environ 20 s », « Depuis 10:12 », quota, bandeau « Libérer de l'espace… ») |
-| ⏳ `ops.list` : `size`, `progress_bytes` pour l'envoi en cours | barre de progression d'un fichier |
-| ✅ (sauf `modified_by` et `deleted_remote`) `conflicts.list` : `local {modified_at, size}`, `remote {modified_at, size, modified_by, trashed}`, `kind: deleted_remote` | dialogue de conflit complet (auteur, heures, tailles ; cas « supprimé sur le serveur ») |
-| ⏳ événement `{type: "conflicts", conflicts}` | facultatif : l'interface relit `conflicts.list` quand `status.conflicts` change |
-| ✅ (sauf `by`, `from`, `moved`, `prefetch_suspended` ; en plus `evicted`) activité : `uploaded`, `downloaded` (`by`), `created`, `renamed` (`from`), `moved`, `trashed`, `prefetch_suspended` | activité récente lisible (« Envoyé », « Modifié par Alice · téléchargé ») |
-| ⏳ réglages : `min_free_bytes`, `evict_after_days`, `upload_limit_bps`, `download_limit_bps` | Préférences (aujourd'hui gardés dans la configuration de l'interface) |
+| ✅ (2026-12-15) `ops.list` : `size`, `progress_bytes` pour l'envoi en cours | barre de progression d'un fichier |
+| ✅ (2026-12-15 ; `modified_by` souvent `null` : le serveur ne note pas toujours l'auteur) `conflicts.list` : `local {modified_at, size}`, `remote {modified_at, size, modified_by, trashed}`, `kind: deleted_remote` | dialogue de conflit complet (auteur, heures, tailles ; cas « supprimé sur le serveur ») |
+| ✅ (2026-12-15) événement `{type: "conflicts", conflicts}` | facultatif : l'interface relit `conflicts.list` quand `status.conflicts` change |
+| ✅ (2026-12-15 ; en plus `evicted`, `name_warning`, `recovered`, `upload_lost`, `share_removed`, `prefetch_resumed`) activité : `uploaded`, `downloaded` (`by`), `created`, `renamed` (`from`), `moved`, `trashed`, `prefetch_suspended` | activité récente lisible (« Envoyé », « Modifié par Alice · téléchargé ») |
+| ✅ (2026-12-15, `settings.get`/`settings.set` du service ; en plus `prefetch_on_metered`) réglages : `min_free_bytes`, `evict_after_days`, `upload_limit_bps`, `download_limit_bps` | Préférences (l'interface peut cesser de les garder dans sa configuration) |
 
 ### Service simulé
 

@@ -14,6 +14,10 @@
 #        SKIP_TREE=1 / SKIP_LOT5=1 skip the tree tests / the lot 5 tests (conflicts, cache + API)
 #        ONLY=<name>               run only tests/core/<name>-in-container.sh (against claire)
 #        ONLY=keyring              account in the Secret Service + token refresh (instance ui, bin/stack account)
+#        ONLY=drives|inval|names|recovery|bigfile|nm  (2026-12-15 gaps; claire, or bob/alice of the
+#                                  "sharing" dataset); ONLY=revoke is destructive (bin/stack reset sharing after)
+#        SIZE_MB=<n>               size of the bigfile test (default 2048; use a disk-backed outdir, not tmpfs)
+#        TRIALS=<n>                trials of the inval measurement (default 10)
 # Lot 5: conflicts-in-container.sh (planner rules, pending folder, rm -r, resolution via the API),
 #        cache-in-container.sh (pinning, LRU eviction, xattr states, JSON-RPC API, pause, offline event).
 set -euo pipefail
@@ -30,8 +34,9 @@ if [ -n "${TOKEN_FILE:-}" ]; then cp "$TOKEN_FILE" "$OUT/token.json"
 else bin/stack token alice io.cozy.files > "$OUT/token.json"; fi
 
 run() {
-  docker run --rm --name tdesk-core-test --init \
+  docker run --rm --name "${CORE_TEST_NAME:-tdesk-core-test}" --init \
     --device /dev/fuse --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt apparmor=unconfined \
+    -e SIZE_MB -e TRIALS \
     -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" \
     -v "$PWD/tests/core:/tests:ro" -v "$OUT:/out" \
     --entrypoint bash tdesk-e2e:22.04 "$@"
@@ -40,7 +45,7 @@ rc=0
 sharing_ready() { python3 -I tests/core/srvapi.py "$OUT/token.json" exists "/Drive Équipe" 2>/dev/null; }
 if [ "${ONLY:-}" = keyring ]; then   # token handoff through the Secret Service (instance ui)
   bin/stack account ui > "$OUT/account-ui.json"
-  docker run --rm --name tdesk-core-test --init --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+  docker run --rm --name "${CORE_TEST_NAME:-tdesk-core-test}" --init --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
     -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" -v "$PWD/tests/core:/tests:ro" -v "$OUT:/out" \
     tdesk-e2e:22.04 /tests/keyring-in-container.sh   # default entrypoint: D-Bus session + unlocked keyring
   exit $?
@@ -48,7 +53,7 @@ fi
 if [ -n "${ONLY:-}" ]; then   # ONLY=conflicts -> tests/core/conflicts-in-container.sh (claire token)
   if [ -n "${TOKEN_FILE_CLAIRE:-}" ]; then cp "$TOKEN_FILE_CLAIRE" "$OUT/token-claire.json"
   else bin/stack token claire io.cozy.files > "$OUT/token-claire.json"; fi
-  [ "$ONLY" != sharing ] || bin/stack token bob io.cozy.files > "$OUT/token-bob.json"
+  case "$ONLY" in sharing|drives|revoke) bin/stack token bob io.cozy.files > "$OUT/token-bob.json";; esac
   run "/tests/$ONLY-in-container.sh"; exit $?
 fi
 [ "${SKIP_READ:-0}" = 1 ] || run /tests/in-container.sh || rc=$?

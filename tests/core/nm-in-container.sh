@@ -2,6 +2,8 @@
 # Lot 5: offline detection through NetworkManager (D-Bus), with a mock NetworkManager on a private
 # bus (DBUS_SYSTEM_BUS_ADDRESS). The container's link stays UP: only NetworkManager says
 # "disconnected", so a refused read proves the D-Bus path (rtnetlink would see nothing).
+# Then the Metered property (PropertiesChanged): pinned contents are not prefetched on a metered
+# connection, and are once it is not metered any more.
 # Inside tdesk-e2e:22.04, against claire (read only).
 set -uo pipefail
 export TWAKE_TOKEN_FILE=/out/token-claire.json
@@ -19,7 +21,7 @@ command -v gdbus > /dev/null || { apt-get update -qq > /dev/null 2>&1; apt-get i
 command -v gdbus > /dev/null && pass "gdbus available" || { fail "gdbus missing"; exit 1; }
 dbus-daemon --session --fork --print-address=3 3> /out/n-bus.addr
 export DBUS_SYSTEM_BUS_ADDRESS="$(head -1 /out/n-bus.addr)"
-echo 70 > /out/n-state
+echo 70 > /out/n-state; echo 0 > /out/n-state.metered
 python3 /tests/nm_mock.py "$DBUS_SYSTEM_BUS_ADDRESS" /out/n-state > /out/n-mock.log 2>&1 &
 for _ in $(seq 1 40); do grep -q ready /out/n-mock.log && break; sleep 0.1; done
 gdbus call --system --dest org.freedesktop.NetworkManager --object-path /org/freedesktop/NetworkManager \
@@ -50,6 +52,24 @@ echo 70 > /out/n-state
 for _ in $(seq 1 40); do [ "$(state)" = up_to_date ] && break; sleep 0.25; done
 [ "$(state)" = up_to_date ] && pass "status back to up_to_date" || fail "status $(state)"
 cat "$FILE" > /dev/null && pass "read works again" || fail "read after reconnection"
+
+step "metered connection: no background prefetch of pinned contents"
+echo 1 > /out/n-state.metered
+for _ in $(seq 1 40); do grep -q "metered connection changed" $LOG && break; sleep 0.1; done
+grep -q "metered connection changed metered=true" $LOG && pass "Metered = yes seen (PropertiesChanged)" || fail "metered not seen: $(grep -i meter $LOG)"
+PIN=""
+for f in "$MNT"/Documents/*; do [ "$(getfattr --only-values -n user.twake.state "$f" 2>/dev/null)" = online ] && PIN="$f" && break; done
+[ -n "$PIN" ] && pass "a file not on the device: $(basename "$PIN")" || fail "no online-only file in Documents"
+twake-sync $D rpc pin '{"path": "/Documents"}' > /dev/null
+for _ in $(seq 1 40); do twake-sync $D rpc status | grep -q '"prefetch_suspended":true' && break; sleep 0.25; done
+twake-sync $D rpc status | grep -q '"prefetch_suspended":true' && pass "status: prefetch_suspended, metered" || fail "status: $(twake-sync $D rpc status | head -c 300)"
+sleep 2
+[ "$(getfattr --only-values -n user.twake.state "$PIN" 2>/dev/null)" = online ] && pass "pinned file not downloaded (still online)" || fail "downloaded anyway: $(getfattr --only-values -n user.twake.state "$PIN")"
+twake-sync $D rpc activity '{"limit": 10}' | grep -q '"prefetch_suspended"' && pass "activity prefetch_suspended" || fail "no activity"
+echo 4 > /out/n-state.metered
+for _ in $(seq 1 40); do [ "$(getfattr --only-values -n user.twake.state "$PIN" 2>/dev/null)" = pinned ] && break; sleep 0.25; done
+[ "$(getfattr --only-values -n user.twake.state "$PIN" 2>/dev/null)" = pinned ] && pass "not metered any more: pinned contents downloaded" || fail "not prefetched: $(getfattr --only-values -n user.twake.state "$PIN")"
+twake-sync $D rpc unpin '{"path": "/Documents"}' > /dev/null
 
 step "cleanup"
 kill -TERM $MPID; wait $MPID

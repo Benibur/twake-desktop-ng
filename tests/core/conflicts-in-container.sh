@@ -40,6 +40,8 @@ mountpoint -q $MNT && pass "mounted" || { fail "mount"; cat $LOG; exit 1; }
 R="$MNT/$DIR"
 for f in a b c d e g; do printf "base %s\n" "$f" > "$R/$f.txt"; done
 settle 30 && pass "6 files uploaded" || fail "initial uploads"
+rpc subscribe --follow > /out/c-events.jsonl 2>&1 &
+SUBPID=$!
 [ "$(stat -c %a /out/c-data/twake-sync.sock)" = 600 ] && pass "API socket mode 600" || fail "socket mode $(stat -c %a /out/c-data/twake-sync.sock)"
 
 step "pending folder: edits live in <data>/pending until uploaded, then move into the cache"
@@ -67,6 +69,9 @@ cm=$($API meta "/$DIR/$COPY" 2>/dev/null) || cm='{}'
 CID=$(rpc conflicts.list | python3 -c 'import json,sys; r=json.load(sys.stdin)["result"]; print(r[0]["id"] if r else "")')
 [ -n "$CID" ] && pass "conflicts.list (RPC): conflict $CID" || fail "no conflict listed"
 rpc activity '{"limit":20}' | grep -q '"kind":"conflict"' && pass "activity: conflict event" || fail "no conflict event"
+for _ in $(seq 1 20); do rpc conflicts.list | grep -q '"modified_by"' && break; sleep 0.25; done
+rpc conflicts.list | python3 -c 'import json,sys; c=json.load(sys.stdin)["result"][0]; print("  remote:", c["remote"]); sys.exit(0 if "modified_by" in c["remote"] and c["modified_by"] is not None else 1)' \
+  && pass "conflicts.list: remote.modified_by looked up (null when the server does not tell)" || fail "no modified_by"
 
 step "resolve (RPC) \"mine\": the local version becomes a new version of b.txt, the copy goes to the trash"
 CPID=$(xid "$R/$COPY")
@@ -103,6 +108,11 @@ settle 20 || fail "settle"
 i=$($API info "$DID")
 [ "$(jget "$i" trashed)" = False ] && [ "$(jget "$i" dir_id)" = "$DIR_ID" ] && pass "server: d.txt restored to its place (same id)" || fail "not restored: $i"
 [ "$($API content "$DID")" = "local d après corbeille" ] && pass "server: local version sent after the restore" || fail "content $($API content "$DID")"
+DR=$(rpc conflicts.list | python3 -c 'import json,sys; r=[c for c in json.load(sys.stdin)["result"] if c["kind"]=="deleted_remote" and c["orig_name"]=="d.txt"]; print(r[0]["id"] if r and r[0]["remote"]["trashed"] else "")')
+[ -n "$DR" ] && pass "conflicts.list: kind deleted_remote for d.txt (remote.trashed)" || fail "no deleted_remote conflict: $(rpc conflicts.list | head -c 300)"
+[ "$(xstate "$R/d.txt")" = conflict ] && pass "d.txt marked conflict until the user decides" || fail "state $(xstate "$R/d.txt")"
+rpc conflicts.resolve "{\"id\": $DR, \"choice\": \"keep_both\"}" > /dev/null && settle 20
+[ "$(xstate "$R/d.txt")" != conflict ] && [ "$(jget "$($API info "$DID")" trashed)" = False ] && pass "resolved (keep): d.txt stays, restored" || fail "resolve deleted_remote"
 
 step "deleted locally, modified on the server -> the server version comes back"
 EID=$(xid "$R/e.txt")
@@ -131,6 +141,8 @@ sleep 1.1
 [ "$($API content "$(jget "$($API meta "/$DIR/meme-nom.txt")" id)")" = "serveur" ] && pass "server meme-nom.txt untouched" || fail "server meme-nom"
 SUF="meme-nom (conflit Claire $TODAY).txt"
 $API exists "/$DIR/$SUF" && [ "$(cat "$R/$SUF")" = local ] && pass "local file uploaded as \"$SUF\"" || fail "suffix: $(ls "$R" | tr '\n' ' ')"
+
+grep -q '"type":"conflicts"' /out/c-events.jsonl && pass "subscribe: \"conflicts\" event when the open conflicts change" || fail "no conflicts event: $(grep -o '"type":"[a-z]*"' /out/c-events.jsonl | sort | uniq -c | tr '\n' ' ')"
 
 step "modified locally, deleted for good on the server (trash emptied) -> recreated"
 FID_OLD=$(xid "$R/c.txt")

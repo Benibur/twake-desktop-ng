@@ -140,6 +140,43 @@ impl JsonApiFile {
     }
 }
 
+/// Best-effort author of the current content of a file, from its `cozyMetadata` (the
+/// server does not record a person for every upload): the OAuth client name of the device
+/// that uploaded it, else the application (`uploadedBy.slug`), else the instance it was
+/// uploaded on when it is not ours (`members` maps instance URLs to public names).
+pub fn author_of(
+    attributes: &serde_json::Value,
+    me: &str,
+    members: &[(String, String)],
+) -> Option<String> {
+    let m = &attributes["cozyMetadata"];
+    let by = &m["uploadedBy"];
+    if let Some(name) = by["oauthClient"]["name"].as_str().filter(|s| !s.is_empty()) {
+        return Some(name.to_owned());
+    }
+    if let Some(slug) = by["slug"].as_str().filter(|s| !s.is_empty()) {
+        return Some(
+            match slug {
+                "drive" => "Twake Drive",
+                "onlyoffice" => "OnlyOffice",
+                "notes" => "Twake Notes",
+                "desktop" => "Twake Desktop",
+                other => other,
+            }
+            .to_owned(),
+        );
+    }
+    let on = m["uploadedOn"].as_str()?.trim_end_matches('/');
+    if on == me.trim_end_matches('/') {
+        return None;
+    }
+    members
+        .iter()
+        .find(|(i, _)| i.trim_end_matches('/') == on)
+        .map(|(_, n)| n.clone())
+        .or_else(|| on.split("//").nth(1).map(str::to_owned))
+}
+
 fn string_or_number<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     match serde_json::Value::deserialize(d)? {
         serde_json::Value::String(s) => Ok(s),
@@ -162,6 +199,24 @@ fn opt_u64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Er
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn author_from_metadata() {
+        let me = "https://claire.example";
+        let a = serde_json::json!({"cozyMetadata": {"uploadedBy": {"slug": "drive"}}});
+        assert_eq!(author_of(&a, me, &[]).as_deref(), Some("Twake Drive"));
+        let a = serde_json::json!({"cozyMetadata": {"uploadedBy": {"slug": "x",
+            "oauthClient": {"name": "Twake Desktop NG (pc-bob)"}}}});
+        assert_eq!(
+            author_of(&a, me, &[]).as_deref(),
+            Some("Twake Desktop NG (pc-bob)")
+        );
+        let a = serde_json::json!({"cozyMetadata": {"uploadedOn": "https://alice.example/"}});
+        let members = vec![("https://alice.example".to_owned(), "Alice".to_owned())];
+        assert_eq!(author_of(&a, me, &members).as_deref(), Some("Alice"));
+        let a = serde_json::json!({"cozyMetadata": {"uploadedOn": "https://claire.example/"}});
+        assert_eq!(author_of(&a, me, &members), None);
+    }
 
     #[test]
     fn parses_changes_page() {

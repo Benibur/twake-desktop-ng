@@ -420,3 +420,31 @@
 - Impasses notées : option B (réplication locale) sans client dans Drive ; option A exige de modifier Drive.
 - Questions ouvertes pour Ben : § 10 du document (session gardée, lanceur, colonne « Disponibilité »,
   rechargement au retour du réseau, écritures dès la v1, Sentry, Office depuis Drive).
+## 2026-12-15 — Moteur de synchro : comblement des manques du lot 5 (agent, branche dédiée)
+- **Déplacements entre drives** (ADR 019) : `POST /sharings/drives/move` choisi à l'envoi en comparant la zone du
+  parent distant et du parent visible (un `rename(2)` reste local, même inode, hors ligne compris). Constaté sur la
+  stack : même instance ⇒ même identifiant ; entre instances ⇒ le serveur copie puis **détruit** la source, nouvel
+  identifiant, pas d'historique. Découvert au passage : côté propriétaire, un `PATCH` vers son propre drive reçoit
+  422 (l'opération finissait en échec) ; les drives possédés sont maintenant enregistrés (`owned_drive`).
+- **Cache du noyau** (ADR 022) : notifications FUSE après chaque cycle ; changement serveur visible à travers le
+  cache en 0,14 s (5 s sans, 1 s avant) ; durée de validité portée à 5 s.
+- **Noms** (ADR 020) : NFC à l'envoi, recherche par équivalence canonique, casse respectée avec avertissement,
+  substituts pour les noms impossibles sous Linux. Impasse : la stack de test (stockage disque) refuse les noms de
+  plus de 255 octets (500), donc tests unitaires seulement pour ce cas.
+- **Rien n'est perdu** (ADR 021) : rapprochement du dossier « en attente d'envoi » au démarrage (nouveau fichier
+  gardé en place, fichier existant modifié → « Récupérés », envoi sans contenu → `upload_lost`) ; drive retiré →
+  modifications non envoyées dans « Récupérés/<drive> ». Premier essai du test de révocation avec le réseau coupé :
+  impossible de révoquer depuis le conteneur, remplacé par une pause de la synchro.
+- **Bogue trouvé par les tests** : une suppression retenue (regroupement du `rm -r`, 1,5 s) passait après la
+  création d'un fichier du même nom (`mv -f` entre drives, `rm a; echo > a`) ⇒ 409 et suffixe de conflit ; la
+  suppression est maintenant libérée dès qu'un nouvel élément prend le nom.
+- **Connexion limitée** (NetworkManager `Metered`), **envois en flux** (2 Gio, RSS 18,6 Mo ; avant : fichier entier
+  en mémoire, deux fois), progression en octets, limites de débit, réglages du service, `modified_by` (le serveur
+  ne note pas la personne pour un envoi dans un drive : souvent `null`), conflits `deleted_remote`, événement
+  `conflicts`, `error_kind: disk_full`.
+- Jeu `sharing` : second drive « Drive Projets » (bob en écriture) pour les déplacements entre deux drives.
+- Vérifié : 57 tests unitaires, clippy Linux et cible Windows propres, suites existantes 185/185 (lecture, écriture,
+  arborescence, conflits, cache, partages), nouvelles suites `drives` 27, `inval` 4, `names` 16, `recovery` 14,
+  `revoke` 9, `bigfile` 9, `nm` 16.
+- Ouvert : suffixes locaux de casse sous Windows/macOS (VFS), « Récupérés » envoyé au serveur ou local seulement
+  (question pour Ben), reprise d'envoi interrompu.

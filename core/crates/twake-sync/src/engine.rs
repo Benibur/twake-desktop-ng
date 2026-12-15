@@ -13,7 +13,7 @@ use twake_core::api::Client;
 use twake_core::cache::ContentCache;
 use twake_core::netwatch::{NetEvent, NetState};
 use twake_core::store::{Share, Store};
-use twake_core::{drive_feed, ops, sync};
+use twake_core::{drive_feed, drive_of, ops, sync};
 
 /// Why the engine thread wakes up.
 #[derive(Debug, Clone, Copy)]
@@ -43,6 +43,10 @@ pub struct Shared {
     pub figures: Mutex<serde_json::Value>,
     /// Incremented at each pause/resume: a timed pause only resumes its own pause.
     pub pause_gen: std::sync::atomic::AtomicU64,
+    /// Kernel cache invalidation (FUSE notifications).
+    pub kernel: crate::kcache::KernelCache,
+    /// Background prefetch held because the connection is metered.
+    pub prefetch_suspended: AtomicBool,
     tx: Mutex<Option<Sender<Wake>>>,
 }
 
@@ -64,6 +68,8 @@ impl Shared {
             client,
             figures: Mutex::new(serde_json::json!({})),
             pause_gen: Default::default(),
+            kernel: Default::default(),
+            prefetch_suspended: AtomicBool::new(false),
             tx: Mutex::new(None),
         }
     }
@@ -154,6 +160,8 @@ impl Engine {
                 Err(e) => tracing::debug!("quota not available: {e}"),
             }
         }
+        let settings = twake_core::settings::Settings::load(store)?;
+        settings.apply_limits();
         let who = self.who(store);
         let ctx = ops::Ctx {
             cache: Some(&self.shared.cache),
@@ -163,8 +171,23 @@ impl Engine {
         };
         for round in 0..6 {
             for feed in store.feeds_to_pull()? {
-                let p = sync::pull_feed(self.client(), store, &feed, sync::PAGE_SIZE)?;
-                st.pulled += p.changes;
+                match sync::pull_feed(self.client(), store, &feed, sync::PAGE_SIZE) {
+                    Ok(p) => st.pulled += p.changes,
+                    // A drive we lost access to (revoked, deleted): check the sharings now
+                    // (the drive is retired, local changes recovered).
+                    Err(e)
+                        if drive_of(&feed).is_some()
+                            && matches!(
+                                e,
+                                twake_core::Error::NotFound(_)
+                                    | twake_core::Error::Http { status: 403, .. }
+                            ) =>
+                    {
+                        tracing::warn!(feed, "shared drive refused ({e}): checking the sharings");
+                        discover_shares(self.client(), store)?;
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             let (plan, obsolete) = store.plan(&who)?;
             for p in obsolete {
@@ -176,6 +199,7 @@ impl Engine {
                 tracing::info!(?plan, "planner");
             }
             add_plan(&mut st.planned, &plan);
+            self.fill_conflict_authors(store)?;
             if !self.push {
                 break;
             }
@@ -188,10 +212,76 @@ impl Engine {
                 tracing::warn!("still changing after 6 rounds, continuing at the next cycle");
             }
         }
-        st.fetched = self.hydrate(store)?;
-        let limit = store.cache_limit()?;
-        self.shared.cache.evict(store, limit)?;
+        // Metered connection: uploads go on, background prefetch waits (§ 5.4, setting).
+        let metered = self.shared.net.metered() && !settings.prefetch_on_metered;
+        if metered
+            != self
+                .shared
+                .prefetch_suspended
+                .swap(metered, Ordering::Relaxed)
+        {
+            tracing::info!(
+                metered,
+                "pinned prefetch {}",
+                if metered { "suspended" } else { "resumed" }
+            );
+            store.log_activity(
+                if metered {
+                    "prefetch_suspended"
+                } else {
+                    "prefetch_resumed"
+                },
+                serde_json::json!({"reason": "metered"}),
+            )?;
+        }
+        if !metered {
+            st.fetched = self.hydrate(store)?;
+        }
+        self.shared.cache.evict_policy(store, &settings)?;
         Ok(st)
+    }
+
+    /// Best-effort author of the current server content of `n` (None when unknown).
+    fn author(&self, store: &Store, n: &twake_core::store::Node) -> Option<String> {
+        let members: Vec<(String, String)> = store
+            .shares()
+            .ok()?
+            .into_iter()
+            .filter_map(|s| Some((s.instance?, s.owner?)))
+            .collect();
+        let f = self.client().file_meta(drive_of(&n.feed), &n.id).ok()?;
+        twake_core::model::author_of(&f.data.attributes, self.client().base_url(), &members)
+    }
+
+    /// Author of the server version of open conflicts (`conflicts.list` → `remote.modified_by`),
+    /// looked up once per conflict.
+    fn fill_conflict_authors(&self, store: &mut Store) -> twake_core::Result<()> {
+        let todo: Vec<_> = store
+            .conflicts(true)?
+            .into_iter()
+            .filter(|c| c.modified_by.is_none())
+            .collect();
+        if todo.is_empty() {
+            return Ok(());
+        }
+        let members: Vec<(String, String)> = store
+            .shares()?
+            .into_iter()
+            .filter_map(|s| Some((s.instance?, s.owner?)))
+            .collect();
+        let me = self.client().base_url().to_owned();
+        for c in todo {
+            let by = match store.node_by_ino(c.orig_ino)? {
+                Some(n) if !n.is_tmp() => match self.client().file_meta(drive_of(&n.feed), &n.id) {
+                    Ok(f) => twake_core::model::author_of(&f.data.attributes, &me, &members),
+                    Err(e) if e.is_network() => return Err(e),
+                    Err(_) => None,
+                },
+                _ => None,
+            };
+            store.set_conflict_author(c.id, by.as_deref().unwrap_or(""))?;
+        }
+        Ok(())
     }
 
     /// Downloads the missing or outdated contents of pinned items (4 at a time).
@@ -226,9 +316,12 @@ impl Engine {
                                 let _ = std::fs::remove_file(old);
                             }
                             if updated {
+                                // Who changed it (best effort: one request per new version).
+                                let by = self.author(store, n);
                                 store.log_activity(
                                     "downloaded",
-                                    serde_json::json!({"path": store.path_of(n)?, "size": e.size}),
+                                    serde_json::json!({"path": store.path_of(n)?, "size": e.size,
+                                        "by": by}),
                                 )?;
                             }
                             total += 1;
@@ -318,8 +411,13 @@ impl Engine {
                     if offline { "offline" } else { "syncing" },
                     serde_json::json!({}),
                 );
-                let refresh = first || last_shares.elapsed() > Duration::from_secs(60);
-                match self.cycle(&mut store, refresh) {
+                // Sharings: at start, every minute, and when back online (a drive may have
+                // been revoked meanwhile).
+                let refresh = first || offline || last_shares.elapsed() > Duration::from_secs(60);
+                let result = self.cycle(&mut store, refresh);
+                let gone = store.take_gone();
+                self.shared.kernel.invalidate(&store, &gone);
+                match result {
                     Ok(st) => {
                         if refresh {
                             last_shares = Instant::now();
@@ -387,9 +485,14 @@ impl Engine {
                     }
                     Err(e) => {
                         tracing::error!("sync cycle failed: {e}");
-                        // auth_expired: the app shows "reconnect your account".
+                        // auth_expired: the app shows "reconnect your account"; disk_full:
+                        // "free some space" (pending folder or cache could not be written).
                         let kind = if e.is_auth() {
                             "auth_expired"
+                        } else if matches!(&e, twake_core::Error::Io(io)
+                            if io.raw_os_error() == Some(libc::ENOSPC))
+                        {
+                            "disk_full"
                         } else {
                             "service"
                         };
@@ -477,6 +580,7 @@ fn add_plan(a: &mut twake_core::planner::PlanStats, b: &twake_core::planner::Pla
 pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result<usize> {
     let me = client.base_url().trim_end_matches('/').to_owned();
     let mut n = 0;
+    let mut seen: HashSet<String> = HashSet::new();
     let v = client.get_json("/sharings/doctype/io.cozy.files?shared_docs=false")?;
     for s in v["data"].as_array().cloned().unwrap_or_default() {
         let a = &s["attributes"];
@@ -490,6 +594,7 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
         let Some(read_only) = member_read_only(a, &me) else {
             continue;
         };
+        seen.insert(sid.clone());
         // The recipient's copy of the shared folder references the sharing.
         let Some(root_id) = shared_root_of(client, &sid)? else {
             continue;
@@ -502,6 +607,7 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
             name,
             read_only,
             owner: owner_name(a),
+            instance: None,
         })?;
         n += 1;
     }
@@ -509,13 +615,29 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
     let mut new_drive = false;
     for s in drives["data"].as_array().cloned().unwrap_or_default() {
         let a = &s["attributes"];
-        if a["owner"].as_bool() == Some(true) {
-            continue; // our own drive: an ordinary folder of the personal drive
-        }
         let sid = s["id"].as_str().unwrap_or_default().to_owned();
         let Some(root_id) = a["rules"][0]["values"][0].as_str().map(str::to_owned) else {
             continue;
         };
+        if a["active"].as_bool() == Some(false) {
+            continue;
+        }
+        seen.insert(sid.clone());
+        if a["owner"].as_bool() == Some(true) {
+            // Our own drive: an ordinary folder of the personal drive (same feed), recorded
+            // for the moves across its boundary (POST /sharings/drives/move).
+            store.upsert_share(&Share {
+                sharing_id: sid,
+                kind: "owned_drive".into(),
+                root_id,
+                name: a["description"].as_str().unwrap_or("").to_owned(),
+                read_only: false,
+                owner: None,
+                instance: Some(me.clone()),
+            })?;
+            n += 1;
+            continue;
+        }
         let read_only = member_read_only(a, &me).unwrap_or(false);
         let name = a["description"].as_str().unwrap_or("").to_owned();
         if store.last_seq(&drive_feed(&sid))?.is_none() {
@@ -529,11 +651,38 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
             name,
             read_only,
             owner: owner_name(a),
+            instance: a["members"][0]["instance"]
+                .as_str()
+                .map(|i| i.trim_end_matches('/').to_owned()),
         })?;
         n += 1;
     }
     if new_drive {
         tracing::info!("sharings: new shared drive(s), first pull follows");
+    }
+    // Sharings that disappeared (revoked, left, drive deleted). A drive is retired only
+    // once its feed refuses us too (a listing glitch must not drop a drive).
+    for share in store.shares()? {
+        if seen.contains(&share.sharing_id) {
+            continue;
+        }
+        if share.kind == "drive" {
+            match client.changes(Some(&share.sharing_id), "0", 1) {
+                Ok(_) => {
+                    tracing::warn!(drive = %share.name, "drive not listed but still readable: kept");
+                    continue;
+                }
+                Err(twake_core::Error::NotFound(_))
+                | Err(twake_core::Error::Http { status: 403, .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        tracing::warn!(name = %share.name, kind = %share.kind, "sharing removed: retired locally");
+        let (gone, obsolete, _) = twake_core::recovery::retire_share(store, &share)?;
+        store.extend_gone(&gone);
+        for p in obsolete {
+            let _ = std::fs::remove_file(p);
+        }
     }
     Ok(n)
 }
