@@ -176,7 +176,7 @@ function broadcastState() {
   clearTimeout(stateTimer);
   stateTimer = setTimeout(() => {
     const s = uiState();
-    const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config };
+    const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config, keyringBackend: s.keyringBackend };
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.state, partial);
     updateTray();
   }, 50);
@@ -506,7 +506,7 @@ app.whenReady().then(async () => {
   client.start();
   createTray();
   const acc = config.get().account;
-  if (acc) void secrets.describe().then(() => broadcastState()).catch(() => {});
+  void secrets.describe().then(() => broadcastState()).catch(() => {});
   if (acc && MANAGED) void ensureService();
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
   else if (!acc) openView('wizard');

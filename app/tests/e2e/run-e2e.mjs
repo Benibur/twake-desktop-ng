@@ -363,7 +363,7 @@ async function testPreferences() {
     await shot(app, 'preferences', '05-preferences-compte.png');
     await p.getByTestId('tab-adv').click();
     await shot(app, 'preferences', '05-preferences-avance.png');
-    check('Avancé : coffre de secrets affiché', (await p.getByTestId('advanced').textContent()).includes('gnome_libsecret'));
+    check('Avancé : coffre de secrets affiché', (await p.getByTestId('advanced').textContent()).includes('secret-service'));
   } catch (e) {
     check('Préférences : déroulé complet', false, String(e.message || e).split('\n')[0]);
   } finally { await close(app); }

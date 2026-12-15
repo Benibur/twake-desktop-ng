@@ -104,6 +104,39 @@ comme client `desktop`.
 - Les mesures passent par le réseau interne de Docker (le chemin public du banc de test plafonne à
   1,2 Mo/s à cause du Docker rootless) : d'accord comme référence ? (oui)
 
+### E3. Intégration du lot 6 (jetons, service, API, Nautilus) — branche de travail, non fusionnée
+
+L'application et le service sont branchés : **assistant (OAuth réel) → compte dans le coffre du système →
+service démarré par l'application → « Votre Drive est à jour » → fichiers dans `~/Twake Drive`**, vérifié de bout
+en bout dans le conteneur de test (suite `flow` de `bin/e2e app`), avec « Relancer le service » et la déconnexion.
+
+- **Jetons (option A, ADR 015)** : un seul élément dans le coffre (gnome-keyring sous Linux, Gestionnaire
+  d'identifiants sous Windows), écrit par l'interface, lu et rafraîchi par le service.
+- **API** : arbre des dossiers à précharger, progression, quota, dernière synchro, détails de conflit, « Libérer
+  de l'espace », pause temporaire : l'interface les utilise.
+- **Nautilus 46** : les **emblèmes s'affichent** (grille et liste) et le clic droit « Toujours conserver sur cet
+  appareil » / « Libérer de l'espace » marche. Vérifié dans un conteneur Ubuntu 24.04 (captures
+  `app/screenshots/09-*`), **pas dans la VM**.
+
+**Vérifié** : 75/75 (`bin/e2e app`), 31/31 (`app-real`), 15/15 (coffre et rafraîchissement), tests de conflits, de
+cache et de lecture sans échec, clippy Linux et Windows propres.
+
+**Pas fait** : Windows (tâche planifiée ; Gestionnaire d'identifiants compilé, pas essayé) ; parcours complet dans
+la VM Ubuntu (voir ci-dessous).
+
+**À faire par toi (VM Ubuntu)** : la session s'ouvre sans trousseau « login », et celui que j'ai créé est verrouillé
+(mauvais mot de passe : saut de ligne en trop). Supprimer `~/.local/share/keyrings/login.keyring` dans la VM (on me
+l'a refusé), puis `tests/demo/vm-flow.sh` le recrée correctement et déroule l'assistant. Un agent du lot 9
+(paquets) utilisait la VM en même temps : j'ai remis son unité systemd en place et arrêté mes essais.
+
+**Questions** (ma recommandation entre parenthèses) :
+- Valider l'option A, compte écrit par `twake-sync account save` ? (oui : un seul code pour le schéma, Linux et Windows)
+- Sur une session sans trousseau (connexion automatique), laisser gnome-keyring demander un mot de passe à la
+  première connexion ? (oui, comme Chrome ; l'autre choix serait un fichier chiffré, moins sûr)
+- À la déconnexion, effacer les données locales (base, cache) ? Aujourd'hui elles restent, et le service refuse de
+  repartir sur un autre espace avec la même base. (les archiver dans un dossier daté, le dossier « en attente
+  d'envoi » ne doit jamais être perdu)
+
 ## A. Décisions prises seul (à valider ou corriger)
 
 | # | Décision | Pourquoi | Pour revenir en arrière |
