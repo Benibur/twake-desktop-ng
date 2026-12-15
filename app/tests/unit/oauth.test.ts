@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, normalizeAddress, parseCallback, REDIRECT_URI, registerClient, revokeClient } from '../../src/main/oauth';
 import { AccountStore } from '../../src/main/account';
 import type { Runner } from '../../src/main/account';
-import { findSyncBinary, ServiceManager, systemdQuote, unitFile } from '../../src/main/service';
+import { envFile, findSyncBinary, ServiceManager, systemdQuote, unitFile } from '../../src/main/service';
 import { iconPng } from '../../src/main/icons';
 
 describe('addresses', () => {
@@ -108,6 +108,16 @@ describe('service lifecycle', () => {
     expect(u).toContain('ExecStopPost=-fusermount3 -u -z "/home/b/Twake Drive"');
     expect(u).toContain('WantedBy=default.target');
     expect(systemdQuote('50% "a"')).toBe('"50%% \\"a\\""');
+  });
+  it('with a packaged unit (deb/rpm): only the environment file is written', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-pkg-'));
+    fs.mkdirSync(path.join(dir, 'lib'));
+    const m = new ServiceManager({ bin: '/usr/bin/twake-sync', userData: dir, mode: 'systemd', home: dir, systemUnitDirs: [path.join(dir, 'lib')] });
+    expect(m.packagedUnit()).toBeNull();
+    fs.writeFileSync(path.join(dir, 'lib', 'twake-sync.service'), '[Service]\n');
+    expect(m.packagedUnit()).toBe(path.join(dir, 'lib', 'twake-sync.service'));
+    expect(envFile('/home/b/Twake Drive')).toContain('TWAKE_MOUNT="/home/b/Twake Drive"');
+    fs.rmSync(dir, { recursive: true });
   });
   it('finds the binary (explicit, then ~/.local/bin)', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-home-'));

@@ -41,10 +41,18 @@ export function systemdQuote(arg: string): string {
   return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 }
 
-/** Content of ~/.config/systemd/user/twake-sync.service. */
+const UNIT_HEADER = '# Installed by Twake Desktop NG';
+
+/** ~/.config/twake-desktop-ng/twake-sync.env, read by the packaged unit (EnvironmentFile). */
+export function envFile(mountPoint: string, extraArgs: string[] = []): string {
+  const q = (v: string) => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  return `# Written by Twake Desktop NG: settings of twake-sync.service (packaged unit).\nTWAKE_MOUNT=${q(mountPoint)}\n${extraArgs.length ? `# extra arguments are not supported by the packaged unit: ${extraArgs.join(' ')}\n` : ''}`;
+}
+
+/** Content of ~/.config/systemd/user/twake-sync.service (no packaged unit). */
 export function unitFile(bin: string, mountPoint: string, extraArgs: string[] = []): string {
   const q = systemdQuote;
-  return `# Installed by Twake Desktop NG (rewritten at each sign-in or change of the mount point).
+  return `${UNIT_HEADER} (rewritten at each sign-in or change of the mount point).
 [Unit]
 Description=Twake Desktop NG : synchronisation de Twake Drive (${mountPoint.replace(/%/g, '%%')})
 After=network-online.target dbus.socket
@@ -73,12 +81,15 @@ export interface ServiceManagerOptions {
   /** Extra arguments of twake-sync before `mount` (tests: --data-dir…). */
   extraArgs?: string[];
   home?: string;
+  /** Where packaged units are looked for (tests). */
+  systemUnitDirs?: string[];
   log?: (event: string, data?: Record<string, unknown>) => void;
 }
 
 export class ServiceManager {
   private modeCache?: ServiceMode;
   readonly unitPath: string;
+  readonly envPath: string;
   readonly pidFile: string;
   readonly logFile: string;
 
@@ -86,11 +97,23 @@ export class ServiceManager {
     const home = o.home ?? os.homedir();
     const cfg = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
     this.unitPath = path.join(cfg, 'systemd', 'user', UNIT_NAME);
+    this.envPath = path.join(cfg, 'twake-desktop-ng', 'twake-sync.env');
     this.pidFile = path.join(o.userData, 'run', 'twake-sync.pid');
     this.logFile = path.join(o.userData, 'logs', 'twake-sync.log');
   }
 
   get bin() { return this.o.bin; }
+
+  /** Unit shipped by an installed package, if any. */
+  packagedUnit(): string | null {
+    const dirs = this.o.systemUnitDirs ?? ['/etc/systemd/user', '/usr/lib/systemd/user', '/usr/local/lib/systemd/user'];
+    return dirs.map(d => path.join(d, UNIT_NAME)).find(p => fs.existsSync(p)) ?? null;
+  }
+
+  /** The user unit in ~/.config was written by this app (not by the user). */
+  private ownsUserUnit(): boolean {
+    try { return fs.readFileSync(this.unitPath, 'utf8').startsWith(UNIT_HEADER); } catch { return false; }
+  }
 
   async mode(): Promise<ServiceMode> {
     if (this.o.mode) return this.o.mode;
@@ -108,16 +131,24 @@ export class ServiceManager {
     fs.mkdirSync(mountPoint, { recursive: true });
     const mode = await this.mode();
     if (mode === 'systemd') {
-      const content = unitFile(this.o.bin, mountPoint, this.o.extraArgs);
-      const changed = (() => { try { return fs.readFileSync(this.unitPath, 'utf8') !== content; } catch { return true; } })();
-      fs.mkdirSync(path.dirname(this.unitPath), { recursive: true });
-      if (changed) fs.writeFileSync(this.unitPath, content);
+      // Installed packages (deb/rpm, lot 9) ship /usr/lib/systemd/user/twake-sync.service, which
+      // reads TWAKE_MOUNT from ~/.config/twake-desktop-ng/twake-sync.env: only that file is
+      // written (and a unit of ours left in ~/.config, which would shadow it, is removed).
+      // Without a packaged unit (development, tarball), the app writes its own user unit.
+      const packaged = this.packagedUnit();
+      const [file, content] = packaged
+        ? [this.envPath, envFile(mountPoint, this.o.extraArgs)]
+        : [this.unitPath, unitFile(this.o.bin, mountPoint, this.o.extraArgs)];
+      const changed = (() => { try { return fs.readFileSync(file, 'utf8') !== content; } catch { return true; } })();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      if (changed) fs.writeFileSync(file, content);
+      if (packaged && this.ownsUserUnit()) fs.rmSync(this.unitPath, { force: true });
       await run('systemctl', ['--user', 'daemon-reload']);
       const en = await run('systemctl', ['--user', 'enable', UNIT_NAME]);
       const st = await run('systemctl', ['--user', changed ? 'restart' : 'start', UNIT_NAME]);
-      this.log('service-install', { mode, unit: this.unitPath, changed, enable: en.code, start: st.code, out: st.out.slice(0, 300) });
+      this.log('service-install', { mode, unit: packaged ?? this.unitPath, config: file, changed, enable: en.code, start: st.code, out: st.out.slice(0, 300) });
       if (st.code !== 0) throw new Error(`systemctl --user start ${UNIT_NAME} : ${st.out}`);
-      return { mode, detail: this.unitPath };
+      return { mode, detail: packaged ?? this.unitPath };
     }
     await this.stopSpawned();
     this.spawnService(mountPoint);
@@ -128,7 +159,7 @@ export class ServiceManager {
   async restart(mountPoint: string): Promise<void> {
     const mode = await this.mode();
     if (mode === 'systemd') {
-      if (!fs.existsSync(this.unitPath)) { await this.install(mountPoint); return; }
+      if (!this.packagedUnit() && !fs.existsSync(this.unitPath)) { await this.install(mountPoint); return; }
       const r = await run('systemctl', ['--user', 'restart', UNIT_NAME]);
       this.log('service-restart', { mode, code: r.code, out: r.out.slice(0, 300) });
       return;
@@ -141,7 +172,7 @@ export class ServiceManager {
   async uninstall(): Promise<void> {
     if ((await this.mode()) === 'systemd') {
       await run('systemctl', ['--user', 'disable', '--now', UNIT_NAME]);
-      fs.rmSync(this.unitPath, { force: true });
+      if (this.ownsUserUnit()) fs.rmSync(this.unitPath, { force: true });
       await run('systemctl', ['--user', 'daemon-reload']);
     } else {
       await this.stopSpawned();

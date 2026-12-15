@@ -223,9 +223,14 @@ mod linux {
 
         fn save(&self, account: &Account) -> Result<()> {
             let ss = connect()?;
+            // Never the "session" collection (in memory, lost at logout). Without a default
+            // collection (no login keyring, e.g. automatic login), ask the keyring to create
+            // one: gnome-keyring then shows its own "new keyring password" prompt.
             let coll = match ss.get_default_collection() {
                 Ok(c) => c,
-                Err(_) => ss.get_any_collection().map_err(ss_err)?,
+                Err(_) => ss
+                    .create_collection("Connexion", "default")
+                    .map_err(ss_err)?,
             };
             coll.ensure_unlocked().map_err(ss_err)?;
             let mut attrs = query();
