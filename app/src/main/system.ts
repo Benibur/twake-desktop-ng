@@ -1,5 +1,5 @@
 // OS integration helpers: system checks of the wizard, disk space, launch at login, reachability.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,8 +75,15 @@ export async function launchRaised(target: string, kind: 'folder' | 'url'): Prom
   const desktop = (await run('xdg-mime', ['query', 'default', mime]))?.trim().split(';')[0];
   if (!desktop) return false;
   const uri = kind === 'folder' ? pathToFileURL(target).href : target;
-  return new Promise(resolve => execFile('gtk-launch', [desktop.replace(/\.desktop$/, ''), uri],
-    { timeout: 10000, env: { ...process.env, GDK_BACKEND: 'x11' } }, err => resolve(!err)));
+  // stdio ignored and own process group: the launched application (a snap Firefox started directly by
+  // gtk-launch) must not inherit pipes to this process, it would die of SIGPIPE when they close.
+  return new Promise(resolve => {
+    const child = spawn('gtk-launch', [desktop.replace(/\.desktop$/, ''), uri], { stdio: 'ignore', detached: true, env: { ...process.env, GDK_BACKEND: 'x11' } });
+    const timer = setTimeout(() => resolve(true), 10000); // still starting: assume it works
+    child.once('error', () => { clearTimeout(timer); resolve(false); });
+    child.once('exit', code => { clearTimeout(timer); resolve(code === 0); });
+    child.unref();
+  });
 }
 
 /** Reachability of the Twake space (public /version route), with latency. */

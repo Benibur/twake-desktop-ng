@@ -423,12 +423,14 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
 
 /** Folder in the file manager / URL in the browser, brought to the front (system.ts, launchRaised). */
 async function openFolder(p: string) {
-  if (!TEST && await launchRaised(p, 'folder')) return '';
-  return shell.openPath(p);
+  const raised = !TEST && await launchRaised(p, 'folder');
+  log('open-folder', { via: raised ? 'gtk-launch' : 'shell' });
+  return raised ? '' : shell.openPath(p);
 }
 async function openUrl(u: string) {
-  if (!TEST && await launchRaised(u, 'url')) return;
-  return shell.openExternal(u);
+  const raised = !TEST && await launchRaised(u, 'url');
+  log('open-url', { host: new URL(u).host, via: raised ? 'gtk-launch' : 'shell' });
+  return raised ? undefined : shell.openExternal(u);
 }
 
 async function logout() {
