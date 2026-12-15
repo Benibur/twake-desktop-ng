@@ -1,27 +1,40 @@
 # Arbitrages en attente de Ben
 
-## En bref (pour le réveil du 14 décembre)
+## En bref (pour le réveil du 15 décembre)
 
-- **Lot 1 (environnement de test) : terminé et vérifié.** Stack Twake de test, conteneur de test
-  graphique, VM Ubuntu 24.04, Fedora 45 et Windows 11 (évaluation) pilotables par SSH, RDP et QMP. CI
-  écrite, pas encore poussée. → Section C.
-- **Lot 2 (prototype synchro + VFS Linux) : tes quatre seuils sont tenus très largement** sur
-  100 000 éléments (8,4 s, 0,1 s, 8,5 s, 0,15 s). → Sections D1 et D1 bis.
-- **Lot 3 (prototype OnlyOffice) : l'option C fonctionne.** Édition hors ligne sans serveur OnlyOffice,
-  et **bascule réelle** en ligne → local → en ligne contre le serveur OnlyOffice de la stack, sans perte.
-  Un problème de fond est identifié (moment de la sauvegarde finale du serveur). → Sections D2 et D2 bis.
-- **Nuit du 14 au 15** : lots **4** (VFS Windows), **5** (moteur de synchro complet) et **6** (interface
-  Electron) faits, vérifiés, fusionnés et poussés. → Section E.
-- **Ce que j'attends de toi** : valider ou corriger les décisions de la section A, répondre aux
-  questions des sections B, D1, D1 bis, D2 et D2 bis, et me dire si je pousse sur GitHub (ce qui
-  lancera la CI).
-- **Pour voir par toi-même** : la VM Ubuntu en RDP (`bin/vm rdp` donne la marche à suivre), les captures
-  dans `prototypes/onlyoffice-local/screenshots/`, les rapports dans
-  `prototypes/onlyoffice-local/out/`.
-- **Disque** : 131 Go utilisés sur `/` (235 Go libres), dont 44 Go de VM.
+**Nuit du 14 au 15 : sept chantiers faits, vérifiés par moi, fusionnés et poussés** (CI verte) :
+- **Lot 4, VFS Windows** (Cloud Files) dans la VM Windows 11 : Twake Drive dans l'Explorateur,
+  fichiers à la demande, épinglage, hors ligne, icônes d'état. → E1
+- **Lot 5, moteur de synchro complet** : conflits, cache et préchargement, partages et drives partagés,
+  API locale ; seuils resserrés tenus avec 50 ms de latence (9,8 s / 0,4 s / 21 s / 0,3 s). → E2
+- **Lot 6, interface Electron** (React, cozy-ui, styles Twake) : assistant avec vraie connexion OAuth,
+  barre système, préférences, conflits. → E3
+- **Intégration** : jeton dans le trousseau, service démarré par l'application, extension Nautilus
+  (emblèmes affichés dans Nautilus 46). → E4
+- **Lot 7, OnlyOffice intégré** dans l'application, éditeurs récupérés depuis la plateforme, bascule et
+  reprise après plantage. → E5
+- **Lot 9 (Linux), paquets et mise à jour automatique** : deb, rpm, AppImage, page
+  https://builds.tdesk.dev.sonadresse.com, mise à jour automatique vérifiée dans les VM Ubuntu et
+  Fedora. → E6
+- Corrigés par moi à la fusion : compilation Windows cassée par le lot 5, lecture du compte asynchrone
+  dans l'éditeur, arrêt de `twake-sync` bloqué sur SIGTERM (0,1 s maintenant, vérifié dans la VM).
 
-_Travail autonome de la nuit du 13 au 14 décembre 2026. Ben a autorisé à prendre seul les décisions
-qui paraissent sûres ; elles sont listées ici pour validation après coup. Tout est réversible._
+**Ce qui t'attend** (mes recommandations entre parenthèses) :
+1. **Action dans la VM Ubuntu** : supprimer `~/.local/share/keyrings/login.keyring` (fichier verrouillé ;
+   suppression refusée à l'agent, je ne la contourne pas). → E4
+2. Valider les décisions d'architecture prises cette nuit : **ADR 015** jetons dans le trousseau, écrits par
+   l'interface et lus par le service (oui) ; **ADR 016** un seul « envoyeur » par document entre l'éditeur et
+   la synchro (oui) ; **ADR 017** paquets et canal de test à jeton, avec le jeton **intégré** aux paquets
+   construits sur le serveur (oui).
+3. Les questions de détail des sections E1 à E6 (gzip, heure locale des copies de conflit, dossier
+   « Partages reçus », extension AppIndicator dans la VM Fedora, dépôt apt/dnf plus tard…).
+4. **Pour essayer** : la page https://builds.tdesk.dev.sonadresse.com (paquets, captures, rapport), les
+   visionneuses des VM (https://ubuntu… / fedora… / windows….tdesk.dev.sonadresse.com), les captures dans
+   `app/screenshots/`.
+
+**État des VM** : Ubuntu et Fedora ont la version 0.1.2612150113 du paquet installée (mise à jour
+automatique testée) ; dans Ubuntu, l'ancienne démo du lot 2 a été remplacée par l'application. Windows a
+le fournisseur Cloud Files en marche sur l'instance `win`.
 
 ## Réponses de Ben (14 décembre, matin)
 
@@ -208,6 +221,9 @@ envoyée au retour), bascule sans et avec divergence, plantage puis récupérati
 - x2t-wasm de production : le compiler nous-mêmes depuis ONLYOFFICE/core à la version de la plateforme ?
   (oui, avant la première diffusion)
 ### E6. Lot 9 (partie Linux) : paquets, mise à jour automatique, versions de test — ✅ fusionné
+
+_Vérifié par Claude : règles d'accès du flux 8/8 par la chaîne publique, paquets deb, rpm et AppImage
+reconstruits depuis `main` fusionné (avec l'éditeur et le trousseau)._
 
 `bin/build linux` (conteneur Ubuntu 22.04) produit deb (105 Mo), rpm (94 Mo) et AppImage (122 Mo) avec
 `twake-sync`, l'unité `systemd --user` (non activée), l'entrée de bureau, les icônes, la dépendance `fuse3` ;
