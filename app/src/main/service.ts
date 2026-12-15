@@ -101,6 +101,8 @@ export class ServiceManager {
   readonly unitPath: string;
   readonly envPath: string;
   readonly pidFile: string;
+  /** Spawn mode: what the running service was started with (binary identity, arguments, mount point). */
+  readonly spawnInfoFile: string;
   readonly logFile: string;
 
   constructor(private readonly o: ServiceManagerOptions) {
@@ -109,6 +111,7 @@ export class ServiceManager {
     this.unitPath = path.join(cfg, 'systemd', 'user', UNIT_NAME);
     this.envPath = path.join(cfg, 'twake-desktop-ng', 'twake-sync.env');
     this.pidFile = path.join(o.userData, 'run', 'twake-sync.pid');
+    this.spawnInfoFile = path.join(o.userData, 'run', 'twake-sync.spawn.json');
     this.logFile = path.join(o.userData, 'logs', 'twake-sync.log');
   }
 
@@ -160,9 +163,40 @@ export class ServiceManager {
       if (st.code !== 0) throw new Error(`systemctl --user start ${UNIT_NAME} : ${st.out}`);
       return { mode, detail: packaged ?? this.unitPath };
     }
+    // Without systemd the service outlives the app (detached): relaunching the app must not restart it
+    // (A.2, 2026-12-15). Kept when it runs the same binary (not replaced by an update) on the same mount point.
+    const pid = this.spawnedPid();
+    if (pid && this.spawnedMatches(pid, mountPoint)) {
+      this.log('service-kept', { mode, pid, mountPoint });
+      return { mode, detail: this.pidFile };
+    }
     await this.stopSpawned();
     this.spawnService(mountPoint);
     return { mode, detail: this.pidFile };
+  }
+
+  /** Identity of the service binary: a package update replaces the file (new inode / mtime). */
+  private binIdentity(): string | null {
+    try { const st = fs.statSync(this.o.bin); return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`; } catch { return null; }
+  }
+
+  private spawnArgs(mountPoint: string): string[] { return [...(this.o.extraArgs ?? []), 'mount', mountPoint]; }
+
+  /** The detached service `pid` was started by this app with the current binary, arguments and mount point. */
+  private spawnedMatches(pid: number, mountPoint: string): boolean {
+    let info: { pid?: number; bin?: string; binId?: string; args?: string[] };
+    try { info = JSON.parse(fs.readFileSync(this.spawnInfoFile, 'utf8')); } catch { return false; }
+    const args = this.spawnArgs(mountPoint);
+    if (info.pid !== pid || info.bin !== this.o.bin || info.binId !== this.binIdentity()
+      || JSON.stringify(info.args) !== JSON.stringify(args)) return false;
+    // Pid reuse (after a reboot the pid file may name an unrelated process): its command line must hold ours.
+    try {
+      const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+      const at = argv.indexOf(this.o.bin);
+      return at >= 0 && JSON.stringify(argv.slice(at + 1)) === JSON.stringify(args);
+    } catch {
+      return process.platform !== 'linux'; // no /proc: trust the pid + info files
+    }
   }
 
   /** "Relancer le service". */
@@ -211,10 +245,12 @@ export class ServiceManager {
     // A previous crash may have left a dead FUSE mount ("Transport endpoint is not connected").
     try { fs.statSync(mountPoint); } catch { void run('fusermount3', ['-u', '-z', mountPoint]); }
     const out = fs.openSync(this.logFile, 'a', 0o600);
-    const child = spawn(this.o.bin, [...(this.o.extraArgs ?? []), 'mount', mountPoint], { detached: true, stdio: ['ignore', out, out] });
+    const args = this.spawnArgs(mountPoint);
+    const child = spawn(this.o.bin, args, { detached: true, stdio: ['ignore', out, out] });
     fs.closeSync(out);
     child.unref();
     fs.writeFileSync(this.pidFile, String(child.pid), { mode: 0o600 });
+    fs.writeFileSync(this.spawnInfoFile, JSON.stringify({ pid: child.pid, bin: this.o.bin, binId: this.binIdentity(), args, mountPoint }), { mode: 0o600 });
     this.log('service-spawn', { pid: child.pid, mountPoint, log: this.logFile });
   }
 
@@ -227,6 +263,7 @@ export class ServiceManager {
       await new Promise(r => setTimeout(r, 100));
     }
     fs.rmSync(this.pidFile, { force: true });
+    fs.rmSync(this.spawnInfoFile, { force: true });
     this.log('service-stopped', { pid });
   }
 }
