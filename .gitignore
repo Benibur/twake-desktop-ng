@@ -7,3 +7,6 @@ infra/datasets/large/tree/
 .tdesk-out/
 app/dist/
 app/test-results/
+
+# OnlyOffice converter (x2t-wasm) downloaded by app/scripts/fetch-x2t.mjs
+app/vendor/

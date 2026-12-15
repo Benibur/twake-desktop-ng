@@ -333,6 +333,18 @@ les mettre en cache pour le mode local.
   propres versions) ; le premier passage en mode local suppose un premier téléchargement en ligne
   (environ 190 Mo compressés) ; à vérifier pour Euro-Office et ElixirOffice.
 
+## 9 quater. Réalisation dans l'application (lot 7, 2026-12-15)
+
+L'éditeur est passé du prototype à l'application (`app/src/office/`, détail dans `app/README-office.md`) :
+interface « moteur Office » (OnlyOffice n'est qu'un adaptateur), éditeurs et polices **téléchargés depuis le
+serveur OnlyOffice de la plateforme** et mis en cache par version (§ 9 ter vérifié : build 10.0.0-169 de la stack,
+2 123 fichiers, 307 Mo dont 243 polices ; aucune police livrée par l'application), x2t-wasm seule ressource livrée
+(règle d'assortiment : mêmes versions de format interne, vérifiées à chaque extraction), x2t dans un
+`utilityProcess`, bascule avec délai de grâce de 3 s, retour automatique, journal anti-plantage. Les fichiers
+s'ouvrent depuis le montage FUSE ; **un seul envoyeur par document** (ADR 016) : le Document Server en ligne, le
+service de synchronisation pour les modifications locales (écrites dans le montage), l'éditeur seulement sans
+montage. Vérifié de bout en bout avec le vrai `twake-sync` et une vraie coupure réseau (`bin/e2e office`).
+
 ## 10. Décisions de Ben et questions restantes (2026-12-13)
 
 1. **Licence** : Twake Desktop NG est publié sous **AGPLv3** (ADR 013).

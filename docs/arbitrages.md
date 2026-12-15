@@ -180,6 +180,33 @@ l'a refusé), puis `tests/demo/vm-flow.sh` le recrée correctement et déroule l
 - À la déconnexion, effacer les données locales (base, cache) ? Aujourd'hui elles restent, et le service refuse de
   repartir sur un autre espace avec la même base. (les archiver dans un dossier daté, le dossier « en attente
   d'envoi » ne doit jamais être perdu)
+### E5. Lot 7 : OnlyOffice intégré dans l'application — ✅ fusionné (vérifié : 45/45 relancé par Claude)
+
+L'éditeur du prototype est dans l'application (`app/src/office/`, `app/README-office.md`) : un docx, xlsx ou
+pptx du montage s'ouvre dans une fenêtre Twake Desktop NG, en **collaboratif** (pastille « Collaboratif »,
+avatars) ou en **local** (« Local · hors ligne »), avec la bascule (délai de grâce 3 s), le retour automatique
+et la copie de conflit en cas de divergence. Les **éditeurs et les polices sont téléchargés depuis le serveur
+OnlyOffice de la plateforme** et mis en cache par version (ton idée du § 9 ter : vérifiée, aucune police
+Microsoft livrée par nous) ; seul x2t-wasm est livré. Journal anti-plantage avec récupération au redémarrage.
+
+**Vérifié par l'agent** (`bin/e2e office`, vrai `twake-sync` sur claire, vraie coupure réseau) : éditeurs
+téléchargés (307 Mo, 3 s), ouverture en ligne et coédition, hors ligne docx/xlsx/pptx (une seule version
+envoyée au retour), bascule sans et avec divergence, plantage puis récupération. 37 tests unitaires. Captures
+`app/screenshots/08-*`.
+
+**Décision prise seul, à valider** : **un seul envoyeur par document** (ADR 016). Pour un fichier du montage
+édité en local, l'éditeur écrit dans le montage et c'est `twake-sync` qui envoie ; après une bascule, rien n'est
+écrit avant le retour du réseau (sinon fausse divergence avec la sauvegarde finale de la session OnlyOffice).
+
+**Questions** (ma recommandation entre parenthèses) :
+- Ajouter au service `item.info {chemin}` (identifiant, révision, état) et un **verrou d'édition**
+  (`edit.begin/end`) ? (oui : plus besoin de `getfattr`, et le service ne rapatrie plus une version distante
+  sur un fichier en cours d'édition locale)
+- Garder en cache les documents ouverts récemment dans l'éditeur (sinon la sauvegarde finale du serveur
+  OnlyOffice, arrivée après la fermeture, rend le document indisponible hors ligne) ? (oui, préférence
+  « fichiers ouverts récemment » déjà dans les préférences)
+- x2t-wasm de production : le compiler nous-mêmes depuis ONLYOFFICE/core à la version de la plateforme ?
+  (oui, avant la première diffusion)
 
 ## A. Décisions prises seul (à valider ou corriger)
 

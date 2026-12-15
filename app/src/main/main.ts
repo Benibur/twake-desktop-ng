@@ -26,6 +26,7 @@ import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
 import { diskInfo, hasTrayHost, netCheck, setLaunchAtLogin, systemChecks } from './system';
+import { OfficeManager, registerOfficeSchemes } from '../office';
 
 // ---------------------------------------------------------------- options
 const argv = process.argv.slice(1);
@@ -37,6 +38,7 @@ const OPEN = flag('open') ?? process.env.TDESK_OPEN;
 if (process.env.TDESK_USER_DATA) app.setPath('userData', process.env.TDESK_USER_DATA);
 if (process.env.TDESK_PASSWORD_STORE) app.commandLine.appendSwitch('password-store', process.env.TDESK_PASSWORD_STORE);
 app.setName('Twake Desktop NG');
+registerOfficeSchemes(); // privileged oo:// scheme of the embedded office editor (before 'ready')
 
 const USER_DATA = app.getPath('userData');
 fs.mkdirSync(USER_DATA, { recursive: true, mode: 0o700 });
@@ -61,6 +63,22 @@ const serviceManager = SYNC_BIN ? new ServiceManager({
   mode: (process.env.TDESK_SERVICE_MODE as ServiceMode | undefined) || undefined,
 }) : undefined;
 if (TEST && process.env.TDESK_TEST_ACCOUNT && !config.get().account) config.set({ account: JSON.parse(process.env.TDESK_TEST_ACCOUNT) });
+
+// ---------------------------------------------------------------- office editor (lot 7, src/office)
+let office: OfficeManager | undefined;
+const OFFICE_EXT = /\.(docx|xlsx|pptx)$/i;
+/** Files to open given on the command line ("Open with Twake Desktop NG", --open-file=…). */
+const filesToOpen = (args: string[]) => args.flatMap(a => a.startsWith('--open-file=') ? [a.slice(12)] : (!a.startsWith('-') && OFFICE_EXT.test(a) ? [a] : []));
+function officeAccount() {
+  if (TEST && process.env.TDESK_TEST_TOKEN_FILE) {
+    try { const t = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8')); return { instance: t.instance, accessToken: t.access_token }; } catch { return null; }
+  }
+  const acc = config.get().account, sec = secrets?.load();
+  return acc && sec ? { instance: acc.url, accessToken: sec.access_token } : null;
+}
+function openOffice(file: string) {
+  office?.open({ path: path.resolve(file) }).catch(e => { log('office-open-failed', { file, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir « ${path.basename(file)} » : ${(e as Error).message}`); });
+}
 
 // ---------------------------------------------------------------- service
 let mock: MockService | undefined;
@@ -347,6 +365,7 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
     }
     case 'open-path': {
       const p = path.join(config.get().mountPoint, a.path);
+      if (OFFICE_EXT.test(p) && office) return openOffice(p);
       return fs.existsSync(p) ? shell.openPath(p) : undefined;
     }
     case 'open-url': return /^https:\/\//.test(a.url) ? shell.openExternal(a.url) : undefined;
@@ -496,12 +515,24 @@ function applyLaunchAtLogin(enabled: boolean) {
 
 // ---------------------------------------------------------------- lifecycle
 if (!TEST && !app.requestSingleInstanceLock()) app.quit();
-app.on('second-instance', () => openView(config.get().account ? (TRAY_MODE === 'panel' ? 'panel' : 'activity') : 'wizard'));
+app.on('second-instance', (_e, args) => {
+  const files = filesToOpen(args.slice(1));
+  if (files.length) { files.forEach(openOffice); return; }
+  openView(config.get().account ? (TRAY_MODE === 'panel' ? 'panel' : 'activity') : 'wizard');
+});
 app.on('window-all-closed', () => { /* keep running in the tray */ });
 
 app.whenReady().then(async () => {
   log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE, trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED });
   registerIpc();
+  office = new OfficeManager({
+    userData: USER_DATA, appRoot: path.join(__dirname, '..', '..'), distMain: __dirname, account: officeAccount,
+    mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint, collaborative: () => config.get().officeCollaborative !== false,
+    userName: () => config.get().account?.name || os.userInfo().username, icon: iconPng(64),
+    log: (event, data) => log(event, { component: 'office', ...data }), test: TEST,
+  });
+  await office.start().catch(e => log('office-start-failed', { error: String(e) }));
+  filesToOpen(argv).forEach(openOffice);
   await startMock();
   client.start();
   createTray();
@@ -551,8 +582,9 @@ app.whenReady().then(async () => {
         return found;
       },
       userData: USER_DATA,
+      office: office?.testHooks(),
     };
   }
 });
 
-app.on('before-quit', () => { client.stop(); void mockServer?.close(); mock?.dispose(); log('quit'); });
+app.on('before-quit', () => { office?.dispose(); client.stop(); void mockServer?.close(); mock?.dispose(); log('quit'); });
