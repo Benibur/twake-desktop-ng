@@ -17,7 +17,8 @@ de synchronisation (`twake-sync`) par son API locale JSON-RPC et affiche ce qu'i
 Captures (Linux, conteneur `tdesk-e2e`) : `screenshots/` (`01-` assistant, `02-` menu, `03-` Activité,
 `04-` panneau, `05-` préférences, `06-` conflits, `07-` avec le vrai `twake-sync`, `08-` éditeur Office,
 `10-` fenêtre principale ; `11-vm-` : paquet installé dans la VM Ubuntu 24.04, fenêtres au premier plan sous GNOME Wayland,
-menu lu par D-Bus dans `11-vm-menu-dbus.json`, par `tests/demo/vm-check-package.sh`).
+menu lu par D-Bus dans `11-vm-menu-dbus.json`, par `tests/demo/vm-check-package.sh` ; `12-apps-` : applications Twake
+en fenêtres, Drive en ligne, hors ligne, action refusée, réseau rétabli, `bin/e2e apps`).
 
 **Image de marque Twake** : logo officiel Twake (`src/shared/twakeMark.ts`, tracés du logo Twake Workplace de
 cozy-stack) pour l'icône de l'application, de la barre système (avec une pastille d'état) et des fenêtres ; thème
@@ -52,6 +53,7 @@ src/shared/       textes et modèles partagés : present.ts (état → titres, l
 src/main/         processus principal : main.ts (fenêtres, icône, IPC), oauth.ts, config.ts (réglages + secrets),
                   system.ts (vérifications, disque, lancement au démarrage), icons.ts (icônes dessinées en code)
 src/preload/      pont `window.twake` (contextIsolation, sandbox)
+src/apps/         applications Twake en fenêtres, interception et Drive hors ligne (lot 8)
 src/renderer/     React : une seule page, la vue vient de `?view=`
 tests/unit/       vitest (client ↔ service simulé sur un vrai socket, textes, menu, OAuth, secrets)
 tests/e2e/        Playwright pour Electron dans tdesk-e2e (run-e2e.mjs), lecture/clic du menu par D-Bus (dbusmenu.py)
@@ -101,7 +103,9 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
    `client_name: "Twake Desktop NG (<nom de la machine>)"`, `software_id: github.com/Benibur/twake-desktop-ng`,
    `redirect_uris: ["http://localhost/twake-desktop-ng/oauth/callback"]`.
 3. `GET /auth/authorize` avec PKCE (S256) et `state`, chargé dans une `WebContentsView` intégrée à l'assistant,
-   dans une session mémoire séparée (le cookie de connexion Twake n'est pas gardé). La redirection vers l'adresse
+   dans la **partition persistante des fenêtres d'applications** (`persist:twake-apps`, lot 8, ADR 018) : le cookie
+   de session web Twake (« Se souvenir de moi ») est gardé et ouvre ensuite les applications sans seconde connexion ;
+   le jeton OAuth de l'appareil ne va jamais dans une page. La redirection vers l'adresse
    de rappel est interceptée (`webRequest.onBeforeRequest`), jamais chargée : pas de serveur local.
 4. `POST /auth/access_token` (code + `code_verifier`). Portée : `io.cozy.files io.cozy.settings:GET io.cozy.apps:GET`.
 5. Le compte (`instance`, `client_id`, `client_secret`, `registration_access_token`, jetons d'accès et de
@@ -112,9 +116,36 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
    (`src/main/service.ts`) ; l'étape 4 affiche l'arborescence réelle (`tree.list`, réessayée tant que le service
    démarre). « Terminer » attend le service (synchro initiale) puis épingle les dossiers choisis.
 7. « Déconnecter cet appareil » : arrêt et désactivation du service, `DELETE /auth/register/:client_id` (l'appareil
-   disparaît de la liste des appareils connectés), `twake-sync account delete`, retour à l'assistant.
+   disparaît de la liste des appareils connectés), `twake-sync account delete`, fin de la session web
+   (`DELETE /auth/login`, partition des applications et copies de Drive effacées), retour à l'assistant.
 8. Autorisation refusée par le serveur (`status.error_kind = auth_expired`, le service n'a pas pu rafraîchir) :
    bandeau « Reconnexion nécessaire » → « Reconnecter… » (déconnexion puis assistant).
+
+## Applications Twake en fenêtres, Drive hors ligne (lot 8, `src/apps/`)
+
+Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter (ADR 018).
+
+- **Lanceur** (fenêtre principale) : toutes les applications installées (`GET /apps/` avec le jeton de l'appareil,
+  sauf `onboarding`), liste gardée dans `<userData>/apps.json` ; un clic ouvre l'application **dans sa fenêtre**.
+- **Fenêtres** (`windows.ts`) : une `BaseWindow` par application, page dans une `WebContentsView` de la partition
+  `persist:twake-apps` (bac à sable, aucun pont, aucune IPC), bandeau d'information de Twake Desktop NG au-dessus
+  (vue séparée), titre « Application — domaine », menu Navigation / Fenêtre. Liens : même application → même
+  fenêtre, autre application de l'espace → sa fenêtre, pages de connexion de l'espace → même fenêtre, le reste →
+  navigateur par défaut.
+- **Interception** : `protocol.handle('https')` sur la partition. Requêtes vers `errors.cozycloud.cc` → 204 (jamais
+  envoyées). En ligne, passage au réseau par `net.request` (cookies de la partition, redirections rendues à
+  Chromium) ; la fenêtre Drive garde des copies utiles (`cache.ts`, `<userData>/apps-cache/drive/`, jeton de la page
+  retiré). Hors ligne (état `status.offline` du service, ou requête échouée), la fenêtre Drive est servie par
+  `drive-offline.ts` : arborescence par `tree.list` / `item.info` du service, contenus lus dans le montage
+  (seulement s'ils sont sur l'appareil), copies gardées pour le reste. **Lecture seule** : les écritures reçoivent
+  un 503 « Hors ligne : action disponible au retour du réseau. » et le bandeau le dit. `navigator.onLine` est forcé
+  à vrai dans Drive (`preload.ts`, rien d'exposé à la page).
+- **Retour du réseau** : bandeau « Connexion rétablie : Twake Drive se met à jour… », rechargement automatique,
+  puis « … est à jour ». Autres applications hors ligne : page « a besoin du réseau », rechargée au retour.
+- **Documents Office** ouverts depuis Drive (route `#/onlyoffice/<id>` ou visionneuse `#/…/file/<id>` d'un docx,
+  xlsx, pptx) : éditeur de Twake Desktop NG (`src/office`), par le montage quand le service connaît le fichier.
+- Crochets de test (`TDESK_TEST=1`) : `__tdesk.openApp(slug)`, `__tdesk.listApps()`, `__tdesk.apps.*` (état,
+  clics réels, bandeau, cookies).
 
 ## Service de synchronisation (`src/main/service.ts`)
 
@@ -237,7 +268,7 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
 
 ## Tests
 
-- **Unitaires** (`pnpm test`, 30 tests, aussi en CI) : client ↔ service simulé sur un vrai socket (mode 600,
+- **Unitaires** (`pnpm test`, aussi en CI ; dont `apps.test.ts` : adresses et liens, Mango, réponses hors ligne de Drive) : client ↔ service simulé sur un vrai socket (mode 600,
   ordre de l'activité, codes d'erreur, événements, reconnexion avec `after_id`, épinglage, cache), textes de
   la maquette par scénario, menu de la barre système, OAuth (adresse, PKCE, rappel, enregistrement, révocation),
   compte dans le coffre (par un `twake-sync` simulé), unité systemd, fichier d'environnement du paquet, service
@@ -258,6 +289,11 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
   les ajouts (`tree.list`, `cache.list`, `cache.evict`, champs de `status`, pause temporaire) par le client
   TypeScript, puis l'interface sur le vrai socket (menu D-Bus « ✓ Votre Drive est à jour », pause depuis le menu,
   arborescence des Préférences, curseur du cache).
+- **Applications en fenêtres** (`bin/e2e apps`, lot 8) : instance `alice`, vrai `twake-sync` (montage FUSE, `/Documents`
+  épinglé), vraie coupure du réseau (`ip link set eth0 down`) ; `ONLY=launcher,online,offline,back`. Voir
+  `tests/e2e/apps/run-apps-e2e.mjs` et le rapport `report-apps.md` ; captures `screenshots/12-apps-*`. La suite
+  `wizard` de `bin/e2e app` vérifie aussi que Drive s'ouvre sans seconde connexion après l'assistant
+  (`TDESK_E2E_INSTANCE=alice.cozy.tdesk.dev.sonadresse.com` pour la lancer sur `alice`).
 - **VM Ubuntu** : `tests/demo/install-ubuntu-app.sh` (application, `twake-sync`, extension Nautilus) puis
   `tests/demo/vm-flow.sh` (assistant piloté par le protocole DevTools, `tests/e2e/vm-wizard.mjs`).
 
