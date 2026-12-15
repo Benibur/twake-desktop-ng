@@ -14,20 +14,28 @@
 //       platform's current revision (the session's final save, pulled by the service), then writes the file
 //       (the service uploads it, If-Match = that revision); divergence → the editor creates the conflict copy
 //       as a NEW file in the mount (the service uploads it), and the original is left untouched.
-//   ApiStore (no mount: Drive tree without the service, other OS before their VFS): the editor uploads itself
-//     (PUT If-Match / POST conflict copy), exactly like the prototype.
+//     - edit lock (twake-sync edit.begin/end, taken by the session for local editing of a cold-opened file): the
+//       service never replaces the file under the editor; a server change meanwhile gives, at our next save, the
+//       service's conflict copy of OUR version (the original keeps the server version), and the editor goes on in
+//       that copy (saveLocal "retargeted") instead of writing over the server version.
+//   ApiStore (no file in the Twake Drive folder of this computer: macOS before its integration, service stopped):
+//     the editor uploads itself (PUT If-Match / POST conflict copy), and ONLY after an online → local switch
+//     (F.1, Ben 2026-12-15): such a document is never opened offline (readOffline refuses).
 import fs from 'node:fs';
 import path from 'node:path';
 import type { OfficeExt } from './engine';
 import { settleAndClassify } from './heuristic';
 import type { ReturnContext } from './heuristic';
-import { mountItem, waitFor, writeInMount } from './mount';
+import { keepFresh, mountItem, waitFor, writeInMount } from './mount';
 import type { MountItem } from './mount';
 import { conflictName, HttpError, md5b64 } from './platform';
 import type { FileMeta, PlatformApi } from './platform';
 
 export type SendBackResult = { result: 'uploaded'; rev: string } | { result: 'conflict'; copyName: string; copyPath?: string; copyId?: string };
-export type SaveResult = { where: 'mount' | 'journal' } | { where: 'conflict-copy'; copyName: string; copyPath?: string };
+/** `retargeted`: the save went into OUR conflict copy (made by the service from a previous save, the original now
+ *  holds the server version); the store now designates that copy. `origId`/`origPath`: the original. */
+export type SaveResult = { where: 'mount' | 'journal' }
+  | { where: 'conflict-copy'; copyName: string; copyPath?: string; retargeted?: boolean; origId?: string; origPath?: string };
 
 export interface DocumentStore {
   readonly kind: 'mount' | 'api';
@@ -48,23 +56,51 @@ export interface DocumentStore {
   sendBack(bytes: Uint8Array | null, ctx: ReturnContext, who: string, log: (e: string, d?: Record<string, unknown>) => void): Promise<SendBackResult>;
   /** Before opening online: is the server version the one to edit? (mount: no local change waiting to be sent) */
   readyForOnline?(log: (e: string, d?: Record<string, unknown>) => void): Promise<boolean>;
+  /** Mount: ask the service to keep the cached content fresh (document edited recently, content in the cache). */
+  keepFresh?(log: (e: string, d?: Record<string, unknown>) => void): Promise<void>;
 }
 
 const BUSY = ['pending', 'syncing'];
 
 export class MountStore implements DocumentStore {
   readonly kind = 'mount' as const;
-  readonly name: string;
+  name: string;
   readonly ext: OfficeExt;
   /** md5 of the last content WE wrote into the mount (to tell our own upload from a pulled server change). */
   private lastWritten: string | null = null;
 
-  constructor(readonly mountPath: string, readonly id: string, public baseRev: string, readonly mime: string, private readonly api: PlatformApi) {
+  constructor(public mountPath: string, public id: string, public baseRev: string, readonly mime: string, private readonly api: PlatformApi) {
     this.name = path.basename(mountPath);
     this.ext = path.extname(mountPath).slice(1).toLowerCase() as OfficeExt;
   }
 
   item(): Promise<MountItem | null> { return mountItem(this.mountPath); }
+
+  /** From now on this store designates another file of the mount (our conflict copy). */
+  retarget(p: string, id: string, rev: string) {
+    this.mountPath = p; this.id = id; this.baseRev = rev; this.name = path.basename(p);
+  }
+
+  async keepFresh(log: (e: string, d?: Record<string, unknown>) => void) {
+    const it = await this.item();
+    // Only a document whose content is on this device: the others keep the normal cache rules.
+    if (it && ['cached', 'pinned', 'pending', 'syncing'].includes(it.state)) await keepFresh(it.id, log);
+  }
+
+  /** Waits until a file written in the mount has been uploaded by the service (server id), best effort. */
+  async uploaded(p: string, timeoutMs = 120000): Promise<MountItem | null> {
+    try { return await waitFor(() => mountItem(p), i => !!i && !BUSY.includes(i.state) && !/^tmp/.test(i.id), timeoutMs, 1000); }
+    catch { return mountItem(p); }
+  }
+
+  /** The service's conflict copy of OUR content (`md5`), next to the original, if any. */
+  private findCopyWith(md5: string): string | null {
+    const dir = path.dirname(this.mountPath), stem = this.name.replace(/\.[^.]+$/, '');
+    for (const n of fs.readdirSync(dir).filter(x => x.startsWith(`${stem} (conflit `))) {
+      try { if (md5b64(new Uint8Array(fs.readFileSync(path.join(dir, n)))) === md5) return path.join(dir, n); } catch { /* not available */ }
+    }
+    return null;
+  }
 
   async readOffline() {
     const bytes = await fs.promises.readFile(this.mountPath); // EIO if never downloaded (not available offline)
@@ -105,6 +141,17 @@ export class MountStore implements DocumentStore {
       const current = md5b64(new Uint8Array(await fs.promises.readFile(this.mountPath)));
       if (current === this.lastWritten) this.baseRev = it.rev; // our previous save, uploaded by the service meanwhile
       else if (current !== md5b64(bytes)) {
+        // Our previous save met a server change (edit lock: the service held it back, then made the conflict copy
+        // of OUR version when we saved): we keep editing our version, i.e. that copy, never the original.
+        const ours = this.lastWritten ? this.findCopyWith(this.lastWritten) : null;
+        if (ours) {
+          const orig = { id: this.id, path: this.mountPath };
+          const ci = await mountItem(ours);
+          this.retarget(ours, ci?.id ?? this.id, ci?.rev ?? '');
+          await writeInMount(ours, bytes);
+          this.lastWritten = md5b64(bytes);
+          return { where: 'conflict-copy', copyName: this.name, copyPath: ours, retargeted: true, origId: orig.id, origPath: orig.path };
+        }
         // The service pulled a newer server version into the mount while we edited: never overwrite it.
         const c = await this.writeConflictCopy(bytes, '', () => {});
         return { where: 'conflict-copy', copyName: path.basename(c), copyPath: c };
@@ -145,13 +192,17 @@ export class MountStore implements DocumentStore {
   }
 
   /** Waits until the sync service has uploaded what we wrote (or turned it into a conflict copy). */
-  private async waitServiceUpload(log: (e: string, d?: Record<string, unknown>) => void): Promise<SendBackResult> {
+  async waitServiceUpload(log: (e: string, d?: Record<string, unknown>) => void): Promise<SendBackResult> {
     const ours = this.lastWritten ?? md5b64(new Uint8Array(await fs.promises.readFile(this.mountPath)));
     const t0 = Date.now();
     const dir = path.dirname(this.mountPath), stem = this.name.replace(/\.[^.]+$/, '');
     // The service kept our content in a conflict copy (server changed meanwhile): it appears next to the original.
-    const newCopy = () => fs.readdirSync(dir).filter(n => n.startsWith(`${stem} (conflit `))
-      .map(n => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs })).filter(c => c.t >= t0 - 120000).sort((a, b) => b.t - a.t)[0]?.n;
+    const newCopy = () => {
+      const withOurs = this.findCopyWith(ours);
+      if (withOurs) return path.basename(withOurs);
+      return fs.readdirSync(dir).filter(n => n.startsWith(`${stem} (conflit `))
+        .map(n => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs })).filter(c => c.t >= t0 - 120000).sort((a, b) => b.t - a.t)[0]?.n;
+    };
     while (Date.now() - t0 < 300000) {
       const it = await this.item();
       if (it && !BUSY.includes(it.state)) {
@@ -177,28 +228,23 @@ export class ApiStore implements DocumentStore {
   readonly ext: OfficeExt;
   private meta: FileMeta;
 
-  constructor(meta: FileMeta, private readonly api: PlatformApi, private readonly cacheDir: string) {
+  constructor(meta: FileMeta, private readonly api: PlatformApi) {
     this.meta = meta;
     this.ext = path.extname(meta.name).slice(1).toLowerCase() as OfficeExt;
-    fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
   }
   get id() { return this.meta.id; }
   get name() { return this.meta.name; }
   get mime() { return this.meta.mime; }
   get baseRev() { return this.meta.rev; }
   set baseRev(r: string) { this.meta = { ...this.meta, rev: r }; }
-  private get cacheFile() { return path.join(this.cacheDir, 'content'); }
 
-  async rememberOnline(bytes: Uint8Array, meta: FileMeta) {
-    this.meta = meta;
-    fs.writeFileSync(this.cacheFile, bytes, { mode: 0o600 });
-    fs.writeFileSync(this.cacheFile + '.json', JSON.stringify(meta), { mode: 0o600 });
-  }
+  async rememberOnline(_bytes: Uint8Array, meta: FileMeta) { this.meta = meta; }
 
-  async readOffline() {
-    const bytes = new Uint8Array(fs.readFileSync(this.cacheFile));
-    try { this.meta = JSON.parse(fs.readFileSync(this.cacheFile + '.json', 'utf8')); } catch { /* keep */ }
-    return { bytes, rev: this.meta.rev, savedAt: fs.statSync(this.cacheFile).mtime };
+  /** F.1 (Ben, 2026-12-15): the editor uploads itself ONLY after an online → local switch (the document comes from
+   *  the online editor's memory, journal for crash safety). A document without a file in the Twake Drive folder of
+   *  this computer is never opened offline: no private copy to edit, no second uploader. */
+  async readOffline(): Promise<never> {
+    throw Object.assign(new Error('ce document n\'est pas dans le dossier Twake Drive de cet ordinateur : il ne s\'ouvre qu\'en ligne (édition collaborative). Reconnectez-vous pour l\'ouvrir'), { code: 'ONLINE_ONLY' });
   }
 
   async saveLocal(): Promise<SaveResult> { return { where: 'journal' }; }

@@ -5,10 +5,12 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { classifyServerChange, settleAndClassify } from '../../src/office/heuristic';
 import { Journal } from '../../src/office/journal';
-import { drivePathOf, parseGetfattr } from '../../src/office/mount';
+import { drivePathOf, EditLock, keepFresh, parseGetfattr, setSyncService } from '../../src/office/mount';
+import { ApiStore, MountStore } from '../../src/office/stores';
 import { AssetCache, assetPath, parseApiJs, parseFontFiles } from '../../src/office/onlyoffice/assets';
 import { binContains, internalFormatOf } from '../../src/office/onlyoffice/format';
-import { conflictName } from '../../src/office/platform';
+import { authorOf, conflictName, md5b64, OO_SERVER_SLUG } from '../../src/office/platform';
+import type { PlatformApi } from '../../src/office/platform';
 import type { FileMeta } from '../../src/office/platform';
 import { x2tCompat } from '../../src/office/x2t';
 
@@ -101,10 +103,20 @@ describe('crash-safety journal', () => {
 });
 
 describe('helpers', () => {
-  it('names conflict copies like the sync engine', () => {
-    const d = new Date('2026-12-15T10:00:00Z');
+  it('names conflict copies like the sync engine, with the local date', () => {
+    const d = new Date(2026, 11, 15, 10, 0);
     expect(conflictName('Plan de lancement.docx', 'Claire', d)).toBe('Plan de lancement (conflit Claire 2026-12-15).docx');
     expect(conflictName('Plan.docx', 'Claire', d, 2)).toBe('Plan (conflit Claire 2026-12-15 2).docx');
+    // Late in the evening, local time: the local day, not the UTC one.
+    expect(conflictName('a.docx', 'C', new Date(2026, 11, 15, 23, 59))).toBe('a (conflit C 2026-12-15).docx');
+    expect(conflictName('a.docx', 'C', new Date(2026, 11, 16, 0, 1))).toBe('a (conflit C 2026-12-16).docx');
+  });
+  it('author of the server version (« Modifié par <nom> »)', () => {
+    expect(authorOf({ uploadedBy: { slug: 'drive', oauthClient: { name: 'Twake Desktop NG (PC de Bob)' } } }, 'https://c.example')).toBe('Twake Desktop NG (PC de Bob)');
+    expect(authorOf({ uploadedBy: { slug: 'drive' } }, 'https://c.example')).toBe('Twake Drive');
+    expect(authorOf({ uploadedBy: { slug: OO_SERVER_SLUG } }, null)).toBeNull();
+    expect(authorOf({ uploadedBy: null, uploadedOn: 'https://bob.example/' }, 'https://c.example')).toBe('bob.example');
+    expect(authorOf({ uploadedBy: null, uploadedOn: 'https://c.example/' }, 'https://c.example')).toBeNull();
   });
   it('x2t version-matching rule', () => {
     expect(x2tCompat('10.0.0-169', 'DOCY;v5')).toEqual({ ok: true, level: 'format' });
@@ -124,5 +136,103 @@ describe('helpers', () => {
     expect(internalFormatOf('PK\u0003\u0004')).toBeNull();
     expect(binContains(bin, 'Bonjour')).toBe(true);
     expect(binContains(bin, 'Bonsoir')).toBe(false);
+  });
+});
+
+// Office editor <-> sync service (ADR 016; Ben's decisions B.3, B.4, F.1, F.3 of 2026-12-15), with a fake service.
+describe('editor and sync service', () => {
+  type Item = { id: string; rev: string; state: string };
+  const fake = (items: Record<string, Item>) => {
+    const calls: [string, Record<string, unknown>][] = [];
+    setSyncService({
+      call: async (m, p) => {
+        calls.push([m, p]);
+        const it = p.local_path ? items[p.local_path as string] : Object.values(items).find(i => i.id === p.id);
+        if (!it) throw Object.assign(new Error('no such item'), { code: -32004 });
+        if (m === 'item.info') return { ...it, held_rev: null };
+        if (m === 'edit.begin') return { id: it.id, rev: it.rev, locked: true };
+        if (m === 'edit.end') return { id: it.id, released: true, held_rev: '3-held' };
+        if (m === 'cache.keep_fresh') return { id: it.id, until: 1 };
+        throw Object.assign(new Error('method not found'), { code: -32601 });
+      },
+    });
+    return calls;
+  };
+  const noApi = {} as PlatformApi;
+  const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+  it('edit lock: begin by path, renewed (lease), released with edit.end', async () => {
+    const calls = fake({ '/m/a.docx': { id: 'A', rev: '1-a', state: 'cached' } });
+    const logs: string[] = [];
+    const l = await EditLock.begin({ local_path: '/m/a.docx' }, e => logs.push(e), 3);
+    expect(l?.id).toBe('A');
+    await new Promise(r => setTimeout(r, 1200)); // renewed every lease / 3
+    expect(calls.filter(c => c[0] === 'edit.begin').length).toBeGreaterThanOrEqual(2);
+    expect(calls[0]).toEqual(['edit.begin', { local_path: '/m/a.docx', lease_s: 3 }]);
+    expect(await l!.end()).toBe('3-held');
+    expect(calls.at(-1)).toEqual(['edit.end', { id: 'A' }]);
+    const n = calls.length;
+    await new Promise(r => setTimeout(r, 1200));
+    expect(calls.length).toBe(n); // no renewal after the end
+    expect(logs).toContain('edit-lock');
+    setSyncService(null);
+    expect(await EditLock.begin({ local_path: '/m/a.docx' }, () => {})).toBeNull(); // no service: nothing locked
+  });
+
+  it('keep fresh only for a document whose content is on this computer (B.4)', async () => {
+    const calls = fake({ '/m/a.docx': { id: 'A', rev: '1', state: 'cached' }, '/m/b.docx': { id: 'B', rev: '1', state: 'online' } });
+    await new MountStore('/m/a.docx', 'A', '1', MIME, noApi).keepFresh(() => {});
+    await new MountStore('/m/b.docx', 'B', '1', MIME, noApi).keepFresh(() => {});
+    expect(calls.filter(c => c[0] === 'cache.keep_fresh')).toEqual([['cache.keep_fresh', { id: 'A' }]]);
+    await keepFresh('A', () => {}, 0);
+    expect(calls.at(-1)).toEqual(['cache.keep_fresh', { id: 'A', duration_s: 0 }]);
+    setSyncService(null);
+  });
+
+  it('always local + server change: the next save goes into OUR conflict copy, never over the server version (F.3)', async () => {
+    const dir = tmp();
+    const P = path.join(dir, 'Plan.docx'), C = path.join(dir, `Plan (conflit Claire ${conflictName('x', 'x').match(/\d{4}-\d{2}-\d{2}/)![0]}).docx`);
+    fs.writeFileSync(P, 'v1');
+    const items: Record<string, Item> = { [P]: { id: 'P', rev: '1-p', state: 'cached' } };
+    fake(items);
+    const s = new MountStore(P, 'P', '1-p', MIME, noApi);
+    expect(await s.saveLocal(Buffer.from('mine 1'), 'cold')).toEqual({ where: 'mount' });
+    expect(fs.readFileSync(P, 'utf8')).toBe('mine 1');
+    // The service: server change held by the edit lock, then our save → planner → copy = ours, original = theirs.
+    fs.writeFileSync(C, 'mine 1'); fs.writeFileSync(P, 'theirs');
+    items[P] = { id: 'P', rev: '3-p', state: 'conflict' };
+    items[C] = { id: 'C', rev: '1-c', state: 'conflict' };
+    const r = await s.saveLocal(Buffer.from('mine 2'), 'cold');
+    expect(r).toMatchObject({ where: 'conflict-copy', retargeted: true, copyPath: C, origId: 'P', origPath: P });
+    expect(fs.readFileSync(P, 'utf8')).toBe('theirs');
+    expect(fs.readFileSync(C, 'utf8')).toBe('mine 2');
+    expect([s.id, s.mountPath, s.name]).toEqual(['C', C, path.basename(C)]);
+    // Next saves: into the copy, normally.
+    items[C] = { id: 'C', rev: '2-c', state: 'cached' };
+    s.baseRev = '2-c';
+    expect(await s.saveLocal(Buffer.from('mine 3'), 'cold')).toEqual({ where: 'mount' });
+    expect([fs.readFileSync(P, 'utf8'), fs.readFileSync(C, 'utf8')]).toEqual(['theirs', 'mine 3']);
+    setSyncService(null);
+  });
+
+  it('our own upload is not a conflict', async () => {
+    const dir = tmp();
+    const P = path.join(dir, 'Plan.docx');
+    fs.writeFileSync(P, 'v1');
+    const items: Record<string, Item> = { [P]: { id: 'P', rev: '1-p', state: 'cached' } };
+    fake(items);
+    const s = new MountStore(P, 'P', '1-p', MIME, noApi);
+    await s.saveLocal(Buffer.from('mine 1'), 'cold');
+    items[P] = { id: 'P', rev: '2-p', state: 'cached' }; // uploaded by the service
+    expect(await s.saveLocal(Buffer.from('mine 2'), 'cold')).toEqual({ where: 'mount' });
+    expect(s.baseRev).toBe('2-p');
+    expect(md5b64(fs.readFileSync(P))).toBe(md5b64(Buffer.from('mine 2')));
+    setSyncService(null);
+  });
+
+  it('F.1: a document without a file in the Twake Drive folder is never opened offline (the editor uploads only after a switch)', async () => {
+    const s = new ApiStore(meta('1-a'), noApi);
+    await expect(s.readOffline()).rejects.toMatchObject({ code: 'ONLINE_ONLY' });
+    expect(await s.saveLocal()).toEqual({ where: 'journal' }); // after a switch: journal only, sent at the return
   });
 });

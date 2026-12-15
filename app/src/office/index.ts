@@ -12,7 +12,7 @@ import type { OfficeEngine, OfficeExt } from './engine';
 import { OFFICE_IPC } from './ipc';
 import { Journal } from './journal';
 import type { JournalEntry } from './journal';
-import { drivePathOf, mountItem } from './mount';
+import { drivePathOf, localPathOf, mountItem } from './mount';
 import { OnlyOfficeEngine, registerOnlyOfficeScheme } from './onlyoffice/engine';
 import { binContains } from './onlyoffice/format';
 import { PlatformApi } from './platform';
@@ -144,11 +144,12 @@ export class OfficeManager {
       engine: this.engine, api: this.api, journal: this.journal, online: () => this.isOnline, log: this.d.log,
       preloadPath: path.join(this.d.distMain, 'office-preload.cjs'), session: this.ses, icon: this.d.icon,
       userName: this.d.userName, onBuildSeen: u => this.onBuildSeen(u), test: this.d.test,
-      retarget: async (s, t) => {
+      retarget: async (s, t, reason = 'stay-copy') => {
         const store = await this.resolve(t);
         s.store = store;
-        await s.openOnline('stay-copy');
+        await s.openOnline(reason);
       },
+      openOther: async t => { await this.open(t); },
       closed: s => { this.sessions.delete(s); this.byWc.delete(s.win.webContents.id); },
     };
   }
@@ -158,6 +159,12 @@ export class OfficeManager {
     const mp = this.d.mountPoint();
     let p = t.path;
     if (!p && t.drivePath && fs.existsSync(mp)) p = path.join(mp, t.drivePath);
+    // By id: a file of the Twake Drive folder of this computer is always handled through the sync service (F.1: the
+    // editor uploads itself only for a document that has no file here).
+    if (!p && t.id) {
+      const lp = await localPathOf(t.id);
+      if (lp && fs.existsSync(lp)) p = lp;
+    }
     if (p) {
       const ext = path.extname(p).slice(1).toLowerCase();
       if (!isOfficeExt(ext)) throw new Error(`type de fichier non pris en charge : .${ext}`);
@@ -172,7 +179,7 @@ export class OfficeManager {
     else throw new Error('aucun document indiqué');
     const ext = path.extname(meta.name).slice(1).toLowerCase();
     if (!isOfficeExt(ext)) throw new Error(`type de fichier non pris en charge : .${ext}`);
-    return new ApiStore(meta, this.api, path.join(this.d.userData, 'office', 'cache', meta.id.replace(/[^\w.-]/g, '_')));
+    return new ApiStore(meta, this.api);
   }
 
   async open(t: OpenTarget): Promise<EditorSession> {
@@ -198,7 +205,7 @@ export class OfficeManager {
   private storeFromJournal(e: JournalEntry): DocumentStore {
     if (e.store === 'mount' && e.mountPath) return new MountStore(e.mountPath, e.fileId, e.baseRev, e.mime, this.api);
     const meta: FileMeta = { id: e.fileId, rev: e.baseRev, md5: '', name: e.name, dirId: '', mime: e.mime, size: 0, uploadedBy: null, updatedAt: '' };
-    return new ApiStore(meta, this.api, path.join(this.d.userData, 'office', 'cache', e.fileId.replace(/[^\w.-]/g, '_')));
+    return new ApiStore(meta, this.api);
   }
 
   /** Start-up: documents left "editing" by a crash → offer to recover them (reopened in the local editor). */

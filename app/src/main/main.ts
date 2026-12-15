@@ -24,7 +24,7 @@ import { ConfigStore } from './config';
 import { findSyncBinary, ServiceManager } from './service';
 import type { ManagedService, ServiceMode } from './service';
 import { WindowsServiceManager } from './service-windows';
-import { setItemResolver } from '../office/mount';
+import { setSyncService } from '../office/mount';
 import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
@@ -122,12 +122,11 @@ let mockServer: { close: () => Promise<void> } | undefined;
 const MOCK_SOCKET = path.join(USER_DATA, 'run', 'mock-service.sock');
 const socketPath = SERVICE.startsWith('mock') ? MOCK_SOCKET : SERVICE.replace(/^socket:/, '');
 const client = new ServiceClient(new SocketTransport(socketPath));
-// Windows: no extended attributes on the Drive folder; the office editor asks the service for the server id.
-if (process.platform === 'win32' || process.env.TDESK_ITEM_INFO_RPC === '1') {
-  setItemResolver(async p => {
-    const it = await client.call('item.info', { local_path: path.resolve(p) });
-    return { id: it.id, rev: it.rev, state: it.state };
-  });
+// The office editor asks the service for the server id of a file (item.info), locks it while it is edited locally
+// (edit.begin/end) and keeps recently edited documents fresh in the cache (ADR 016). TDESK_ITEM_INFO_RPC=0: extended
+// attributes only (tests of the fallback).
+if (process.env.TDESK_ITEM_INFO_RPC !== '0') {
+  setSyncService({ call: (method, params) => client.call(method as MethodName, params as never) as Promise<unknown> });
 }
 
 async function startMock() {

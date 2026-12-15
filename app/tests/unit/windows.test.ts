@@ -11,11 +11,11 @@ import { MockService, serveMock } from '../../src/service/mock/server';
 import { RUN_KEY, RUN_VALUE, runCommand, WindowsServiceManager } from '../../src/main/service-windows';
 import type { Exec } from '../../src/main/service-windows';
 import { packageKind } from '../../src/main/updater';
-import { mountItem, setItemResolver } from '../../src/office/mount';
+import { mountItem, setSyncService } from '../../src/office/mount';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-win-')); });
-afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); setItemResolver(null); });
+afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); setSyncService(null); });
 
 describe('service endpoint', () => {
   it('Windows: the pipe name is read from the service data dir, Linux: the socket', () => {
@@ -124,12 +124,16 @@ describe('updater kind', () => {
 });
 
 describe('office: item of the Drive folder through the service', () => {
-  it('uses the resolver (item.info) instead of extended attributes', async () => {
-    const asked: string[] = [];
-    setItemResolver(async p => { asked.push(p); return { id: 'abc', rev: '2-x', state: 'cached' }; });
-    expect(await mountItem('C:\\Users\\u\\Twake Drive\\a.docx')).toEqual({ id: 'abc', rev: '2-x', state: 'cached' });
-    setItemResolver(async () => { throw new Error('service down'); });
-    expect(await mountItem('C:\\x.docx')).toBeNull();
-    expect(asked).toEqual(['C:\\Users\\u\\Twake Drive\\a.docx']);
+  it('asks the service (item.info) instead of reading extended attributes', async () => {
+    const asked: unknown[] = [];
+    setSyncService({ call: async (m, p) => { asked.push([m, p]); return { id: 'abc', rev: '2-x', state: 'cached', held_rev: null }; } });
+    const p = path.join(dir, 'Twake Drive', 'a.docx');
+    expect(await mountItem(p)).toEqual({ id: 'abc', rev: '2-x', state: 'cached', heldRev: null });
+    expect(asked).toEqual([['item.info', { local_path: p }]]);
+    setSyncService({ call: async () => { throw Object.assign(new Error('no such item'), { code: -32004 }); } });
+    expect(await mountItem(path.join(dir, 'x.docx'))).toBeNull();
+    // Service down: extended attributes (none here) -> null.
+    setSyncService({ call: async () => { throw new Error('service down'); } });
+    expect(await mountItem(path.join(dir, 'x.docx'))).toBeNull();
   });
 });

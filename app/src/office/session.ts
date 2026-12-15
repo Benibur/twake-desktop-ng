@@ -15,6 +15,9 @@ import type { Banner, ChromeState, HostInfo } from './ipc';
 import { OFFICE_IPC } from './ipc';
 import type { Journal } from './journal';
 import type { FileMeta, PlatformApi } from './platform';
+import { EditLock, mountItem } from './mount';
+import { authorOf } from './platform';
+import { MountStore } from './stores';
 import type { DocumentStore, SendBackResult } from './stores';
 import { x2tCompat } from './x2t';
 
@@ -32,7 +35,10 @@ export interface SessionHost {
   icon?: Buffer;
   userName(): string;
   onBuildSeen(serverUrl: string): void;
-  retarget(s: EditorSession, target: { path?: string; id?: string }): Promise<void>;
+  /** The window now edits another document (our conflict copy), reopened in collaborative mode. */
+  retarget(s: EditorSession, target: { path?: string; id?: string }, reason?: string): Promise<void>;
+  /** Opens another document in its own window (« ouvrir sa version »). */
+  openOther(target: { path?: string; id?: string }): Promise<void>;
   closed(s: EditorSession): void;
   test: boolean;
 }
@@ -73,6 +79,11 @@ export class EditorSession {
   private stayLocal = false;    // preference "édition collaborative" off: local editing only (the service uploads)   // fake server's change counter at the last local save
   private closing = false;
   private retryTimer: NodeJS.Timeout | null = null;
+  /** Edit lock of the file while it is edited locally from the Twake Drive folder (cold origin), see mount.ts. */
+  private lock: EditLock | null = null;
+  /** Server version of the original, after we went on in our conflict copy (« ouvrir sa version »). */
+  theirs: { id: string; path?: string; author: string | null } | null = null;
+  private watchingUpload = false;
 
   constructor(private readonly h: SessionHost, public store: DocumentStore, opts: { x?: number; label?: string } = {}) {
     this.win = new BrowserWindow({
@@ -118,10 +129,15 @@ export class EditorSession {
   // ---------------------------------------------------------------- start
   async start(preferOnline: boolean) {
     this.stayLocal = !preferOnline;
+    // B.4: a document edited here whose content is in the cache stays fresh there (Document Server saves).
+    void this.store.keepFresh?.(this.h.log);
     try {
       if (preferOnline && this.h.online() && (await this.store.readyForOnline?.(this.h.log) ?? true)) {
         try { await this.openOnline('start'); return; } catch (e) { this.log('online-open-failed', { error: String(e) }); if (this.h.online() && !/fetch|network|timeout|ERR_/i.test(String(e))) throw e; }
       }
+      // Local editing of the file of the Twake Drive folder: lock it BEFORE reading it, so that the service never
+      // replaces it under the editor (a server change meanwhile is held back, then becomes a conflict copy).
+      await this.takeLock();
       const { bytes, savedAt } = await this.store.readOffline();
       const when = savedAt ? ` (version du ${savedAt.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} à ${savedAt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })})` : '';
       await this.openLocal('cold', bytes, { cls: 'info', title: 'Ouvert depuis votre copie hors ligne', text: `${when}. Vos modifications seront envoyées au retour du réseau ; l'édition collaborative reprendra alors.` });
@@ -132,7 +148,19 @@ export class EditorSession {
     }
   }
 
+  // ---------------------------------------------------------------- edit lock (twake-sync, ADR 016)
+  private async takeLock() {
+    if (this.lock || !(this.store instanceof MountStore)) return;
+    this.lock = await EditLock.begin({ local_path: this.store.mountPath }, (e, d) => this.log(e, d));
+  }
+  private async releaseLock() {
+    const l = this.lock;
+    this.lock = null;
+    await l?.end();
+  }
+
   private fail(e: unknown, title: string) {
+    void this.releaseLock();
     this.lastError = String((e as Error)?.message ?? e);
     this.setMode('error', { error: this.lastError });
     this.setUi({ pill: { cls: 'diverged', text: 'Erreur' }, banner: { cls: 'err', title: `${title}.`, text: ` ${this.lastError}` } });
@@ -149,6 +177,8 @@ export class EditorSession {
   async openOnline(reason: string) {
     const t0 = Date.now();
     this.setMode('opening', { reason });
+    // Online, the Document Server saves and the service pulls its versions: nothing to hold back any more.
+    await this.releaseLock();
     this.setUi({ pill: { cls: 'loading', text: 'Ouverture…' }, banner: reason === 'return' ? { cls: 'brand', title: 'Retour en ligne.', text: ' Réouverture en mode collaboratif…' } : this.ui.banner });
     let meta: FileMeta | null = null;
     // Right after an upload, the Document Server may still be closing the previous session of the document: the
@@ -335,6 +365,9 @@ export class EditorSession {
   // ---------------------------------------------------------------- local
   async openLocal(origin: 'cold' | 'switched', bytes: Uint8Array, banner: Banner | null) {
     const t0 = Date.now();
+    // Cold: the editor works on the file of the Twake Drive folder (recovery after a crash included). Switched: its
+    // content lives in the journal until the return, and the service must pull our session's final save: no lock.
+    if (origin === 'cold') await this.takeLock();
     const build = this.h.engine.cachedBuild(this.serverUrl ?? undefined);
     if (!build) throw new Error('l\'éditeur hors ligne n\'est pas encore disponible sur cet ordinateur : ouvrez une première fois un document en ligne');
     this.build = build;
@@ -378,8 +411,17 @@ export class EditorSession {
     const r = await this.store.saveLocal(bytes, this.origin ?? 'cold');
     this.savedAtChange = n;
     this.log('local-save', { reason, bytes: bytes.length, where: r.where, changes: n });
-    if (r.where === 'conflict-copy') this.diverged({ result: 'conflict', copyName: r.copyName, copyPath: r.copyPath });
-    else this.setUi({ saved: 'Enregistré sur cet ordinateur' });
+    if (r.where === 'conflict-copy') {
+      // The original changed on the server while we edited: our version is (now) in a conflict copy; the window goes
+      // on with it (F.2 / F.3), never over the server version.
+      void this.continueOnCopy({ result: 'conflict', copyName: r.copyName, copyPath: r.copyPath },
+        r.retargeted ? { id: r.origId!, path: r.origPath } : { id: this.store.id, path: this.store.mountPath }, 'editing');
+    } else {
+      this.setUi({ saved: 'Enregistré sur cet ordinateur' });
+      // Always local (preference) while online: the service uploads at once; if the server changed meanwhile, it
+      // makes the conflict copy of our version: follow it.
+      if (r.where === 'mount' && this.stayLocal && this.h.online()) void this.watchUpload();
+    }
     return { ok: true, where: r.where };
   }
 
@@ -409,6 +451,7 @@ export class EditorSession {
     this.setUi({ pill: { cls: 'sync', text: 'Envoi…' }, saved: 'Envoi de vos modifications',
       banner: { cls: 'brand', title: 'Réseau rétabli.', text: ' Envoi de votre version, puis retour au mode collaboratif. Vous pouvez continuer à écrire.' } });
     const entry = this.h.journal.entry(this.store.id);
+    const orig = { id: this.store.id, path: this.store.mountPath };
     let ctx = { baseRev: entry?.baseRev ?? this.store.baseRev, switched: this.origin === 'switched', cutAt: entry?.cutAt ?? this.cut?.at ?? null, aloneAtCut: entry?.aloneAtCut ?? this.cut?.alone ?? null };
     try {
       for (let round = 0; round < 5; round++) {
@@ -422,7 +465,11 @@ export class EditorSession {
         }
         const r = await this.store.sendBack(bytes, ctx, this.h.userName(), (e, d) => this.log(e, d));
         this.log('send-back', { round, ...r, wrote: !!bytes, ms: Date.now() - t0 });
-        if (r.result === 'conflict') { this.h.journal.clear(this.store.id); this.timings.uploadMs = Date.now() - t0; return this.diverged(r); }
+        if (r.result === 'conflict') {
+          this.h.journal.clear(this.store.id); this.timings.uploadMs = Date.now() - t0;
+          this.busy = false;
+          return await this.continueOnCopy(r, orig, 'absence');
+        }
         // Typed during the upload? Send again, based on the revision we just wrote.
         const n1 = await this.changeCount();
         if (n1 === n0) break;
@@ -452,7 +499,60 @@ export class EditorSession {
     } finally { this.busy = false; }
   }
 
+  /** Real conflict (F.2, Ben 2026-12-15): our version is the conflict copy « … (conflit <Nom> AAAA-MM-JJ) », the
+   *  original keeps the server version. The window stays on OUR version: the copy, reopened in collaborative mode
+   *  (or kept in local mode when "always local" / offline), with « Modifié par <nom> pendant votre absence : ouvrir
+   *  sa version ». Falls back to the "diverged" banner if the copy cannot be reopened. */
+  private async continueOnCopy(r: Extract<SendBackResult, { result: 'conflict' }>, orig: { id: string; path?: string }, when: 'absence' | 'editing') {
+    this.conflict = { copyName: r.copyName, copyPath: r.copyPath, copyId: r.copyId };
+    const t0 = Date.now();
+    let author: string | null = null;
+    try { author = authorOf(await this.h.api.meta(orig.id), this.h.api.instance); } catch { /* offline: unknown */ }
+    this.theirs = { id: orig.id, path: orig.path, author };
+    const store = this.store;
+    this.log('continue-on-copy', { copy: r.copyName, orig: orig.id, author, when });
+    try {
+      let copyId = r.copyId;
+      if (store instanceof MountStore && r.copyPath) {
+        // The copy is a new file of the Twake Drive folder: the service uploads it (server id needed online).
+        // Online: wait for its server id (the window, the lock and « ouvrir sa version » refer to it).
+        const online = this.h.online();
+        const it = online ? await store.uploaded(r.copyPath) : await mountItem(r.copyPath);
+        copyId = it?.id ?? copyId;
+        if (store.mountPath !== r.copyPath) store.retarget(r.copyPath, it?.id ?? store.id, it?.rev ?? '');
+        if (this.mode === 'local' && store.id !== orig.id) {
+          // The crash-safety journal follows the document being edited.
+
+          this.h.journal.clear(orig.id);
+          this.h.journal.begin({ fileId: store.id, name: store.name, ext: store.ext, mime: store.mime, store: 'mount', mountPath: store.mountPath,
+            origin: 'cold', baseRev: store.baseRev, cutAt: null, aloneAtCut: null }, this.allMedia());
+          this.h.journal.update(store.id, { state: 'editing', pid: process.pid });
+        }
+      }
+      const banner: Banner = {
+        cls: 'warn', title: `Modifié par ${author ?? 'quelqu\'un d\'autre'} ${when === 'absence' ? 'pendant votre absence' : 'pendant que vous l\'éditiez'} :`,
+        text: '', actions: [{ id: 'open-theirs', label: 'ouvrir sa version', primary: true }, { id: 'dismiss', label: 'Fermer' }],
+        small: `Vous êtes sur votre version, enregistrée sous « ${r.copyName} ».` };
+      if (this.h.online() && !this.stayLocal) {
+        if (this.localKey) this.h.engine.dropDocument(this.localKey);
+        await this.h.retarget(this, { path: r.copyPath, id: copyId }, 'conflict-copy');
+        this.conflict = { copyName: r.copyName, copyPath: r.copyPath, copyId }; // (cleared by openOnline)
+      } else if (this.lock) {
+        // Still editing locally (always local, or offline): the lock follows our version.
+        await this.releaseLock();
+        await this.takeLock();
+      }
+      this.setUi({ banner, ...(this.mode === 'local' ? { saved: 'Enregistré sur cet ordinateur' } : {}) });
+      this.timings.copyReopenMs = Date.now() - t0;
+      this.log('on-copy', { mode: this.mode, file: this.store.id, name: this.store.name, ms: this.timings.copyReopenMs });
+    } catch (e) {
+      this.log('continue-on-copy-failed', { error: String(e) });
+      this.diverged(r);
+    }
+  }
+
   private diverged(r: Extract<SendBackResult, { result: 'conflict' }>) {
+    void this.releaseLock();
     this.conflict = { copyName: r.copyName, copyPath: r.copyPath, copyId: r.copyId };
     this.setMode('diverged', { copy: r.copyName });
     this.setUi({ pill: { cls: 'diverged', text: 'Local · version divergente' }, saved: 'Votre version est envoyée en copie',
@@ -473,7 +573,24 @@ export class EditorSession {
       if (this.localKey) this.h.engine.dropDocument(this.localKey);
       return this.h.retarget(this, { path: this.conflict.copyPath, id: this.conflict.copyId }).catch(e => this.fail(e, 'Ouverture de la copie impossible'));
     }
+    if (id === 'open-theirs' && this.theirs) {
+      // The server version (the original), in its own window: this one stays on our version.
+      return this.h.openOther({ path: this.theirs.path, id: this.theirs.id }).catch(e => this.log('open-theirs-failed', { error: String(e) }));
+    }
     return undefined;
+  }
+
+  /** "Always local" while online: follow the service's upload of what we saved; a conflict copy made by the service
+   *  (server changed meanwhile, held back by the edit lock) → the window goes on with our version (the copy). */
+  private async watchUpload() {
+    if (this.watchingUpload || !(this.store instanceof MountStore)) return;
+    this.watchingUpload = true;
+    const orig = { id: this.store.id, path: this.store.mountPath };
+    try {
+      const r = await this.store.waitServiceUpload((e, d) => this.log(e, d));
+      if (r.result === 'conflict' && !this.closing && this.store.id === orig.id) await this.continueOnCopy(r, orig, 'editing');
+    } catch (e) { this.log('watch-upload-failed', { error: String(e) }); }
+    finally { this.watchingUpload = false; }
   }
 
   // ---------------------------------------------------------------- host page events
@@ -505,11 +622,16 @@ export class EditorSession {
         const bytes = await this.binToFile(x.bin, this.allMedia());
         const r = await this.store.saveLocal(bytes, this.origin ?? 'cold');
         this.log('close-save', { where: r.where });
-        // In the mount (cold): the sync service owns it now. Otherwise kept, sent in the background when online.
-        if (r.where === 'mount' || this.mode === 'diverged') this.h.journal.clear(this.store.id);
-        else this.h.journal.update(this.store.id, { state: 'pending' });
+        // In the mount (cold, or our conflict copy): the sync service owns it now. Otherwise kept, sent in the
+        // background when online.
+        if (r.where === 'mount' || r.where === 'conflict-copy' || this.mode === 'diverged') {
+          this.h.journal.clear(this.store.id);
+          if (r.where === 'conflict-copy' && r.origId) this.h.journal.clear(r.origId);
+        } else this.h.journal.update(this.store.id, { state: 'pending' });
       }
     } catch (e) { this.log('close-save-failed', { error: String(e) }); this.h.journal.update(this.store.id, { state: 'pending' }); }
+    await this.releaseLock();
+    void this.store.keepFresh?.(this.h.log);
     if (this.localKey) this.h.engine.dropDocument(this.localKey);
     this.setMode('closed');
     this.h.closed(this);

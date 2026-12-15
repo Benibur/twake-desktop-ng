@@ -1,6 +1,6 @@
 //! Wire types of the Twake files API (`io.cozy.files` documents, changes feed).
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// One page of `GET /files/_changes`.
 #[derive(Debug, Deserialize)]
@@ -14,8 +14,9 @@ pub struct ChangesPage {
     pub results: Vec<Change>,
 }
 
-/// One row of the changes feed.
-#[derive(Debug, Deserialize)]
+/// One row of the changes feed (serializable: a change held back by an edit lock is stored
+/// as JSON until it is applied, `Store::release_held`).
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Change {
     pub id: String,
     #[serde(deserialize_with = "string_or_number")]
@@ -28,7 +29,7 @@ pub struct Change {
     pub changes: Vec<ChangeRev>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct ChangeRev {
     pub rev: String,
 }
@@ -59,7 +60,7 @@ impl Change {
 }
 
 /// An `io.cozy.files` document (file or directory), as sent with `include_docs=true`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct FileDoc {
     #[serde(rename = "_id", default)]
     pub id: String,
