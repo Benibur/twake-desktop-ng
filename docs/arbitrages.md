@@ -36,6 +36,22 @@
 automatique testée) ; dans Ubuntu, l'ancienne démo du lot 2 a été remplacée par l'application. Windows a
 le fournisseur Cloud Files en marche sur l'instance `win`.
 
+## F. Partie PWA du dossier d'architecture (15 décembre) — à relire
+
+`docs/architecture/applications-pwa.md` et ADR 018 (proposé). Recommandation : une fenêtre par
+application Twake, dans une session web partagée ouverte par l'assistant ; **Drive hors ligne par
+interception de ses requêtes** dans la fenêtre (Drive web reste inchangé), réponses tirées du service de
+synchro ; écritures hors ligne faites sur le dossier monté, donc par la file du service (ADR 016).
+Vérifié : Twake Drive web n'a **aucun** mode hors ligne (PouchLink inutilisé, pas de service worker) ;
+avec interception, Drive démarre et navigue **sans réseau** dans Electron.
+
+**Questions** (§ 10 du document) : garder la session web de l'assistant pour ouvrir les applications
+sans seconde connexion (oui, recommandé) ; contenu du lanceur (seulement les applications de l'espace, ou
+aussi Mail, Chat, Visio) ; colonne « Disponibilité » de la maquette : la proposer à Twake Drive ou la
+retirer ; rechargement automatique de la fenêtre Drive au retour du réseau ; écritures hors ligne dans
+Drive dès la v1 ou lecture seule d'abord ; laisser passer ou bloquer les rapports d'erreur de Drive vers
+`errors.cozycloud.cc` ; documents Office ouverts depuis Drive toujours dans l'éditeur de Twake Desktop NG.
+
 ## Réponses de Ben (14 décembre, matin)
 
 - **Lot 1 validé** (« tu testes aussi bien que moi ») → dépôt poussé sur GitHub, CI lancée et corrigée.

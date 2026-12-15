@@ -16,7 +16,7 @@ espace Twake", instances like `ben.twake.app`). "Cozy" is only the name of the u
 Specification phase, deliverables validated one by one by Ben (no app code until the plan is validated):
 1. Mockup (`maquette/`) — in review by Ben.
 2. Architecture (`docs/architecture/architecture.md`, `onlyoffice.md`) — proposed; Rust core + SQLite
-   accepted (ADR 001/003); PWA part still to write.
+   accepted (ADR 001/003); PWA part written 2026-12-15 (`applications-pwa.md`, ADR 018 proposed, awaiting Ben's review).
 3. Test/build/deploy environment (`docs/environnement/environnement-de-test.md`, ADR 008-012) — proposed.
 4. Delivery plan (`docs/plan/plan-de-realisation.md`) — proposed.
 Implementation: lot 1 (test env) done 2026-12-14, awaiting Ben's validation (`docs/arbitrages.md`);
