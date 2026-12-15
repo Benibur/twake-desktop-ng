@@ -207,6 +207,27 @@ envoyée au retour), bascule sans et avec divergence, plantage puis récupérati
   « fichiers ouverts récemment » déjà dans les préférences)
 - x2t-wasm de production : le compiler nous-mêmes depuis ONLYOFFICE/core à la version de la plateforme ?
   (oui, avant la première diffusion)
+### E6. Lot 9 (partie Linux) : paquets, mise à jour automatique, versions de test — ✅ fusionné
+
+`bin/build linux` (conteneur Ubuntu 22.04) produit deb (105 Mo), rpm (94 Mo) et AppImage (122 Mo) avec
+`twake-sync`, l'unité `systemd --user` (non activée), l'entrée de bureau, les icônes, la dépendance `fuse3` ;
+`appId` `app.twake.desktop.ng`. `bin/publish` alimente https://builds.tdesk.dev.sonadresse.com (Authelia) et le
+canal `test` de https://updates.tdesk.dev.sonadresse.com (hors SSO, **jeton porteur**, refus par défaut ; ADR 017).
+`bin/deploy-vms` : installation par apt/dnf dans les VM Ubuntu 24.04 et Fedora 45, tests de fumée, captures et
+**test de mise à jour réel** : l'AppImage se remplace et se relance dans la nouvelle version (les deux VM) ;
+l'appli deb/rpm télécharge la nouvelle version, dont le paquet s'installe ensuite. Job CI `linux-packages`.
+Détail : `docs/environnement/paquets-linux.md`.
+
+**Questions** (ma recommandation entre parenthèses) :
+- Le jeton du flux **embarqué dans les paquets construits sur le serveur** (il ne donne que ce que la page donne
+  déjà) : d'accord ? (oui ; sinon chaque poste doit déposer un fichier `update-token`)
+- deb/rpm : mise à jour au clic sur la notification (`pkexec`) en attendant un **dépôt apt/dnf signé** : on le
+  monte maintenant ou plus tard ? (plus tard, avec la clé GPG du projet)
+- Fedora sans l'extension AppIndicator : pas d'icône de barre système (la fenêtre Activité s'ouvre à la place,
+  comme prévu). Installer `gnome-shell-extension-appindicator` dans la VM Fedora pour tester l'icône ? (oui)
+- Découvert : `twake-sync` démonte bien sur SIGTERM, mais son processus ne se termine pas (fil D-Bus de
+  netwatch) : l'arrêt du service attend le délai puis tue. Délai ramené à 10 s dans l'unité ; à corriger dans
+  `core/` (hors périmètre du lot 9).
 
 ## A. Décisions prises seul (à valider ou corriger)
 

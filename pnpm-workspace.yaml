@@ -8,6 +8,7 @@ packages:
 allowBuilds:
   core-js: false
   cozy-ui: false   # postinstall only patches its own dev deps
+  electron-winstaller: false   # Squirrel.Windows helper pulled by electron-builder; unused on Linux
   esbuild: true
   highlight.js: false
 # cozy-ui depends on a git fork of mui-bottom-sheet; pnpm 12 refuses git sub-dependencies

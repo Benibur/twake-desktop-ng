@@ -100,3 +100,16 @@ fichier de jeton ; l'assistant de l'application configure ensuite le compte et l
 remet à zéro, lance l'application avec un port DevTools et pilote l'assistant depuis l'hôte
 (`app/tests/e2e/vm-wizard.mjs`, tunnel SSH sur 127.0.0.1:8245, OAuth réel contre `ui`), puis vérifie coffre,
 service, montage et état « à jour ».
+## Paquets Linux, versions de test, mise à jour automatique (`infra/build/`, lot 9)
+Détail : `docs/environnement/paquets-linux.md`, ADR 017.
+```
+bin/build linux [--version X.Y.Z] [--no-token]   # deb, rpm, AppImage dans .tdesk-out/packages/<version>/ (conteneur tdesk-build:22.04)
+bin/publish linux <version>                      # page https://builds.tdesk… (Authelia) + canal « test » de https://updates.tdesk… (jeton)
+bin/publish list | index | report <version>
+bin/deploy-vms [--version N] [--update-to M]     # VM ubuntu + fedora (déjà démarrées : bin/vm resume) : installation, tests, captures, mise à jour
+tests/packaging/check-feed.sh                    # règles d'accès du flux par la chaîne publique
+~/dev/dev-hub/bin/dh updates-token status|rotate|drop-prev|revoke   # jetons du flux (~/.config/dev-hub/tdesk-updates.env)
+```
+Fichiers publiés dans `~/tdesk-builds/` (hors dépôt) : `site/` (page) et `updates/<canal>/` (flux), montés en
+lecture seule dans le Caddy de dev-hub.
+

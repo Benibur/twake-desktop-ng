@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Twake Desktop NG — reproducible packages, built in a container (rootless Docker, nothing on the host).
+# Usage: bin/build <command>
+#   image                      build the tdesk-build:22.04 image (infra/build/Dockerfile)
+#   linux [--version V] [--out DIR] [--no-token]
+#                              twake-sync (core/) + Electron app (app/) -> deb, rpm, AppImage + test-linux.yml
+#                              (update metadata) + SHA256SUMS + build-info.json in DIR
+#                              (default .tdesk-out/packages/<version>).
+#                              Version: --version, else $TDESK_VERSION, else 0.1.<UTC yymmddHHMM> (monotonic,
+#                              so deb/rpm/electron-updater order builds correctly; the commit is in build-info.json).
+#                              The update feed token (docs/decisions/015) is embedded when
+#                              ~/.config/dev-hub/tdesk-updates.env exists, unless --no-token (CI: never).
+# The build works on a snapshot of the working tree (tracked + untracked, not ignored files): the host's
+# node_modules and core/target are never used nor touched. Caches in Docker volumes: tdesk-cargo (crates),
+# tdesk-build-target (cargo target dir), tdesk-build-pnpm (pnpm store), tdesk-build-cache (Electron and
+# electron-builder downloads).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -n "${DOCKER_HOST:-}" ] || [ -n "${CI:-}" ] || . /etc/profile.d/devtools.sh
+IMG=tdesk-build:22.04
+TOKEN_ENV="${TDESK_UPDATES_ENV:-$HOME/.config/dev-hub/tdesk-updates.env}"
+FEED=https://updates.tdesk.dev.sonadresse.com
+
+image() { docker build -t "$IMG" infra/build; }
+
+linux() {
+  local version="${TDESK_VERSION:-}" out="" token=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --version) version="$2"; shift 2 ;;
+      --out) out="$2"; shift 2 ;;
+      --no-token) token=0; shift ;;
+      *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$version" ] || version="0.1.$(date -u +%y%m%d%H%M)"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must be X.Y.Z (deb/rpm ordering): $version" >&2; exit 2; }
+  out="${out:-.tdesk-out/packages/$version}"
+  mkdir -p "$out"; out="$(cd "$out" && pwd)"
+  docker image inspect "$IMG" >/dev/null 2>&1 || image
+
+  # Update settings embedded in the package: feed URL, and the token only for server builds.
+  secrets="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/tdesk-build.XXXXXX")"; chmod 700 "$secrets"
+  trap 'rm -rf "$secrets"' EXIT
+  local tok=""
+  if [ "$token" = 1 ] && [ -r "$TOKEN_ENV" ]; then
+    tok="$(sed -n 's/^TDESK_UPDATES_TOKEN=//p' "$TOKEN_ENV" | head -1)"
+  fi
+  (umask 077; python3 -c 'import json,sys; d={"feed":sys.argv[1]}; d.update({"token":sys.argv[2]} if sys.argv[2] else {}); print(json.dumps(d))' \
+    "$FEED" "$tok" > "$secrets/update.json")
+  echo "== build $version -> $out (feed token embedded: $([ -n "$tok" ] && echo yes || echo no))"
+
+  local commit dirty
+  commit="$(git rev-parse HEAD)"; dirty="$(git status --porcelain --untracked-files=no | wc -l)"
+  git ls-files -z -co --exclude-standard | tar --null -T - -cf - | docker run --rm -i \
+    -e VERSION="$version" -e COMMIT="$commit" -e DIRTY="$dirty" -e FEED_TOKEN="$([ -n "$tok" ] && echo 1 || echo 0)" \
+    -e CARGO_TARGET_DIR=/target -e pnpm_config_store_dir=/pnpm-store \
+    -e ELECTRON_CACHE=/cache/electron -e ELECTRON_BUILDER_CACHE=/cache/electron-builder \
+    -v tdesk-cargo:/usr/local/cargo/registry -v tdesk-build-target:/target \
+    -v tdesk-build-pnpm:/pnpm-store -v tdesk-build-cache:/cache \
+    -v "$secrets/update.json:/run/update.json:ro" -v "$out:/out" \
+    "$IMG" bash -euo pipefail -c '
+      mkdir -p /work && tar -x -C /work && chmod -R go-w /work/app/packaging
+      echo "== twake-sync (release)"
+      (cd /work/core && cargo build --release --locked -p twake-sync)
+      strip /target/release/twake-sync
+      echo "== app"
+      cd /work && pnpm install --frozen-lockfile --reporter=append-only | tail -3
+      cd /work/app
+      node node_modules/electron/install.js
+      pnpm build >/dev/null
+      node scripts/make-icons.mjs
+      echo "== electron-builder"
+      TDESK_TWAKE_SYNC=/target/release/twake-sync TDESK_UPDATE_CONFIG=/run/update.json \
+        pnpm exec electron-builder --linux --x64 --config electron-builder.config.cjs --publish never \
+        -c.extraMetadata.version="$VERSION"
+      cd release
+      cp -f ./*.deb ./*.rpm ./*.AppImage ./*-linux.yml /out/
+      cd /out
+      sha256sum ./*.deb ./*.rpm ./*.AppImage | sed "s# \./# #" > SHA256SUMS
+      node -e "
+        const fs = require(\"fs\");
+        const files = fs.readdirSync(\".\").filter(f => /\.(deb|rpm|AppImage)$/.test(f)).map(f => ({ name: f, size: fs.statSync(f).size }));
+        fs.writeFileSync(\"build-info.json\", JSON.stringify({ version: process.env.VERSION, commit: process.env.COMMIT,
+          dirty: Number(process.env.DIRTY) > 0, feedToken: process.env.FEED_TOKEN === \"1\", date: new Date().toISOString(), os: \"linux\", arch: \"x64\",
+          electron: require(\"/work/app/node_modules/electron/package.json\").version, files }, null, 2) + \"\n\");
+      "
+      ls -l /out
+    '
+  echo "== done: $out"
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  image) image ;;
+  linux) linux "$@" ;;
+  *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
+esac

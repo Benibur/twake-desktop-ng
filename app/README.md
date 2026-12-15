@@ -184,6 +184,19 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
 `mock.scenario {name, animate?}`, `mock.state` (derniers appels reçus), `mock.activity {kind, data}`,
 `mock.conflict {name}`.
 
+## Paquets et mises à jour (lot 9)
+
+- `electron-builder.config.cjs` : deb, rpm, AppImage (`appId` `app.twake.desktop.ng`, exécutable
+  `twake-desktop-ng`) ; construit par `bin/build linux` (racine), jamais à la main. `packaging/linux/` : unité
+  `systemd --user` de `twake-sync` (livrée, non activée) et scripts d'installation. `scripts/make-icons.mjs` : icônes
+  PNG à partir de `src/main/icons.ts`.
+- `src/main/updater.ts` : electron-updater, fournisseur `generic`, canal de Préférences › Avancé
+  (`<flux>/<canal>/<canal>-linux.yml`), jeton porteur dans l'en-tête `Authorization` (ADR 017). Éteint si
+  l'application n'est pas empaquetée, en mode test (`TDESK_TEST=1`) ou sans jeton. Réglages : `TDESK_UPDATE_FEED`,
+  `TDESK_UPDATE_TOKEN`, `<userData>/update-token`, sinon `resources/update.json` écrit par `bin/build`. Crochets de
+  test : `TDESK_UPDATE_DELAY_S`, `TDESK_UPDATE_INTERVAL_S`, `TDESK_UPDATE_RESTART=1` (installe dès le
+  téléchargement). Détail : `docs/environnement/paquets-linux.md`.
+
 ## Tests
 
 - **Unitaires** (`pnpm test`, 30 tests, aussi en CI) : client ↔ service simulé sur un vrai socket (mode 600,

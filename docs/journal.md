@@ -372,3 +372,29 @@
 - Ouvert : heuristique D2 bis (API des sessions), curseur perdu à la bascule, `item.info` / verrou d'édition à
   ajouter au service, rafraîchissement du jeton, Windows/macOS.
 
+## 2026-12-15 (nuit) — Lot 9, partie Linux : paquets, mise à jour automatique, versions de test (agent, branche dédiée)
+- `bin/build linux` : conteneur `tdesk-build:22.04` (Ubuntu 22.04, Rust, Node 24, pnpm, rpm), build sur une copie de
+  l'arbre de travail (rien de l'hôte n'est lu ni modifié), caches en volumes Docker. electron-builder 26 : deb, rpm,
+  AppImage ; Electron déjà téléchargé réutilisé ; aucun `node_modules` dans le paquet (esbuild empaquette aussi
+  electron-updater). `appId` `app.twake.desktop.ng` (ADR 017).
+- Pièges : electron-builder exige `homepage` et `author` (ajoutés par `extraMetadata`, `package.json` intact) ;
+  les options `fpm` doivent précéder les fichiers ; le script `%postun` par défaut retire les liens lors d'une
+  mise à jour rpm (l'ancien `%postun` passe après le nouveau `%post`) : scripts propres qui ne nettoient que si
+  l'application a disparu ; AppImage avec le runtime statique (`toolsets.appimage: 1.0.3`) : pas de `libfuse2`.
+- Flux de mise à jour hors SSO, jeton porteur vérifié par un matcher `expression` de Caddy (jeton courant ou
+  précédent, 32 caractères minimum, sinon rien ne correspond, même 404 que pour un nom inconnu) ; jetons dans
+  `~/.config/dev-hub/tdesk-updates.env`, `bin/dh updates-token` (dev-hub, commit local). Vérifié par la chaîne
+  publique : `tests/packaging/check-feed.sh` (8/8), `test/e2e.sh` de dev-hub vert.
+- VM : `bin/deploy-vms` installe, lance l'unité empaquetée de `twake-sync` sous un autre nom
+  (`tdesk-pkg-sync`, jamais `twake-sync.service` qui appartient à l'application ou à la démo), lance l'appli dans
+  la session GNOME et vérifie processus, version, icône (StatusNotifierItem du bon processus), socket, flux ;
+  test de mise à jour bout en bout. Pièges : `/proc/<pid>/environ` inutilisable (Chromium l'écrase) ; Chromium
+  déplace son processus principal dans un *scope* systemd à lui, et l'AppImage mise à jour est relancée hors de
+  l'unité : processus retrouvés par leur exécutable.
+- Découvert : `twake-sync` ne se termine pas après le démontage sur SIGTERM (fil D-Bus) ; `TimeoutStopSec=10`
+  dans l'unité, correction à faire dans `core/`. Pendant les essais, l'unité utilisateur `twake-sync.service` de la démo
+  de la VM Ubuntu a disparu (vraisemblablement une autre session de travail : une autre appli Electron de
+  développement tournait dans la VM ; mes scripts n'ont jamais supprimé de fichier d'unité). Comme l'unité
+  empaquetée n'était plus masquée, mes deuxième et troisième essais l'ont démarrée puis arrêtée sous son vrai nom :
+  corrigé, les scripts ne touchent plus du tout à `twake-sync.service`.
+- Ouvert : dépôt apt/dnf signé, Windows et macOS (signature), icône de barre système sous Fedora (extension).

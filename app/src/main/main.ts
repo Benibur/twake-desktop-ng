@@ -27,6 +27,7 @@ import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDI
 import type { OAuthClient } from './oauth';
 import { diskInfo, hasTrayHost, netCheck, setLaunchAtLogin, systemChecks } from './system';
 import { OfficeManager, registerOfficeSchemes } from '../office';
+import { startUpdater } from './updater';
 
 // ---------------------------------------------------------------- options
 const argv = process.argv.slice(1);
@@ -546,6 +547,7 @@ app.whenReady().then(async () => {
   await startMock();
   client.start();
   createTray();
+  startUpdater({ userData: USER_DATA, channel: config.get().updateChannel, log, enabled: !TEST });
   const acc = config.get().account;
   void secrets.describe().then(() => broadcastState()).catch(() => {});
   if (acc && MANAGED) void ensureService();
