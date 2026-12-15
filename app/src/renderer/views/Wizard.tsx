@@ -29,6 +29,7 @@ export function Wizard({ state }: { state: UiState }) {
   const [mode, setMode] = useState<'on_demand' | 'keep_all'>(state.config.offlineMode);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [roots, setRoots] = useState<TreeNode[]>([]);
+  const [sizes, setSizes] = useState<Record<string, number>>({});
   const [launch, setLaunch] = useState(state.config.launchAtLogin);
   const [finishing, setFinishing] = useState(false);
 
@@ -47,7 +48,8 @@ export function Wizard({ state }: { state: UiState }) {
     setStep(2);
   };
 
-  const total = roots.reduce((s, n) => s + (selected.has(n.path) ? n.size ?? 0 : 0), 0);
+  // Selected folders, without counting a folder inside another selected one twice.
+  const total = [...selected].filter(p => ![...selected].some(o => o !== p && p.startsWith(o + '/'))).reduce((s, p) => s + (sizes[p] ?? 0), 0);
   const allSize = roots.reduce((s, n) => s + (n.size ?? 0), 0);
 
   const finish = async () => {
@@ -115,7 +117,7 @@ export function Wizard({ state }: { state: UiState }) {
           {mode === 'on_demand' && (
             <div>
               <div className="row" style={{ marginBottom: 6 }}><b className="small">Dossiers à précharger (facultatif)</b><span className="small muted grow" style={{ textAlign: 'right' }}>Toujours disponibles, même hors ligne</span></div>
-              <FolderTree selected={selected} onLoaded={setRoots} onToggle={(n, v) => setSelected(s => { const c = new Set(s); if (v) c.add(n.path); else c.delete(n.path); return c; })} />
+              <FolderTree selected={selected} onLoaded={setRoots} onToggle={(n, v) => { setSizes(z => ({ ...z, [n.path]: n.size ?? 0 })); setSelected(s => { const c = new Set(s); if (v) c.add(n.path); else c.delete(n.path); return c; }); }} />
               <div className="small muted" style={{ marginTop: 6 }}>À précharger : <b data-testid="prefetch-total">{formatBytes(total)}</b> · modifiable à tout moment dans les Préférences.</div>
             </div>
           )}

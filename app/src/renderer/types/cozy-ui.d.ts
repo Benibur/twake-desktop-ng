@@ -5,3 +5,4 @@ export default component;
 export const useCozyTheme: any;
 export const useBreakpoints: any;
 export const ConfirmDialog: any;
+export const BreakpointsProvider: any;

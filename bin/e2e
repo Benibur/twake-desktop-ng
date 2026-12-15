@@ -2,23 +2,40 @@
 # Twake Desktop NG — run end-to-end tests in the graphical Linux test container (tdesk-e2e).
 # Usage: bin/e2e build            build the tdesk-e2e:22.04 image
 #        bin/e2e temoin [outdir]  harness self-test with the "témoin" Electron app (default out: /tmp/tdesk-e2e)
+#        bin/e2e app [outdir]     Electron UI (app/): wizard with OAuth against the test stack (instance ui),
+#                                 tray menu over D-Bus, panel, preferences and conflicts against the mock
+#                                 service; screenshots copied to app/screenshots/ (default out: /tmp/tdesk-e2e-app)
 #        bin/e2e shell            interactive shell in the container (session started)
+# The repository root is mounted at /repo (pnpm workspace: node_modules symlinks point to /repo/node_modules).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
 IMG=tdesk-e2e:22.04
 ensure_deps() {
-  ( cd tests/e2e && [ -d node_modules ] || pnpm install --frozen-lockfile )
+  [ -d node_modules/.pnpm ] && [ -d tests/e2e/node_modules ] && [ -d app/node_modules ] || pnpm install --frozen-lockfile
   [ -x tests/e2e/node_modules/electron/dist/electron ] || node tests/e2e/node_modules/electron/install.js
+  [ -x app/node_modules/electron/dist/electron ] || node app/node_modules/electron/install.js
 }
 run() {
   docker run --rm --init --device /dev/fuse --cap-add SYS_ADMIN --cap-add NET_ADMIN \
     --security-opt apparmor=unconfined --shm-size 1g \
-    -v "$PWD/tests/e2e:/repo" -v "$OUT:/out" -e OUT=/out "$@"
+    -v "$PWD:/repo" -v "$OUT:/out" -e OUT=/out "$@"
 }
 case "${1:-help}" in
   build) docker build -t "$IMG" infra/e2e ;;
-  temoin) OUT="${2:-/tmp/tdesk-e2e}"; mkdir -p "$OUT"; ensure_deps; run "$IMG" node run-temoin.mjs ;;
+  temoin) OUT="${2:-/tmp/tdesk-e2e}"; mkdir -p "$OUT"; ensure_deps; run -w /repo/tests/e2e "$IMG" node run-temoin.mjs ;;
+  app)
+    OUT="${2:-/tmp/tdesk-e2e-app}"; mkdir -p "$OUT"; chmod 700 "$OUT"; ensure_deps
+    ( cd app && pnpm build )
+    # Password of the dedicated test instance "ui" (bin/stack reset ui), passed to the wizard test only.
+    UI_PASSWORD="$(sed -n 's/^PASSWORD_ui=//p' "$HOME/.config/tdesk/stack.env" 2>/dev/null || true)"
+    rc=0
+    run -w /repo/app -e ONLY="${ONLY:-}" -e TDESK_UI_PASSWORD="$UI_PASSWORD" -e TDESK_E2E_INSTANCE="${TDESK_E2E_INSTANCE:-ui.cozy.tdesk.dev.sonadresse.com}" \
+      "$IMG" node tests/e2e/run-e2e.mjs || rc=$?
+    mkdir -p app/screenshots && cp "$OUT"/screenshots/*.png app/screenshots/ 2>/dev/null || true
+    echo "report: $OUT/report.md"
+    exit "$rc"
+    ;;
   shell) OUT=/tmp/tdesk-e2e; mkdir -p "$OUT"; ensure_deps; run -it "$IMG" bash ;;
-  *) sed -n '2,6p' "$0" ;;
+  *) sed -n '2,9p' "$0" ;;
 esac

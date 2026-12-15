@@ -42,7 +42,7 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
         <button className={tab === 'conflicts' ? 'on' : ''} onClick={() => setTab('conflicts')}>Conflits <b data-testid="conflict-count">{status?.conflicts ?? 0}</b></button>
       </div>
       <div className="p-list" data-testid="list">
-        {!connected && <Empty text="Le service de synchronisation ne répond pas." />}
+        {!connected && <Empty icon={false} text="Le service de synchronisation ne répond pas." />}
         {connected && tab === 'activity' && (running.length + acts.length === 0
           ? <Empty text="Aucune activité récente" />
           : [...running.map((r, i) => <RowItem key={`r${i}`} row={r} onClick={() => openRow(r.path)} />),

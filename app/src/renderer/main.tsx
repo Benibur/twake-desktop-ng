@@ -1,12 +1,16 @@
 // Renderer entry: one page for every window, the view comes from ?view= (set by the main process).
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+// cozy-ui: base styles and theme variables (read at runtime by its MUI theme), then component styles.
+import 'cozy-ui/dist/cozy-ui.min.css';
 import 'cozy-ui/transpiled/react/stylesheet.css';
 import '@linagora/twake-css/dist/vars.css';
 import '@linagora/twake-css/dist/utils.css';
 import './styles.css';
 import CozyTheme from 'cozy-ui/transpiled/react/providers/CozyTheme';
 import Spinner from 'cozy-ui/transpiled/react/Spinner';
+import { I18n } from 'twake-i18n';
+import { BreakpointsProvider } from 'cozy-ui/transpiled/react/providers/Breakpoints';
 import { useUiState, twake } from './hooks';
 import { Panel } from './views/Panel';
 import { Wizard } from './views/Wizard';
@@ -25,5 +29,13 @@ function App() {
   }
 }
 
+const TITLES = { wizard: 'Bienvenue dans Twake Desktop NG', panel: 'Twake Desktop NG', activity: 'Activité — Twake Desktop NG', preferences: 'Préférences — Twake Desktop NG', conflict: 'Résoudre un conflit — Twake Desktop NG' };
+document.title = TITLES[twake().view];
 document.documentElement.dataset.os = navigator.platform.startsWith('Win') ? 'win' : navigator.platform.startsWith('Mac') ? 'mac' : 'linux';
-createRoot(document.getElementById('root')!).render(<CozyTheme variant="normal"><App /></CozyTheme>);
+createRoot(document.getElementById('root')!).render(
+  // The app's own texts are French literals (see app/README.md); I18n is required by some cozy-ui
+  // components, which bring their own French locales.
+  <I18n lang="fr" dictRequire={() => ({})} polyglot={undefined} context={undefined}>
+    <BreakpointsProvider><CozyTheme variant="normal"><App /></CozyTheme></BreakpointsProvider>
+  </I18n>,
+);

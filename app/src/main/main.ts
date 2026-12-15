@@ -472,6 +472,14 @@ app.whenReady().then(async () => {
       mock: (method: string, params?: Record<string, unknown>) => mock?.handle(method, params),
       state: () => uiState(),
       secretsFile: () => secrets.file,
+      stopMock: () => mockServer?.close(),
+      // Proves the stored token works: lists the Drive root with it (status code only).
+      verifyAccount: async () => {
+        const acc = config.get().account, sec = secrets.load();
+        if (!acc || !sec) return { ok: false, reason: 'no account' };
+        const r = await fetch(`${acc.url}/files/io.cozy.files.root-dir`, { headers: { Authorization: `Bearer ${sec.access_token}`, Accept: 'application/vnd.api+json' } });
+        return { ok: r.ok, status: r.status, scope: sec.scope, backend: secrets.backend() };
+      },
       userData: USER_DATA,
     };
   }

@@ -81,8 +81,8 @@ export function RowItem({ row, onClick }: { row: Row; onClick?: () => void }) {
   );
 }
 
-export function Empty({ text }: { text: string }) {
-  return <div className="empty"><Icon icon={Check} size={20} /><div>{text}</div></div>;
+export function Empty({ text, icon = true }: { text: string; icon?: boolean }) {
+  return <div className="empty">{icon && <Icon icon={Check} size={20} />}<div>{text}</div></div>;
 }
 
 export { CloudSync };

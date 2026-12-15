@@ -49,8 +49,11 @@ function TreeRow({ node, depth, ...p }: Props & { node: TreeNode; depth: number 
   const visible = !p.filter || node.name.toLowerCase().includes(p.filter.toLowerCase());
   const toggle = async (v: boolean) => {
     if (p.live) {
-      try { await twake().rpc(v ? 'pin' : 'unpin', { path: node.path }); setCur({ ...cur, pinned: v, offline_state: v ? 'downloading' : 'none' }); }
-      catch { /* the row keeps its state; the service log tells why */ }
+      // Optimistic: the box follows the click, and is reverted if the service refuses.
+      const before = cur;
+      setCur({ ...cur, pinned: v, offline_state: v ? 'downloading' : 'none' });
+      try { await twake().rpc(v ? 'pin' : 'unpin', { path: node.path }); }
+      catch { setCur(before); }
     }
     p.onToggle?.(node, v);
   };
