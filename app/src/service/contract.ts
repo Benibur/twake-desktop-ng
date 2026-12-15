@@ -36,7 +36,7 @@ export interface SyncStatus {
   fetched?: number;
   planner?: unknown;
   realtime?: unknown;
-  // ---- PROPOSED (optional) fields used by the UI when present ----
+  // ---- Optional fields (twake-sync since lot 6 integration; error_kind: auth_expired, service) ----
   /** Machine-readable error kind, e.g. "disk_full", "quota_exceeded", "auth_expired". */
   error_kind?: string;
   /** Unix time of the last successful sync cycle. */
@@ -46,7 +46,7 @@ export interface SyncStatus {
   /** Unix time at which a timed pause ends. */
   paused_until?: number;
   /** Items currently transferring and their aggregate progress. */
-  transfer?: { items: number; done_bytes: number; total_bytes: number; eta_s?: number };
+  transfer?: { items: number; uploads?: number; downloads?: number; done_bytes: number; total_bytes: number; eta_s?: number };
   /** Number of items tracked in the local tree. */
   items?: number;
   /** Bytes kept because they are pinned ("toujours disponible"). */
@@ -66,7 +66,7 @@ export interface ActivityEntry {
    * Known kinds (twake-sync): offline_read, offline, online, conflict, conflict_resolved,
    * rename_conflict, name_clash, restore, redownload, forbidden, quota_exceeded, pin, unpin,
    * pause, resume, pinned_downloaded.
-   * PROPOSED kinds (mock): uploaded, downloaded, created, renamed, moved, trashed, prefetch_suspended.
+   * Also (twake-sync): uploaded, downloaded, created, renamed, trashed, evicted, resync. PROPOSED (mock): moved, prefetch_suspended.
    */
   kind: string;
   /** Kind-specific data; usually {path} and, for remote changes, {by}. */
@@ -102,7 +102,7 @@ export interface Conflict {
   created_at: number;
   state: string;
   resolution?: string | null;
-  // ---- PROPOSED details for the dialog ----
+  // ---- Details for the dialog (twake-sync: local = conflict copy, remote = server version; modified_by: not yet) ----
   local?: { modified_at?: number; size?: number };
   remote?: { modified_at?: number; size?: number; modified_by?: string; trashed?: boolean };
 }
@@ -116,7 +116,7 @@ export interface ServiceSettings {
   download_limit_bps?: number | null;
 }
 
-/** PROPOSED `tree.list`: folder children with their offline state, for the pinning tree. */
+/** `tree.list {path, files?}`: folder children with their offline state, for the pinning tree. */
 export interface TreeNode {
   id: string;
   path: string;
@@ -132,7 +132,7 @@ export interface TreeNode {
   has_children?: boolean;
 }
 
-/** PROPOSED `cache.list`: largest cached files. */
+/** `cache.list`: largest cached files. */
 export interface CachedFile {
   id: string;
   path: string;
@@ -160,10 +160,10 @@ export interface ServiceMethods {
   resume: [Record<string, never> | undefined, { paused: boolean }];
   'settings.get': [Record<string, never> | undefined, ServiceSettings];
   'settings.set': [Partial<ServiceSettings>, ServiceSettings & { evicted_files?: number; evicted_bytes?: number }];
-  // PROPOSED
-  'tree.list': [{ path?: string }, TreeNode[]];
+  // Added with the lot 6 integration (implemented by twake-sync and the mock)
+  'tree.list': [{ path?: string; id?: string; files?: boolean }, TreeNode[]];
   'cache.list': [{ limit?: number } | undefined, CachedFile[]];
-  'cache.evict': [{ path?: string; all?: boolean }, { evicted_files: number; evicted_bytes: number }];
+  'cache.evict': [{ path?: string; id?: string; all?: boolean }, { evicted_files: number; evicted_bytes: number }];
   'resync': [Record<string, never> | undefined, { started: boolean }];
 }
 

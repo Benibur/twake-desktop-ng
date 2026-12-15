@@ -113,6 +113,46 @@ async function renderMenu(app, layout, sub) {
 }
 
 // ------------------------------------------------------------------------------------------------
+/** OAuth in the wizard's embedded view: Twake login page (password of "ui"), consent, back to
+ *  the location step. `shots`: screenshot name prefix (or null). */
+async function authorize(app, wiz, shots) {
+  let login;
+  for (let i = 0; i < 100 && !login; i++) {
+    login = app.context().pages().find(p => p.url().includes('/auth/login'));
+    if (!login) await sleep(150);
+  }
+  check('Page de connexion Twake dans la vue intégrée', !!login, login?.url().split('?')[0]);
+  await login.locator('#password').waitFor();
+  await sleep(500);
+  if (shots) await shot(app, 'wizard', `${shots}-autorisation-connexion.png`);
+  await login.locator('#password').fill(PASSWORD);
+  await login.locator('#login-submit').click();
+  let consent;
+  for (let i = 0; i < 100 && !consent; i++) {
+    consent = app.context().pages().find(p => p.url().includes('/auth/authorize'));
+    if (!consent) await sleep(150);
+  }
+  check('Écran d\'autorisation affiché après la connexion', !!consent);
+  const allow = consent.locator('form[action*="/auth/authorize"] button[type="submit"], button#allow, button.btn-primary').last();
+  await allow.waitFor({ timeout: 15000 });
+  await sleep(500);
+  if (shots) await shot(app, 'wizard', `${shots}b-autorisation-acces.png`);
+  await allow.click();
+  await wiz.getByTestId('location-step').waitFor({ timeout: 20000 });
+  check('Autorisation accordée, jetons obtenus (étape Emplacement)', true);
+}
+
+/** The account is in the OS secret store (Secret Service of the session), refresh-capable. */
+async function checkStoredAccount(app) {
+  const v = await hook(app, 'verifyAccount');
+  check('Le jeton stocké donne accès au Drive (GET /files/io.cozy.files.root-dir)', v.ok, JSON.stringify(v));
+  const pub = await hook(app, 'storedAccount');
+  check('Compte dans le coffre du système (Secret Service / gnome-keyring), avec jeton de rafraîchissement',
+    pub?.store === 'secret-service' && pub?.can_refresh === true && pub?.instance === `https://${INSTANCE}`, JSON.stringify(pub));
+  const files = await hook(app, 'filesWithToken');
+  check('Aucun jeton en clair dans les données de l\'application', Array.isArray(files) && files.length === 0, JSON.stringify(files));
+}
+
 async function testWizard() {
   console.log('\n# Assistant de premier lancement (OAuth réel contre la stack de test)');
   const app = await launch('wizard', { TDESK_SERVICE: 'mock:up_to_date' });
@@ -132,40 +172,8 @@ async function testWizard() {
     await wiz.getByTestId('address-continue').click();
     await wiz.getByTestId('auth-step').waitFor({ timeout: 15000 });
     if (!PASSWORD) { check('OAuth : mot de passe de l\'instance ui fourni', false, 'TDESK_UI_PASSWORD vide (bin/stack reset ui)'); return; }
-    // The Twake login page is loaded in an embedded view of the wizard window.
-    let login;
-    for (let i = 0; i < 100 && !login; i++) {
-      login = app.context().pages().find(p => p.url().includes('/auth/login'));
-      if (!login) await sleep(150);
-    }
-    check('Page de connexion Twake dans la vue intégrée', !!login, login?.url().split('?')[0]);
-    await login.locator('#password').waitFor();
-    await sleep(500);
-    await shot(app, 'wizard', '01-assistant-2-autorisation-connexion.png');
-    await login.locator('#password').fill(PASSWORD);
-    await login.locator('#login-submit').click();
-    // Consent page (/auth/authorize): accept.
-    let consent;
-    for (let i = 0; i < 100 && !consent; i++) {
-      consent = app.context().pages().find(p => p.url().includes('/auth/authorize'));
-      if (!consent) await sleep(150);
-    }
-    check('Écran d\'autorisation affiché après la connexion', !!consent);
-    const allow = consent.locator('form[action*="/auth/authorize"] button[type="submit"], button#allow, button.btn-primary').last();
-    await allow.waitFor({ timeout: 15000 });
-    await sleep(500);
-    await shot(app, 'wizard', '01-assistant-2b-autorisation-acces.png');
-    await allow.click();
-    await wiz.getByTestId('location-step').waitFor({ timeout: 20000 });
-    check('Autorisation accordée, jetons obtenus (étape Emplacement)', true);
-    const v = await hook(app, 'verifyAccount');
-    check('Le jeton stocké donne accès au Drive (GET /files/io.cozy.files.root-dir)', v.ok, JSON.stringify(v));
-    check('Jetons chiffrés par le coffre du système (libsecret / gnome-keyring)', v.backend === 'gnome_libsecret', v.backend);
-    const secFile = await hook(app, 'secretsFile');
-    const st = fs.statSync(secFile), dirSt = fs.statSync(path.dirname(secFile));
-    const raw = fs.readFileSync(secFile);
-    check('Fichier de secrets en 600 dans un dossier en 700, sans jeton en clair', (st.mode & 0o777) === 0o600 && (dirSt.mode & 0o777) === 0o700 && !raw.includes('access_token'),
-      `${(st.mode & 0o777).toString(8)} / ${(dirSt.mode & 0o777).toString(8)}`);
+    await authorize(app, wiz, '01-assistant-2');
+    await checkStoredAccount(app);
     await wiz.getByTestId('system-checks').getByText('FUSE 3 disponible').waitFor({ timeout: 5000 }).catch(() => {});
     check('Vérifications système (FUSE, barre système)', await wiz.getByText('FUSE 3 disponible').isVisible() && await wiz.getByText('Indicateur de barre système disponible').isVisible());
     await shot(app, 'wizard', '01-assistant-3-emplacement.png');
@@ -191,7 +199,7 @@ async function testWizard() {
     await prefs.getByTestId('logout-confirm').click();
     await sleep(2000);
     const log = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
-    check('Déconnexion : client OAuth révoqué, secrets effacés', log.includes('"oauth-revoked"') && !fs.existsSync(secFile));
+    check('Déconnexion : client OAuth révoqué, compte effacé du coffre', log.includes('"oauth-revoked"') && (await hook(app, 'storedAccount')) === null);
   } catch (e) {
     check('Assistant : déroulé complet', false, String(e.message || e).split('\n')[0]);
     await shot(app, '*', '01-assistant-erreur.png');
@@ -405,7 +413,84 @@ async function testConflicts() {
   } finally { await close(app); }
 }
 
-const suites = { wizard: testWizard, tray: testTrayMenu, panel: testPanel, prefs: testPreferences, conflicts: testConflicts };
+// ------------------------------------------------------------------------------------------------
+/** Whole first run with the REAL service: wizard (OAuth against ui) -> account in the Secret
+ *  Service -> twake-sync started by the app (no systemd in the container: spawn mode) -> tree
+ *  of the Drive in the wizard -> "à jour" -> files in the mount; restart; sign-out stops it. */
+async function testFlow() {
+  console.log('\n# Premier lancement complet avec le vrai service (assistant → coffre → service → montage)');
+  const home = process.env.HOME || '/root';
+  const mnt = `${home}/Twake Drive`;
+  const sock = `${home}/.local/share/twake-desktop/twake-sync.sock`;
+  const app = await launch('flow', { TDESK_SERVICE_MODE: 'spawn' });
+  const pidFile = path.join(app.userData, 'run', 'twake-sync.pid');
+  const pid = () => { try { return Number(fs.readFileSync(pidFile, 'utf8')); } catch { return 0; } };
+  const alive = p => { try { process.kill(p, 0); return true; } catch { return false; } };
+  const waitFor = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await pred()) return true; await sleep(250); } return false; };
+  try {
+    const wiz = await page(app, 'wizard');
+    await wiz.getByTestId('address').fill(INSTANCE);
+    await wiz.getByTestId('address-continue').click();
+    await wiz.getByTestId('auth-step').waitFor({ timeout: 15000 });
+    if (!PASSWORD) { check('OAuth : mot de passe de l\'instance ui fourni', false, 'TDESK_UI_PASSWORD vide'); return; }
+    await authorize(app, wiz, null);
+    await checkStoredAccount(app);
+    check('Point de montage proposé', (await wiz.getByTestId('mount-point').inputValue()) === mnt, mnt);
+    await wiz.getByTestId('location-continue').click();
+    check('Service lancé par l\'application après l\'étape Emplacement', await waitFor(() => alive(pid()), 10000), `pid ${pid()}`);
+    await wiz.getByTestId('folder-tree').waitFor({ timeout: 90000 });
+    check('Socket du service (mode 600)', fs.existsSync(sock) && (fs.statSync(sock).mode & 0o777) === 0o600, sock);
+    const projets = wiz.locator('[data-path="/Projets"]');
+    const size = await projets.locator('.sz').textContent();
+    check('Étape Hors ligne : arborescence réelle (tree.list) avec tailles', /\d/.test(size) && size !== '0 o', `Projets : ${size}`);
+    await projets.locator('.chev').click();
+    await wiz.getByTestId('pin-/Projets/Lancement 2027').waitFor({ timeout: 10000 });
+    await wiz.getByTestId('pin-/Projets/Lancement 2027').check();
+    await shot(app, 'wizard', '08-flux-reel-4-hors-ligne.png');
+    await wiz.getByTestId('finish').click();
+    await wiz.getByTestId('wizard-done').waitFor({ timeout: 60000 });
+    await shot(app, 'wizard', '08-flux-reel-5-termine.png');
+    check('Fichiers visibles dans le montage', await waitFor(() => { try { return fs.readdirSync(mnt).includes('Projets'); } catch { return false; } }, 10000),
+      (() => { try { return fs.readdirSync(mnt).join(', '); } catch (e) { return String(e.message); } })());
+    const st = await waitFor(async () => (await hook(app, 'state')).status?.state === 'up_to_date', 60000);
+    const s = (await hook(app, 'state')).status ?? {};
+    check('Service « à jour » (status.state = up_to_date)', st, `state=${s.state} items=${s.items} last_sync_at=${s.last_sync_at}`);
+    check('status : items, last_sync_at, db_bytes, quota', s.items > 0 && s.last_sync_at > 0 && s.db_bytes > 0 && s.quota?.used_bytes > 0, JSON.stringify({ items: s.items, quota: s.quota, db: s.db_bytes }));
+    const pinnedFile = `${mnt}/Projets/Lancement 2027/Plan de lancement.docx`;
+    const xattr = () => { try { return sh('getfattr', ['-n', 'user.twake.state', '--only-values', pinnedFile]); } catch { return ''; } };
+    check('Dossier épinglé à l\'assistant : préchargé (xattr pinned)', await waitFor(() => xattr() === 'pinned', 30000), xattr());
+    await hook(app, 'openView', ['activity']);
+    const act = await page(app, 'activity');
+    await act.getByTestId('status-title').filter({ hasText: 'Votre Drive est à jour' }).waitFor({ timeout: 15000 });
+    check('Fenêtre Activité : « Votre Drive est à jour »', true);
+    await shot(app, 'activity', '08-flux-reel-activite.png');
+    const layout = await dbusmenu('layout');
+    check('Menu de la barre système : « ✓ Votre Drive est à jour »', layout[0]?.label === '✓ Votre Drive est à jour', layout[0]?.label);
+    // "Relancer le service": a new process, the UI reconnects.
+    const before = pid();
+    await hook(app, 'trayAction', ['restart-service']);
+    check('Relancer le service : nouveau processus', await waitFor(() => pid() && pid() !== before && alive(pid()) && !alive(before), 20000), `${before} → ${pid()}`);
+    check('Relancer le service : l\'interface se reconnecte, à jour', await waitFor(async () => { const x = await hook(app, 'state'); return x.connected && x.status?.state === 'up_to_date'; }, 60000));
+    // Sign-out: service stopped, mount gone, account deleted.
+    const last = pid();
+    await hook(app, 'openView', ['preferences', { tab: 'account' }]);
+    const prefs = await page(app, 'preferences');
+    await prefs.getByTestId('logout').click();
+    await prefs.getByTestId('logout-confirm').click();
+    check('Déconnexion : service arrêté', await waitFor(() => !alive(last), 15000));
+    check('Déconnexion : montage retiré', await waitFor(() => { try { return !fs.readdirSync(mnt).includes('Projets'); } catch { return true; } }, 10000));
+    check('Déconnexion : compte effacé du coffre', await waitFor(async () => (await hook(app, 'storedAccount')) === null, 10000));
+  } catch (e) {
+    check('Premier lancement complet : déroulé', false, String(e.message || e).split('\n')[0]);
+    await shot(app, '*', '08-flux-reel-erreur.png');
+  } finally {
+    try { fs.copyFileSync(path.join(app.userData, 'logs', 'twake-sync.log'), path.join(LOGS, 'flow.twake-sync.log')); } catch { /* none */ }
+    if (alive(pid())) process.kill(pid(), 'SIGTERM');
+    await close(app);
+  }
+}
+
+const suites = { wizard: testWizard, tray: testTrayMenu, panel: testPanel, prefs: testPreferences, conflicts: testConflicts, flow: testFlow };
 for (const [name, fn] of Object.entries(suites)) if (!ONLY || ONLY.split(',').includes(name)) await fn();
 
 const ok = results.every(r => r.ok);

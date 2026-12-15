@@ -45,7 +45,7 @@ export function formatDuration(s: number): string {
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
 
 export type ViewKind = 'ok' | 'sync' | 'offline' | 'conflict' | 'error' | 'paused' | 'stopped' | 'starting';
-export interface Banner { tone: 'info' | 'warn' | 'err'; text: string; action?: { id: 'resume' | 'conflicts' | 'free-space' | 'restart-service'; label: string } }
+export interface Banner { tone: 'info' | 'warn' | 'err'; text: string; action?: { id: 'resume' | 'conflicts' | 'free-space' | 'restart-service' | 'reconnect'; label: string } }
 export interface StatusView { kind: ViewKind; title: string; sub: string; banner?: Banner }
 
 /** Header of the panel / Activity window / first tray menu line. */
@@ -73,6 +73,12 @@ export function statusView(status: SyncStatus | null, connected: boolean, confli
   }
   if (status.state === 'error') {
     const diskFull = status.error_kind === 'disk_full';
+    if (status.error_kind === 'auth_expired') {
+      return {
+        kind: 'error', title: 'Reconnexion nécessaire', sub: 'Votre espace Twake a refusé l\'autorisation de cet appareil',
+        banner: { tone: 'err', text: 'L\'autorisation de cet appareil a expiré ou a été révoquée. Reconnectez votre compte pour reprendre la synchronisation.', action: { id: 'reconnect', label: 'Reconnecter…' } },
+      };
+    }
     return {
       kind: 'error', title: 'Synchronisation bloquée', sub: status.error || 'Erreur du service de synchronisation',
       banner: diskFull
@@ -98,7 +104,7 @@ export function statusView(status: SyncStatus | null, connected: boolean, confli
     const items = t?.items ?? pending;
     return {
       kind: 'sync', title: `Synchronisation… ${plural(items, 'élément', 'éléments')}`,
-      sub: t ? `Envoi de ${formatBytes(t.total_bytes)}${t.eta_s ? ` · environ ${formatDuration(t.eta_s)}` : ''}` : 'Recherche des modifications',
+      sub: t ? `${t.uploads === 0 ? 'Téléchargement' : t.downloads ? 'Transfert' : 'Envoi'} de ${formatBytes(t.total_bytes)}${t.eta_s ? ` · environ ${formatDuration(t.eta_s)}` : ''}` : 'Recherche des modifications',
     };
   }
   if (status.state === 'starting') return { kind: 'starting', title: 'Démarrage…', sub: 'Lecture de l\'état de votre Drive' };
@@ -160,6 +166,7 @@ export function describeActivity(e: ActivityEntry, now = Date.now() / 1000): Row
     case 'prefetch_suspended': return r(`Préchargement suspendu${e.data.total ? ` · ${formatBytes(e.data.done as number)} sur ${formatBytes(e.data.total as number)}` : ''}`, 'error');
     case 'pause': return r('Synchronisation mise en pause', 'pause', 'Pause');
     case 'resume': return r('Synchronisation reprise', 'play', 'Reprise');
+    case 'evicted': return r(`Espace libéré${e.data.files ? ` · ${plural(e.data.files, 'fichier', 'fichiers')}` : ''}${e.data.bytes ? ` (${formatBytes(e.data.bytes as number)})` : ''}`, 'unpin', name || 'Espace libéré');
     case 'resync': return r('Vérification de tous les fichiers demandée', 'sync', 'Vérification');
     default: return r(e.kind, 'info', name || e.kind);
   }

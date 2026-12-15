@@ -532,6 +532,24 @@ app.whenReady().then(async () => {
         const r = await fetch(`${acc.url}/files/io.cozy.files.root-dir`, { headers: { Authorization: `Bearer ${sec.access_token}`, Accept: 'application/vnd.api+json' } });
         return { ok: r.ok, status: r.status, scope: sec.scope, backend: secrets.backend() };
       },
+      // Files of userData containing the access or refresh token (must be none).
+      filesWithToken: async () => {
+        const sec = await secrets.load();
+        if (!sec) return null;
+        const found: string[] = [];
+        const walk = (d: string) => {
+          for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+            const p = path.join(d, e.name);
+            if (e.isDirectory()) walk(p);
+            else if (e.isFile()) {
+              const s = fs.readFileSync(p, 'latin1');
+              if (s.includes(sec.access_token) || (sec.refresh_token && s.includes(sec.refresh_token))) found.push(p);
+            }
+          }
+        };
+        walk(USER_DATA);
+        return found;
+      },
       userData: USER_DATA,
     };
   }

@@ -26,7 +26,9 @@ pub mod realtime;
 pub mod secrets;
 pub mod store;
 pub mod sync;
+pub mod transfer;
 pub mod util;
+pub mod views;
 
 pub use error::{Error, Result};
 
