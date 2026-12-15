@@ -285,7 +285,8 @@ pub fn main() -> Result<()> {
             let params = if params == "-" {
                 let mut s = String::new();
                 std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
-                s
+                // PowerShell 5.1 pipes UTF-8 with a byte order mark.
+                s.trim_start_matches('\u{feff}').to_owned()
             } else {
                 params
             };

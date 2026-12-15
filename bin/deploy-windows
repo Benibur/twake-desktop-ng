@@ -78,7 +78,7 @@ app_version() { $PS "$UNINSTALL_ENTRY.DisplayVersion" 2>/dev/null | tr -d '\r' |
 # JSON-RPC call over the service's named pipe: `twake-vfs rpc <method> -` reads the parameters on stdin
 # (PowerShell 5.1 mangles quotes in the arguments of native programs).
 rpc() {
-  printf '%s' "${2:-"{}"}" | $PS "[Console]::In.ReadToEnd() | & \"$VFS\" rpc $1 -" 2>/dev/null | tr -d '\r' || true
+  printf '%s' "${2:-"{}"}" | $PS "\$OutputEncoding = New-Object Text.UTF8Encoding \$false; [Console]::In.ReadToEnd() | & \"$VFS\" rpc $1 -" 2>/dev/null | tr -d '\r' || true
 }
 procs() { $PS "@(Get-Process $1 -ErrorAction SilentlyContinue | Where-Object SessionId -eq 1).Count" 2>/dev/null | tr -d '\r' | tail -1; }
 app_running() { [ "$(procs twake-desktop-ng)" -gt 0 ]; }
