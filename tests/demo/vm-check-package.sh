@@ -38,7 +38,7 @@ check "dossier épinglé conservé (xattr pinned)" "[ '$pin' = pinned ]" "$pin"
 
 echo "== application"
 proc=$(vm 'pgrep -fa "^/opt/Twake Desktop NG/twake-desktop-ng" | grep -v -- "--type=" | head -1' || true)
-check "application empaquetée lancée dans la session" "[ -n \"\$proc\" ]"
+check "application empaquetée lancée dans la session" "[ -n \"\$proc\" ]" "$proc"
 check "fenêtres par XWayland (session Wayland)" "vm 'pgrep -fa \"/opt/Twake Desktop NG/twake-desktop-ng --type=gpu-process\" | grep -q ozone-platform=x11'"
 ver=$(vm 'grep "\"event\":\"start\"" "$HOME/.config/Twake Desktop NG/logs/app.jsonl" | tail -1' | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 check "version démarrée = $V" "[ '$ver' = '$V' ]" "$ver"
