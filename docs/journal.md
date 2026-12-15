@@ -317,3 +317,9 @@
 - Tests : 25 unitaires ; `bin/e2e app` 54 vérifications vertes (menu natif lu et cliqué par D-Bus/dbusmenu,
   OAuth contre la stack, captures X11) ; `bin/e2e app-real` 21 vérifications vertes contre le vrai `twake-sync`.
 - Ouvert : transmission des jetons de l'interface au service, lancement du service après l'assistant (lot 9).
+
+## 2026-12-15 (nuit) — Lots 4, 5 et 6 fusionnés
+- Lot 4 (Windows) puis lot 5 (moteur) fusionnés ; la compilation Windows cassait (écoute réseau
+  netlink propre à Linux dans twake-core) : module réservé à Linux, signatures adaptées, suite Windows
+  9/9 après correction. Lot 6 (interface) fusionné ; témoin vert. Détails : `docs/arbitrages.md` § E.
+- Incident : `pnpm store prune` lancé par un agent sur le magasin partagé `/opt/pnpm-store`.

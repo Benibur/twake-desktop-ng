@@ -10,6 +10,8 @@
 - **Lot 3 (prototype OnlyOffice) : l'option C fonctionne.** Édition hors ligne sans serveur OnlyOffice,
   et **bascule réelle** en ligne → local → en ligne contre le serveur OnlyOffice de la stack, sans perte.
   Un problème de fond est identifié (moment de la sauvegarde finale du serveur). → Sections D2 et D2 bis.
+- **Nuit du 14 au 15** : lots **4** (VFS Windows), **5** (moteur de synchro complet) et **6** (interface
+  Electron) faits, vérifiés, fusionnés et poussés. → Section E.
 - **Ce que j'attends de toi** : valider ou corriger les décisions de la section A, répondre aux
   questions des sections B, D1, D1 bis, D2 et D2 bis, et me dire si je pousse sur GitHub (ce qui
   lancera la CI).
@@ -103,6 +105,39 @@ comme client `desktop`.
   (oui, puisque le drive apparaît déjà sous « Drives partagés »)
 - Les mesures passent par le réseau interne de Docker (le chemin public du banc de test plafonne à
   1,2 Mo/s à cause du Docker rootless) : d'accord comme référence ? (oui)
+
+### E3. Lot 6 : interface Electron (React, cozy-ui, styles Twake) — ✅ fusionnée et poussée
+
+`app/` : Electron 45, Vite, React, TypeScript, **cozy-ui** et **@linagora/twake-css** (cozy-ui fonctionne
+avec Vite, moyennant quelques réglages documentés dans `app/README.md`). Espace de travail pnpm à la
+racine.
+- **Assistant de premier lancement avec une vraie connexion OAuth** (enregistrement dynamique comme
+  client `desktop`, PKCE, pages de connexion Twake intégrées, jeton rangé dans le trousseau du système),
+  emplacement, choix hors ligne, déconnexion qui révoque l'appareil.
+- **Barre système** : menu natif Linux (vérifié par D-Bus), fenêtre « Activité » (7 états), panneau riche
+  ancré pour Windows et macOS ; **préférences** (épinglage, cache, réseau, compte, avancé) ; **dialogue de
+  conflit** fidèle à la maquette ; notification quand le service signale un nouveau conflit.
+- Branchée sur la **vraie API** du service `twake-sync` : 21/21 contre le vrai service (état, pause depuis le
+  menu, réglage du cache).
+
+**Vérifié** : 25 tests unitaires, 54 vérifications de bout en bout (service simulé), 21 contre le vrai
+service, par l'agent ; **relancés par moi : 25/25 et 21/21** ; témoin toujours vert après fusion. 39
+captures : `app/screenshots/`.
+
+**Manque** : transmettre le jeton de l'interface au service, démarrer le service après l'assistant (lot
+9), aperçus dans le dialogue de conflit, extension Nautilus, détection de l'ancien Twake Desktop, essai
+dans la VM Windows.
+
+**Questions** (ma recommandation entre parenthèses) :
+- **Comment le service obtient-il le jeton ?** A : il le lit lui-même dans le trousseau du système ; B : l'interface
+  le lui passe par l'API locale. (A : c'est ce que prévoit l'architecture, le jeton ne transite pas.)
+- **Compléter l'API du service** avec ce que l'interface sait déjà afficher : arborescence pour l'épinglage,
+  transferts en cours, quota, détails des conflits ? (oui, prochaine étape du moteur)
+- Nom de l'appareil dans le compte : « Twake Desktop NG (<nom de la machine>) » ? (oui)
+
+**Incident** : l'agent a lancé `pnpm store prune` sur le magasin pnpm **partagé** `/opt/pnpm-store`. La
+commande ne retire que des paquets qui ne sont plus référencés par aucun projet, et paul a quitté le
+serveur, mais c'est une ressource commune : à savoir.
 
 ## A. Décisions prises seul (à valider ou corriger)
 
