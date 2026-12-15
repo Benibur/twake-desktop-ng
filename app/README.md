@@ -32,9 +32,12 @@ d'instance unique) ; démarrée sans `--hidden` (donc pas par l'entrée de déma
 
 **GNOME sous Wayland** : Mutter refuse le focus à une fenêtre ouverte depuis le menu de l'icône (pas de jeton
 xdg-activation) et la place *sous* la fenêtre active : « Afficher toute l'activité… » semblait ne rien faire.
-L'application passe donc par XWayland (`--ozone-platform=x11` ajouté au démarrage dans une session Wayland ;
-`TDESK_OZONE=wayland` ou `--ozone-platform=wayland` pour l'éviter) et met la fenêtre au premier plan
-(`present()` : bref « toujours au-dessus »). Vérifié dans la VM Ubuntu 24.04.
+L'application passe donc par XWayland : dans une session Wayland, elle se relance aussitôt avec
+`--ozone-platform=x11` (`app.commandLine.appendSwitch` arrive trop tard : plus aucune fenêtre) ;
+`TDESK_OZONE=wayland` ou `--ozone-platform=wayland` pour l'éviter et met la fenêtre au premier plan
+(`present()` : bref « toujours au-dessus »). Fichiers et le navigateur sont lancés par `gtk-launch` sous X11
+(jeton de démarrage) pour venir au premier plan, sauf si Fichiers montre déjà ce dossier dans une fenêtre
+(simple notification « … est prêt », comportement de Fichiers). Vérifié dans la VM Ubuntu 24.04 (ADR 019).
 
 **Éditeur Office intégré (lot 7)** : `src/office/`, documenté à part dans `README-office.md` (OnlyOffice en ligne
 et hors ligne, bascule, éditeurs pris chez la plateforme, coopération avec le service, `bin/e2e office`).

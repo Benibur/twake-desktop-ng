@@ -447,3 +447,10 @@
   paquet) : corrigée et réécrite à chaque démarrage. Les paquets livrent maintenant l'extension Nautilus et ses
   emblèmes, x2t (éditeur Office hors ligne) et l'association aux docx/xlsx/pptx. `bin/publish` n'efface plus les
   installateurs Windows du canal `test` (il ne gardait que les 2 dernières versions, toutes plateformes confondues).
+- Le paquet construit d'abord avec `app.commandLine.appendSwitch('ozone-platform', 'x11')` **n'affichait plus
+  aucune fenêtre** (processus principal en Wayland, GPU en X11 : « XGetWindowAttributes failed for window 1 ») ;
+  le test de développement passait car le drapeau était donné sur la ligne de commande. Corrigé : l'application se
+  relance avec le drapeau. Leçon : vérifier le paquet lui-même dans la VM, pas seulement l'application de
+  développement. Un rapport de plantage d'Ubuntu (apport) est apparu en tuant cette version cassée ; supprimé.
+- Limite connue : « Répertoires synchronisés » alors que Fichiers montre déjà `~/Twake Drive` → notification
+  « « Twake Drive » est prêt » au lieu de la fenêtre (Fichiers ne réutilise pas le jeton pour une fenêtre existante).

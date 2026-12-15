@@ -12,15 +12,19 @@ de l'icône a lieu dans GNOME Shell, pas dans l'application : sous Wayland, l'ap
 xdg-activation à transmettre, et `xdg-open` / `gio open` n'en créent pas.
 
 ## Décision proposée
-- **Fenêtres de l'application** : dans une session Wayland, l'application démarre en X11 par XWayland
-  (`--ozone-platform=x11`, ajouté au démarrage s'il n'est pas déjà donné ; `TDESK_OZONE=wayland` pour l'éviter).
+- **Fenêtres de l'application** : dans une session Wayland, l'application se relance aussitôt en X11 par XWayland
+  (`--ozone-platform=x11` sur la ligne de commande ; `TDESK_OZONE=wayland` pour l'éviter). Le passer par
+  `app.commandLine.appendSwitch` ne suffit pas : le processus principal reste en Wayland, le processus GPU passe
+  en X11, et plus aucune fenêtre ne s'affiche (vu avec le paquet dans la VM).
   Mutter accepte alors de mettre au premier plan une fenêtre X11 qui le demande avec l'heure courante ; en plus,
   `present()` la passe brièvement « toujours au-dessus » (fenêtre déjà ouverte, cachée derrière une autre).
 - **Fichiers et navigateur** (« Répertoires synchronisés », « Ouvrir Twake web », applications Twake, journaux) :
   lancement par `gtk-launch <application par défaut> <adresse>` avec `GDK_BACKEND=x11`. GTK crée une
   notification de démarrage X11 horodatée, que Mutter accepte comme jeton d'activation, y compris pour une
   application Wayland comme Fichiers. Repli sur `shell.openPath` / `openExternal` si ce n'est pas possible.
-- Vérifié dans la VM : fenêtre Activité au-dessus de Fichiers, Fichiers et Firefox au premier plan.
+- Vérifié dans la VM : fenêtres principale, Activité et Préférences au-dessus de Fichiers ; une nouvelle fenêtre
+  de Fichiers vient au premier plan. Limite : si Fichiers montre déjà le dossier, il ne fait que le signaler
+  (« … est prêt ») : c'est Fichiers qui ne réutilise pas le jeton pour une fenêtre existante.
 
 ## Options écartées
 - **Rester en Wayland natif** : pas de jeton possible pour un clic fait dans le menu de GNOME Shell (l'extension

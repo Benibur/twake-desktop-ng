@@ -15,9 +15,10 @@ V="${1:?version}"; VIA_UPDATE=0; [ "${2:-}" = --via-update ] && VIA_UPDATE=1
 DEB=".tdesk-out/packages/$V/twake-desktop-ng-$V-amd64.deb"
 [ -f "$DEB" ] || { echo "missing $DEB (bin/build linux --version $V)" >&2; exit 1; }
 vm() { bin/vm ssh ubuntu "$@"; }
-# The GNOME session's environment (DISPLAY, WAYLAND_DISPLAY, XAUTHORITY…), as the user manager knows it.
+# The whole GNOME session environment (DISPLAY, XAUTHORITY, XDG_DATA_DIRS with the snap applications: without it
+# the default browser is unknown…), as the user manager knows it; shell-quoted values ($'…') are skipped.
 SESSION_ENV='export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus;
-  while IFS= read -r kv; do case "$kv" in DISPLAY=*|WAYLAND_DISPLAY=*|XAUTHORITY=*|XDG_SESSION_TYPE=*|XDG_CURRENT_DESKTOP=*|XDG_SESSION_DESKTOP=*|DESKTOP_SESSION=*|GNOME_SETUP_DISPLAY=*) export "$kv";; esac; done < <(systemctl --user show-environment)'
+  while IFS= read -r kv; do case "$kv" in *=\$\'"'"'*|_=*|PWD=*|SHLVL=*) ;; *) export "$kv";; esac; done < <(systemctl --user show-environment)'
 
 echo "== stop every running Twake Desktop NG UI (development, AppImage, older package) and test units"
 vm "$SESSION_ENV"'
