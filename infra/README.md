@@ -85,3 +85,17 @@ d'alice dans `~/Twake Drive` (signet dans Fichiers), et l'éditeur OnlyOffice lo
 application par défaut des docx, xlsx et pptx. Ctrl+S écrit `<nom>-saved.<ext>` à côté du document,
 donc envoyé sur Twake. Ne pas faire `bin/vm start ubuntu` ensuite (repart d'un disque neuf) :
 utiliser `bin/vm resume ubuntu`.
+
+## Paquets Linux, versions de test, mise à jour automatique (`infra/build/`, lot 9)
+Détail : `docs/environnement/paquets-linux.md`, ADR 015.
+```
+bin/build linux [--version X.Y.Z] [--no-token]   # deb, rpm, AppImage dans .tdesk-out/packages/<version>/ (conteneur tdesk-build:22.04)
+bin/publish linux <version>                      # page https://builds.tdesk… (Authelia) + canal « test » de https://updates.tdesk… (jeton)
+bin/publish list | index | report <version>
+bin/deploy-vms [--version N] [--update-to M]     # VM ubuntu + fedora (déjà démarrées : bin/vm resume) : installation, tests, captures, mise à jour
+tests/packaging/check-feed.sh                    # règles d'accès du flux par la chaîne publique
+~/dev/dev-hub/bin/dh updates-token status|rotate|drop-prev|revoke   # jetons du flux (~/.config/dev-hub/tdesk-updates.env)
+```
+Fichiers publiés dans `~/tdesk-builds/` (hors dépôt) : `site/` (page) et `updates/<canal>/` (flux), montés en
+lecture seule dans le Caddy de dev-hub.
+

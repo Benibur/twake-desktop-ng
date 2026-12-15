@@ -366,6 +366,9 @@ avec le compte de test (identifiants dans `~/.config/tdesk/vm.env`, lisibles par
 
 ## 10. Distribution des versions de test et mise à jour automatique
 
+> **Mise en œuvre Linux (lot 9, 2026-12-15)** : `bin/build linux`, `bin/publish`, `bin/deploy-vms`, flux à jeton
+> en place ; voir [Paquets Linux et mises à jour](paquets-linux.md) et l'ADR 015.
+
 - **Page de téléchargement** : `https://builds.tdesk.dev.sonadresse.com` (derrière dev-hub, Authelia),
   avec la liste des versions, leurs notes, les installateurs par OS et le rapport de tests associé.
 - **Mise à jour automatique** : `electron-updater` (electron-builder), avec un flux servi par le Caddy
