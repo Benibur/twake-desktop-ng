@@ -14,6 +14,10 @@
 #        SKIP_TREE=1 / SKIP_LOT5=1 skip the tree tests / the lot 5 tests (conflicts, cache + API)
 #        ONLY=<name>               run only tests/core/<name>-in-container.sh (against claire)
 #        ONLY=keyring              account in the Secret Service + token refresh (instance ui, bin/stack account)
+#        ONLY=drives|inval|names|recovery|bigfile|nm  (2026-12-15 gaps; claire, or bob/alice of the
+#                                  "sharing" dataset); ONLY=revoke is destructive (bin/stack reset sharing after)
+#        SIZE_MB=<n>               size of the bigfile test (default 2048; use a disk-backed outdir, not tmpfs)
+#        TRIALS=<n>                trials of the inval measurement (default 10)
 # Lot 5: conflicts-in-container.sh (planner rules, pending folder, rm -r, resolution via the API),
 #        cache-in-container.sh (pinning, LRU eviction, xattr states, JSON-RPC API, pause, offline event).
 set -euo pipefail
@@ -32,6 +36,7 @@ else bin/stack token alice io.cozy.files > "$OUT/token.json"; fi
 run() {
   docker run --rm --name "${CORE_TEST_NAME:-tdesk-core-test}" --init \
     --device /dev/fuse --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt apparmor=unconfined \
+    -e SIZE_MB -e TRIALS \
     -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" \
     -v "$PWD/tests/core:/tests:ro" -v "$OUT:/out" \
     --entrypoint bash tdesk-e2e:22.04 "$@"

@@ -85,9 +85,9 @@ $ALICE exists "/Projet partagé/Réponse Bob.txt" && pass "alice receives it (re
 
 step "move between the personal drive and a shared drive"
 printf 'perso\n' > "$B/Documents/perso.txt"; settle /out/s-bob 20
-mv "$B/Documents/perso.txt" "$B/$DRV/perso.txt" && pass "mv personal -> drive (EXDEV from rename(2), mv copies + deletes)" || fail "mv across"
+mv "$B/Documents/perso.txt" "$B/$DRV/perso.txt" && pass "mv personal -> drive (rename(2), sent as POST /sharings/drives/move: see drives-in-container.sh)" || fail "mv across"
 settle /out/s-bob 20
-$ALICE exists "/Drive Équipe/perso.txt" && ! $BOB exists "/Documents/perso.txt" && pass "file now in the drive, gone from the personal drive (trash)" || fail "cross move"
+$ALICE exists "/Drive Équipe/perso.txt" && ! $BOB exists "/Documents/perso.txt" && pass "file now in the drive, gone from the personal drive" || fail "cross move"
 
 step "cleanup (bob's and claire's test files; the dataset stays)"
 for m in /mnt/s-claire /mnt/s-bob; do fusermount3 -u -z "$m"; done
