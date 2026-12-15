@@ -108,7 +108,7 @@ export function statusView(status: SyncStatus | null, connected: boolean, confli
   };
 }
 
-export type FileKind = 'folder' | 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'img' | 'md' | 'file';
+export type FileKind = 'folder' | 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'img' | 'md' | 'file' | 'event';
 export function fileKind(name: string, isDir = false): FileKind {
   if (isDir) return 'folder';
   const ext = name.toLowerCase().split('.').pop() ?? '';
@@ -136,7 +136,7 @@ export function describeActivity(e: ActivityEntry, now = Date.now() / 1000): Row
   const where = parentDir(path);
   const kind = fileKind(name);
   const by = e.data.by ? ` par ${e.data.by}` : '';
-  const r = (meta: string, icon: RowIcon, n = name): Row => ({ name: n, meta: [meta, when].filter(Boolean).join(' · '), icon, kind: n === name ? kind : 'file', path });
+  const r = (meta: string, icon: RowIcon, n = name): Row => ({ name: n, meta: [meta, when].filter(Boolean).join(' · '), icon, kind: n === name ? kind : 'event', path });
   switch (e.kind) {
     case 'uploaded': return r(`Envoyé${where ? ` · ${where}` : ''}`, 'check');
     case 'downloaded': return r(`Modifié${by} · téléchargé`, 'download');

@@ -15,6 +15,7 @@ bin/stack init              # une fois : secrets dans ~/.config/tdesk/stack.env 
 bin/stack up | down | ps | logs [service]
 bin/stack reset [small]     # recrée alice, bob, claire et charge le jeu de données
 bin/stack reset win         # instance dédiée win (VM Windows, lot 4) avec le jeu small ; les autres intactes
+bin/stack reset ui          # instance dédiée ui (tests de l'interface, lot 6 : assistant OAuth) avec le jeu small
 bin/stack passwords         # adresses et mots de passe des instances
 bin/stack token alice       # client OAuth + jeton pour les tests automatiques (JSON)
 bin/stack cli <args…>       # cozy-stack <args…> dans le conteneur (le port admin 6060 n'est jamais publié)
@@ -39,10 +40,14 @@ Lancé avec `/dev/fuse`, `SYS_ADMIN` et `NET_ADMIN` dans le Docker rootless (auc
 ```
 bin/e2e build               # construit l'image
 bin/e2e temoin [dossier]    # auto-test avec l'application Electron « témoin » (rapport + captures + journaux)
+bin/e2e app [dossier]       # interface Electron (app/) : assistant OAuth (instance ui), menu D-Bus, panneau,
+                            # préférences, conflits (service simulé) ; captures copiées dans app/screenshots/
+bin/e2e app-real [dossier]  # interface + client contre le vrai twake-sync (compilé depuis core/), instance ui
 bin/e2e shell               # shell dans le conteneur, session graphique démarrée
 ```
-Dépendances de `tests/e2e/` : pnpm. Electron 45 n'a plus de script d'installation : `bin/e2e` lance
-`node_modules/electron/install.js` si le binaire manque.
+Dépendances : espace de travail pnpm à la racine (`app/`, `tests/e2e/`), monté entier dans `/repo`. Electron 45
+n'a plus de script d'installation : `bin/e2e` lance `node_modules/electron/install.js` si le binaire manque.
+Instance dédiée aux tests de l'interface : `bin/stack reset ui` (jeu `small`, ne touche pas les autres).
 
 ## VM de test (`infra/vm/`, `bin/vm`, `bin/vm-windows`)
 QEMU/KVM dans des conteneurs Docker rootless (`--runtime crun --annotation run.oci.keep_original_groups=1

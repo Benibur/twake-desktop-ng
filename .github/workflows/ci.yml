@@ -39,3 +39,46 @@ jobs:
         with:
           name: e2e-temoin
           path: ${{ runner.temp }}/e2e
+
+  app:
+    # Electron UI (lot 6): type check, unit tests (service client against the mock service over a
+    # Unix socket, presentation, tray menu model, OAuth helpers) and production build.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: package.json   # packageManager: pnpm@12.4.2 (workspace root)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - name: Type check
+        run: pnpm --filter twake-desktop-ng-app typecheck
+      - name: Unit tests
+        run: pnpm --filter twake-desktop-ng-app test
+      - name: Build (main, preload, mock service, renderer)
+        run: pnpm --filter twake-desktop-ng-app build
+
+  e2e-app:
+    # Electron UI end-to-end in the graphical container, against the mock service: tray menu over
+    # D-Bus, Activity window, anchored panel, preferences, conflict dialog. The OAuth wizard suite
+    # needs the password of the test instance "ui" and only runs on the server (bin/e2e app).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build the tdesk-e2e image
+        run: bin/e2e build
+      - name: Run the UI end-to-end tests (mock service)
+        run: ONLY=tray,panel,prefs,conflicts bin/e2e app "$RUNNER_TEMP/e2e-app"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-app
+          path: ${{ runner.temp }}/e2e-app

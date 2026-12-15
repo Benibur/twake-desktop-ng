@@ -9,5 +9,4 @@ export default defineConfig({
   build: { outDir: '../../dist/renderer', emptyOutDir: true, chunkSizeWarningLimit: 4000 },
   // cozy-ui's transpiled code still references process.env.NODE_ENV and `global`.
   define: { 'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'), global: 'globalThis' },
-  server: { port: 8250, strictPort: true, host: '127.0.0.1' },
 });

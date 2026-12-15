@@ -43,6 +43,10 @@ See `docs/journal.md`.
   (`?os=win|mac|linux`, persisted in localStorage), icon sprite, desktop chrome (taskbar / menu bar /
   GNOME bar), window title bars. Page states use `.sim[data-sim=X]` buttons + `[data-X="v1 v2"]`.
 - `docs/`: French documentation, `docs/journal.md`, ADRs in `docs/decisions/`.
+- `app/`: Electron UI (lot 6, see `app/README.md`): pnpm workspace member (root `pnpm-workspace.yaml`:
+  `app`, `tests/e2e`; prototypes install with `--ignore-workspace`). Service contract in
+  `app/src/service/contract.ts` (mirrors twake-sync's JSON-RPC API), mock service for dev/tests.
+  Tests: `pnpm --filter twake-desktop-ng-app test`, `bin/e2e app`, `bin/e2e app-real`. Test instance `ui`.
 
 ## Ports (ben range 8200-8299, loopback only)
 8201 shared Chrome noVNC, 8202 shared Chrome CDP (Docs4Twake infra, used by Ben: don't hijack),

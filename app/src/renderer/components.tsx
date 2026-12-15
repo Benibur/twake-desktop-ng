@@ -34,9 +34,10 @@ export function StateIcon({ icon }: { icon: RowIcon }) {
   return <span className={`st ${d.cls}`}><Icon icon={d.icon} size={16} /></span>;
 }
 
-const FILE_LABEL: Record<FileKind, string> = { docx: 'W', xlsx: 'X', pptx: 'P', pdf: 'PDF', img: 'IMG', md: 'MD', file: '', folder: '' };
+const FILE_LABEL: Record<FileKind, string> = { docx: 'W', xlsx: 'X', pptx: 'P', pdf: 'PDF', img: 'IMG', md: 'MD', file: '', folder: '', event: '' };
 export function FileBadge({ kind }: { kind: FileKind }) {
   if (kind === 'folder') return <span className="fi folder"><Icon icon={Folder} size={18} /></span>;
+  if (kind === 'event') return <span className="fi event"><Logo size={22} /></span>;
   return <span className={`fi ${kind}`}>{FILE_LABEL[kind]}</span>;
 }
 

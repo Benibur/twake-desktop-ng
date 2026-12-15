@@ -299,3 +299,21 @@
   d'enregistrement reproduits par script.
 - Ouvert : parcours local complet à chaque signal (à rendre incrémental pour 100 000 éléments), copies de
   conflit (lot 5), délai de connexion hors ligne de `twake-core` qui ralentit les cycles (8 s par adresse).
+
+## 2026-12-15 (nuit) — Lot 6 : interface Electron (agent, branche dédiée)
+- `app/` : Electron 45 + Vite 8 + React 18 + TypeScript, **cozy-ui 148** et `@linagora/twake-css` ; espace de
+  travail pnpm à la racine (`app/`, `tests/e2e/` ; les prototypes gardent leur verrou : `--ignore-workspace`).
+  cozy-ui marche avec Vite (code `transpiled/` en ESM) à condition d'importer `cozy-ui/dist/cozy-ui.min.css`
+  (variables lues à l'exécution par son thème MUI), d'ajouter `BreakpointsProvider` et `I18n` (twake-i18n), et
+  ses dépendances implicites (`prop-types`, `lodash`, `cozy-logger`). Sa dépendance git `mui-bottom-sheet` est
+  refusée par pnpm 12 et sa version publiée tire react-spring, react-native et three.js : remplacée par un module
+  vide (`app/stubs/`), jamais affiché.
+- Contrat aligné sur l'API JSON-RPC de `twake-sync` (lot 5) ; service simulé parlant le même protocole, avec
+  des ajouts **proposés** (arbre `tree.list`, progression, quota, détails de conflit…) dont l'absence est gérée
+  (`-32601`). Détail : `app/README.md`.
+- OAuth réel : enregistrement dynamique `client_kind: desktop`, PKCE, vue intégrée à l'assistant, rappel
+  intercepté (pas de serveur local), secrets par `safeStorage` (gnome-keyring vérifié), révocation à la
+  déconnexion. Nouvelle instance `ui` (`bin/stack reset ui`), additive.
+- Tests : 25 unitaires ; `bin/e2e app` 54 vérifications vertes (menu natif lu et cliqué par D-Bus/dbusmenu,
+  OAuth contre la stack, captures X11) ; `bin/e2e app-real` 21 vérifications vertes contre le vrai `twake-sync`.
+- Ouvert : transmission des jetons de l'interface au service, lancement du service après l'assistant (lot 9).
