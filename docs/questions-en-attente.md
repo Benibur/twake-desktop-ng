@@ -30,3 +30,22 @@ collaboratif, bandeau « ouvrir sa version ») et F.3 (préférence « Édition 
 **oui**.
 
 **Plus aucun point en suspens au 2026-12-15.** Les développements reprennent.
+
+## Nouvelles questions (chantiers du 2026-12-15 au soir)
+
+- **G.1 Documents édités récemment gardés à jour** dans le cache pendant **7 jours** (et non évincés pendant ce
+  temps). (oui)
+- **G.2 Bandeau en mode « toujours en local »** : « Modifié par … pendant que vous l'éditiez : ouvrir sa
+  version » (« pendant votre absence » reste réservé au retour d'une coupure). (oui)
+- **G.3 « Partages reçus » masqué** : les partages reçus apparaissent **à la racine** du dossier Twake Drive (un
+  nom déjà pris à la racine laisse l'élément dans le dossier, qui réapparaît alors). (oui)
+- **G.4 Pour information (Windows)** : l'installateur fait de Twake Desktop NG l'application par défaut pour
+  docx, xlsx et pptx **si l'utilisateur n'en a jamais choisi une** ; un choix explicite dans Windows reste
+  prioritaire. (ok)
+- **G.5 Bannière « Installez Twake Drive pour ordinateur »** affichée par Drive web dans notre fenêtre Drive : la
+  masquer (petite règle de style injectée). (masquer)
+- **G.6 Boutons « Créer » / « Importer » de Drive hors ligne** : les laisser (l'action est refusée et notre bandeau
+  explique « disponible au retour du réseau ») jusqu'aux écritures hors ligne, plutôt que les masquer par une
+  règle de style. (les laisser)
+- **G.7 Statistiques Matomo** (chargées par Drive seulement si l'espace les active) : les laisser passer, c'est le
+  réglage de l'espace (contrairement aux rapports d'erreur, bloqués à ta demande). (laisser passer)
