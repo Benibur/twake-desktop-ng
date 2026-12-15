@@ -1741,6 +1741,21 @@ impl Store {
         )? as u64)
     }
 
+    /// A held deletion (rm -r collapsing) of an item named `name` in `parent_id` must reach
+    /// the server before a new item takes that name there (`rm a; echo > a`, `mv -f` across
+    /// drives…), or the creation gets a 409. Releases such held trash ops now; returns how
+    /// many.
+    pub fn release_held_trash(&self, parent_id: &str, name: &str, except_ino: u64) -> Result<usize> {
+        Ok(self.conn.execute(
+            &format!(
+                "UPDATE ops SET not_before = 0 WHERE kind = 'trash' AND state = 'pending' \
+                 AND not_before > 0 AND ino IN (SELECT ino FROM nodes WHERE {V_PARENT} = ?1 \
+                   AND {V_NAME} = ?2 AND ino != ?3)"
+            ),
+            params![parent_id, name, except_ino as i64],
+        )?)
+    }
+
     /// Earliest `not_before` of held pending ops (when the engine must wake up), if any.
     pub fn next_held_op(&self) -> Result<Option<f64>> {
         Ok(self.conn.query_row(

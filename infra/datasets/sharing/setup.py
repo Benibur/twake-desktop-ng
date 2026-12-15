@@ -5,7 +5,8 @@ Run by infra/datasets/sharing/load.sh (after the "small" dataset) on the host, s
   1. alice creates "/Projet partagé" (3 files, one sub-folder) and shares it (synchronized
      sharing, POST /sharings/) with bob read-write and claire read-only;
   2. alice creates the shared drive "Drive Équipe" (POST /sharings/drives) with bob read-write
-     and claire read-only, and puts 2 files and a folder in it;
+     and claire read-only, and puts 2 files and a folder in it; then a second drive
+     "Drive Projets" with bob read-write only (moves between two drives of one owner);
   3. the invitations are accepted without a browser: the discovery link of each invitation is
      read from Mailpit (API on the compose network, through `docker exec`), posted to alice's
      discovery endpoint with the recipient's URL; then
@@ -37,6 +38,7 @@ SUFFIX = os.environ.get("SUFFIX", "cozy.tdesk.dev.sonadresse.com")
 MAILPIT = os.environ.get("MAILPIT_CONTAINER", "tdesk-stack-stack-1")
 FOLDER = "Projet partagé"
 DRIVE = "Drive Équipe"
+DRIVE2 = "Drive Projets"  # second drive, bob read-write only: moves between two drives
 
 
 def log(*a):
@@ -194,10 +196,20 @@ def main():
     put_file("alice", ddir, "Ordre du jour.txt", "1. Lot 5\n2. Questions\n")
     log("shared drive created", sid2, "root", drive_root)
     summary.update(folder_sharing=sid1, folder_id=fid, drive_sharing=sid2, drive_root=drive_root)
+    # 2b. Second shared drive, bob only (read-write): moves between two drives of one owner.
+    s3 = api("alice", "POST", "/sharings/drives", {"data": {"type": "io.cozy.sharings",
+        "attributes": {"description": DRIVE2, "name": DRIVE2},
+        "relationships": {"recipients": recipients("bob@example.invalid")}}})
+    sid3 = s3["data"]["id"]
+    drive2_root = s3["data"]["attributes"]["rules"][0]["values"][0]
+    put_file("alice", drive2_root, "Feuille de route.txt", "T1 : prototype\nT2 : bêta\n")
+    log("second shared drive created", sid3, "root", drive2_root)
+    summary.update(drive2_sharing=sid3, drive2_root=drive2_root)
 
     # 3. Invitations: Mailpit -> discovery -> acceptance.
     for r in ("bob", "claire"):
-        for sid, kind in ((sid1, "folder"), (sid2, "drive")):
+        invites = ((sid1, "folder"), (sid2, "drive")) + (((sid3, "drive"),) if r == "bob" else ())
+        for sid, kind in invites:
             state = discovery_state(r, sid)
             d = discover(sid, state, r)
             log(r, kind, "discovery ok ->", d.get("redirect", "")[:80])
@@ -215,8 +227,10 @@ def main():
             q = urllib.parse.quote("/Partages reçus/" + FOLDER)
             return api(r, "GET", "/files/metadata?Path=" + q)["data"]["id"]
         rid = wait_for(f"{r}: shared folder replicated", seen_folder, timeout=120)
-        drives = wait_for(f"{r}: drive listed", lambda: [d["id"] for d in api(r, "GET", "/sharings/drives")["data"]
-                                                         if d["id"] == sid2])
+        want = {sid2, sid3} if r == "bob" else {sid2}
+        drives = wait_for(f"{r}: drives listed", lambda: [d["id"] for d in api(r, "GET", "/sharings/drives")["data"]
+                                                          if d["id"] in want] if want <= {d["id"] for d in api(
+                                                              r, "GET", "/sharings/drives")["data"]} else None)
         summary[r] = {"shared_folder_id": rid, "drives": drives}
         log(r, "sees", FOLDER, rid, "and drive", drives)
     print(json.dumps(summary, ensure_ascii=False))

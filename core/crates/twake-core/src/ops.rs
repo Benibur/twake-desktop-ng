@@ -429,6 +429,9 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                 md5: md5.clone(),
                 ino: Some(op.ino),
             };
+            if node.is_tmp() && store.release_held_trash(&parent, &node.name, node.ino)? > 0 {
+                return Ok(Prep::Skip(Outcome::Replan)); // the deletion of the old one first
+            }
             Ok(Prep::Send(if node.is_tmp() {
                 Req::UploadNew {
                     // The parent's drive (it may have moved across drives meanwhile).
@@ -466,6 +469,9 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
             if parent.starts_with(TMP_ID_PREFIX) {
                 return Ok(Prep::Skip(Outcome::Deferred));
             }
+            if store.release_held_trash(&parent, &node.name, node.ino)? > 0 {
+                return Ok(Prep::Skip(Outcome::Replan));
+            }
             Ok(Prep::Send(Req::Mkdir {
                 drive: store.creation_drive(&parent)?,
                 parent,
@@ -491,6 +497,9 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                 store.op_done(op.id)?; // nothing left to rename
                 store.clean_if_synced(op.ino)?;
                 return Ok(Prep::Skip(Outcome::Done));
+            }
+            if store.release_held_trash(&parent, &node.name, node.ino)? > 0 {
+                return Ok(Prep::Skip(Outcome::Replan));
             }
             if let Some((from, to)) = store.drive_crossing(&node)? {
                 let across_instances = from.as_ref().is_some_and(|z| z.member)
@@ -1081,6 +1090,32 @@ mod tests {
         );
         let ops = s.ops(true).unwrap();
         assert_eq!((ops.len(), ops[0].attempts), (1, 1));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn new_item_releases_the_held_deletion_of_its_name() {
+        // `rm a.txt; echo x > a.txt`: the held trash of the old a.txt must go first.
+        let c = Client::new(&Credentials {
+            instance: "http://127.0.0.1:1".into(),
+            access_token: "t".into(),
+        })
+        .unwrap();
+        let mut s = Store::open_in_memory().unwrap();
+        crate::store::tests::initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_trash(f.ino, 30.0, false).unwrap();
+        let n = s.create_local_file("d1", "a.txt").unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-rel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("1");
+        std::fs::write(&p, b"x").unwrap();
+        s.enqueue_upload(n.ino, None, p.to_str().unwrap(), &md5_base64(b"x"), 1)
+            .unwrap();
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.replan, st.held), (1, 1));
+        let trash = s.ops(true).unwrap().into_iter().find(|o| o.kind == "trash").unwrap();
+        assert_eq!(trash.not_before, 0.0, "released");
         std::fs::remove_dir_all(dir).ok();
     }
 
