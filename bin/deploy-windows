@@ -75,11 +75,10 @@ EOF
 }
 # Installed version: the uninstall entry (the exe's file version cannot hold 0.1.<yymmddHHMM>: 16-bit fields).
 app_version() { $PS "$UNINSTALL_ENTRY.DisplayVersion" 2>/dev/null | tr -d '\r' | head -1 || true; }
-# JSON-RPC call over the service's named pipe (`twake-vfs rpc`; PowerShell 5.1 wants \" in native arguments).
+# JSON-RPC call over the service's named pipe: `twake-vfs rpc <method> -` reads the parameters on stdin
+# (PowerShell 5.1 mangles quotes in the arguments of native programs).
 rpc() {
-  local params="${2:-"{}"}"
-  params="${params//\"/\\\"}"
-  $PS "& \"$VFS\" rpc $1 '$params'" 2>/dev/null | tr -d '\r' || true
+  printf '%s' "${2:-"{}"}" | $PS "[Console]::In.ReadToEnd() | & \"$VFS\" rpc $1 -" 2>/dev/null | tr -d '\r' || true
 }
 procs() { $PS "@(Get-Process $1 -ErrorAction SilentlyContinue | Where-Object SessionId -eq 1).Count" 2>/dev/null | tr -d '\r' | tail -1; }
 app_running() { [ "$(procs twake-desktop-ng)" -gt 0 ]; }
@@ -128,8 +127,17 @@ if ($entry) {
   Start-Sleep 2; Write-Output "previous install removed ($inst)"
 }
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TwakeDesktopNG.Sync' -ErrorAction SilentlyContinue
+# Leftovers of an unregistered sync root are not always deletable at once (orphan placeholders, files in use):
+# what remains is renamed, never reused (the service would upload it as new files).
 foreach ($p in @($d, "$env:APPDATA\Twake Desktop NG", "$env:USERPROFILE\Twake Drive")) {
-  if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue; Write-Output "removed $p" }
+  if (-not (Test-Path $p)) { continue }
+  cmd /c rd /s /q "`"$p`"" 2>$null
+  if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
+  if (Test-Path $p) {
+    $old = "$p.old-$(Get-Date -Format yyyyMMddHHmmss)"
+    Rename-Item $p $old -ErrorAction SilentlyContinue
+    if (Test-Path $p) { Write-Output "CANNOT REMOVE $p" } else { Write-Output "set aside $p -> $old" }
+  } else { Write-Output "removed $p" }
 }
 Get-ScheduledTask TwakeDesktopNG-* -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
 EOF

@@ -86,6 +86,7 @@ enum Cmd {
     /// `rpc item.info '{"path":"/Docs/a.docx"}'`, `rpc subscribe --follow`.
     Rpc {
         method: String,
+        /// JSON parameters; `-` reads them from stdin.
         #[arg(default_value = "{}")]
         params: String,
         /// Keep printing notifications (for `subscribe`).
@@ -280,6 +281,14 @@ pub fn main() -> Result<()> {
             params,
             follow,
         } => {
+            // "-": JSON read from stdin (PowerShell 5.1 mangles quotes in native arguments).
+            let params = if params == "-" {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+                s
+            } else {
+                params
+            };
             let params: serde_json::Value =
                 serde_json::from_str(&params).context("params: JSON expected")?;
             let resp = rpc::call(&data_dir, &method, params, follow)?;
@@ -408,6 +417,44 @@ fn state(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// First start with this data dir (empty local base) on a folder that already has content:
+/// files of another sign-in, of an uninstalled version, or the user's own. The scan would take
+/// them all for new local files and upload them (as conflict copies next to the server's).
+/// The folder is renamed `<root> (ancien <date>)` instead: nothing is sent, nothing is lost.
+fn set_aside_foreign_root(root: &Path, local_db: &Path) -> Result<()> {
+    let fresh = !local_db.exists() || local::LocalDb::open(local_db)?.all()?.is_empty();
+    let has_content = std::fs::read_dir(root)
+        .map(|mut rd| {
+            rd.any(|e| e.is_ok_and(|e| !engine::ignored(&e.file_name().to_string_lossy())))
+        })
+        .unwrap_or(false);
+    if !fresh || !has_content {
+        return Ok(());
+    }
+    let stamp = format!(
+        "{} {}",
+        twake_core::util::today_utc(),
+        engine::now() % 86400
+    );
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Twake Drive".into());
+    let aside = root.with_file_name(format!("{name} (ancien {stamp})"));
+    std::fs::rename(root, &aside).with_context(|| {
+        format!(
+            "{} is not empty and is not known to this service: move its content away first",
+            root.display()
+        )
+    })?;
+    tracing::warn!(
+        from = %root.display(),
+        to = %aside.display(),
+        "folder not empty at first start: set aside (nothing uploaded)"
+    );
+    Ok(())
+}
+
 fn run(
     root: &Path,
     data_dir: &Path,
@@ -419,6 +466,7 @@ fn run(
     let started = std::time::Instant::now();
     cf::ensure_dir(data_dir)?;
     let work_dir = cf::ensure_dir(&data_dir.join("work"))?;
+    set_aside_foreign_root(root, &data_dir.join("vfs.db"))?;
     cf::ensure_dir(root)?;
     let db_path = data_dir.join("twake.db");
     let creds = account.as_ref().map(|(a, _)| Credentials {
