@@ -22,7 +22,9 @@ SESSION_ENV='export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=
 
 # Quit the running app as "Quitter" does (older versions crashed on SIGTERM under X11: crash report dialog).
 vm 'cat > /tmp/dbusmenu.py' < app/tests/e2e/dbusmenu.py
-QUIT_APP='python3 /tmp/dbusmenu.py click "Quitter Twake Desktop NG" >/dev/null 2>&1
+# (label since 2026-12-15, then the label of older installed versions)
+QUIT_APP='python3 /tmp/dbusmenu.py click "Quitter (la synchronisation continue)" >/dev/null 2>&1 ||
+  python3 /tmp/dbusmenu.py click "Quitter Twake Desktop NG" >/dev/null 2>&1
   for _ in $(seq 1 15); do pgrep -f "twake-desktop-n[g]( |$)|electron/[e]lectron" >/dev/null || break; sleep 1; done'
 
 echo "== stop every running Twake Desktop NG UI (development, AppImage, older package) and test units"

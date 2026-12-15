@@ -3,8 +3,18 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { DiskInfo, NetCheck, SystemChecks } from '../shared/ipc';
+
+export const OFFICE_EXT = /\.(docx|xlsx|pptx)$/i;
+
+/** Office files to open given on the command line ("Ouvrir avec Twake Desktop NG", --open-file=…): the Linux
+ *  desktop entry passes %U (local files may come as file:// URIs, Nautilus), the Windows association
+ *  `twake-desktop-ng.exe "%1"` (a plain path; in `second-instance`, Chromium may add its own switches). */
+export function filesToOpen(args: string[]): string[] {
+  return args.flatMap(a => a.startsWith('--open-file=') ? [a.slice(12)]
+    : (!a.startsWith('-') && OFFICE_EXT.test(a) ? [a.startsWith('file://') ? fileURLToPath(a) : a] : []));
+}
 
 const run = (cmd: string, args: string[]) => new Promise<string | null>(resolve => {
   execFile(cmd, args, { timeout: 3000 }, (err, stdout) => resolve(err ? null : stdout));

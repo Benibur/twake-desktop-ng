@@ -422,6 +422,30 @@ pub(crate) const V_PARENT: &str = "vis_parent";
 pub(crate) const V_NAME: &str = "vis_name";
 pub(crate) const V_TRASHED: &str = "coalesce(l_trashed, trashed)";
 
+/// SQL condition (on the `nodes` row aliased `a`) that holds for the rows never shown in the
+/// mount although visible in the store, besides the trash (filtered by id where needed):
+/// - the platform's "Partages reçus" folder once empty of visible items: its content is folded
+///   at the root (`fold_shared_with_me`; 2.3);
+/// - the "<drive>.url" shortcut the platform drops at the root for each shared drive, which is
+///   already shown under "Drives partagés" (2.4). Matched by name, as the platform writes it
+///   (`cleanFilename` of cozy-stack: `<>:"/\|?*` become `-`).
+pub(crate) fn hidden_sql(a: &str) -> String {
+    let mut clean = "s.name".to_owned();
+    for c in ['<', '>', ':', '"', '/', '\\', '|', '?', '*'] {
+        clean = format!("replace({clean}, '{c}', '-')");
+    }
+    format!(
+        "(({a}.id = '{swm}' AND NOT EXISTS (SELECT 1 FROM nodes h WHERE h.vis_parent = {a}.id \
+           AND coalesce(h.l_trashed, h.trashed) = 0)) \
+         OR ({a}.kind = 'file' AND {a}.mime = '{mime}' AND {a}.vis_parent = '{root}' \
+           AND EXISTS (SELECT 1 FROM shares s WHERE s.kind = 'drive' \
+             AND {clean} || '.url' = {a}.vis_name)))",
+        swm = crate::SHARED_WITH_ME_DIR_ID,
+        mime = crate::SHORTCUT_MIME,
+        root = ROOT_DIR_ID,
+    )
+}
+
 pub(crate) const NODE_COLS: &str = "ino, id, coalesce(l_parent_id, parent_id) AS v_parent_id, \
     coalesce(l_name, name) AS v_name, kind, coalesce(l_size, size) AS v_size, \
     coalesce(l_md5, md5) AS v_md5, mime, executable, rev, coalesce(l_mtime, mtime) AS v_mtime, \
@@ -539,6 +563,8 @@ impl Store {
              VALUES (1, ?1, NULL, '', 'directory', '', 0)",
             params![ROOT_DIR_ID],
         )?;
+        // Databases written before 2.3 still have the shares under "Partages reçus".
+        fold_shared_with_me(&tx)?;
         tx.commit()?;
         Ok(Self {
             conn,
@@ -613,6 +639,9 @@ impl Store {
         let tx = self.conn.transaction()?;
         let changes: Vec<&Change> = page.results.iter().collect();
         let (stats, obsolete, gone_inos) = apply_changes(&tx, feed, &changes, &locked)?;
+        if feed == PERSONAL_FEED {
+            fold_shared_with_me(&tx)?;
+        }
         tx.execute(
             "INSERT INTO feeds (feed, last_seq, updated_at) VALUES (?1, ?2, ?3) \
              ON CONFLICT (feed) DO UPDATE SET last_seq = excluded.last_seq, updated_at = excluded.updated_at",
@@ -668,6 +697,7 @@ impl Store {
             obsolete.extend(ob);
             gone.extend(g);
         }
+        fold_shared_with_me(&tx)?;
         tx.commit()?;
         self.gone.borrow_mut().extend(gone);
         Ok((total, obsolete))
@@ -767,8 +797,9 @@ impl Store {
     /// Visible child `name` of directory `parent_id` (trash excluded).
     pub fn child(&self, parent_id: &str, name: &str) -> Result<Option<Node>> {
         let sql = format!(
-            "SELECT {NODE_COLS} FROM nodes WHERE {V_PARENT} = ?1 AND {V_NAME} = ?2 \
-             AND {V_TRASHED} = 0 AND id != ?3 ORDER BY ino LIMIT 1"
+            "SELECT {NODE_COLS} FROM nodes a WHERE {V_PARENT} = ?1 AND {V_NAME} = ?2 \
+             AND {V_TRASHED} = 0 AND id != ?3 AND NOT {} ORDER BY ino LIMIT 1",
+            hidden_sql("a")
         );
         Ok(self
             .conn
@@ -820,8 +851,9 @@ impl Store {
     /// Visible children of directory `parent_id`, sorted by name.
     pub fn children(&self, parent_id: &str) -> Result<Vec<Node>> {
         let sql = format!(
-            "SELECT {NODE_COLS} FROM nodes WHERE {V_PARENT} = ?1 AND {V_TRASHED} = 0 AND id != ?2 \
-             ORDER BY v_name"
+            "SELECT {NODE_COLS} FROM nodes a WHERE {V_PARENT} = ?1 AND {V_TRASHED} = 0 AND id != ?2 \
+             AND NOT {} ORDER BY v_name",
+            hidden_sql("a")
         );
         let mut st = self.conn.prepare_cached(&sql)?;
         let rows = st.query_map(params![parent_id, TRASH_DIR_ID], Node::from_row)?;
@@ -901,8 +933,9 @@ impl Store {
                UNION ALL \
                SELECT n.id, n.kind, coalesce(n.l_size, n.size) FROM t CROSS JOIN nodes n \
                  ON n.vis_parent = t.id \
-               WHERE {V_TRASHED} = 0 AND n.id != ?2 AND t.kind = 'directory') \
-             SELECT kind, count(*), coalesce(sum(size), 0) FROM t WHERE id != ?1 GROUP BY kind"
+               WHERE {V_TRASHED} = 0 AND n.id != ?2 AND t.kind = 'directory' AND NOT {hidden}) \
+             SELECT kind, count(*), coalesce(sum(size), 0) FROM t WHERE id != ?1 GROUP BY kind",
+            hidden = hidden_sql("n")
         ))?;
         let rows = st.query_map(params![ROOT_DIR_ID, TRASH_DIR_ID], |r| {
             Ok((
@@ -1933,7 +1966,14 @@ impl Store {
             .as_deref()
             .and_then(parse_rfc3339)
             .unwrap_or_else(now);
-        let parent = doc.dir_id.clone().or(old_parent.clone());
+        // A share folded at the root (2.3) keeps its place when the server answers with the
+        // platform's "Partages reçus" folder as parent.
+        let parent = match doc.dir_id.as_deref() {
+            Some(crate::SHARED_WITH_ME_DIR_ID) if old_parent.as_deref() == Some(ROOT_DIR_ID) => {
+                Some(ROOT_DIR_ID.to_owned())
+            }
+            _ => doc.dir_id.clone().or(old_parent.clone()),
+        };
         let name = doc.name.clone().unwrap_or(old_name.clone());
         let md5 = doc.md5sum.clone().or(old_md5.clone());
         tx.execute(
@@ -2362,6 +2402,24 @@ fn apply_changes(
     Ok((stats, obsolete, gone_inos))
 }
 
+/// Shows the content of the platform's "Partages reçus" folder (received folder and file
+/// sharings, pending invitations) at the root of the mount, the folder itself being hidden
+/// (Ben, 2026-12-15, 2.3): the server parent of these rows is recorded as the root, like the
+/// root of a shared drive is recorded under "Drives partagés". A local rename or move then
+/// sends the real root as `dir_id`, which only takes the item out of the technical folder.
+/// An item whose name is already taken at the root stays in the folder (which then shows).
+fn fold_shared_with_me(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE nodes SET parent_id = ?1, \
+           b_parent_id = CASE WHEN b_parent_id = ?2 THEN ?1 ELSE b_parent_id END \
+         WHERE parent_id = ?2 AND feed = ?3 \
+           AND NOT EXISTS (SELECT 1 FROM nodes r WHERE r.vis_parent = ?1 \
+             AND r.vis_name = nodes.vis_name AND coalesce(r.l_trashed, r.trashed) = 0 \
+             AND r.id != nodes.id)",
+        params![ROOT_DIR_ID, crate::SHARED_WITH_ME_DIR_ID, PERSONAL_FEED],
+    )
+}
+
 fn upsert_doc(
     st: &mut rusqlite::CachedStatement<'_>,
     change: &Change,
@@ -2434,6 +2492,182 @@ pub(crate) mod tests {
             r#"{{"id":"{id}","seq":"{seq}","doc":{{"_id":"{id}","_rev":"{rev}","type":"directory",
             "name":"{name}","dir_id":"{parent}","path":"{path}"}}}}"#
         )
+    }
+
+    /// 2.3 / 2.4: "Partages reçus" is hidden, its content shown at the root (unless the name is
+    /// taken there); the "<drive>.url" shortcut of a shared drive we are a member of is hidden.
+    #[test]
+    fn shared_with_me_folded_and_drive_shortcut_hidden() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let swm = crate::SHARED_WITH_ME_DIR_ID;
+        let shortcut = |id: &str, name: &str, seq: &str| {
+            format!(
+                r#"{{"id":"{id}","seq":"{seq}","doc":{{"_id":"{id}","_rev":"1-u","type":"file",
+                "name":"{name}","dir_id":"{ROOT_DIR_ID}","size":"60","md5sum":"m",
+                "mime":"application/internet-shortcut","trashed":false}}}}"#
+            )
+        };
+        let p = page(&format!(
+            r#"{{"last_seq":"12-a","pending":0,"results":[{},{},{},{},{},{},{}]}}"#,
+            dir(
+                swm,
+                "1-s",
+                ROOT_DIR_ID,
+                "Partages reçus",
+                "/Partages reçus",
+                "6-a"
+            ),
+            dir(
+                "sh1",
+                "1-p",
+                swm,
+                "Projet partagé",
+                "/Partages reçus/Projet partagé",
+                "7-a"
+            ),
+            file("sf1", "1-x", "sh1", "Lisez-moi.txt", "8-a"),
+            // Same name as an item of the root: stays in "Partages reçus".
+            dir("sh2", "1-q", swm, "Docs", "/Partages reçus/Docs", "9-a"),
+            shortcut("u1", "Drive Équipe.url", "10-a"),
+            shortcut("u2", "Drive -Projets- Q1.url", "11-a"),
+            shortcut("u3", "Invitation.url", "12-a"),
+        ));
+        s.apply_page("personal", &p).unwrap();
+        let names = |s: &Store, id: &str| -> Vec<String> {
+            s.children(id)
+                .unwrap()
+                .into_iter()
+                .map(|n| n.name)
+                .collect()
+        };
+        // Not a member of any drive yet: every shortcut shows.
+        assert_eq!(
+            names(&s, ROOT_DIR_ID),
+            vec![
+                "Docs",
+                "Drive -Projets- Q1.url",
+                "Drive Équipe.url",
+                "Invitation.url",
+                "Partages reçus",
+                "Projet partagé"
+            ]
+        );
+        assert_eq!(names(&s, swm), vec!["Docs"]);
+        let sh1 = s
+            .resolve("/Projet partagé")
+            .unwrap()
+            .expect("folded at the root");
+        assert_eq!(sh1.parent_id.as_deref(), Some(ROOT_DIR_ID));
+        assert!(
+            s.resolve("/Projet partagé/Lisez-moi.txt")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(s.path_of(&sh1).unwrap(), "/Projet partagé");
+        // Member of the drives (names as in the sharing; the platform replaces `<>:"/\|?*`).
+        for (sid, name) in [("drv1", "Drive Équipe"), ("drv2", "Drive /Projets? Q1")] {
+            s.upsert_share(&Share {
+                sharing_id: sid.into(),
+                kind: "drive".into(),
+                root_id: format!("{sid}-root"),
+                name: name.into(),
+                read_only: false,
+                owner: None,
+                instance: None,
+            })
+            .unwrap();
+        }
+        assert!(s.child(ROOT_DIR_ID, "Drive Équipe.url").unwrap().is_none());
+        assert!(s.resolve("/Drive -Projets- Q1.url").unwrap().is_none());
+        assert!(
+            s.resolve("/Invitation.url").unwrap().is_some(),
+            "other shortcuts stay"
+        );
+        // The clashing item leaves the root: "Docs" is folded, "Partages reçus" disappears.
+        let docs = s.resolve("/Docs").unwrap().unwrap();
+        s.local_move(docs.ino, ROOT_DIR_ID, "Docs perso").unwrap();
+        let again = page(&format!(
+            r#"{{"last_seq":"13-a","pending":0,"results":[{}]}}"#,
+            dir("sh2", "2-q", swm, "Docs", "/Partages reçus/Docs", "13-a"),
+        ));
+        s.apply_page("personal", &again).unwrap();
+        assert_eq!(
+            names(&s, ROOT_DIR_ID),
+            vec!["Docs", "Docs perso", "Invitation.url", "Projet partagé"]
+        );
+        assert!(s.child(ROOT_DIR_ID, "Partages reçus").unwrap().is_none());
+        assert_eq!(s.tree_stats().unwrap().visible_dirs, 3);
+        // A new change of a folded share keeps it at the root.
+        let upd = page(&format!(
+            r#"{{"last_seq":"14-a","pending":0,"results":[{}]}}"#,
+            dir(
+                "sh1",
+                "2-p",
+                swm,
+                "Projet partagé",
+                "/Partages reçus/Projet partagé",
+                "14-a"
+            ),
+        ));
+        s.apply_page("personal", &upd).unwrap();
+        assert!(s.resolve("/Projet partagé").unwrap().is_some());
+        // A local rename of a folded share is a plain rename at the root (sent with the real
+        // root as dir_id, which takes it out of the technical folder on the server).
+        let sh1 = s.resolve("/Projet partagé").unwrap().unwrap();
+        s.local_move(sh1.ino, ROOT_DIR_ID, "Projet").unwrap();
+        let n = s.node_by_ino(sh1.ino).unwrap().unwrap();
+        assert_eq!(n.parent_id.as_deref(), Some(ROOT_DIR_ID));
+        assert!(s.resolve("/Projet/Lisez-moi.txt").unwrap().is_some());
+    }
+
+    /// Databases written before 2.3 are folded when opened.
+    #[test]
+    fn shared_with_me_folded_on_open() {
+        let tmp = std::env::temp_dir().join(format!("tdesk-swm-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("store.db");
+        {
+            let mut s = Store::open(&path).unwrap();
+            initial(&mut s);
+            let swm = crate::SHARED_WITH_ME_DIR_ID;
+            let p = page(&format!(
+                r#"{{"last_seq":"7-a","pending":0,"results":[{},{}]}}"#,
+                dir(
+                    swm,
+                    "1-s",
+                    ROOT_DIR_ID,
+                    "Partages reçus",
+                    "/Partages reçus",
+                    "6-a"
+                ),
+                dir(
+                    "sh1",
+                    "1-p",
+                    swm,
+                    "Projet partagé",
+                    "/Partages reçus/Projet partagé",
+                    "7-a"
+                ),
+            ));
+            s.apply_page("personal", &p).unwrap();
+            // As an older version left it.
+            s.conn
+                .execute(
+                    "UPDATE nodes SET parent_id = ?1 WHERE id = 'sh1'",
+                    params![swm],
+                )
+                .unwrap();
+            assert!(
+                s.resolve("/Partages reçus/Projet partagé")
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let s = Store::open(&path).unwrap();
+        assert!(s.resolve("/Projet partagé").unwrap().is_some());
+        assert!(s.resolve("/Partages reçus").unwrap().is_none());
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     pub(crate) fn initial(store: &mut Store) {

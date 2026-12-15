@@ -25,9 +25,9 @@ const check = (name, ok, detail = '') => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const sh = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-async function launch(name, env = {}) {
+async function launch(name, env = {}, { keep = false } = {}) {
   const userData = `/tmp/tdesk-e2e-${name}`;
-  fs.rmSync(userData, { recursive: true, force: true });
+  if (!keep) fs.rmSync(userData, { recursive: true, force: true });
   const app = await electron.launch({
     executablePath: ELECTRON,
     args: ['--no-sandbox', '.'],
@@ -220,7 +220,7 @@ async function testTrayMenu() {
     const l = labels(layout).map(s => s.replace(/ /g, ' '));
     fs.writeFileSync(path.join(OUT, 'tray-menu-conflict.json'), JSON.stringify(layout, null, 2));
     check('Menu : ligne d\'état', l[0] === '2 conflits à résoudre', l[0]);
-    for (const want of ['Ouvrir Twake Desktop', 'Préférences', 'Répertoires synchronisés', 'Activité récente', 'Résoudre 2 conflits…', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', 'Quitter Twake Desktop NG'])
+    for (const want of ['Ouvrir Twake Desktop', 'Préférences', 'Répertoires synchronisés', 'Activité récente', 'Résoudre 2 conflits…', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', 'Quitter (la synchronisation continue)'])
       check(`Menu : « ${want} »`, l.includes(want));
     // Priority actions right after the state lines, "Ouvrir Twake web" low in the menu (Ben, 15 December).
     const firstAction = l.indexOf('Ouvrir Twake Desktop');
@@ -427,6 +427,13 @@ async function testConflicts() {
     check('Nouveau conflit poussé par le service → menu « Résoudre 1 conflit… »', menu.some(i => i.label === 'Résoudre 1 conflit…'));
     const log = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
     check('Notification système du conflit (si un démon de notification est présent)', true, log.includes('"notification"') ? 'notification émise' : 'Notification.isSupported() = false dans le conteneur');
+    // C.2: move into a shared drive of another instance -> activity row + notification.
+    await hook(app, 'mock', ['mock.activity', { kind: 'moved_to_drive', data: { path: '/Drives partagés/Drive Équipe/Budget.xlsx', drive: 'Drive Équipe', history: false } }]);
+    await sleep(1000);
+    const recent = (await hook(app, 'trayMenu')).find(i => i.label === 'Activité récente')?.submenu ?? [];
+    check('Déplacement vers le drive d\'une autre instance : dans l\'activité récente', recent.some(i => i.label?.startsWith('Budget.xlsx — Déplacé dans « Drive Équipe »')), recent.map(i => i.label).slice(0, 2).join(' | '));
+    const log3 = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
+    check('Déplacement vers le drive d\'une autre instance : notification (si un démon de notification est présent)', true, log3.includes('"kind":"moved_to_drive"') ? 'notification émise' : 'Notification.isSupported() = false dans le conteneur');
   } catch (e) {
     check('Conflits : déroulé complet', false, String(e.message || e).split('\n')[0]);
   } finally { await close(app); }
@@ -441,7 +448,7 @@ async function testFlow() {
   const home = process.env.HOME || '/root';
   const mnt = `${home}/Twake Drive`;
   const sock = `${home}/.local/share/twake-desktop/twake-sync.sock`;
-  const app = await launch('flow', { TDESK_SERVICE_MODE: 'spawn' });
+  let app = await launch('flow', { TDESK_SERVICE_MODE: 'spawn' });
   const pidFile = path.join(app.userData, 'run', 'twake-sync.pid');
   const pid = () => { try { return Number(fs.readFileSync(pidFile, 'utf8')); } catch { return 0; } };
   const alive = p => { try { process.kill(p, 0); return true; } catch { return false; } };
@@ -490,6 +497,16 @@ async function testFlow() {
     await hook(app, 'trayAction', ['restart-service']);
     check('Relancer le service : nouveau processus', await waitFor(() => pid() && pid() !== before && alive(pid()) && !alive(before), 20000), `${before} → ${pid()}`);
     check('Relancer le service : l\'interface se reconnecte, à jour', await waitFor(async () => { const x = await hook(app, 'state'); return x.connected && x.status?.state === 'up_to_date'; }, 60000));
+    // Quit + relaunch the app (no systemd here: spawn mode): the running service is kept (A.2).
+    const kept = pid();
+    // (bounded: a service holding the app's inherited descriptors used to keep Playwright waiting forever)
+    check('Quitter : l\'application se ferme', await Promise.race([close(app).then(() => true), sleep(30000).then(() => false)]));
+    check('Quitter : le service continue', alive(kept), `pid ${kept}`);
+    app = await launch('flow', { TDESK_SERVICE_MODE: 'spawn' }, { keep: true });
+    // (the test hooks exist once the app is ready: evaluate throws before)
+    check('Relance de l\'application : l\'interface se reconnecte au même service', await waitFor(async () => { const x = await hook(app, 'state').catch(() => null); return x?.connected && x.status?.state === 'up_to_date'; }, 60000));
+    const log2 = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
+    check('Relance de l\'application : service gardé (même pid, non relancé)', pid() === kept && alive(kept) && log2.includes('"service-kept"'), `${kept} → ${pid()}`);
     // Sign-out: service stopped, mount gone, account deleted.
     const last = pid();
     await hook(app, 'openView', ['preferences', { tab: 'account' }]);

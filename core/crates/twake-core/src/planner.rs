@@ -83,7 +83,7 @@ impl std::str::FromStr for Resolution {
 impl Store {
     /// Free name in `parent_id` derived from `name` with a conflict suffix.
     pub fn free_conflict_name(&self, parent_id: &str, name: &str, who: &str) -> Result<String> {
-        let date = crate::util::today_utc();
+        let date = crate::util::today_local();
         let base = conflict_name(name, who, &date);
         let mut candidate = base.clone();
         let mut i = 2;
@@ -663,7 +663,7 @@ mod tests {
             (orig.md5.as_deref(), orig.local_content),
             (Some("theirs"), false)
         );
-        let date = crate::util::today_utc();
+        let date = crate::util::today_local();
         let copy = s
             .resolve(&format!("/Docs/a (conflit Claire {date}).txt"))
             .unwrap()
@@ -745,7 +745,7 @@ mod tests {
             (Some("theirs"), false)
         );
         assert!(orig.base.is_none(), "original is clean again: {orig:?}");
-        let date = crate::util::today_utc();
+        let date = crate::util::today_local();
         let copy = s
             .resolve(&format!("/Docs/a (conflit Claire {date}).txt"))
             .unwrap()

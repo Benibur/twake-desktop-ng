@@ -13,7 +13,8 @@ jget() { python3 -c 'import json,sys; print(json.loads(sys.argv[1])[sys.argv[2]]
 md5b64() { python3 -c 'import base64,hashlib,sys; print(base64.b64encode(hashlib.md5(open(sys.argv[1],"rb").read()).digest()).decode())' "$1"; }
 ALICE="python3 -I /tests/srvapi.py /out/token.json"
 BOB="python3 -I /tests/srvapi.py /out/token-bob.json"
-F="Partages reçus/Projet partagé"
+# The platform's "Partages reçus" folder is hidden, its content shown at the root (2.3).
+F="Projet partagé"
 DRV="Drives partagés/Drive Équipe"
 settle() { # settle <data-dir> <timeout_s>
   local t; t=$(date +%s.%N)
@@ -37,7 +38,9 @@ cp /out/token-claire.json /out/token-claire.json 2>/dev/null
 mount_as claire /mnt/s-claire /out/s-claire
 C=/mnt/s-claire
 twake-sync --data-dir /out/s-claire stats | python3 -c 'import json,sys; s=json.load(sys.stdin)["shares"]; print("shares:", [(x["kind"], x["name"], x["read_only"]) for x in s])'
-[ -d "$C/$F" ] && [ -d "$C/$DRV" ] && pass "shared folder (Partages reçus) and drive (Drives partagés) visible" || fail "missing: $(ls "$C" "$C/Drives partagés" 2>&1 | tr '\n' ' ')"
+[ -d "$C/$F" ] && [ -d "$C/$DRV" ] && pass "shared folder (at the root) and drive (Drives partagés) visible" || fail "missing: $(ls "$C" "$C/Drives partagés" 2>&1 | tr '\n' ' ')"
+[ ! -e "$C/Partages reçus" ] && pass "technical folder \"Partages reçus\" hidden (2.3)" || fail "\"Partages reçus\" shown: $(ls "$C/Partages reçus" | tr '\n' ' ')"
+[ ! -e "$C/Drive Équipe.url" ] && ! ls "$C" | grep -q '[.]url$' && pass "shortcuts of the shared drives hidden at the root (2.4)" || fail "shortcut shown: $(ls "$C" | tr '\n' ' ')"
 grep -q "Alice" "$C/$F/Lisez-moi.txt" && pass "read in the shared folder" || fail "read folder"
 A_CHARTE=$($ALICE meta "/Drive Équipe/Charte.txt")
 [ "$(md5b64 "$C/$DRV/Charte.txt")" = "$(jget "$A_CHARTE" md5)" ] && pass "read in the drive (download through /sharings/drives/:id/download), md5 = alice's" || fail "read drive"

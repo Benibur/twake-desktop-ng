@@ -794,14 +794,27 @@ fn apply(
             let renamed = store.adopt_drive_move(op.ino, &doc, dest_zone)?;
             tracing::info!(old = %id, new = %doc.id, kept = (*id == doc.id), renamed,
                 "moved across a shared drive boundary");
-            log_done(
-                store,
-                "moved",
-                op.ino,
-                serde_json::json!({"from_drive": crate::drive_of(&from),
-                    "to_drive": dest_zone.as_ref().map(|z| z.sharing_id.clone()),
-                    "same_id": *id == doc.id}),
-            );
+            let mut data = serde_json::json!({"from_drive": crate::drive_of(&from),
+                "to_drive": dest_zone.as_ref().map(|z| z.sharing_id.clone()),
+                "same_id": *id == doc.id});
+            match dest_zone.as_ref().filter(|_| *id != doc.id) {
+                // Into a shared drive hosted on another instance: the server copied the item
+                // (new id) and its version history stayed behind. The UI tells the user, who
+                // could not be asked before (a drag and drop is a mere rename; Ben, 2026-12-15,
+                // C.2): `moved_to_drive` replaces `moved`.
+                Some(z) => {
+                    let share = store
+                        .shares()?
+                        .into_iter()
+                        .find(|s| s.sharing_id == z.sharing_id);
+                    data["drive"] = serde_json::json!(share.as_ref().map(|s| s.name.clone()));
+                    data["owner"] = serde_json::json!(share.and_then(|s| s.owner));
+                    data["instance"] = serde_json::json!(z.instance);
+                    data["history"] = serde_json::json!(false);
+                    log_done(store, "moved_to_drive", op.ino, data);
+                }
+                None => log_done(store, "moved", op.ino, data),
+            }
             Ok(Outcome::Done)
         }
         (Req::DriveMove { id, .. }, Err(e)) => match e {
@@ -1026,6 +1039,84 @@ mod tests {
         );
         assert_eq!(seen[1].3.as_deref(), Some("1-s"));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// C.2: a move into a shared drive of another instance (new id) is logged as
+    /// `moved_to_drive` with the drive's name; on the same instance (same id) it stays `moved`.
+    #[test]
+    fn move_into_drive_of_another_instance_is_announced() {
+        use crate::store::Share;
+        use crate::store::tests::{dir as dir_change, file, initial, page};
+        let new_id = Arc::new(Mutex::new(true));
+        let new_id2 = new_id.clone();
+        let (base, log) = testserver::start(Arc::new(move |req| {
+            assert_eq!(
+                (req.method.as_str(), req.target.as_str()),
+                ("POST", "/sharings/drives/move")
+            );
+            let v: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let src = v["source"]["file_id"].as_str().unwrap().to_owned();
+            let id = if *new_id2.lock().unwrap() {
+                format!("{src}-copy")
+            } else {
+                src
+            };
+            let body = format!(
+                r#"{{"data":{{"type":"io.cozy.files","id":"{id}","meta":{{"rev":"1-n"}},
+                  "attributes":{{"type":"file","name":"a.txt","dir_id":"dsub","size":"3","md5sum":"x"}}}}}}"#
+            );
+            (200, body.into_bytes())
+        }));
+        let c = Client::new(&Credentials {
+            instance: base,
+            access_token: "t".into(),
+        })
+        .unwrap();
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.upsert_share(&Share {
+            sharing_id: "S1".into(),
+            kind: "drive".into(),
+            root_id: "droot".into(),
+            name: "Drive Équipe".into(),
+            read_only: false,
+            owner: Some("Alice".into()),
+            instance: Some("https://alice.example".into()),
+        })
+        .unwrap();
+        s.ensure_drive_root("S1", "droot", "Drive Équipe").unwrap();
+        let p = page(&format!(
+            r#"{{"last_seq":"1-d","pending":0,"results":[{}]}}"#,
+            dir_change("dsub", "1-s", "droot", "Sub", "/Sub", "1-d"),
+        ));
+        s.apply_page("drive:S1", &p).unwrap();
+        // A second personal file (f1 comes from `initial`).
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","pending":0,"results":[{}]}}"#,
+                file("f2", "1-f", "d1", "b.txt", "6-a")
+            )),
+        )
+        .unwrap();
+
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_move(f.ino, "dsub", "a.txt").unwrap();
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().done, 1);
+        let a = &s.activity_recent(1).unwrap()[0];
+        assert_eq!(a.kind, "moved_to_drive");
+        assert_eq!(a.data["drive"], "Drive Équipe");
+        assert_eq!(a.data["owner"], "Alice");
+        assert_eq!(a.data["history"], false);
+        assert_eq!(a.data["path"], "/Drives partagés/Drive Équipe/Sub/a.txt");
+
+        // Same instance (same id kept): an ordinary move.
+        *new_id.lock().unwrap() = false;
+        let f = s.node_by_id("f2").unwrap().unwrap();
+        s.local_move(f.ino, "dsub", "b.txt").unwrap();
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().done, 1);
+        assert_eq!(s.activity_recent(1).unwrap()[0].kind, "moved");
+        assert_eq!(log.lock().unwrap().len(), 2);
     }
 
     #[test]

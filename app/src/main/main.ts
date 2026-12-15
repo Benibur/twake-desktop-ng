@@ -7,7 +7,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ServiceClient, RpcError } from '../service/client';
 import { SocketTransport } from '../service/transport';
 import { defaultSocketPath, METHODS } from '../service/contract';
@@ -16,7 +15,7 @@ import { MockService, serveMock } from '../service/mock/server';
 import type { ScenarioName } from '../service/mock/scenarios';
 import { IPC } from '../shared/ipc';
 import type { AppsList, Bounds, PrefsTab, RpcReply, TwakeApp, UiAction, UiConfig, UiState, ViewName, WizardEvent } from '../shared/ipc';
-import { statusView } from '../shared/present';
+import { deviceName, driveMoveNotice, statusView } from '../shared/present';
 import { buildLinuxMenu, buildPanelContextMenu, tooltip } from '../shared/trayMenu';
 import type { TrayAction, TrayItem } from '../shared/trayMenu';
 import { AccountStore, binaryRunner } from './account';
@@ -28,7 +27,7 @@ import { setSyncService } from '../office/mount';
 import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
-import { diskInfo, hasTrayHost, launchRaised, netCheck, setLaunchAtLogin, systemChecks } from './system';
+import { diskInfo, filesToOpen, hasTrayHost, launchRaised, netCheck, OFFICE_EXT, setLaunchAtLogin, systemChecks } from './system';
 import { OfficeManager, registerOfficeSchemes } from '../office';
 import { startUpdater } from './updater';
 
@@ -91,11 +90,6 @@ if (TEST && process.env.TDESK_TEST_ACCOUNT && !config.get().account) config.set(
 
 // ---------------------------------------------------------------- office editor (lot 7, src/office)
 let office: OfficeManager | undefined;
-const OFFICE_EXT = /\.(docx|xlsx|pptx)$/i;
-/** Files to open given on the command line ("Open with Twake Desktop NG", --open-file=…). */
-// The desktop entry passes %U: local files may come as file:// URIs (Nautilus "Ouvrir avec").
-const filesToOpen = (args: string[]) => args.flatMap(a => a.startsWith('--open-file=') ? [a.slice(12)]
-  : (!a.startsWith('-') && OFFICE_EXT.test(a) ? [a.startsWith('file://') ? fileURLToPath(a) : a] : []));
 function officeAccount() {
   if (TEST && process.env.TDESK_TEST_TOKEN_FILE) {
     try { const t = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8')); return { instance: t.instance, accessToken: t.access_token }; } catch { return null; }
@@ -167,6 +161,7 @@ client.on('event', (ev: ServiceEvent) => {
   } else if (ev.type === 'activity') {
     hub.activity = [ev.entry, ...hub.activity.filter(a => a.id !== ev.entry.id)].slice(0, 50);
     if (ev.entry.kind === 'conflict') notifyConflict(ev.entry);
+    else if (ev.entry.kind === 'moved_to_drive') notifyDriveMove(ev.entry);
   } else if (ev.type === 'conflicts') {
     hub.conflicts = ev.conflicts;
   }
@@ -185,6 +180,15 @@ function notifyConflict(entry: ActivityEntry) {
   n.on('click', () => openView('conflict'));
   n.show();
   log('notification', { kind: 'conflict', path: entry.data.path });
+}
+
+/** Move into a shared drive of another instance (C.2): who gets access, history left behind. */
+function notifyDriveMove(entry: ActivityEntry) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ ...driveMoveNotice(entry), icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) });
+  n.on('click', () => openView('activity'));
+  n.show();
+  log('notification', { kind: 'moved_to_drive', path: entry.data.path, drive: entry.data.drive });
 }
 
 async function restartService() {
@@ -486,8 +490,7 @@ function closeAuthView() {
 
 async function startAuth(url: string, bounds: Bounds, sender: Electron.WebContents) {
   closeAuthView();
-  const deviceName = `Twake Desktop NG (${os.hostname()})`;
-  const oauthClient = await registerClient(url, deviceName, app.getVersion());
+  const oauthClient = await registerClient(url, deviceName(os.hostname()), app.getVersion());
   const pkce = makePkce();
   const state = crypto.randomBytes(16).toString('hex');
   authFlow = { url, client: oauthClient, state, verifier: pkce.verifier, sender };
@@ -667,7 +670,8 @@ app.whenReady().then(async () => {
     log: (event, data) => log(event, { component: 'office', ...data }), test: TEST,
   });
   await office.start().catch(e => log('office-start-failed', { error: String(e) }));
-  filesToOpen(argv).forEach(openOffice);
+  const openedFiles = filesToOpen(argv);
+  openedFiles.forEach(openOffice);
   await startMock();
   client.start();
   createTray();
@@ -678,6 +682,7 @@ app.whenReady().then(async () => {
   if (acc && config.get().launchAtLogin) applyLaunchAtLogin(true); // keeps the autostart command current
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
   else if (!acc) openView('wizard');
+  else if (openedFiles.length) { /* "Ouvrir avec Twake Desktop NG": only the editor */ }
   else if (!argv.includes('--hidden') && !TEST) openMain(); // started by the user (not the session autostart)
   else if (process.platform === 'linux' && !(await hasTrayHost())) {
     // Pure GNOME without the AppIndicator extension: no tray icon, show the main window anyway.

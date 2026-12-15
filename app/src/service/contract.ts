@@ -66,7 +66,9 @@ export interface ActivityEntry {
    * Known kinds (twake-sync): offline_read, offline, online, conflict, conflict_resolved,
    * rename_conflict, name_clash, restore, redownload, forbidden, quota_exceeded, pin, unpin,
    * pause, resume, pinned_downloaded.
-   * Also (twake-sync): uploaded, downloaded, created, renamed, trashed, evicted, resync. PROPOSED (mock): moved, prefetch_suspended.
+   * Also (twake-sync): uploaded, downloaded, created, renamed, moved, trashed, evicted, resync, moved_to_drive
+   * (moved into a shared drive of another instance: {path, drive, owner, instance, history: false}). PROPOSED
+   * (mock): prefetch_suspended.
    */
   kind: string;
   /** Kind-specific data; usually {path} and, for remote changes, {by}. */

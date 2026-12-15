@@ -121,6 +121,18 @@ module.exports = {
   win: {
     target: [{ target: 'nsis', arch: ['x64'] }],
     icon: 'dist/icons/icon.ico',
+    // Office documents open in the embedded editor (Ben, 2026-12-15; Linux: linux.mimeTypes). The NSIS installer
+    // registers one ProgID per extension in HKCU\Software\Classes (`name`: registry key, `description`: file type
+    // shown by Explorer); the command is `twake-desktop-ng.exe "%1"`, read by main.ts (filesToOpen), also through
+    // `second-instance` when the app already runs. installer.nsh translates the verb and cleans up on uninstall.
+    fileAssociations: [
+      { ext: 'docx', name: 'TwakeDesktopNG.docx', description: 'Document Word', role: 'Editor',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+      { ext: 'xlsx', name: 'TwakeDesktopNG.xlsx', description: 'Classeur Excel', role: 'Editor',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+      { ext: 'pptx', name: 'TwakeDesktopNG.pptx', description: 'Présentation PowerPoint', role: 'Editor',
+        mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
+    ],
   },
   nsis: {
     oneClick: true,

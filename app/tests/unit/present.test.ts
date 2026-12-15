@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeActivity, describeOp, formatBytes, formatDuration, formatRelative, statusView } from '../../src/shared/present';
+import { describeActivity, describeOp, driveMoveNotice, formatBytes, formatDuration, formatRelative, statusView } from '../../src/shared/present';
 import { buildLinuxMenu, buildPanelContextMenu } from '../../src/shared/trayMenu';
 import { buildScenario, SCENARIOS } from '../../src/service/mock/scenarios';
 
@@ -51,6 +51,14 @@ describe('rows', () => {
     expect(describeActivity({ id: 1, at: NOW - 120, kind: 'uploaded', data: { path: '/Projets/Lancement 2027/Plan de lancement.docx' } }, NOW))
       .toMatchObject({ name: 'Plan de lancement.docx', icon: 'check', kind: 'docx' });
     expect(describeActivity({ id: 2, at: NOW, kind: 'offline_read', data: { path: '/a/Cahier.pdf' } }, NOW).meta).toContain('non téléchargé');
+    const moved = { id: 3, at: NOW, kind: 'moved_to_drive', data: { path: '/Drives partagés/Drive Équipe/Budget.xlsx', drive: 'Drive Équipe', owner: 'Alice', history: false } };
+    expect(describeActivity(moved, NOW).meta).toContain('Déplacé dans « Drive Équipe » · historique non conservé');
+    // C.2: desktop notification after a move into a drive of another instance.
+    expect(driveMoveNotice(moved)).toEqual({
+      title: '« Budget.xlsx » déplacé dans « Drive Équipe »',
+      body: 'Les membres de ce drive partagé y ont désormais accès. Son historique des versions n\'a pas suivi.',
+    });
+    expect(driveMoveNotice({ id: 4, at: NOW, kind: 'moved_to_drive', data: { path: '/x/Notes' } }).title).toBe('« Notes » déplacé dans « un drive partagé »');
     expect(describeActivity({ id: 3, at: NOW, kind: 'pause', data: {} }, NOW).name).toBe('Pause');
     expect(describeActivity({ id: 4, at: NOW, kind: 'quota_exceeded', data: { path: '/x.bin' } }, NOW).icon).toBe('error');
   });
@@ -68,7 +76,7 @@ describe('tray menu', () => {
     const m = buildLinuxMenu({ status: d.status, connected: true, activity: d.activity.map((a, i) => ({ ...a, id: i + 1 })), now: NOW });
     expect(labels(m).map(l => nb(l ?? ''))).toEqual([
       '2 conflits à résoudre', '48,2 Go utilisés sur 100 Go', '---', 'Ouvrir Twake Desktop', 'Préférences', 'Répertoires synchronisés', '---',
-      'Activité récente', 'Résoudre 2 conflits…', '---', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', '---', 'Quitter Twake Desktop NG',
+      'Activité récente', 'Résoudre 2 conflits…', '---', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', '---', 'Quitter (la synchronisation continue)',
     ]);
     expect(m.filter(i => i.action).map(i => i.action)).toEqual(['main', 'prefs', 'open-drive', 'conflicts', 'pause', 'apps', 'quit']);
     const sub = m.find(i => i.label === 'Activité récente')!.submenu!;

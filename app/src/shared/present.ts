@@ -149,6 +149,7 @@ export function describeActivity(e: ActivityEntry, now = Date.now() / 1000): Row
     case 'created': return r(`Ajouté${by || ' par vous'}${where ? ` · ${where}` : ''}`, 'check');
     case 'renamed': return r(`Renommé${e.data.from ? ` (${e.data.from} → ${name})` : ''}`, 'check');
     case 'moved': return r(`Déplacé${where ? ` vers ${where}` : ''}`, 'check');
+    case 'moved_to_drive': return r(`Déplacé dans « ${String(e.data.drive ?? where ?? 'un drive partagé')} » · historique non conservé`, 'info');
     case 'trashed': return r(`Mis à la corbeille${by}`, 'check');
     case 'conflict': return r(`Conflit${e.data.by ? ` · modifié par ${e.data.by} en même temps que vous` : ''}`, 'conflict');
     case 'conflict_resolved': return r('Conflit résolu', 'check');
@@ -190,4 +191,23 @@ export function quotaLine(status: SyncStatus | null): string | undefined {
   const q = status?.quota;
   if (!q) return undefined;
   return q.total_bytes ? `${formatBytes(q.used_bytes)} utilisés sur ${formatBytes(q.total_bytes)}` : `${formatBytes(q.used_bytes)} utilisés`;
+}
+
+/** Name of this device in the Twake account (Paramètres › Appareils): « Twake Desktop NG (<machine>) »
+ *  (Ben, 2026-12-15, 3.1). macOS host names end with ".local": dropped. */
+export function deviceName(hostname: string): string {
+  const host = hostname.trim().replace(/\.local$/i, '');
+  return host ? `Twake Desktop NG (${host})` : 'Twake Desktop NG';
+}
+
+/** Desktop notification after a move into a shared drive hosted on another Twake instance (`moved_to_drive`,
+ *  ADR 019): the members of the drive now have access, and the version history did not follow (Ben,
+ *  2026-12-15, C.2: no dialog is possible in the file manager, so the user is told afterwards). */
+export function driveMoveNotice(e: ActivityEntry): { title: string; body: string } {
+  const name = baseName(e.data.path) || e.data.name || 'L\'élément';
+  const drive = typeof e.data.drive === 'string' && e.data.drive ? e.data.drive : 'un drive partagé';
+  return {
+    title: `« ${name} » déplacé dans « ${drive} »`,
+    body: 'Les membres de ce drive partagé y ont désormais accès. Son historique des versions n\'a pas suivi.',
+  };
 }

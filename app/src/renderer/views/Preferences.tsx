@@ -7,7 +7,7 @@ import Slider from 'cozy-ui/transpiled/react/Slider';
 import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import ConfirmDialog from 'cozy-ui/transpiled/react/CozyDialogs/ConfirmDialog';
 import type { DiskInfo, NetCheck, PrefsTab, UiConfig, UiState } from '../../shared/ipc';
-import { formatBytes, formatRelative, statusView } from '../../shared/present';
+import { deviceName, formatBytes, formatRelative, statusView } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
 import { FileBadge } from '../components';
 import { fileKind } from '../../shared/present';
@@ -201,7 +201,7 @@ function AccountTab({ state, set }: TabProps) {
         {q && (
           <div className="srow"><div className="lbl">Espace utilisé{q.total_bytes ? <LinearProgress variant="determinate" value={Math.min(100, (q.used_bytes / q.total_bytes) * 100)} style={{ marginTop: 6, width: 320 }} /> : null}<small>{formatBytes(q.used_bytes)}{q.total_bytes ? ` sur ${formatBytes(q.total_bytes)}` : ''}</small></div></div>
         )}
-        <div className="srow"><div className="lbl">Nom de cet appareil<small>Visible dans Paramètres › Appareils de votre compte Twake</small></div><span className="path">{acc?.deviceName ?? `Twake Desktop NG (${state.hostname})`}</span></div>
+        <div className="srow"><div className="lbl">Nom de cet appareil<small>Visible dans Paramètres › Appareils de votre compte Twake</small></div><span className="path">{acc?.deviceName ?? deviceName(state.hostname)}</span></div>
       </div>
       <div className="sect">
         <div className="srow"><div className="lbl">Lancer au démarrage de la session</div><Toggle checked={state.config.launchAtLogin} onChange={v => set({ launchAtLogin: v })} /></div>

@@ -91,12 +91,12 @@ function toMeta(d: { id: string; meta?: { rev: string }; _rev?: string; attribut
 
 export const md5b64 = (b: Uint8Array) => crypto.createHash('md5').update(b).digest('base64');
 
-/** "Nom (conflit Prénom AAAA-MM-JJ).ext", like the sync engine (core/crates/twake-core/src/planner.rs), with the
- *  LOCAL date (Ben, 2026-12-15). */
+/** "Nom (conflit Prénom AAAA-MM-JJ).ext", like the sync engine (core/crates/twake-core/src/planner.rs);
+ *  the date is the local calendar day, not UTC (Ben, 2026-12-15, 2.2; `util::today_local` in the core). */
 export function conflictName(name: string, who: string, date = new Date(), n = 1): string {
   const dot = name.lastIndexOf('.');
   const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
-  const pad = (x: number) => String(x).padStart(2, '0');
+  const pad = (v: number) => String(v).padStart(2, '0');
   const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   return `${stem} (conflit ${who || 'moi'} ${day}${n > 1 ? ` ${n}` : ''})${ext}`;
 }

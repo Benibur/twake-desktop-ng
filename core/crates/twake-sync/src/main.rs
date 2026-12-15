@@ -232,7 +232,30 @@ fn account_cmd(cli: &Cli, cmd: &AccountCmd) -> Result<()> {
     Ok(())
 }
 
+/// Closes the file descriptors inherited beyond stdin, stdout and stderr. When the app starts the
+/// service itself (no systemd user session), Chromium's descriptors are not close-on-exec: the
+/// detached service kept the app's LevelDB locks, GPU caches and IPC sockets open after the app
+/// quit, so a relaunched app (which now keeps the running service, A.2) could not lock its own
+/// storage, and a test driver waiting for the app's pipes to close never returned.
+#[cfg(target_os = "linux")]
+fn close_inherited_fds() {
+    let fds: Vec<i32> = match std::fs::read_dir("/proc/self/fd") {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .filter(|&fd| fd > 2)
+            .collect(),
+        Err(_) => return,
+    };
+    for fd in fds {
+        // SAFETY: nothing of this process is open yet (first call of main); the descriptor
+        // of the directory listing itself is already closed (EBADF, ignored).
+        unsafe { libc::close(fd) };
+    }
+}
+
 fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    close_inherited_fds();
     let cli = Cli::parse();
     let level = match cli.verbose {
         0 => tracing::Level::INFO,

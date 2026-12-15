@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { deviceName } from '../../src/shared/present';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, normalizeAddress, parseCallback, REDIRECT_URI, registerClient, revokeClient } from '../../src/main/oauth';
 import { AccountStore } from '../../src/main/account';
 import type { Runner } from '../../src/main/account';
@@ -29,6 +30,12 @@ describe('addresses', () => {
 });
 
 describe('OAuth flow', () => {
+  it('names the device « Twake Desktop NG (<machine>) » (3.1)', () => {
+    expect(deviceName('ben-laptop')).toBe('Twake Desktop NG (ben-laptop)');
+    expect(deviceName('DESKTOP-7Q2K')).toBe('Twake Desktop NG (DESKTOP-7Q2K)');
+    expect(deviceName('Bens-MacBook-Pro.local')).toBe('Twake Desktop NG (Bens-MacBook-Pro)');
+    expect(deviceName('')).toBe('Twake Desktop NG');
+  });
   it('builds the authorize URL with PKCE S256', () => {
     const p = makePkce();
     expect(crypto.createHash('sha256').update(p.verifier).digest('base64url')).toBe(p.challenge);
@@ -147,6 +154,49 @@ describe('service lifecycle', () => {
     expect(await m.state()).toBe('inactive');
     await new Promise(r => setTimeout(r, 200));
     expect(fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n')[0]).toBe(`mount ${dir}/Twake Drive`);
+    fs.rmSync(dir, { recursive: true });
+  });
+});
+
+describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
+  it('relaunching the app keeps the service; another mount point or an updated binary restarts it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-keep-'));
+    const bin = path.join(dir, 'twake-sync');
+    const script = `#!/bin/sh\necho "$@" >> "${dir}/args"\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`;
+    fs.writeFileSync(bin, script, { mode: 0o755 });
+    const opts = { bin, userData: path.join(dir, 'ud'), mode: 'spawn' as const, home: dir };
+    const mp = path.join(dir, 'Twake Drive');
+    await new ServiceManager(opts).install(mp);
+    const pid1 = Number(fs.readFileSync(path.join(dir, 'ud', 'run', 'twake-sync.pid'), 'utf8'));
+    // A new app process (new manager) on the same mount point: same service.
+    const m2 = new ServiceManager(opts);
+    await m2.install(mp);
+    expect(Number(fs.readFileSync(m2.pidFile, 'utf8'))).toBe(pid1);
+    expect(() => process.kill(pid1, 0)).not.toThrow();
+    // Another mount point: restarted.
+    const mp2 = path.join(dir, 'Autre');
+    await new ServiceManager(opts).install(mp2);
+    const pid2 = Number(fs.readFileSync(m2.pidFile, 'utf8'));
+    expect(pid2).not.toBe(pid1);
+    await new Promise(r => setTimeout(r, 200));
+    expect(() => process.kill(pid1, 0)).toThrow();
+    // Binary replaced (package update): restarted.
+    fs.rmSync(bin);
+    fs.writeFileSync(bin, script + '# v2\n', { mode: 0o755 });
+    await new ServiceManager(opts).install(mp2);
+    const pid3 = Number(fs.readFileSync(m2.pidFile, 'utf8'));
+    expect(pid3).not.toBe(pid2);
+    // Pid file naming an unrelated live process (pid reuse): not kept, a service is started.
+    fs.writeFileSync(m2.pidFile, String(process.pid));
+    const info = JSON.parse(fs.readFileSync(m2.spawnInfoFile, 'utf8'));
+    fs.writeFileSync(m2.spawnInfoFile, JSON.stringify({ ...info, pid: process.pid }));
+    expect((m2 as unknown as { spawnedMatches(p: number, m: string): boolean }).spawnedMatches(process.pid, mp2)).toBe(false);
+    fs.writeFileSync(m2.pidFile, String(pid3));
+    fs.writeFileSync(m2.spawnInfoFile, JSON.stringify(info));
+    await new ServiceManager(opts).uninstall();
+    expect(() => process.kill(pid3, 0)).toThrow();
+    const lines = fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n');
+    expect(lines).toEqual([`mount ${mp}`, `mount ${mp2}`, `mount ${mp2}`]);
     fs.rmSync(dir, { recursive: true });
   });
 });
