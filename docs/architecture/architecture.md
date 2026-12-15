@@ -462,6 +462,10 @@ l'opération au planificateur, qui la traite comme un conflit potentiel.
 - **Dossiers partagés et drives partagés** : droits en lecture seule, règles de déplacement propres
   (`/sharings/drives/move`).
 - **Liens symboliques** : ignorés. **Bit exécutable** : conservé (champ `executable`).
+- _2026-12-15_ : traités côté cœur et Linux, voir les ADR 019 (déplacements entre drives par
+  `/sharings/drives/move`), 020 (politique des noms entre systèmes), 021 (« Récupérés » après un plantage ou un
+  partage retiré) et 022 (invalidation du cache du noyau) ; envois en flux et connexion limitée dans
+  `core/README.md` (« Comblement des manques »).
 
 ---
 
