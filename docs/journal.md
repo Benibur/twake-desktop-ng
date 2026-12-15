@@ -533,3 +533,37 @@ gardée), paquets Windows, docs (page « Accès et outils » sans mot de passe).
 historique lors d'un déplacement entre instances : contributions à préparer avec Ben, pas de signalement.
 ADR 002, 004, 007-010, 012, 014, 018-024 acceptées, 011 reportée, décisions A1-A8 acceptées.
 Anomalie notée : sans session systemd utilisateur, relancer l'application relance le service.
+
+## 2026-12-15 (soir) — Points tranchés : petites réalisations (branche `worktree-agent-ae8130690b22c2e54`)
+- **A.1** Menu de l'icône : « Quitter (la synchronisation continue) » (Linux, menu du panneau Windows/macOS) ;
+  `tests/demo/vm-install-package.sh` connaît aussi l'ancien libellé des versions installées.
+- **A.2** Sans session systemd utilisateur (mode `spawn`), relancer l'application **garde** le service s'il tourne avec
+  le même exécutable (même fichier : une mise à jour le remplace), les mêmes arguments et le même dossier
+  (`twake-sync.spawn.json`, vérifié contre `/proc/<pid>/cmdline` à cause de la réutilisation des pid). Trouvé en
+  ajoutant l'étape « quitter, relancer » au test de bout en bout : le service héritait des descripteurs de Chromium
+  (verrous LevelDB, caches, sockets de l'application), si bien que Playwright attendait sans fin la fermeture de
+  l'application ; `twake-sync` ferme désormais au démarrage tout descripteur hérité au-delà de 0-2.
+- **2.2** Copies de conflit, fichiers « récupérés » et dossier mis de côté datés en **heure locale**
+  (`util::today_local` : `localtime_r` sous Unix, `GetLocalTime` sous Windows ; `conflictName` de l'éditeur aussi).
+- **2.3 / 2.4** Le dossier technique « Partages reçus » (`io.cozy.files.shared-with-me-dir`) est masqué : son contenu
+  est enregistré avec la racine comme parent (comme la racine d'un drive sous « Drives partagés ») ; un élément dont
+  le nom est déjà pris à la racine y reste, et le dossier ne réapparaît que dans ce cas. Un renommage local d'un
+  partage replié l'envoie avec la vraie racine comme `dir_id` (il sort du dossier technique sur le serveur). Les
+  raccourcis « <drive>.url » déposés à la racine pour un drive dont on est membre sont masqués (comparaison par nom,
+  avec le `cleanFilename` de la plateforme). Les invitations en attente (.url dans « Partages reçus ») restent
+  visibles, à la racine. Vérifié en lecture seule sur bob (montage) : « Projet partagé » à la racine, ni
+  « Partages reçus » ni « Drive Équipe.url ».
+- **3.1** Déjà fait (« Twake Desktop NG (<machine>) ») : fonction testée `deviceName`, « .local » de macOS retiré.
+- **C.2** Déplacement exécuté vers un drive partagé d'une autre instance (nouvel id) : activité `moved_to_drive`
+  (nom du drive, propriétaire, `history: false`) à la place de `moved`, et notification « « X » déplacé dans
+  « Drive » — Les membres de ce drive partagé y ont désormais accès. Son historique des versions n'a pas suivi. »
+- **Windows** : association docx/xlsx/pptx dans l'installateur NSIS (`win.fileAssociations`, un ProgID par
+  extension dans HKCU, verbe traduit « Ouvrir avec Twake Desktop NG », extension rendue aux autres applications à la
+  désinstallation). Une ouverture avec un fichier n'ouvre que l'éditeur. Vérifié sous Linux : `electron-builder --win
+  nsis` compile le désinstallateur avec les nouvelles macros et s'arrête à wine (absent) ; l'installateur lui-même
+  sera construit par la CI.
+- Tests : `cargo test` (62, conteneur tdesk-rust), clippy (Linux et Windows croisé), 58 tests unitaires de l'appli,
+  `bin/e2e app` (suites wizard à conflicts vertes, puis flow 25/25), `bin/e2e app-real` (31/31). Non lancés : le test
+  `ONLY=sharing` du cœur (il écrit dans le jeu « sharing » partagé), la VM Windows.
+- Limite : avec la seule commande `twake-sync sync --all-feeds`, les racines des drives n'apparaissent pas sous
+  « Drives partagés » (déjà le cas avant ces changements ; le montage les montre).
