@@ -9,7 +9,10 @@
 #   ssh <vm> [cmd…]      SSH into the VM (user tdesk)
 #   screenshot <vm> <file.png>   capture the VM screen (QMP screendump)
 #   qmp <vm> <json>      send a raw QMP command (e.g. '{"execute":"set_link","arguments":{"name":"n0","up":false}}')
-#   net <vm> up|down     plug / unplug the VM network card (simulated network cut)
+#   net <vm> up|down     plug / unplug the VM network card (simulated network cut; SSH and RDP are cut too,
+#                        the web viewer keeps working)
+#   offline <vm> on|off  cut only the Twake platform (this server's public addresses) inside the VM, by a
+#                        firewall rule: SSH, RDP and the web viewer keep working. vm: ubuntu, fedora, windows
 #   rdp                  print how to reach the VMs over RDP from Ben's PC
 # VMs: ubuntu (Ubuntu 24.04 + GNOME), fedora (Fedora 45 Workstation). Windows 11: see bin/vm-windows.
 # Ports (127.0.0.1 only): ubuntu ssh 8230 / rdp 8231, fedora ssh 8232 / rdp 8233.
@@ -118,6 +121,31 @@ PY
   qmp) qmp "${1:?vm}" "${2:?json}" ;;
   net) vm="${1:?vm}"; up=$([ "${2:?up|down}" = up ] && echo true || echo false)
        qmp "$vm" "{\"execute\":\"set_link\",\"arguments\":{\"name\":\"n0\",\"up\":$up}}" ;;
+  offline)
+    vm="${1:?vm}"; mode="${2:?on|off}"
+    # Addresses of the Twake test platform (every *.cozy.tdesk name points to this server).
+    mapfile -t ips < <(getent ahosts ui.cozy.tdesk.dev.sonadresse.com | awk '{print $1}' | sort -u)
+    [ "${#ips[@]}" -gt 0 ] || { echo "cannot resolve the platform's addresses" >&2; exit 1; }
+    v4=(); v6=(); for ip in "${ips[@]}"; do if [[ $ip == *:* ]]; then v6+=("$ip"); else v4+=("$ip"); fi; done
+    if [ "$vm" = windows ]; then
+      list=$(IFS=,; echo "${ips[*]}")
+      if [ "$mode" = on ]; then
+        ps="Remove-NetFirewallRule -Name TdeskOffline -ErrorAction SilentlyContinue; New-NetFirewallRule -Name TdeskOffline -DisplayName TdeskOffline -Direction Outbound -Action Block -RemoteAddress $list | Out-Null; 'offline on'"
+      else
+        ps="Remove-NetFirewallRule -Name TdeskOffline -ErrorAction SilentlyContinue; 'offline off'"
+      fi
+      exec bin/vm-windows ssh "powershell -NoProfile -Command \"$ps\""
+    fi
+    vmok "$vm"
+    if [ "$mode" = on ]; then
+      cmds="sudo nft add table inet tdesk_offline && sudo nft add chain inet tdesk_offline out '{ type filter hook output priority 0; }'"
+      for ip in "${v4[@]}"; do cmds+=" && sudo nft add rule inet tdesk_offline out ip daddr $ip reject"; done
+      for ip in "${v6[@]}"; do cmds+=" && sudo nft add rule inet tdesk_offline out ip6 daddr $ip reject"; done
+      "$0" ssh "$vm" "sudo nft delete table inet tdesk_offline 2>/dev/null; $cmds && echo 'offline on'"
+    else
+      "$0" ssh "$vm" "sudo nft delete table inet tdesk_offline 2>/dev/null; echo 'offline off'"
+    fi
+    ;;
   rdp)
     need
     cat <<EOF

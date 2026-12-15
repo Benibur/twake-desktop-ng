@@ -48,7 +48,13 @@ dans `~/.config/tdesk/` (hors dépôt)._
   GNOME (`bin/vm rdp` affiche le mode d'emploi). Windows : `bin/vm-windows rdp`.
 - Démarrer / arrêter : `bin/vm resume <vm>` (garde l'état), `bin/vm start <vm>` (état neuf), `bin/vm stop <vm>`,
   `bin/vm status` ; Windows : `bin/vm-windows up|stop|status`.
-- Couper le réseau d'une VM : `bin/vm net <vm> down|up`.
+- **Simuler une coupure en gardant l'accès à la VM** : `bin/vm offline <vm> on|off` (`ubuntu`, `fedora`,
+  `windows`). Une règle de pare-feu dans la VM bloque seulement la plateforme Twake (les adresses de ce serveur) :
+  l'écran web, SSH et RDP continuent de marcher. L'application voit une connexion « sans accès à Twake » (comme un
+  Wi-Fi d'hôtel), pas une carte réseau débranchée. Tu peux me demander de le faire depuis Paseo.
+- **Débrancher la carte réseau** (coupure totale, détectée tout de suite par le système) : `bin/vm net <vm> down|up`
+  (Ubuntu, Fedora). SSH et RDP sont coupés aussi, mais **l'écran web reste utilisable** (il ne passe pas par le
+  réseau de la VM).
 - Installer la dernière version de l'application : `bin/deploy-vms` (Linux), `bin/deploy-windows`.
 
 ## Construire, tester, publier

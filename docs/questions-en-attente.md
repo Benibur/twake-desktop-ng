@@ -31,7 +31,7 @@ collaboratif, bandeau « ouvrir sa version ») et F.3 (préférence « Édition 
 
 **Plus aucun point en suspens au 2026-12-15.** Les développements reprennent.
 
-## Nouvelles questions (chantiers du 2026-12-15 au soir)
+## Nouvelles questions (chantiers du 2026-12-15 au soir) — **toutes acceptées par Ben le 2026-12-15**
 
 - **G.1 Documents édités récemment gardés à jour** dans le cache pendant **7 jours** (et non évincés pendant ce
   temps). (oui)
