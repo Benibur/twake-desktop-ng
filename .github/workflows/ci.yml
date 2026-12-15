@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows bin/build bin/publish bin/deploy-vms infra/datasets/small/load.sh infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows bin/build bin/publish bin/deploy-vms bin/deploy-windows infra/datasets/small/load.sh infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh
       - name: JSON and YAML are valid
         run: |
           python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('**/*.json', recursive=True) if 'node_modules' not in f]"
@@ -112,13 +112,20 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
       CARGO_TERM_COLOR: never
     steps:
-      - uses: actions/checkout@v4
-        with:
-          # The test datasets hold names Windows refuses on purpose ("a:b interdit sous Windows.txt").
-          sparse-checkout: |
-            /*
-            !/infra/datasets/
-          sparse-checkout-cone-mode: false
+      # The test datasets hold names Windows refuses on purpose ("a:b interdit sous Windows.txt"): git refuses the
+      # whole tree on NTFS (core.protectNTFS) even with actions/checkout's sparse checkout. Manual checkout: NTFS
+      # protection off, the datasets left out of the working tree (public repository: no credentials needed).
+      - name: Checkout (without infra/datasets)
+        shell: bash
+        run: |
+          git init -q .
+          git config core.protectNTFS false
+          git config core.longpaths true
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git sparse-checkout set --no-cone '/*' '!/infra/datasets/'
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          git log --oneline -1
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: package.json
