@@ -41,11 +41,16 @@ if (process.env.TDESK_USER_DATA) app.setPath('userData', process.env.TDESK_USER_
 if (process.env.TDESK_PASSWORD_STORE) app.commandLine.appendSwitch('password-store', process.env.TDESK_PASSWORD_STORE);
 // GNOME on Wayland refuses focus to a window opened from the tray menu (no xdg-activation token for a click
 // made in the shell): Mutter stacks it *below* the focused window, so "Afficher toute l'activité…" or
-// "Préférences" seemed to do nothing. Under XWayland the window manager raises it. Opt out with
-// --ozone-platform=wayland or TDESK_OZONE=wayland.
-if (process.platform === 'linux' && process.env.DISPLAY && (process.env.XDG_SESSION_TYPE === 'wayland' || process.env.WAYLAND_DISPLAY)
-  && !argv.some(a => a.startsWith('--ozone-platform')) && process.env.TDESK_OZONE !== 'wayland') {
-  app.commandLine.appendSwitch('ozone-platform', 'x11');
+// "Préférences" seemed to do nothing. Under XWayland the window manager raises it (ADR 019). Opt out with
+// --ozone-platform=wayland or TDESK_OZONE=wayland. The platform must be given on the command line:
+// app.commandLine.appendSwitch() comes too late for the browser process (it stays on Wayland while its GPU
+// process switches to X11: no window at all, seen in the VM), so the app starts itself again with the flag.
+const RELAUNCH_X11 = process.platform === 'linux' && !!process.env.DISPLAY && (process.env.XDG_SESSION_TYPE === 'wayland' || !!process.env.WAYLAND_DISPLAY)
+  && !argv.some(a => a.startsWith('--ozone-platform')) && process.env.TDESK_OZONE !== 'wayland' && !TEST;
+if (RELAUNCH_X11) {
+  // AppImage: start the image again (its mount point goes away with this process).
+  app.relaunch({ execPath: process.env.APPIMAGE || process.execPath, args: [...argv, '--ozone-platform=x11'] });
+  app.exit(0);
 }
 app.setName('Twake Desktop NG');
 registerOfficeSchemes(); // privileged oo:// scheme of the embedded office editor (before 'ready')
@@ -616,7 +621,7 @@ async function listApps(): Promise<AppsList> {
 }
 
 // ---------------------------------------------------------------- lifecycle
-if (!TEST && !app.requestSingleInstanceLock()) app.quit();
+if (!TEST && !RELAUNCH_X11 && !app.requestSingleInstanceLock()) app.quit();
 // Launching the app again (app grid, dock, file manager) brings the main window to the front.
 app.on('second-instance', (_e, args) => {
   const files = filesToOpen(args.slice(1));
@@ -628,6 +633,7 @@ app.on('second-instance', (_e, args) => {
 app.on('window-all-closed', () => { /* keep running in the tray */ });
 
 app.whenReady().then(async () => {
+  if (RELAUNCH_X11) return; // this process is exiting (see RELAUNCH_X11)
   log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE, trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED });
   registerIpc();
   await refreshOfficeAccount();

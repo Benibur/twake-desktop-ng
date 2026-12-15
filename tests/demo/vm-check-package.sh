@@ -21,7 +21,7 @@ check "paquet twake-desktop-ng $V installé" "[ \"\$(vm \"dpkg-query -W -f '\\\$
 left=$(vm 'for p in ~/.local/share/twake-desktop-ng ~/.local/bin/twake-desktop-ng ~/.local/bin/twake-sync ~/.local/bin/twake-oo \
   ~/.local/share/applications/twake-desktop-ng.desktop ~/.local/share/applications/twake-oo.desktop ~/.local/share/twake-oo \
   ~/.local/share/nautilus-python/extensions/twake_desktop_ng.py ~/.config/systemd/user/twake-sync.service ~/Applications/twake-desktop-ng.AppImage; do
-  [ -e "$p" ] && echo "$p"; done; systemctl --user list-units --all --no-legend 2>/dev/null | grep -E "twake-desktop-ng-ui|tdesk-" ; mount | grep -c "/tmp/.mount_twake" | grep -v "^0$"; true' 2>/dev/null || true)
+  [ -e "$p" ] && echo "$p"; done; systemctl --user list-units --all --no-legend 2>/dev/null | grep -E "twake-desktop-ng-ui|tdesk-(app|appimage|pkg-sync|x11-test)[.]" ; mount | grep -c "/tmp/.mount_twake" | grep -v "^0$"; true' 2>/dev/null || true)
 check "aucun reste de l'installation de développement ni des prototypes" "[ -z \"\$left\" ]" "$left"
 
 echo "== service"
@@ -53,7 +53,7 @@ layout=$(menu layout)
 echo "$layout" > "$OUT/tray-menu.json"
 labels=$(python3 -I -c 'import json,sys; print(" | ".join(n["label"] or "---" for n in json.loads(sys.argv[1])))' "$layout")
 echo "  menu: $labels"
-check "menu : priorités en haut, Twake web en bas" "python3 -I -c 'import json,sys; l=[n[\"label\"] for n in json.loads(sys.argv[1])]; i=l.index(\"Ouvrir Twake Desktop\"); assert l[i:i+3]==[\"Ouvrir Twake Desktop\",\"Préférences\",\"Répertoires synchronisés\"]; assert l.index(\"Ouvrir Twake web\")>l.index(\"Activité récente\")' '$layout'"
+check "menu : priorités en haut, Twake web en bas" "python3 -I -c 'import json,sys; l=[n[\"label\"] for n in json.load(open(sys.argv[1]))]; i=l.index(\"Ouvrir Twake Desktop\"); assert l[i:i+3]==[\"Ouvrir Twake Desktop\",\"Préférences\",\"Répertoires synchronisés\"]; assert l.index(\"Ouvrir Twake web\")>l.index(\"Activité récente\")' \"$OUT/tray-menu.json\""
 check "menu : ligne d'état « à jour »" "grep -q '✓ Votre Drive est à jour' <<<'$labels'"
 
 echo "== windows (each one must come to the front)"

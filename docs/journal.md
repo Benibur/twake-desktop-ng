@@ -420,3 +420,30 @@
 - Impasses notées : option B (réplication locale) sans client dans Drive ; option A exige de modifier Drive.
 - Questions ouvertes pour Ben : § 10 du document (session gardée, lanceur, colonne « Disponibilité »,
   rechargement au retour du réseau, écritures dès la v1, Sentry, Office depuis Drive).
+
+## 2026-12-15 — Retours de Ben sur l'application Linux (agent, branche `linux-ui-feedback`)
+
+- **Image de marque** : l'icône (application, barre système, fenêtres, paquets) était un nuage blanc sur carré bleu,
+  trop proche de Cozy Drive. Remplacée par le **logo officiel Twake** (tracés du logo Twake Workplace de
+  `cozy-stack/assets/icons`, le même que l'assistant redessiné de cozy-desktop), dessiné par le code (petit
+  rastériseur de chemins SVG dans `icons.ts`, toujours aucun binaire dans le dépôt), avec la pastille d'état.
+  Thème : cozy-ui en thème Twake forcé en clair, fond « hero » de l'accueil Twake, logo + « Twake Desktop ».
+  L'icône `app-icon.svg` de twake-drive est encore le nuage orange : écartée (c'est l'icône de l'app Drive).
+- **Menu** : « Ouvrir Twake Desktop », « Préférences », « Répertoires synchronisés » en haut, « Ouvrir Twake web »
+  en bas ; même ordre dans le panneau Windows/macOS. Nouvelle **fenêtre principale** (état, raccourcis,
+  applications Twake de l'espace par `GET /apps/`, activité) : toujours rouvrable, ramenée par une seconde
+  exécution (liste des applications) et ouverte quand l'application est lancée à la main.
+- **« Afficher toute l'activité… » ne marchait pas** : la fenêtre était bien créée (vue par le protocole DevTools,
+  `visibilityState: visible`) mais GNOME sous Wayland la plaçait **sous** la fenêtre active (pas de jeton
+  d'activation pour un clic dans le menu de GNOME Shell). Même cause pour « Ouvrir Twake Drive » et « Applications
+  Twake » (Fichiers et Firefox lancés par `xdg-open` : simple notification « … est prêt » ; Ben avait cliqué
+  plusieurs fois, visible dans `app.jsonl`). Corrigé : XWayland + mise au premier plan, et `gtk-launch` sous X11
+  pour Fichiers et le navigateur (ADR 019, proposé). Vérifié dans la VM, avant et après.
+- **Fenêtre impossible à rouvrir** : c'était l'assistant (écran « Votre Drive est prêt ») au premier lancement ;
+  une fois l'appareil connecté, le menu n'offrait plus de moyen de le rouvrir, et aucune fenêtre principale
+  n'existait. L'écran final propose maintenant « Ouvrir Twake Desktop ».
+- Trouvé en passant : l'entrée de démarrage de session avait un `Exec=` cassé (`…/electron --hidden` sans
+  l'application en développement ; chemin `/opt/Twake Desktop NG/…` non protégé par des guillemets pour le
+  paquet) : corrigée et réécrite à chaque démarrage. Les paquets livrent maintenant l'extension Nautilus et ses
+  emblèmes, x2t (éditeur Office hors ligne) et l'association aux docx/xlsx/pptx. `bin/publish` n'efface plus les
+  installateurs Windows du canal `test` (il ne gardait que les 2 dernières versions, toutes plateformes confondues).

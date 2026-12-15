@@ -23,9 +23,10 @@ echo "== stop every running Twake Desktop NG UI (development, AppImage, older pa
 vm "$SESSION_ENV"'
   for u in twake-desktop-ng-ui tdesk-x11-test tdesk-app tdesk-appimage tdesk-pkg-sync; do
     systemctl --user stop "$u" 2>/dev/null; systemctl --user reset-failed "$u" 2>/dev/null; done
-  pkill -f "/.local/share/twake-desktop-ng/electron/electron" ; pkill -f "Applications/twake-desktop-ng.AppImage"
-  pkill -f "^/opt/Twake Desktop NG/twake-desktop-ng" ; pkill -f "/tmp/.mount_twake" ; sleep 2
-  for m in /tmp/.mount_twake-*; do fusermount3 -u -z "$m" 2>/dev/null; rmdir "$m" 2>/dev/null; done; true'
+  # ([x] in the patterns: they must not match this shell, whose command line contains them)
+  pkill -f "/.local/share/twake-desktop-ng/electron/[e]lectron" ; pkill -f "Applications/twake-desktop-ng[.]AppImage"
+  pkill -f "^/opt/Twake Desktop NG/twake-desktop-ng" ; pkill -f "/tmp/[.]mount_twake" ; sleep 2
+  for m in /tmp/.mount_twak[e]-*; do fusermount3 -u -z "$m" 2>/dev/null; rmdir "$m" 2>/dev/null; done; true'
 
 echo "== stop the sync service and remove the user unit written by the development install (the package ships its own)"
 vm "$SESSION_ENV"'
