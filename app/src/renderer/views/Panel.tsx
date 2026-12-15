@@ -57,8 +57,8 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
           <div className="m-actions" data-testid="main-actions">
             <button onClick={() => void twake().action({ type: 'open-prefs' })}><Icon icon={Gear} size={18} />{LABELS.prefs}</button>
             <button onClick={() => void twake().action({ type: 'open-drive' })}><Icon icon={FolderOpen} size={18} />{LABELS.folders}</button>
-            <button onClick={() => void twake().action({ type: 'apps' })}><Icon icon={Globe} size={18} />{LABELS.web}</button>
             {pauseButton}
+            <button onClick={() => void twake().action({ type: 'apps' })}><Icon icon={Globe} size={18} />{LABELS.web}</button>
           </div>
           <AppsLauncher connectedTo={state.config.account?.url} />
         </>
@@ -91,13 +91,13 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
               {quota}{status ? ` · ${formatBytes((status.pinned_bytes ?? 0) + status.cache_bytes)} conservés sur cet appareil` : ''}
             </div>
           )}
-          {/* Same order as the tray menu: main window, preferences, synchronised folders, then Twake web, pause. */}
+          {/* Same order as the tray menu: main window, preferences, synchronised folders, then pause, Twake web. */}
           <div className="p-foot" data-testid="panel-foot">
             <button onClick={() => void twake().action({ type: 'open-main' })}><Icon icon={Laptop} size={18} />Twake Desktop</button>
             <button onClick={() => void twake().action({ type: 'open-prefs' })}><Icon icon={Gear} size={18} />{LABELS.prefs}</button>
             <button onClick={() => void twake().action({ type: 'open-drive' })}><Icon icon={FolderOpen} size={18} />{LABELS.folders}</button>
-            <button onClick={() => void twake().action({ type: 'apps' })}><Icon icon={Globe} size={18} />Twake web</button>
             {pauseButton}
+            <button onClick={() => void twake().action({ type: 'apps' })}><Icon icon={Globe} size={18} />Twake web</button>
           </div>
         </>
       )}
