@@ -17,7 +17,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, UNIX_EPOCH};
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+use std::time::UNIX_EPOCH;
 
 /// Shared network state between the FUSE threads, the sync engine and the watchers.
 ///
@@ -77,14 +79,18 @@ pub enum NetEvent {
 }
 
 /// True when a usable default route exists (IPv4 or IPv6, interface up, not a reject route).
+#[cfg(target_os = "linux")]
 pub fn has_default_route() -> bool {
     default_route_v4(&std::fs::read_to_string("/proc/net/route").unwrap_or_default())
         || default_route_v6(&std::fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default())
 }
 
+#[cfg(target_os = "linux")]
 const RTF_UP: u32 = 0x1;
+#[cfg(target_os = "linux")]
 const RTF_REJECT: u32 = 0x200;
 
+#[cfg(target_os = "linux")]
 fn iface_up(name: &str) -> bool {
     match std::fs::read_to_string(format!("/sys/class/net/{name}/operstate")) {
         Ok(s) => s.trim() != "down",
@@ -93,6 +99,7 @@ fn iface_up(name: &str) -> bool {
 }
 
 /// `/proc/net/route`: "Iface Destination Gateway Flags …", hex fields.
+#[cfg(target_os = "linux")]
 fn default_route_v4(table: &str) -> bool {
     table.lines().skip(1).any(|l| {
         let f: Vec<&str> = l.split_whitespace().collect();
@@ -106,6 +113,7 @@ fn default_route_v4(table: &str) -> bool {
 }
 
 /// `/proc/net/ipv6_route`: "dest plen src splen nexthop metric refcnt use flags iface".
+#[cfg(target_os = "linux")]
 fn default_route_v6(table: &str) -> bool {
     table.lines().any(|l| {
         let f: Vec<&str> = l.split_whitespace().collect();
@@ -121,6 +129,7 @@ fn default_route_v6(table: &str) -> bool {
 
 /// Starts the watchers (rtnetlink thread, NetworkManager thread when available). The
 /// initial state is applied at once. `notify` is called on every change.
+#[cfg(target_os = "linux")]
 pub fn spawn(net: NetState, notify: impl Fn(NetEvent) + Send + Sync + 'static) {
     let notify = Arc::new(notify);
     let up = has_default_route();
@@ -146,6 +155,7 @@ pub fn spawn(net: NetState, notify: impl Fn(NetEvent) + Send + Sync + 'static) {
 }
 
 /// Applies the route state after an OS event; returns the event to report.
+#[cfg(target_os = "linux")]
 fn reevaluate(net: &NetState, source: &str) -> NetEvent {
     let up = has_default_route();
     let was_down = net.os_down();
@@ -160,6 +170,7 @@ fn reevaluate(net: &NetState, source: &str) -> NetEvent {
     if up { NetEvent::Up } else { NetEvent::Down }
 }
 
+#[cfg(target_os = "linux")]
 fn rtnetlink_loop(net: &NetState, notify: &dyn Fn(NetEvent)) -> std::io::Result<()> {
     // Multicast groups (linux/rtnetlink.h).
     const RTMGRP_LINK: u32 = 0x1;
@@ -229,9 +240,11 @@ fn rtnetlink_loop(net: &NetState, notify: &dyn Fn(NetEvent)) -> std::io::Result<
 }
 
 /// NetworkManager states (NMState).
+#[cfg(target_os = "linux")]
 const NM_STATE_CONNECTED_SITE: u32 = 60;
 
 /// Parses "(<uint32 70>,)" (gdbus call) or "...StateChanged (uint32 20,)" (gdbus monitor).
+#[cfg(target_os = "linux")]
 fn parse_nm_state(line: &str) -> Option<u32> {
     let i = line.find("uint32 ")? + "uint32 ".len();
     line[i..]
@@ -242,6 +255,7 @@ fn parse_nm_state(line: &str) -> Option<u32> {
         .ok()
 }
 
+#[cfg(target_os = "linux")]
 fn nm_loop(net: &NetState, notify: &dyn Fn(NetEvent)) {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
@@ -313,7 +327,19 @@ fn nm_loop(net: &NetState, notify: &dyn Fn(NetEvent)) {
     }
 }
 
-#[cfg(test)]
+/// Non-Linux builds (the Windows adapter has its own network handling): no OS watcher; the
+/// engine still detects offline from request failures.
+#[cfg(not(target_os = "linux"))]
+pub fn has_default_route() -> bool {
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn spawn(net: NetState, notify: impl Fn(NetEvent) + Send + Sync + 'static) {
+    let _ = (net, notify);
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
