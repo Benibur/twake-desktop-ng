@@ -3,8 +3,10 @@
 #   bash -s -- <step> [args]   (stdin = this script)
 # Steps:
 #   install <pkg file>            install the deb/rpm with apt/dnf (sudo), check files and links
-#   service                       start the PACKAGED twake-sync unit (token in ~/.config/tdesk-smoke/tok.json,
-#                                 mount ~/TwakeDriveNG), wait for its JSON-RPC socket, print `rpc status`
+#   service                       start the PACKAGED twake-sync unit as tdesk-pkg-sync.service (token in
+#                                 ~/.config/tdesk-smoke/tok.json, mount ~/TwakeDriveNG), wait for its JSON-RPC
+#                                 socket, print `rpc status`
+#   cleanup                       remove the smoke-test files (token, unit copy, user data, mount point)
 #   app <unit> <exe> <userdata> <restart-on-update 0|1> [app args…]
 #                                 (re)start the app in the graphical session (systemd --user transient unit);
 #                                 1 = test hook TDESK_UPDATE_RESTART (install a downloaded update at once)
@@ -32,7 +34,7 @@ case "$step" in
     pkg="${1:?package}"
     # shellcheck disable=SC2024  # the install log is the user's own file
     if [ -f /etc/debian_version ]; then
-      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$pkg" >/tmp/tdesk-install.log 2>&1 || { tail -20 /tmp/tdesk-install.log; ko "apt install $pkg"; exit 1; }
+      sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --allow-downgrades "$pkg" >/tmp/tdesk-install.log 2>&1 || { tail -20 /tmp/tdesk-install.log; ko "apt install $pkg"; exit 1; }
       ok "apt install: $(dpkg-query -W -f '${Package} ${Version}' twake-desktop-ng)"
       dpkg -s fuse3 >/dev/null 2>&1 && ok "fuse3 installed (dependency)" || ko "fuse3 missing"
     else
@@ -51,23 +53,21 @@ case "$step" in
 
   service)
     [ -s "$HOME/.config/tdesk-smoke/tok.json" ] || { ko "no token file"; exit 1; }
-    mkdir -p "$HOME/.config/twake-desktop-ng" "$HOME/.config/systemd/user"
-    printf 'TWAKE_TOKEN_FILE=%s\nTWAKE_MOUNT=%s\n' "$HOME/.config/tdesk-smoke/tok.json" "$HOME/TwakeDriveNG" > "$HOME/.config/twake-desktop-ng/twake-sync.env"
-    # A user unit with the same name (the prototype demo of the Ubuntu VM) shadows the packaged one: then run
-    # the packaged unit file under another name, unchanged.
-    unit=twake-sync.service
-    if [ "$(systemctl --user show -p FragmentPath --value twake-sync.service)" != /usr/lib/systemd/user/twake-sync.service ]; then
-      unit=tdesk-pkg-sync.service
-      cp /usr/lib/systemd/user/twake-sync.service "$HOME/.config/systemd/user/$unit"
-      echo "note: twake-sync.service is shadowed by a user unit (demo): packaged unit started as $unit"
+    # Never touch twake-sync.service itself: it belongs to the app (or to a demo) on this machine. The packaged
+    # unit file runs under another name, unchanged except its environment file (smoke-test settings).
+    unit=tdesk-pkg-sync.service
+    mkdir -p "$HOME/.config/systemd/user"
+    printf 'TWAKE_TOKEN_FILE=%s\nTWAKE_MOUNT=%s\n' "$HOME/.config/tdesk-smoke/tok.json" "$HOME/TwakeDriveNG" > "$HOME/.config/tdesk-smoke/twake-sync.env"
+    sed 's#^EnvironmentFile=.*#EnvironmentFile=%h/.config/tdesk-smoke/twake-sync.env#' /usr/lib/systemd/user/twake-sync.service > "$HOME/.config/systemd/user/$unit"
+    if ! systemctl --user is-active -q "$unit" && /usr/bin/twake-sync rpc status >/dev/null 2>&1; then
+      ko "another twake-sync already serves $SOCK: not starting a second one"; exit 1
     fi
     systemctl --user daemon-reload
     systemctl --user restart "$unit"
-    for _ in $(seq 1 60); do [ -S "$SOCK" ] && break; sleep 0.5; done
+    sleep 1; for _ in $(seq 1 60); do /usr/bin/twake-sync rpc status >/dev/null 2>&1 && break; sleep 0.5; done
     [ -S "$SOCK" ] && ok "service $unit: socket $SOCK (mode $(stat -c %a "$SOCK"))" || { ko "no socket $SOCK"; systemctl --user status "$unit" --no-pager | tail -15; exit 1; }
     st="$(/usr/bin/twake-sync rpc status 2>&1)"
     grep -q '"state"' <<<"$st" && ok "rpc status: $(tr -d '\n' <<<"$st" | grep -o '"state": *"[a-z_]*"')" || ko "rpc status: $st"
-    echo "$unit" > /tmp/tdesk-sync-unit
     ;;
 
   app)
@@ -137,6 +137,13 @@ case "$step" in
       fi
     done
     ok "stopped $*"
+    ;;
+  cleanup)
+    systemctl --user stop tdesk-pkg-sync.service 2>/dev/null
+    rm -rf "$HOME/.config/tdesk-smoke" "$HOME/.cache/tdesk-smoke" "$HOME/.config/systemd/user/tdesk-pkg-sync.service"
+    rmdir "$HOME/TwakeDriveNG" 2>/dev/null
+    systemctl --user daemon-reload; systemctl --user reset-failed tdesk-pkg-sync.service 2>/dev/null
+    ok "smoke-test files removed (package and AppImage kept)"
     ;;
   *) echo "unknown step $step" >&2; exit 2 ;;
 esac

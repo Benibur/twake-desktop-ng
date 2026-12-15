@@ -72,13 +72,15 @@ service + jeton par le trousseau »).
 Pré-requis : VM démarrées **avec leur état** (`bin/vm resume ubuntu`, `bin/vm resume fedora`) — jamais
 `bin/vm start` (efface la démo). Pour chaque VM : installation du deb (Ubuntu 24.04) ou du rpm (Fedora 45) par
 `apt`/`dnf`, vérification des fichiers, de l'unité (`systemd-analyze verify`) et de la dépendance `fuse3` ;
-démarrage de **l'unité empaquetée** de `twake-sync` (jeton d'alice, montage `~/TwakeDriveNG` ; sous Ubuntu, la
-démo a une unité utilisateur du même nom, l'unité empaquetée tourne alors sous le nom `tdesk-pkg-sync`) ;
+démarrage de **l'unité empaquetée** de `twake-sync` sous le nom `tdesk-pkg-sync` (copie du fichier livré, seul son
+fichier d'environnement change ; jeton d'alice, montage `~/TwakeDriveNG` ; `twake-sync.service` lui-même, qui
+appartient à l'application ou à une démo, n'est jamais touché) ;
 lancement de l'application dans la session GNOME (`systemd-run --user`), contrôle du processus, de la version,
 de l'icône de la barre système (StatusNotifierItem appartenant au processus), du flux ; captures QMP ;
 journaux. Avec `--update-to M` : AppImage N lancée, publication de M, l'AppImage doit se remplacer et se
 relancer en M ; l'application deb/rpm doit télécharger M, puis le paquet téléchargé est installé.
 
-Sorties : `.tdesk-out/deploy/<N>/report/` (rapport + captures, joints à la page) et `logs/`. Les paramètres de test
+À la fin, les fichiers de test (jeton, copie de l'unité, données) sont supprimés ; le paquet installé et
+l'AppImage restent. Sorties : `.tdesk-out/deploy/<N>/report/` (rapport + captures, joints à la page) et `logs/`. Les paramètres de test
 (`TDESK_USER_DATA`, `TDESK_UPDATE_RESTART=1`, `TDESK_UPDATE_INTERVAL_S`, `TDESK_UPDATE_DELAY_S`) n'existent que pour
 ces tests.

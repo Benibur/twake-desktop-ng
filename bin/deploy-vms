@@ -7,8 +7,9 @@
 #   M  newer build (bin/build linux --version M) published during the run, to check that the installed
 #      apps see it: the AppImage must replace itself and relaunch as M; the deb/rpm apps must download it,
 #      then the downloaded package is installed with apt/dnf (what the notification click does, with pkexec)
-# Per VM: install the deb (Ubuntu) / rpm (Fedora) with sudo apt/dnf, start the PACKAGED twake-sync unit
-# (token of the test instance alice, mount ~/TwakeDriveNG), start the app in the GNOME session, check
+# Per VM: install the deb (Ubuntu) / rpm (Fedora) with sudo apt/dnf, start the PACKAGED twake-sync unit as
+# tdesk-pkg-sync.service (token of the test instance alice, mount ~/TwakeDriveNG; twake-sync.service itself is
+# never touched: it belongs to the app or a demo), start the app in the GNOME session, check
 # (process, version, tray item, JSON-RPC socket, update feed), screenshots (QMP), logs.
 # Output: .tdesk-out/deploy/<N>/report/ (report.md + screenshots, attached to the download page) and logs/.
 set -euo pipefail
@@ -86,7 +87,7 @@ if [ -n "$UPDATE_TO" ]; then
     got="$(bin/vm ssh "$vm" "sha256sum $AI" | cut -d' ' -f1)"
     if [ "$got" = "$want_sha" ]; then echo "[$vm] ok   $AI replaced by the $UPDATE_TO AppImage (sha256)"; else echo "[$vm] FAIL $AI sha256 $got != $want_sha"; fi | tee -a "$RESULTS"
     smoke "$vm" check appimage "$UD_AI" "$UPDATE_TO"
-    sleep 4; shot "$vm" "$vm-3-appimage-mise-a-jour"
+    sleep 8; shot "$vm" "$vm-3-appimage-mise-a-jour"
     say "$vm: deb/rpm app downloads $UPDATE_TO, then the downloaded package is installed"
     smoke "$vm" wait-log "$UD_APP" update-downloaded "$UPDATE_TO" 180
     ext=$([ "$vm" = ubuntu ] && echo deb || echo rpm)
@@ -97,7 +98,7 @@ if [ -n "$UPDATE_TO" ]; then
       smoke "$vm" install "$dl"
       smoke "$vm" app tdesk-app /usr/bin/twake-desktop-ng "$UD_APP" 0 --open=preferences --tab=adv
       smoke "$vm" check pkg "$UD_APP" "$UPDATE_TO"
-      sleep 4; shot "$vm" "$vm-4-paquet-mis-a-jour"
+      sleep 8; shot "$vm" "$vm-4-paquet-mis-a-jour"
     else
       echo "[$vm] FAIL no downloaded .$ext in ~/.cache/*updater*" | tee -a "$RESULTS"
     fi
@@ -105,11 +106,11 @@ if [ -n "$UPDATE_TO" ]; then
 fi
 
 for vm in $VMS; do
-  sync_unit="$(bin/vm ssh "$vm" 'cat /tmp/tdesk-sync-unit 2>/dev/null' || true)"
-  smoke "$vm" logs "$UD_APP" tdesk-app "${sync_unit:-twake-sync.service}" > "$OUT/logs/$vm-app.log" 2>&1 || true
+  smoke "$vm" logs "$UD_APP" tdesk-app tdesk-pkg-sync.service > "$OUT/logs/$vm-app.log" 2>&1 || true
   smoke "$vm" logs "$UD_AI" tdesk-appimage > "$OUT/logs/$vm-appimage.log" 2>&1 || true
   if [ "$KEEP" = 0 ]; then
-    smoke "$vm" stop tdesk-app tdesk-appimage "${sync_unit:-twake-sync.service}" >/dev/null
+    smoke "$vm" stop tdesk-app tdesk-appimage tdesk-pkg-sync.service >/dev/null
+    smoke "$vm" cleanup >/dev/null
   fi
 done
 
