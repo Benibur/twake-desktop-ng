@@ -9,7 +9,7 @@ en parle.
   → `architecture/onlyoffice.md` § 10.
 - [ ] **Applications Twake en local** : tous les doctypes dans la base locale, servis aux applications
   web au lieu du CouchDB du serveur. → `architecture/architecture.md` § 9.1.
-- [ ] **Partie PWA du dossier d'architecture** (après la relecture de la maquette).
+- [x] **Partie PWA du dossier d'architecture** : rédigée le 2026-12-15 (`architecture/applications-pwa.md`, ADR 018 proposé).
 - [ ] **macOS** : Mac (location ou achat) et compte Apple Developer. → ADR 011.
 - [ ] **Signature** Windows et macOS pour les versions diffusées. → ADR 012.
 - [ ] **OnlyOffice, bascule** : démontrer au prototype la récupération du document dans la mémoire de

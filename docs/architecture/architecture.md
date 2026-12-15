@@ -583,8 +583,9 @@ pour un gain faible ; le comportement d'Electron suffit.
 ## 8. Suite
 
 - **OnlyOffice** (local et collaboratif, bascule) : document séparé `onlyoffice.md` et ADR 007 (proposé).
-- **Applications PWA** (dont Drive hors ligne servi par le service local) : à rédiger après la relecture
-  de la maquette ; voir aussi la piste du § 9.1.
+- **Applications PWA** (dont Drive hors ligne servi par le service local) : document séparé
+  `applications-pwa.md` et ADR 018 (proposé, 2026-12-15) : fenêtres dans une partition commune, session web
+  gardée par l'assistant, Drive hors ligne par interception de ses requêtes (option C).
 - **Environnement de test, build et déploiement** (étape 3) : `../environnement/environnement-de-test.md`
   et ADR 008 à 012 (proposé).
 - Le **premier prototype** (étape 4) visera d'abord **Linux / FUSE** : c'est le seul VFS que Claude Code
@@ -610,6 +611,10 @@ Points à étudier le moment venu :
 - l'écriture : quels doctypes la plateforme accepte par `/data`, résolution des conflits de révision ;
 - le transport sans port réseau (interception des requêtes par Electron) ;
 - l'alternative : intercepter tous les appels HTTP des fenêtres et y répondre depuis SQLite.
+
+_Repris le 2026-12-15 dans `applications-pwa.md` § 4 : Twake Drive web n'a pas PouchLink, donc la réplication
+locale (option B) n'a pas de client ; l'interception des appels (option C) est proposée pour Drive (ADR 018),
+la réplication locale reste une piste pour les applications qui répliquent déjà avec PouchLink._
 
 ## Sources principales
 

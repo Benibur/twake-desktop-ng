@@ -403,3 +403,20 @@
 - ADR 015, 016 et 017 acceptés. Visionneuse Ubuntu : 404 du VNC de QEMU sur `/websockify` (il
   n'accepte que `/`) ; réécriture dans Caddy. Trousseau verrouillé de la VM mis de côté à la demande de Ben
   (refusé à l'agent par le contrôle de permissions) ; parcours complet dans la VM : 9/9.
+
+## 2026-12-15 — Partie PWA du dossier d'architecture (agent, branche dédiée)
+
+- Rédigé `docs/architecture/applications-pwa.md` et l'ADR 018 (proposé) : fenêtres d'applications dans une
+  partition persistante commune, session web gardée par l'assistant (S1), Drive hors ligne par **interception
+  de ses requêtes** (option C) servies par le service ; écritures hors ligne par le montage et la file.
+- Constaté dans le code : Twake Drive web n'a ni PouchLink ni *service worker* ; son `StackLink` refuse tout
+  quand `navigator.onLine` est faux. Le code de session (`/auth/session_code`) exige un jeton de portée
+  maximale d'un client « flagship » certifié (401 pour le jeton de l'appareil). `io.cozy.files` n'est pas
+  inscriptible par `/data` (403).
+- Expériences jetables (`/tmp/tdesk-pwa-exp/`, hors dépôt) : relevé des requêtes de Drive 1.113.0 sur
+  l'instance `ui` ; rejeu sans réseau depuis une table locale (Chromium, puis Electron 45 avec
+  `protocol.handle('https')` dans un conteneur `--network none`) : Drive inchangé s'affiche, à condition de
+  forcer `navigator.onLine` ; la WebSocket temps réel n'est pas interceptée.
+- Impasses notées : option B (réplication locale) sans client dans Drive ; option A exige de modifier Drive.
+- Questions ouvertes pour Ben : § 10 du document (session gardée, lanceur, colonne « Disponibilité »,
+  rechargement au retour du réseau, écritures dès la v1, Sentry, Office depuis Drive).
