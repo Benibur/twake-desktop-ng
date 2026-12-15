@@ -51,7 +51,7 @@ if [ "$VIA_UPDATE" = 1 ]; then
   vm "$SESSION_ENV"'; echo "installed: $(dpkg-query -W -f "\${Version}" twake-desktop-ng)"
     rm -rf ~/.cache/twake-desktop-ng*-updater/pending
     setsid -f "/opt/Twake Desktop NG/twake-desktop-ng" --hidden >/dev/null 2>&1 < /dev/null
-    for _ in $(seq 1 120); do tail -n 50 "$HOME/.config/Twake Desktop NG/logs/app.jsonl" | grep -q "\"event\":\"update-downloaded\"" && break; sleep 2; done
+    for _ in $(seq 1 120); do grep -q "\"event\":\"update-downloaded\",\"version\":\"'"$V"'\"" "$HOME/.config/Twake Desktop NG/logs/app.jsonl" && break; sleep 2; done
     grep -E "\"event\":\"update-[a-z-]+\"" "$HOME/.config/Twake Desktop NG/logs/app.jsonl" | tail -4 | cut -c1-200'
   pending=$(vm "find ~/.cache/twake-desktop-ng*-updater -path '*/pending/*' -name '*$V*.deb' 2>/dev/null | head -1")
   [ -n "$pending" ] || { echo "the app did not download $V" >&2; exit 1; }

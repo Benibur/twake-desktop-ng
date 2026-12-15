@@ -633,6 +633,11 @@ app.on('second-instance', (_e, args) => {
   openMain();
 });
 app.on('window-all-closed', () => { /* keep running in the tray */ });
+// SIGTERM (end of the session, systemctl, pkill) and Ctrl+C: quit like "Quitter" does. Electron's own handling
+// ended in a SIGTRAP crash under X11 (Ubuntu's crash report dialog at the next login, seen in the VM).
+if (process.platform !== 'win32' && !RELAUNCH_X11) {
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => { log('signal', { signal: sig }); app.quit(); });
+}
 
 app.whenReady().then(async () => {
   if (RELAUNCH_X11) return; // this process is exiting (see RELAUNCH_X11)

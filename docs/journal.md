@@ -454,3 +454,11 @@
   développement. Un rapport de plantage d'Ubuntu (apport) est apparu en tuant cette version cassée ; supprimé.
 - Limite connue : « Répertoires synchronisés » alors que Fichiers montre déjà `~/Twake Drive` → notification
   « « Twake Drive » est prêt » au lieu de la fenêtre (Fichiers ne réutilise pas le jeton pour une fenêtre existante).
+- « Ouvrir Twake web » n'ouvrait rien avec le paquet : le Firefox de la VM (snap) lancé par `gtk-launch` héritait
+  des tubes de sortie de l'application et mourait de SIGPIPE quand Node les fermait (délai de `execFile`).
+  Corrigé : `gtk-launch` détaché, sorties ignorées ; chaque ouverture est notée dans `app.jsonl` (`open-folder`,
+  `open-url`, moyen utilisé).
+- Mise à jour de la VM par le chemin normal : l'application installée (0.1.2612150113, puis les versions
+  suivantes) a trouvé et téléchargé la nouvelle version sur le canal `test` ; le paquet téléchargé a été installé
+  par `apt` (le clic sur la notification passe par `pkexec`, qui demande le mot de passe administrateur).
+  Scripts : `tests/demo/vm-install-package.sh <version> [--via-update]`, `tests/demo/vm-check-package.sh <version>`.
