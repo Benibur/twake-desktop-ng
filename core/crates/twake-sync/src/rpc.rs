@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use twake_core::planner::Resolution;
+use twake_core::settings::Settings;
 use twake_core::store::{Node, Store};
 
 pub fn socket_path(data_dir: &Path) -> PathBuf {
@@ -134,6 +135,7 @@ fn stream_events(
         None => store.last_activity_id().unwrap_or(0),
     };
     let mut last_status = String::new();
+    let mut last_conflicts = String::new();
     loop {
         for a in store.activity_since(last, 100).unwrap_or_default() {
             last = a.id;
@@ -142,6 +144,28 @@ fn stream_events(
                 &json!({"jsonrpc": "2.0", "method": "event",
                 "params": {"type": "activity", "entry": a}}),
             )?;
+        }
+        // Open conflicts changed (new, resolved): the whole list, for the dialog.
+        if let Ok(list) = conflicts_list(store, false) {
+            let key = json!(
+                list.as_array()
+                    .map(|a| a
+                        .iter()
+                        .map(|c| (c["id"].clone(), c["modified_by"].clone()))
+                        .collect::<Vec<_>>())
+                    .unwrap_or_default()
+            )
+            .to_string();
+            if key != last_conflicts {
+                if !last_conflicts.is_empty() {
+                    write_line(
+                        out,
+                        &json!({"jsonrpc": "2.0", "method": "event",
+                        "params": {"type": "conflicts", "conflicts": list}}),
+                    )?;
+                }
+                last_conflicts = key;
+            }
         }
         let st = status_value(store, shared);
         let key = json!([
@@ -181,6 +205,16 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
         );
         o.insert("paused".into(), json!(paused));
         o.insert("offline".into(), json!(shared.net.recently_offline()));
+        o.insert("metered".into(), json!(shared.net.metered()));
+        o.insert(
+            "prefetch_suspended".into(),
+            json!(shared.prefetch_suspended.load(Ordering::Relaxed)),
+        );
+        o.insert(
+            "kernel_cache".into(),
+            json!({"known_inodes": shared.kernel.known(),
+                "notifications": shared.kernel.sent.load(Ordering::Relaxed)}),
+        );
         if paused {
             o.insert("state".into(), json!("paused"));
             if let Some(u) = shared.figures.lock().unwrap().get("paused_until") {
@@ -312,15 +346,36 @@ fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, 
 }
 
 /// Details of a conflict for the dialog: the local version (the conflict copy, made from
-/// this device's content) and the server version (the original item).
+/// this device's content) and the server version (the original item, with its author when
+/// the server tells: `modified_by`, null while unknown).
 fn conflict_details(o: &mut Value, orig: Option<&Node>, copy: Option<&Node>) {
     if let Some(c) = copy {
         o["local"] = json!({"modified_at": c.mtime, "size": c.size});
     }
+    let by = o["modified_by"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     if let Some(n) = orig {
-        o["remote"] =
-            json!({"modified_at": n.mtime, "size": n.remote.size, "trashed": n.remote.trashed});
+        o["remote"] = json!({"modified_at": n.mtime, "size": n.remote.size,
+            "trashed": n.remote.trashed || o["kind"] == "deleted_remote", "modified_by": by});
     }
+}
+
+/// `conflicts.list` (open ones, or all).
+fn conflicts_list(store: &Store, all: bool) -> Result<Value, RpcError> {
+    let mut v = Vec::new();
+    for c in store.conflicts(!all)? {
+        let orig = store.node_by_ino(c.orig_ino)?;
+        let copy = store.node_by_ino(c.copy_ino)?;
+        let mut o = serde_json::to_value(&c).unwrap_or_default();
+        o["orig_path"] = json!(orig.as_ref().map(|n| store.path_of(n)).transpose()?);
+        o["copy_path"] = json!(copy.as_ref().map(|n| store.path_of(n)).transpose()?);
+        o["copy_uploaded"] = json!(copy.as_ref().map(|n| !n.is_tmp()));
+        conflict_details(&mut o, orig.as_ref(), copy.as_ref());
+        v.push(o);
+    }
+    Ok(json!(v))
 }
 
 /// Node designated by `{"id": …}` or `{"path": "/Docs/x"}` (drive path).
@@ -361,25 +416,17 @@ fn dispatch(
                 };
                 let mut o = serde_json::to_value(&op).unwrap_or_default();
                 o["item_path"] = json!(path);
+                // Byte progress of the upload being sent (streamed body).
+                if op.kind == "upload"
+                    && let Some((done, _)) = twake_core::transfer::transfers().progress_of(op.ino)
+                {
+                    o["progress_bytes"] = json!(done);
+                }
                 v.push(o);
             }
             json!(v)
         }
-        "conflicts.list" => {
-            let all = params["all"].as_bool().unwrap_or(false);
-            let mut v = Vec::new();
-            for c in store.conflicts(!all)? {
-                let orig = store.node_by_ino(c.orig_ino)?;
-                let copy = store.node_by_ino(c.copy_ino)?;
-                let mut o = serde_json::to_value(&c).unwrap_or_default();
-                o["orig_path"] = json!(orig.as_ref().map(|n| store.path_of(n)).transpose()?);
-                o["copy_path"] = json!(copy.as_ref().map(|n| store.path_of(n)).transpose()?);
-                o["copy_uploaded"] = json!(copy.as_ref().map(|n| !n.is_tmp()));
-                conflict_details(&mut o, orig.as_ref(), copy.as_ref());
-                v.push(o);
-            }
-            json!(v)
-        }
+        "conflicts.list" => conflicts_list(store, params["all"].as_bool().unwrap_or(false))?,
         "conflicts.resolve" => {
             let id = params["id"]
                 .as_i64()
@@ -443,19 +490,16 @@ fn dispatch(
             shared.wake(Wake::Api);
             json!({"started": true})
         }
-        "settings.get" => json!({"cache_limit_bytes": store.cache_limit()?}),
+        "settings.get" => json!(Settings::load(store)?),
         "settings.set" => {
-            if let Some(v) = params.get("cache_limit_bytes") {
-                let limit = v
-                    .as_u64()
-                    .ok_or_else(|| err(-32602, "cache_limit_bytes: integer expected"))?;
-                store.set_setting("cache_limit_bytes", &limit.to_string())?;
-                let (files, bytes) = shared.cache.evict(store, limit)?;
-                shared.wake(Wake::Api);
-                json!({"cache_limit_bytes": limit, "evicted_files": files, "evicted_bytes": bytes})
-            } else {
-                return Err(err(-32602, "known settings: cache_limit_bytes"));
-            }
+            let s = Settings::update(store, params).map_err(|e| err(-32602, e.to_string()))?;
+            s.apply_limits();
+            let (files, bytes) = shared.cache.evict_policy(store, &s)?;
+            shared.wake(Wake::Api);
+            let mut v = json!(s);
+            v["evicted_files"] = json!(files);
+            v["evicted_bytes"] = json!(bytes);
+            v
         }
         "" => return Err(err(-32600, "invalid request: no method")),
         other => return Err(err(-32601, format!("method not found: {other}"))),

@@ -196,6 +196,17 @@ impl Store {
                         serde_json::json!({"path": path, "id": n.id,
                             "reason": "modified locally but deleted on the server: restored"}),
                     )?;
+                    // Shown in the conflicts dialog ("deleted on the server"): keeping the
+                    // restored item is the default, "server" sends it back to the trash.
+                    if !n.is_dir() && !self.in_open_conflict(n.ino)? {
+                        let cid =
+                            self.add_conflict("deleted_remote", n.ino, n.ino, &n.name, &n.name)?;
+                        self.log_activity(
+                            "conflict",
+                            serde_json::json!({"conflict_id": cid, "kind": "deleted_remote",
+                                "path": path, "name": n.name}),
+                        )?;
+                    }
                     stats.restores += 1;
                 }
             } else {
@@ -475,6 +486,16 @@ impl Store {
         }
         let copy = self.node_by_ino(c.copy_ino)?;
         match choice {
+            // Deleted on the server, modified here (restored with the local version): keep
+            // it, or let the server's deletion win (to the trash, with the local version in
+            // its history: nothing lost).
+            _ if c.kind == "deleted_remote" => {
+                if choice == Resolution::Server
+                    && let Some(n) = copy
+                {
+                    self.local_trash(n.ino, 0.0, true)?;
+                }
+            }
             Resolution::KeepBoth => {}
             Resolution::Server => {
                 if let Some(copy) = copy {

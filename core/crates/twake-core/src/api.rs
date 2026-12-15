@@ -18,9 +18,40 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(4);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const TCP_USER_TIMEOUT: Duration = Duration::from_secs(8);
+/// Whole-request timeout of content transfers (a 2 GB file on a slow link takes long; a
+/// dead connection is caught by `TCP_USER_TIMEOUT` and the keepalive instead).
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 /// Fields of `io.cozy.files` docs used by the client (changes feed `fields` option).
 const CHANGES_FIELDS: &str =
     "_id,_rev,_deleted,type,name,dir_id,size,md5sum,mime,trashed,executable,updated_at,path";
+
+/// Content of an upload: a file streamed from disk (pending folder), with its size and md5,
+/// counted in the transfer registry under the item's inode (byte progress).
+#[derive(Debug, Clone)]
+pub struct UploadSource {
+    pub path: std::path::PathBuf,
+    pub size: u64,
+    pub md5: String,
+    pub ino: Option<u64>,
+}
+
+impl UploadSource {
+    fn body(&self) -> Result<reqwest::blocking::Body> {
+        let f = std::fs::File::open(&self.path)?;
+        let transfer = crate::transfer::transfers().start_for(
+            crate::transfer::Direction::Upload,
+            self.size,
+            self.ino,
+        );
+        Ok(reqwest::blocking::Body::sized(
+            crate::transfer::CountingReader {
+                inner: std::io::BufReader::with_capacity(256 * 1024, f),
+                transfer,
+            },
+            self.size,
+        ))
+    }
+}
 
 /// System resolver (`getaddrinfo` on a blocking thread) bounded by [`DNS_TIMEOUT`].
 struct TimeoutResolver;
@@ -341,7 +372,7 @@ impl Client {
     /// Streams the content of file `id` into `out`, computing its md5 on the fly.
     pub fn download<W: Write>(&self, drive: Option<&str>, id: &str, out: W) -> Result<Downloaded> {
         let url = format!("{}/download/{}", self.files_base(drive), id);
-        let mut resp = Self::check(self.send(self.http.get(url))?)?;
+        let mut resp = Self::check(self.send(self.http.get(url).timeout(TRANSFER_TIMEOUT))?)?;
         let mut w = Md5Writer::new(out);
         resp.copy_to(&mut w)?;
         let size = w.written;
@@ -350,46 +381,77 @@ impl Client {
         Ok(Downloaded { size, md5 })
     }
 
-    /// Creates a file in directory `dir_id` (`POST /files/:dir-id?Type=file&Name=…`).
+    /// Sends a request built by `build` (called again for the retry, so that a streamed
+    /// body can be reopened); on a 401 / expired token, refreshes the token once.
+    fn send_built(
+        &self,
+        build: &dyn Fn() -> Result<reqwest::blocking::RequestBuilder>,
+    ) -> Result<reqwest::blocking::Response> {
+        let tok = self.access_token();
+        let resp = build()?.bearer_auth(&tok).send()?;
+        if self.auth.is_none() {
+            return Ok(resp);
+        }
+        match resp.status().as_u16() {
+            401 => {}
+            400 => {
+                let body = resp.text().unwrap_or_default();
+                if !(body.contains("Expired token") || body.contains("Invalid JWT token")) {
+                    return Err(Error::Http {
+                        status: 400,
+                        body: body.chars().take(500).collect(),
+                    });
+                }
+            }
+            _ => return Ok(resp),
+        }
+        let new = self.refresh(&tok)?;
+        Ok(build()?.bearer_auth(new).send()?)
+    }
+
+    /// Creates a file in directory `dir_id` (`POST /files/:dir-id?Type=file&Name=…`), the
+    /// content streamed from `src` (never read whole into memory).
     pub fn upload_new(
         &self,
         drive: Option<&str>,
         dir_id: &str,
         name: &str,
-        data: Vec<u8>,
-        md5: &str,
+        src: &UploadSource,
     ) -> Result<JsonApiFile> {
         let url = format!("{}/{}", self.files_base(drive), dir_id);
-        let resp = self.send(
-            self.http
-                .post(url)
+        let resp = self.send_built(&|| {
+            Ok(self
+                .http
+                .post(&url)
                 .query(&[("Type", "file"), ("Name", name)])
-                .header("Content-MD5", md5)
+                .header("Content-MD5", &src.md5)
                 .header("Content-Type", "application/octet-stream")
-                .body(data),
-        )?;
+                .timeout(TRANSFER_TIMEOUT)
+                .body(src.body()?))
+        })?;
         Ok(Self::check(resp)?.json()?)
     }
 
     /// Replaces the content of file `id` (`PUT /files/:id`), only if its revision is
-    /// still `if_match` (412 otherwise: someone changed it meanwhile → conflict).
+    /// still `if_match` (412 otherwise: someone changed it meanwhile → conflict). Streamed.
     pub fn upload_update(
         &self,
         drive: Option<&str>,
         id: &str,
         if_match: &str,
-        data: Vec<u8>,
-        md5: &str,
+        src: &UploadSource,
     ) -> Result<JsonApiFile> {
         let url = format!("{}/{}", self.files_base(drive), id);
-        let resp = self.send(
-            self.http
-                .put(url)
-                .header("Content-MD5", md5)
+        let resp = self.send_built(&|| {
+            Ok(self
+                .http
+                .put(&url)
+                .header("Content-MD5", &src.md5)
                 .header("If-Match", if_match)
                 .header("Content-Type", "application/octet-stream")
-                .body(data),
-        )?;
+                .timeout(TRANSFER_TIMEOUT)
+                .body(src.body()?))
+        })?;
         Ok(Self::check(resp)?.json()?)
     }
 
@@ -422,6 +484,54 @@ impl Client {
                 .header("If-Match", if_match)
                 .header("Content-Type", "application/vnd.api+json")
                 .body(serde_json::to_vec(&body)?),
+        )?;
+        Ok(Self::check(resp)?.json()?)
+    }
+
+    /// Moves a file or directory across a shared drive boundary (`POST /sharings/drives/move`,
+    /// see cozy-stack `docs/shared-drives.md`): personal drive ↔ shared drive, or between
+    /// shared drives. Each side is `(instance, sharing_id)` for a shared drive, `None` for the
+    /// personal drive. On the same instance (our own drive, or two drives of one owner) the
+    /// server only changes `dir_id` (same id, same history); across instances it copies the
+    /// content server-side and deletes the source: the answer carries a **new id**.
+    pub fn drive_move(
+        &self,
+        source: Option<(&str, &str)>,
+        id: &str,
+        is_dir: bool,
+        dest: Option<(&str, &str)>,
+        dest_dir: &str,
+    ) -> Result<JsonApiFile> {
+        let mut src = serde_json::Map::new();
+        if let Some((instance, sid)) = source {
+            src.insert("instance".into(), instance.into());
+            src.insert("sharing_id".into(), sid.into());
+        }
+        src.insert(if is_dir { "dir_id" } else { "file_id" }.into(), id.into());
+        let mut dst = serde_json::Map::new();
+        if let Some((instance, sid)) = dest {
+            dst.insert("instance".into(), instance.into());
+            dst.insert("sharing_id".into(), sid.into());
+        }
+        dst.insert("dir_id".into(), dest_dir.into());
+        let body = serde_json::json!({"source": src, "dest": dst, "copy": false});
+        let resp = self.send(
+            self.http
+                .post(format!("{}/sharings/drives/move", self.base))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/vnd.api+json")
+                .body(serde_json::to_vec(&body)?),
+        )?;
+        Ok(Self::check(resp)?.json()?)
+    }
+
+    /// Metadata of `id` (`GET /files/:id`, or the shared drive route).
+    pub fn file_meta(&self, drive: Option<&str>, id: &str) -> Result<JsonApiFile> {
+        let url = format!("{}/{}", self.files_base(drive), id);
+        let resp = self.send(
+            self.http
+                .get(url)
+                .header("Accept", "application/vnd.api+json"),
         )?;
         Ok(Self::check(resp)?.json()?)
     }

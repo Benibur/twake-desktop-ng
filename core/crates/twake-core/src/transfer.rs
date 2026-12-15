@@ -20,6 +20,8 @@ struct Entry {
     dir: Direction,
     total: u64,
     done: u64,
+    /// Inode of the item (upload progress per op in `ops.list`).
+    ino: Option<u64>,
 }
 
 /// Registry of the running transfers.
@@ -36,10 +38,12 @@ pub struct Transfers {
 pub struct Transfer<'a> {
     reg: &'a Transfers,
     key: u64,
+    dir: Direction,
 }
 
 impl Transfer<'_> {
     pub fn advance(&self, bytes: u64) {
+        throttle(self.dir, bytes);
         if let Some(e) = self.reg.running.lock().unwrap().get_mut(&self.key) {
             e.done += bytes;
         }
@@ -55,6 +59,11 @@ impl Drop for Transfer<'_> {
 
 impl Transfers {
     pub fn start(&self, dir: Direction, total: u64) -> Transfer<'_> {
+        self.start_for(dir, total, None)
+    }
+
+    /// Like [`Transfers::start`], for item `ino` (see [`Transfers::progress_of`]).
+    pub fn start_for(&self, dir: Direction, total: u64, ino: Option<u64>) -> Transfer<'_> {
         let key = self.next.fetch_add(1, Ordering::Relaxed);
         self.running.lock().unwrap().insert(
             key,
@@ -62,9 +71,24 @@ impl Transfers {
                 dir,
                 total,
                 done: 0,
+                ino,
             },
         );
-        Transfer { reg: self, key }
+        Transfer {
+            reg: self,
+            key,
+            dir,
+        }
+    }
+
+    /// `(done, total)` bytes of the running transfer of item `ino`, if any.
+    pub fn progress_of(&self, ino: u64) -> Option<(u64, u64)> {
+        self.running
+            .lock()
+            .unwrap()
+            .values()
+            .find(|e| e.ino == Some(ino))
+            .map(|e| (e.done, e.total))
     }
 
     /// Smoothed transfer rate (bytes/s), updated at most every 0.5 s.
@@ -126,6 +150,62 @@ pub fn transfers() -> &'static Transfers {
     T.get_or_init(Transfers::default)
 }
 
+/// Bandwidth limits in bytes per second (0 = unlimited), set from the service settings
+/// (`upload_limit_bps`, `download_limit_bps`). Shared by every transfer of the process.
+static UPLOAD_LIMIT: AtomicU64 = AtomicU64::new(0);
+static DOWNLOAD_LIMIT: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_limits(upload_bps: u64, download_bps: u64) {
+    UPLOAD_LIMIT.store(upload_bps, Ordering::Relaxed);
+    DOWNLOAD_LIMIT.store(download_bps, Ordering::Relaxed);
+}
+
+/// Token bucket per direction (one second of burst): sleeps so that the bytes moved in
+/// that direction, all transfers together, stay under the limit.
+pub fn throttle(dir: Direction, bytes: u64) {
+    static BUCKETS: OnceLock<[Mutex<(Instant, f64)>; 2]> = OnceLock::new();
+    let limit = match dir {
+        Direction::Upload => UPLOAD_LIMIT.load(Ordering::Relaxed),
+        Direction::Download => DOWNLOAD_LIMIT.load(Ordering::Relaxed),
+    };
+    if limit == 0 {
+        return;
+    }
+    let buckets = BUCKETS.get_or_init(|| {
+        [
+            Mutex::new((Instant::now(), 0.0)),
+            Mutex::new((Instant::now(), 0.0)),
+        ]
+    });
+    let wait = {
+        let mut b = buckets[dir as usize].lock().unwrap();
+        let now = Instant::now();
+        let rate = limit as f64;
+        // Refill (capped at one second of burst), then take.
+        b.1 = (b.1 + now.duration_since(b.0).as_secs_f64() * rate).min(rate);
+        b.0 = now;
+        b.1 -= bytes as f64;
+        if b.1 < 0.0 { -b.1 / rate } else { 0.0 }
+    };
+    if wait > 0.0 {
+        std::thread::sleep(std::time::Duration::from_secs_f64(wait.min(5.0)));
+    }
+}
+
+/// Reader counting the bytes read into a [`Transfer`] (streamed uploads).
+pub struct CountingReader<R> {
+    pub inner: R,
+    pub transfer: Transfer<'static>,
+}
+
+impl<R: std::io::Read> std::io::Read for CountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.transfer.advance(n as u64);
+        Ok(n)
+    }
+}
+
 /// Writer counting the bytes written into a [`Transfer`].
 pub struct Counting<'a, W> {
     pub inner: W,
@@ -146,6 +226,23 @@ impl<W: std::io::Write> std::io::Write for Counting<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn throttle_limits_the_rate() {
+        set_limits(0, 2_000_000);
+        let t = Instant::now();
+        // 1 MB at 2 MB/s (the bucket starts empty): about 0.5 s.
+        for _ in 0..10 {
+            throttle(Direction::Download, 100_000);
+        }
+        let el = t.elapsed().as_secs_f64();
+        set_limits(0, 0);
+        assert!(el > 0.3 && el < 1.2, "{el}");
+        let r = Transfers::default();
+        let a = r.start_for(Direction::Upload, 10, Some(7));
+        a.advance(4);
+        assert_eq!(r.progress_of(7), Some((4, 10)));
+    }
 
     #[test]
     fn snapshot_follows_transfers() {

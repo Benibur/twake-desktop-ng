@@ -105,7 +105,8 @@ CREATE TABLE IF NOT EXISTS conflicts (
   copy_name   TEXT NOT NULL,
   created_at  REAL NOT NULL,
   state       TEXT NOT NULL DEFAULT 'open', -- open | resolved
-  resolution  TEXT
+  resolution  TEXT,
+  modified_by TEXT                          -- author of the server version ('' = unknown)
 );
 CREATE TABLE IF NOT EXISTS activity (
   id    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,7 +124,8 @@ CREATE TABLE IF NOT EXISTS shares (
   root_id    TEXT NOT NULL,                 -- shared directory (personal feed) / drive root
   name       TEXT NOT NULL,
   read_only  INTEGER NOT NULL DEFAULT 0,
-  owner      TEXT
+  owner      TEXT,
+  instance   TEXT                           -- URL of the instance hosting a drive (owner)
 );
 "#;
 
@@ -318,18 +320,25 @@ pub struct Conflict {
     pub created_at: f64,
     pub state: String,
     pub resolution: Option<String>,
+    /// Author of the server version, as far as the server tells (device, app or member
+    /// name); None until looked up, "" when unknown.
+    pub modified_by: Option<String>,
 }
 
-/// A sharing the account is a member of (recipient side).
+/// A sharing the account is a member of (recipient side), or a shared drive it owns.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Share {
     pub sharing_id: String,
-    /// "folder" (synchronized into the personal drive) or "drive" (shared drive).
+    /// "folder" (synchronized into the personal drive), "drive" (shared drive of another
+    /// account, own changes feed) or "owned_drive" (a folder of our personal drive shared as
+    /// a drive: same feed, but moves across its boundary go through `/sharings/drives/move`).
     pub kind: String,
     pub root_id: String,
     pub name: String,
     pub read_only: bool,
     pub owner: Option<String>,
+    /// URL of the instance hosting the drive (its owner), for `/sharings/drives/move`.
+    pub instance: Option<String>,
 }
 
 /// One entry of the activity log (JSON events consumed by the UI).
@@ -367,6 +376,9 @@ pub struct TreeStats {
 
 pub struct Store {
     pub(crate) conn: Connection,
+    /// Inodes of rows deleted by the changes feed since the last [`Store::take_gone`]
+    /// (kernel cache invalidation).
+    gone: std::cell::RefCell<Vec<u64>>,
 }
 
 pub(crate) fn now() -> i64 {
@@ -425,6 +437,7 @@ fn conflict_from_row(r: &Row<'_>) -> rusqlite::Result<Conflict> {
         created_at: r.get(6)?,
         state: r.get(7)?,
         resolution: r.get(8)?,
+        modified_by: r.get(9)?,
     })
 }
 
@@ -473,6 +486,12 @@ impl Store {
                 )?;
             }
         }
+        if table_exists(&conn, "conflicts")? && !column_exists(&conn, "conflicts", "modified_by")? {
+            conn.execute_batch("ALTER TABLE conflicts ADD COLUMN modified_by TEXT")?;
+        }
+        if table_exists(&conn, "shares")? && !column_exists(&conn, "shares", "instance")? {
+            conn.execute_batch("ALTER TABLE shares ADD COLUMN instance TEXT")?;
+        }
         if table_exists(&conn, "nodes")? {
             // v2 -> v3: local and base column sets, pinning.
             for (col, ty) in V3_NODE_COLUMNS {
@@ -499,7 +518,10 @@ impl Store {
             params![ROOT_DIR_ID],
         )?;
         tx.commit()?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            gone: Default::default(),
+        })
     }
 
     pub fn journal_mode(&self) -> Result<String> {
@@ -574,6 +596,7 @@ impl Store {
         };
         let mut stats = ApplyStats::default();
         let mut obsolete = Vec::new();
+        let mut gone_inos: Vec<u64> = Vec::new();
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO nodes (id, parent_id, name, kind, size, md5, mime, executable, rev, \
@@ -593,7 +616,8 @@ impl Store {
             // deletion: only rows of this feed are concerned.)
             let mut delete = tx.prepare_cached(
                 "DELETE FROM nodes WHERE id = ?1 AND feed = ?2 AND b_rev IS NULL \
-                 AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND state != 'failed')",
+                 AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND state != 'failed') \
+                 RETURNING ino",
             )?;
             let mut gone = tx.prepare_cached(
                 "UPDATE nodes SET trashed = 1, rev = '', local_seq = ?2 WHERE id = ?1 AND feed = ?3",
@@ -617,7 +641,11 @@ impl Store {
                     if change.id == ROOT_DIR_ID {
                         continue; // never drop the root
                     }
-                    let n = delete.execute(params![change.id, feed])? as u64;
+                    let dropped: Vec<i64> = delete
+                        .query_map(params![change.id, feed], |r| r.get(0))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    let n = dropped.len() as u64;
+                    gone_inos.extend(dropped.into_iter().map(|i| i as u64));
                     if n == 0 {
                         seq += 1;
                         gone.execute(params![change.id, seq, feed])?;
@@ -660,7 +688,17 @@ impl Store {
             params![feed, page.last_seq, now()],
         )?;
         tx.commit()?;
+        self.gone.borrow_mut().extend(gone_inos);
         Ok((stats, obsolete))
+    }
+
+    pub fn extend_gone(&self, inos: &[u64]) {
+        self.gone.borrow_mut().extend_from_slice(inos);
+    }
+
+    /// Inodes of the rows deleted by the changes feed since the last call.
+    pub fn take_gone(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.gone.borrow_mut())
     }
 
     pub fn node_by_ino(&self, ino: u64) -> Result<Option<Node>> {
@@ -692,6 +730,46 @@ impl Store {
             .prepare_cached(&sql)?
             .query_row(params![parent_id, name, TRASH_DIR_ID], Node::from_row)
             .optional()?)
+    }
+
+    /// Child of `parent_id` for a name coming from the OS (FUSE lookup, create, rename):
+    /// exact match first, then (names that may be substitutes or non-NFC only) the child
+    /// whose Linux name ([`crate::names::local_name`]) is `name`, or which is canonically
+    /// equivalent to it (NFC/NFD). See `names` for the policy.
+    pub fn lookup_child(&self, parent_id: &str, name: &str) -> Result<Option<Node>> {
+        if let Some(n) = self.child(parent_id, name)? {
+            return Ok(Some(n));
+        }
+        // ASCII names are NFC and are only produced as substitutes with these markers.
+        if name.is_ascii() && name != "_" && !name.contains('~') {
+            return Ok(None);
+        }
+        Ok(self.children(parent_id)?.into_iter().find(|c| {
+            crate::names::local_name(&c.name) == name || crate::names::same_nfc(&c.name, name)
+        }))
+    }
+
+    /// Visible siblings in `parent_id` whose name differs from `name` only by case or
+    /// Unicode normalization (cross-OS warning: Windows and macOS cannot show both).
+    pub fn case_siblings(&self, parent_id: &str, name: &str) -> Result<Vec<String>> {
+        let key = crate::names::fold_key(name);
+        let candidates: Vec<String> = if name.is_ascii() {
+            let mut st = self.conn.prepare_cached(&format!(
+                "SELECT {V_NAME} FROM nodes WHERE {V_PARENT} = ?1 AND lower({V_NAME}) = lower(?2) \
+                 AND {V_TRASHED} = 0"
+            ))?;
+            st.query_map(params![parent_id, name], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<_>>()?
+        } else {
+            self.children(parent_id)?
+                .into_iter()
+                .map(|c| c.name)
+                .collect()
+        };
+        Ok(candidates
+            .into_iter()
+            .filter(|c| c != name && crate::names::fold_key(c) == key)
+            .collect())
     }
 
     /// Visible children of directory `parent_id`, sorted by name.
@@ -875,13 +953,23 @@ impl Store {
     /// Cache entries in eviction order (least recently used first), excluding the contents
     /// of pinned items (explicitly or through an ancestor).
     pub fn cache_eviction_candidates(&self, limit: usize) -> Result<Vec<CacheEntry>> {
+        self.cache_eviction_candidates_before(i64::MAX, limit)
+    }
+
+    /// Like [`Store::cache_eviction_candidates`], last opened before `cutoff` (Unix s).
+    pub fn cache_eviction_candidates_before(
+        &self,
+        cutoff: i64,
+        limit: usize,
+    ) -> Result<Vec<CacheEntry>> {
         let sql = "WITH RECURSIVE p(id) AS ( \
                SELECT id FROM nodes WHERE pinned = 1 \
                UNION SELECT n.id FROM p CROSS JOIN nodes n ON n.vis_parent = p.id) \
              SELECT c.id, c.rev, c.md5, c.size, c.path FROM cache c \
-             WHERE c.id NOT IN (SELECT id FROM p) ORDER BY c.last_access, c.rowid LIMIT ?1";
+             WHERE c.id NOT IN (SELECT id FROM p) AND c.last_access < ?2 \
+             ORDER BY c.last_access, c.rowid LIMIT ?1";
         let mut st = self.conn.prepare(sql)?;
-        let rows = st.query_map(params![limit as i64], |r| {
+        let rows = st.query_map(params![limit as i64, cutoff], |r| {
             Ok(CacheEntry {
                 id: r.get(0)?,
                 rev: r.get(1)?,
@@ -1049,8 +1137,8 @@ impl Store {
 
     pub fn conflicts(&self, only_open: bool) -> Result<Vec<Conflict>> {
         let sql = format!(
-            "SELECT id, kind, orig_ino, copy_ino, orig_name, copy_name, created_at, state, resolution \
-             FROM conflicts {} ORDER BY id",
+            "SELECT id, kind, orig_ino, copy_ino, orig_name, copy_name, created_at, state, resolution, \
+             modified_by FROM conflicts {} ORDER BY id",
             if only_open {
                 "WHERE state = 'open'"
             } else {
@@ -1066,8 +1154,8 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, kind, orig_ino, copy_ino, orig_name, copy_name, created_at, state, resolution \
-                 FROM conflicts WHERE id = ?1",
+                "SELECT id, kind, orig_ino, copy_ino, orig_name, copy_name, created_at, state, resolution, \
+                 modified_by FROM conflicts WHERE id = ?1",
                 params![id],
                 conflict_from_row,
             )
@@ -1106,6 +1194,14 @@ impl Store {
         )?)
     }
 
+    pub fn set_conflict_author(&self, id: i64, by: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE conflicts SET modified_by = ?2 WHERE id = ?1",
+            params![id, by],
+        )?;
+        Ok(())
+    }
+
     pub fn close_conflict(&self, id: i64, resolution: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE conflicts SET state = 'resolved', resolution = ?2 WHERE id = ?1",
@@ -1119,17 +1215,18 @@ impl Store {
     /// Records (or updates) a sharing the account is a member of.
     pub fn upsert_share(&self, s: &Share) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO shares (sharing_id, kind, root_id, name, read_only, owner) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (sharing_id) DO UPDATE SET \
+            "INSERT INTO shares (sharing_id, kind, root_id, name, read_only, owner, instance) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (sharing_id) DO UPDATE SET \
              kind = excluded.kind, root_id = excluded.root_id, name = excluded.name, \
-             read_only = excluded.read_only, owner = excluded.owner",
+             read_only = excluded.read_only, owner = excluded.owner, instance = excluded.instance",
             params![
                 s.sharing_id,
                 s.kind,
                 s.root_id,
                 s.name,
                 s.read_only,
-                s.owner
+                s.owner,
+                s.instance
             ],
         )?;
         Ok(())
@@ -1137,7 +1234,7 @@ impl Store {
 
     pub fn shares(&self) -> Result<Vec<Share>> {
         let mut st = self.conn.prepare(
-            "SELECT sharing_id, kind, root_id, name, read_only, owner FROM shares ORDER BY name",
+            "SELECT sharing_id, kind, root_id, name, read_only, owner, instance FROM shares ORDER BY name",
         )?;
         let rows = st.query_map([], |r| {
             Ok(Share {
@@ -1147,6 +1244,7 @@ impl Store {
                 name: r.get(3)?,
                 read_only: r.get(4)?,
                 owner: r.get(5)?,
+                instance: r.get(6)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

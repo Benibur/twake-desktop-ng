@@ -31,6 +31,9 @@ use std::time::UNIX_EPOCH;
 pub struct NetState {
     hint: Arc<AtomicU64>,
     os_down: Arc<AtomicBool>,
+    /// The connection is metered (NetworkManager `Metered` = yes / guess-yes): uploads go
+    /// on, background prefetch (pinned contents) waits (architecture § 5.4).
+    metered: Arc<AtomicBool>,
 }
 
 impl NetState {
@@ -58,6 +61,12 @@ impl NetState {
     }
     pub fn os_down(&self) -> bool {
         self.os_down.load(Ordering::Relaxed)
+    }
+    pub fn set_metered(&self, metered: bool) {
+        self.metered.store(metered, Ordering::Relaxed);
+    }
+    pub fn metered(&self) -> bool {
+        self.metered.load(Ordering::Relaxed)
     }
     /// True when a request should not even be tried.
     pub fn recently_offline(&self) -> bool {
@@ -255,6 +264,48 @@ fn parse_nm_state(line: &str) -> Option<u32> {
         .ok()
 }
 
+/// NMMetered: 1 = yes, 3 = guess-yes (0 unknown, 2 no, 4 guess-no).
+#[cfg(target_os = "linux")]
+fn nm_metered(v: u32) -> bool {
+    v == 1 || v == 3
+}
+
+/// `Metered` value in a `PropertiesChanged` line of `gdbus monitor`
+/// (`... {'Metered': <uint32 1>, ...} ...`).
+#[cfg(target_os = "linux")]
+fn parse_nm_metered_change(line: &str) -> Option<u32> {
+    let i = line.find("'Metered': <uint32 ")? + "'Metered': <uint32 ".len();
+    line[i..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
+#[cfg(target_os = "linux")]
+fn nm_get(prop: &str) -> Option<u32> {
+    use std::process::{Command, Stdio};
+    Command::new("gdbus")
+        .args([
+            "call",
+            "--system",
+            "--dest",
+            "org.freedesktop.NetworkManager",
+            "--object-path",
+            "/org/freedesktop/NetworkManager",
+            "--method",
+            "org.freedesktop.DBus.Properties.Get",
+            "org.freedesktop.NetworkManager",
+            prop,
+        ])
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| parse_nm_state(&String::from_utf8_lossy(&o.stdout)))
+}
+
 #[cfg(target_os = "linux")]
 fn nm_loop(net: &NetState, notify: &dyn Fn(NetEvent)) {
     use std::io::BufRead;
@@ -283,7 +334,13 @@ fn nm_loop(net: &NetState, notify: &dyn Fn(NetEvent)) {
         tracing::debug!("netwatch: NetworkManager not available on the system bus");
         return;
     };
-    tracing::info!(state = initial, "netwatch: watching NetworkManager (D-Bus)");
+    let metered = nm_get("Metered").is_some_and(nm_metered);
+    net.set_metered(metered);
+    tracing::info!(
+        state = initial,
+        metered,
+        "netwatch: watching NetworkManager (D-Bus)"
+    );
     let apply = |s: u32| {
         if s < NM_STATE_CONNECTED_SITE {
             if !net.os_down() {
@@ -319,6 +376,15 @@ fn nm_loop(net: &NetState, notify: &dyn Fn(NetEvent)) {
                     && let Some(s) = parse_nm_state(&line)
                 {
                     apply(s);
+                } else if line.contains("PropertiesChanged")
+                    && let Some(m) = parse_nm_metered_change(&line)
+                {
+                    let m = nm_metered(m);
+                    if m != net.metered() {
+                        tracing::info!(metered = m, "netwatch: metered connection changed");
+                        net.set_metered(m);
+                        notify(NetEvent::Up); // the engine re-evaluates (prefetch)
+                    }
                 }
             }
         }
@@ -367,6 +433,9 @@ mod tests {
             Some(20)
         );
         assert_eq!(parse_nm_state("nothing"), None);
+        let l = "/org/freedesktop/NetworkManager: org.freedesktop.DBus.Properties.PropertiesChanged                  ('org.freedesktop.NetworkManager', {'Metered': <uint32 1>, 'State': <uint32 70>}, @as [])";
+        assert_eq!(parse_nm_metered_change(l), Some(1));
+        assert!(nm_metered(1) && nm_metered(3) && !nm_metered(4) && !nm_metered(0));
     }
 
     #[test]

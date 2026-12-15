@@ -39,7 +39,10 @@ use twake_core::store::{Node, Store};
 use twake_core::util::Md5Writer;
 use twake_core::{Error, ROOT_DIR_ID, SHARED_DRIVES_DIR_ID};
 
-const TTL: Duration = Duration::from_secs(1);
+/// Default validity of entries and attributes in the kernel cache. Changes made outside
+/// the kernel are pushed by notifications ([`crate::kcache`]); without them (`--no-kernel-inval`)
+/// a remote change may stay invisible this long.
+pub const TTL: Duration = Duration::from_secs(5);
 pub const XATTR_STATE: &str = "user.twake.state";
 const XATTR_ID: &str = "user.twake.id";
 const XATTR_REV: &str = "user.twake.rev";
@@ -72,6 +75,8 @@ pub struct TwakeFs {
     handles: Mutex<HashMap<u64, Arc<Handle>>>,
     next_fh: AtomicU64,
     shared: Arc<Shared>,
+    /// Entry/attribute validity given to the kernel.
+    pub ttl: Duration,
 }
 
 fn errno_of(e: &Error) -> Errno {
@@ -102,6 +107,7 @@ impl TwakeFs {
             handles: Mutex::new(HashMap::new()),
             next_fh: AtomicU64::new(1),
             shared,
+            ttl: TTL,
         }
     }
 
@@ -348,7 +354,7 @@ impl TwakeFs {
             .store
             .lock()
             .unwrap()
-            .child(&p.id, name)
+            .lookup_child(&p.id, name)
             .map_err(|e| Self::store_err("remove", e))?
             .ok_or(Errno::ENOENT)?;
         self.check_writable(&n)?;
@@ -405,46 +411,71 @@ impl TwakeFs {
             return Err(Errno::EINVAL); // not supported
         }
         let name = name.to_str().ok_or(Errno::ENOENT)?;
-        let newname = valid_name(newname).ok_or(Errno::EINVAL)?;
+        let kname = valid_name(newname).ok_or(Errno::EINVAL)?;
+        let newname = &*twake_core::names::nfc(kname);
         let p = self.node(parent)?;
         let np = self.node(newparent)?;
         if !np.is_dir() {
             return Err(Errno::ENOTDIR);
         }
-        let (src, dst) = {
+        let (src, dst, crossing) = {
             let store = self.store.lock().unwrap();
             let src = store
-                .child(&p.id, name)
+                .lookup_child(&p.id, name)
                 .map_err(|e| Self::store_err("rename", e))?
                 .ok_or(Errno::ENOENT)?;
             let dst = store
-                .child(&np.id, newname)
+                .lookup_child(&np.id, newname)
                 .map_err(|e| Self::store_err("rename", e))?;
-            (src, dst)
+            let zone = |id: &str| {
+                store
+                    .drive_zone(id)
+                    .map(|z| z.map(|z| z.sharing_id))
+                    .map_err(|e| Self::store_err("rename", e))
+            };
+            let crossing = zone(&p.id)? != zone(&np.id)?;
+            (src, dst, crossing)
         };
         self.check_writable(&src)?;
         self.check_writable(&np)?;
         if p.id == SHARED_DRIVES_DIR_ID || np.id == SHARED_DRIVES_DIR_ID {
             return Err(Errno::EACCES);
         }
-        if src.feed != np.feed {
-            // Between the personal drive and a shared drive (POST /sharings/drives/move):
-            // not supported yet.
-            tracing::warn!(name, "move across drives is not supported yet");
+        // A name Linux shows as a substitute (server name with '/', too long…) keeps its
+        // server name when only moved.
+        let newname = if twake_core::names::local_name(&src.name) == newname {
+            src.name.clone()
+        } else {
+            newname.to_owned()
+        };
+        let newname = newname.as_str();
+        if crossing && dst.as_ref().is_some_and(|d| d.ino != src.ino) {
+            // Replacing an item across a drive boundary: `mv` copies then deletes.
+            tracing::info!(name, "rename-over across shared drives: EXDEV");
             return Err(Errno::EXDEV);
         }
         let Some(dst) = dst else {
-            // Plain rename and/or move.
+            // Plain rename and/or move (across a drive boundary too: the op is sent through
+            // POST /sharings/drives/move, the item keeps its inode here).
             self.store
                 .lock()
                 .unwrap()
                 .local_move(src.ino, &np.id, newname)
                 .map_err(|e| Self::store_err("rename", e))?;
-            tracing::info!(from = name, to = newname, id = %src.id, "renamed/moved locally");
+            tracing::info!(from = name, to = newname, id = %src.id, crossing, "renamed/moved locally");
+            self.shared.kernel.renamed(src.ino, np.ino, kname);
+            let moved = self.store.lock().unwrap().node_by_ino(src.ino);
+            if let Ok(Some(n)) = moved {
+                self.name_warnings(&n);
+            }
             self.shared.wake_local();
             return Ok(());
         };
         if dst.ino == src.ino {
+            if newname != src.name {
+                // Same item under an equivalent name (NFC/NFD): kept as is.
+                self.shared.kernel.renamed(src.ino, np.ino, kname);
+            }
             return Ok(());
         }
         if flags & libc::RENAME_NOREPLACE != 0 {
@@ -523,6 +554,33 @@ impl TwakeFs {
         tracing::info!(from = name, to = newname, target = %dst.id, "rename-over: new version of the target queued");
         self.shared.wake_local();
         Ok(())
+    }
+
+    /// Cross-OS name warnings (activity `name_warning`) for an item created or renamed here:
+    /// invalid on Windows, or differs from a sibling only by case / normalization.
+    fn name_warnings(&self, node: &Node) {
+        let Some(parent) = node.parent_id.as_deref() else {
+            return;
+        };
+        let store = self.store.lock().unwrap();
+        let mut reasons: Vec<&str> = Vec::new();
+        if !twake_core::names::valid_windows_name(&node.name) {
+            reasons.push("windows");
+        }
+        let clash = store.case_siblings(parent, &node.name).unwrap_or_default();
+        if !clash.is_empty() {
+            reasons.push("case");
+        }
+        if reasons.is_empty() {
+            return;
+        }
+        let path = store.path_of(node).unwrap_or_else(|_| node.name.clone());
+        tracing::info!(path = %path, ?reasons, "name kept, but not portable to Windows/macOS");
+        let _ = store.log_activity(
+            "name_warning",
+            serde_json::json!({"path": path, "name": node.name, "reasons": reasons,
+                "clashes_with": clash}),
+        );
     }
 
     /// Sync state of a node, by priority: conflict > syncing > pending > pinned > cached > online.
@@ -616,14 +674,22 @@ impl Filesystem for TwakeFs {
             Ok(p) => p,
             Err(e) => return reply.error(e),
         };
-        match self.store.lock().unwrap().child(&p.id, name) {
-            Ok(Some(n)) => reply.entry(&TTL, &self.attr(&n), Generation(0)),
+        let found = self.store.lock().unwrap().lookup_child(&p.id, name);
+        match found {
+            Ok(Some(n)) => {
+                self.shared.kernel.remember(n.ino, p.ino, name);
+                reply.entry(&self.ttl, &self.attr(&n), Generation(0))
+            }
             Ok(None) => reply.error(Errno::ENOENT),
             Err(e) => {
                 tracing::error!("lookup: {e}");
                 reply.error(Errno::EIO)
             }
         }
+    }
+
+    fn forget(&self, _req: &Request, ino: INodeNo, nlookup: u64) {
+        self.shared.kernel.forget(u64::from(ino), nlookup);
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
@@ -634,7 +700,7 @@ impl Filesystem for TwakeFs {
                     a.size = size;
                     a.blocks = size.div_ceil(512);
                 }
-                reply.attr(&TTL, &a)
+                reply.attr(&self.ttl, &a)
             }
             Err(e) => reply.error(e),
         }
@@ -716,7 +782,7 @@ impl Filesystem for TwakeFs {
         if let Some(size) = self.open_write_size(node.ino) {
             a.size = size;
         }
-        reply.attr(&TTL, &a);
+        reply.attr(&self.ttl, &a);
     }
 
     fn create(
@@ -742,9 +808,11 @@ impl Filesystem for TwakeFs {
         if let Err(e) = self.check_writable(&p) {
             return reply.error(e);
         }
+        let kname = name;
+        let name = &*twake_core::names::nfc(name);
         let created = {
             let store = self.store.lock().unwrap();
-            match store.child(&p.id, name) {
+            match store.lookup_child(&p.id, name) {
                 Ok(Some(_)) => return reply.error(Errno::EEXIST),
                 Ok(None) => store.create_local_file(&p.id, name),
                 Err(e) => Err(e),
@@ -772,8 +840,10 @@ impl Filesystem for TwakeFs {
                 };
                 self.handles.lock().unwrap().insert(fh, Arc::new(h));
                 tracing::info!(name, parent = %p.name, "created locally");
+                self.shared.kernel.remember(node.ino, p.ino, kname);
+                self.name_warnings(&node);
                 reply.created(
-                    &TTL,
+                    &self.ttl,
                     &self.attr(&node),
                     Generation(0),
                     FileHandle(fh),
@@ -838,9 +908,11 @@ impl Filesystem for TwakeFs {
         if let Err(e) = self.check_writable(&p) {
             return reply.error(e);
         }
+        let kname = name;
+        let name = &*twake_core::names::nfc(name);
         let created = {
             let mut store = self.store.lock().unwrap();
-            match store.child(&p.id, name) {
+            match store.lookup_child(&p.id, name) {
                 Ok(Some(_)) => return reply.error(Errno::EEXIST),
                 Ok(None) => store.create_local_dir(&p.id, name),
                 Err(e) => Err(e),
@@ -849,8 +921,10 @@ impl Filesystem for TwakeFs {
         match created {
             Ok(n) => {
                 tracing::info!(name, parent = %p.name, "directory created locally");
+                self.shared.kernel.remember(n.ino, p.ino, kname);
+                self.name_warnings(&n);
                 self.shared.wake_local();
-                reply.entry(&TTL, &self.attr(&n), Generation(0))
+                reply.entry(&self.ttl, &self.attr(&n), Generation(0))
             }
             Err(e) => {
                 tracing::error!("mkdir {name}: {e}");
@@ -931,7 +1005,8 @@ impl Filesystem for TwakeFs {
             } else {
                 FileType::RegularFile
             };
-            (c.ino, t, c.name)
+            let name = twake_core::names::local_name(&c.name).into_owned();
+            (c.ino, t, name)
         }));
         for (i, (ino, kind, name)) in entries.into_iter().enumerate().skip(offset as usize) {
             if reply.add(INodeNo(ino), (i + 1) as u64, kind, name) {

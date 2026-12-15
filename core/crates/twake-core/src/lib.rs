@@ -17,13 +17,17 @@
 
 pub mod api;
 pub mod cache;
+pub mod drives;
 pub mod error;
 pub mod model;
+pub mod names;
 pub mod netwatch;
 pub mod ops;
 pub mod planner;
 pub mod realtime;
+pub mod recovery;
 pub mod secrets;
+pub mod settings;
 pub mod store;
 pub mod sync;
 pub mod transfer;
