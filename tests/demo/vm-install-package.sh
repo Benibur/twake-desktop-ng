@@ -20,8 +20,13 @@ vm() { bin/vm ssh ubuntu "$@"; }
 SESSION_ENV='export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus;
   while IFS= read -r kv; do case "$kv" in *=\$\'"'"'*|_=*|PWD=*|SHLVL=*) ;; *) export "$kv";; esac; done < <(systemctl --user show-environment)'
 
+# Quit the running app as "Quitter" does (older versions crashed on SIGTERM under X11: crash report dialog).
+vm 'cat > /tmp/dbusmenu.py' < app/tests/e2e/dbusmenu.py
+QUIT_APP='python3 /tmp/dbusmenu.py click "Quitter Twake Desktop NG" >/dev/null 2>&1
+  for _ in $(seq 1 15); do pgrep -f "twake-desktop-n[g]( |$)|electron/[e]lectron" >/dev/null || break; sleep 1; done'
+
 echo "== stop every running Twake Desktop NG UI (development, AppImage, older package) and test units"
-vm "$SESSION_ENV"'
+vm "$SESSION_ENV; $QUIT_APP"'
   for u in twake-desktop-ng-ui tdesk-x11-test tdesk-app tdesk-appimage tdesk-pkg-sync; do
     systemctl --user stop "$u" 2>/dev/null; systemctl --user reset-failed "$u" 2>/dev/null; done
   # ([x] in the patterns: they must not match this shell, whose command line contains them)
@@ -56,7 +61,7 @@ if [ "$VIA_UPDATE" = 1 ]; then
   pending=$(vm "find ~/.cache/twake-desktop-ng*-updater -path '*/pending/*' -name '*$V*.deb' 2>/dev/null | head -1")
   [ -n "$pending" ] || { echo "the app did not download $V" >&2; exit 1; }
   echo "downloaded by the app: $pending"
-  vm 'pkill -f "^/opt/Twake Desktop NG/twake-desktop-ng"; sleep 2'
+  vm "$SESSION_ENV; $QUIT_APP"'; pkill -f "^/opt/Twake Desktop NG/twake-desktop-ng"; sleep 2'
   vm "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-nautilus '$pending' >/tmp/tdesk-install.log 2>&1 || { tail -20 /tmp/tdesk-install.log; exit 1; }
     dpkg-query -W -f '\${Package} \${Version}\n' twake-desktop-ng"
 else
