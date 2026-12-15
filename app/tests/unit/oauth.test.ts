@@ -195,7 +195,10 @@ describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
     fs.writeFileSync(m2.spawnInfoFile, JSON.stringify(info));
     await new ServiceManager(opts).uninstall();
     expect(() => process.kill(pid3, 0)).toThrow();
-    const lines = fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n');
+    // Each fake service appends its arguments once started: wait for the last one (slow CI runners).
+    const readArgs = () => fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n');
+    for (let i = 0; i < 50 && readArgs().length < 3; i++) await new Promise(r => setTimeout(r, 100));
+    const lines = readArgs();
     expect(lines).toEqual([`mount ${mp}`, `mount ${mp2}`, `mount ${mp2}`]);
     fs.rmSync(dir, { recursive: true });
   });
