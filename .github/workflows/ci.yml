@@ -113,6 +113,12 @@ jobs:
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The test datasets hold names Windows refuses on purpose ("a:b interdit sous Windows.txt").
+          sparse-checkout: |
+            /*
+            !/infra/datasets/
+          sparse-checkout-cone-mode: false
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: package.json
