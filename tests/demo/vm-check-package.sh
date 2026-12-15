@@ -61,7 +61,11 @@ click "Ouvrir Twake Desktop"; shot 01-fenetre-principale 3
 click "Afficher toute l'activité…"; shot 02-activite
 click "Préférences"; shot 03-preferences
 click "Répertoires synchronisés"; shot 04-fichiers-twake-drive 4
-vm "$SESSION_ENV; gio open \"\$HOME/Twake Drive/Projets/Lancement 2027\"" >/dev/null 2>&1 || true; shot 05-fichiers-emblemes 4
+# A folder with every emblem kind, opened like the app does (gtk-launch under X11: raised, ADR 019).
+vm "$SESSION_ENV"'; while IFS= read -r kv; do case "$kv" in DISPLAY=*|XAUTHORITY=*) export "$kv";; esac; done < <(systemctl --user show-environment)
+  GDK_BACKEND=x11 gtk-launch org.gnome.Nautilus "file://$HOME/Twake%20Drive/Projets/Lancement%202027"' >/dev/null 2>&1 || true
+shot 05-fichiers-emblemes 4
 click "Ouvrir Twake Desktop"; shot 06-fenetre-principale-au-premier-plan
+click "Ouvrir Twake web"; shot 07-twake-web 8
 echo "pass=$pass fail=$fail (screenshots in $OUT)"
 [ "$fail" = 0 ]

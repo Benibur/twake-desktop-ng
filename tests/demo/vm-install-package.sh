@@ -3,11 +3,15 @@
 # lot 2/3 prototypes of install-ubuntu.sh, bin/deploy-vms leftovers) by the PACKAGED app only, keeping the
 # user's account (OS keyring), settings (~/.config/Twake Desktop NG), sync database and ~/Twake Drive.
 # Then starts the app in the GNOME session as the app grid would. Idempotent.
-# Usage: tests/demo/vm-install-package.sh <version>   (deb from .tdesk-out/packages/<version>/, bin/build linux)
+# Usage: tests/demo/vm-install-package.sh <version> [--via-update]
+#   deb from .tdesk-out/packages/<version>/ (bin/build linux). --via-update: <version> must be published on the
+#   test channel (bin/publish linux <version>) and an older package installed; that older app is started, must
+#   find and download <version> from the feed (its automatic update), and the package it downloaded is then
+#   installed with apt (what a click on its notification does through pkexec, which needs the admin password).
 # Checks afterwards: tests/demo/vm-check-package.sh <version>.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-V="${1:?version}"
+V="${1:?version}"; VIA_UPDATE=0; [ "${2:-}" = --via-update ] && VIA_UPDATE=1
 DEB=".tdesk-out/packages/$V/twake-desktop-ng-$V-amd64.deb"
 [ -f "$DEB" ] || { echo "missing $DEB (bin/build linux --version $V)" >&2; exit 1; }
 vm() { bin/vm ssh ubuntu "$@"; }
@@ -40,10 +44,25 @@ vm '
   rmdir ~/Applications ~/.local/share/nautilus-python/extensions ~/.local/share/nautilus-python 2>/dev/null
   update-desktop-database ~/.local/share/applications 2>/dev/null; true'
 
-echo "== install the package $V (apt)"
-vm "cat > /tmp/twake-desktop-ng-$V-amd64.deb" < "$DEB"
-vm "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --allow-downgrades python3-nautilus /tmp/twake-desktop-ng-$V-amd64.deb >/tmp/tdesk-install.log 2>&1 || { tail -20 /tmp/tdesk-install.log; exit 1; }
-  rm -f /tmp/twake-desktop-ng-$V-amd64.deb; dpkg-query -W -f '\${Package} \${Version}\n' twake-desktop-ng"
+if [ "$VIA_UPDATE" = 1 ]; then
+  echo "== automatic update: the installed package finds $V on the test channel and downloads it"
+  vm "$SESSION_ENV"'; echo "installed: $(dpkg-query -W -f "\${Version}" twake-desktop-ng)"
+    rm -rf ~/.cache/twake-desktop-ng*-updater/pending
+    setsid -f "/opt/Twake Desktop NG/twake-desktop-ng" --hidden >/dev/null 2>&1 < /dev/null
+    for _ in $(seq 1 120); do tail -n 50 "$HOME/.config/Twake Desktop NG/logs/app.jsonl" | grep -q "\"event\":\"update-downloaded\"" && break; sleep 2; done
+    grep -E "\"event\":\"update-[a-z-]+\"" "$HOME/.config/Twake Desktop NG/logs/app.jsonl" | tail -4 | cut -c1-200'
+  pending=$(vm "find ~/.cache/twake-desktop-ng*-updater -path '*/pending/*' -name '*$V*.deb' 2>/dev/null | head -1")
+  [ -n "$pending" ] || { echo "the app did not download $V" >&2; exit 1; }
+  echo "downloaded by the app: $pending"
+  vm 'pkill -f "^/opt/Twake Desktop NG/twake-desktop-ng"; sleep 2'
+  vm "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-nautilus '$pending' >/tmp/tdesk-install.log 2>&1 || { tail -20 /tmp/tdesk-install.log; exit 1; }
+    dpkg-query -W -f '\${Package} \${Version}\n' twake-desktop-ng"
+else
+  echo "== install the package $V (apt)"
+  vm "cat > /tmp/twake-desktop-ng-$V-amd64.deb" < "$DEB"
+  vm "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --allow-downgrades python3-nautilus /tmp/twake-desktop-ng-$V-amd64.deb >/tmp/tdesk-install.log 2>&1 || { tail -20 /tmp/tdesk-install.log; exit 1; }
+    rm -f /tmp/twake-desktop-ng-$V-amd64.deb; dpkg-query -W -f '\${Package} \${Version}\n' twake-desktop-ng"
+fi
 
 echo "== Office documents open with the app (embedded editor), not the lot 3 prototype"
 vm "$SESSION_ENV"'
