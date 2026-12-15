@@ -73,12 +73,13 @@ Start-Sleep 3
 foreach (\$k in \$envs.Keys) { [Environment]::SetEnvironmentVariable(\$k, \$null, 'User') }
 EOF
 }
-app_version() { $PS "(Get-Item \"$APPDIR\\twake-desktop-ng.exe\").VersionInfo.ProductVersion" 2>/dev/null | tr -d '\r' | head -1; }
+# Installed version: the uninstall entry (the exe's file version cannot hold 0.1.<yymmddHHMM>: 16-bit fields).
+app_version() { $PS "$UNINSTALL_ENTRY.DisplayVersion" 2>/dev/null | tr -d '\r' | head -1 || true; }
 # JSON-RPC call over the service's named pipe (`twake-vfs rpc`; PowerShell 5.1 wants \" in native arguments).
 rpc() {
   local params="${2:-"{}"}"
   params="${params//\"/\\\"}"
-  $PS "& \"$VFS\" rpc $1 '$params'" 2>/dev/null | tr -d '\r'
+  $PS "& \"$VFS\" rpc $1 '$params'" 2>/dev/null | tr -d '\r' || true
 }
 procs() { $PS "@(Get-Process $1 -ErrorAction SilentlyContinue | Where-Object SessionId -eq 1).Count" 2>/dev/null | tr -d '\r' | tail -1; }
 app_running() { [ "$(procs twake-desktop-ng)" -gt 0 ]; }
@@ -188,7 +189,7 @@ fi
 
 say "service, account, Explorer"
 check "service twake-vfs dans la session interactive (1), une seule instance" "wait_for 60 one_service"
-runkey="$($PS "(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').'TwakeDesktopNG.Sync'" | tr -d '\r')"
+runkey="$($PS "(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').'TwakeDesktopNG.Sync'" 2>/dev/null | tr -d '\r' || true)"
 echo "  Run: $runkey" >> "$RESULTS"
 check "démarrage à l'ouverture de session : clé Run (HKCU), sans fenêtre" "grep -q -- '--headless' <<<'$runkey'" "$runkey"
 wait_for 180 up_to_date || true
@@ -198,7 +199,8 @@ echo "Write-Output (& \"$VFS\" account show)" > "$OUT/logs/acc.ps1"
 acc="$(tests/windows/insession.sh "$OUT/logs/acc.ps1" 30 | tr -d '\r' || true)"
 echo "$acc" > "$OUT/logs/account.json"
 check "compte dans le Gestionnaire d'identifiants, rafraîchissable" "grep -q '\"store\":\"credential-manager\"' <<<'$acc' && grep -q '\"can_refresh\":true' <<<'$acc'" "$acc"
-leaks="$($PS 'Get-ChildItem -Recurse -File "$env:APPDATA\Twake Desktop NG", "$env:LOCALAPPDATA\TwakeDesktop" -ErrorAction SilentlyContinue | Where-Object Length -lt 50MB | Select-String -SimpleMatch "refresh_token" -List | Select -Expand Path' | tr -d '\r')"
+# Files of the app and the service holding an OAuth token (must be none; files locked by Chromium are skipped).
+leaks="$($PS 'Get-ChildItem -Recurse -File "$env:APPDATA\Twake Desktop NG", "$env:LOCALAPPDATA\TwakeDesktop" -ErrorAction SilentlyContinue | Where-Object Length -lt 50MB | Select-String -SimpleMatch "refresh_token" -List -ErrorAction SilentlyContinue | Select -Expand Path' 2>/dev/null | tr -d '\r' || true)"
 check "aucun jeton dans les fichiers de l'application ni du service" "[ -z '$leaks' ]" "$leaks"
 info="$(rpc item.info '{"path":"/Projets/Lancement 2027/Plan de lancement.docx"}')"
 echo "$info" > "$OUT/logs/item-info.json"

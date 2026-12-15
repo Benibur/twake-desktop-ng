@@ -154,7 +154,9 @@ jobs:
         working-directory: app
         shell: bash
         run: |
-          TDESK_TWAKE_VFS="$GITHUB_WORKSPACE/core/target/release/twake-vfs.exe" \
+          # Feed URL embedded (resources/update.json), never the token (like `bin/build linux --no-token`).
+          echo '{"feed":"https://updates.tdesk.dev.sonadresse.com"}' > "$RUNNER_TEMP/update.json"
+          TDESK_TWAKE_VFS="$GITHUB_WORKSPACE/core/target/release/twake-vfs.exe" TDESK_UPDATE_CONFIG="$RUNNER_TEMP/update.json" \
             pnpm exec electron-builder --win --x64 --config electron-builder.config.cjs --publish never \
             -c.extraMetadata.version="$TDESK_VERSION"
       - name: Collect (installer, blockmap, test.yml, SHA256SUMS, build-info.json)
