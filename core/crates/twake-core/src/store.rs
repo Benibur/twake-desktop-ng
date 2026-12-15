@@ -1745,7 +1745,12 @@ impl Store {
     /// the server before a new item takes that name there (`rm a; echo > a`, `mv -f` across
     /// drives…), or the creation gets a 409. Releases such held trash ops now; returns how
     /// many.
-    pub fn release_held_trash(&self, parent_id: &str, name: &str, except_ino: u64) -> Result<usize> {
+    pub fn release_held_trash(
+        &self,
+        parent_id: &str,
+        name: &str,
+        except_ino: u64,
+    ) -> Result<usize> {
         Ok(self.conn.execute(
             &format!(
                 "UPDATE ops SET not_before = 0 WHERE kind = 'trash' AND state = 'pending' \

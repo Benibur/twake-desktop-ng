@@ -122,6 +122,22 @@ pub fn reconcile_pending(store: &mut Store, pending_dir: &Path) -> Result<Report
                 continue;
             }
         };
+        // A new file (never sent) without its upload queued: the content goes in place.
+        if let Some(n) = node.as_ref().filter(|n| n.is_tmp() && !n.is_dir())
+            && store.pending_upload(n.ino)?.is_none()
+        {
+            store.set_local_content(n.ino, size, &md5)?;
+            store.enqueue_upload(n.ino, None, &p, &md5, size)?;
+            let path = store.path_of(n)?;
+            tracing::warn!(path = %path, "new file never closed before a crash: kept in place");
+            store.log_activity(
+                "recovered",
+                serde_json::json!({"path": path, "name": n.name, "size": size, "in_place": true,
+                    "reason": "crash: new file written but never closed"}),
+            )?;
+            report.recovered += 1;
+            continue;
+        }
         let unchanged = match &node {
             Some(n) => n.md5.as_deref() == Some(md5.as_str()) || (size == 0 && n.size == 0),
             None => size == 0,
@@ -146,6 +162,25 @@ pub fn reconcile_pending(store: &mut Store, pending_dir: &Path) -> Result<Report
             serde_json::json!({"path": rpath, "name": base, "size": size,
                 "reason": "crash: content written but never saved"}),
         )?;
+        report.recovered += 1;
+    }
+    // New files whose creation never got an upload (crash before the first write): sent
+    // empty, as created.
+    let orphans: Vec<u64> = {
+        let mut st = store.conn.prepare(
+            "SELECT ino FROM nodes WHERE id LIKE 'tmp-%' AND kind = 'file' AND trashed = 0 \
+             AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino)",
+        )?;
+        st.query_map([], |r| r.get::<_, i64>(0).map(|i| i as u64))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for ino in orphans {
+        std::fs::create_dir_all(pending_dir)?;
+        let p = pending_dir.join(format!("{ino}-0-0"));
+        std::fs::write(&p, b"")?;
+        let md5 = crate::util::md5_base64(b"");
+        store.set_local_content(ino, 0, &md5)?;
+        store.enqueue_upload(ino, None, &p.to_string_lossy(), &md5, 0)?;
         report.recovered += 1;
     }
     Ok(report)
@@ -333,12 +368,20 @@ mod tests {
         std::fs::write(&q, b"q").unwrap();
         s.enqueue_upload(n.ino, None, q.to_str().unwrap(), &md5_base64(b"q"), 1)
             .unwrap();
+        // A new file never closed (no op): its content goes in place.
+        let t = s.create_local_file(ROOT_DIR_ID, "neuf.txt").unwrap();
+        std::fs::write(d.join(format!("{}-5-999", t.ino)), b"brouillon").unwrap();
+        // A new file created, then crash before any write: sent empty.
+        let e = s.create_local_file(ROOT_DIR_ID, "vide.txt").unwrap();
         // An op whose content vanished.
         let m = s.create_local_file(ROOT_DIR_ID, "gone.txt").unwrap();
         s.enqueue_upload(m.ino, None, "/nonexistent/x", &md5_base64(b"z"), 1)
             .unwrap();
         let r = reconcile_pending(&mut s, &d).unwrap();
-        assert_eq!((r.removed, r.recovered, r.lost), (1, 1, 1), "{r:?}");
+        assert_eq!((r.removed, r.recovered, r.lost), (1, 3, 1), "{r:?}");
+        let up = s.pending_upload(t.ino).unwrap().expect("in place");
+        assert_eq!(up.md5, md5_base64(b"brouillon"));
+        assert_eq!(s.pending_upload(e.ino).unwrap().unwrap().size, 0);
         assert!(q.exists());
         let rec = s
             .resolve(&format!("/{RECOVERED_DIR_NAME}"))
@@ -350,7 +393,8 @@ mod tests {
         let kinds: Vec<String> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
         assert!(
             kinds.contains(&"mkdir".to_string())
-                && kinds.iter().filter(|k| *k == "upload").count() == 2
+                && kinds.iter().filter(|k| *k == "upload").count() == 4,
+            "{kinds:?}"
         );
         assert!(s.resolve("/gone.txt").unwrap().is_none());
         // Second run: nothing left to do.

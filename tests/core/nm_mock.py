@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Minimal NetworkManager mock on a private D-Bus bus (tests of twake-sync's netwatch).
 Usage: nm_mock.py <bus-address> <state-file>
-Owns org.freedesktop.NetworkManager, answers Properties.Get(..., "State") and emits
+Owns org.freedesktop.NetworkManager, answers Properties.Get(..., "State" | "Metered") and emits
 org.freedesktop.NetworkManager.StateChanged(u) whenever <state-file> changes (an NMState
-number: 70 = connected (global), 20 = disconnected).
+number: 70 = connected (global), 20 = disconnected), and
+org.freedesktop.DBus.Properties.PropertiesChanged with "Metered" whenever <state-file>.metered
+changes (NMMetered: 0 unknown, 1 yes, 2 no, 3 guess-yes, 4 guess-no).
 """
 import os
 import sys
@@ -26,14 +28,26 @@ def read_state():
         return 70
 
 
+def read_metered():
+    try:
+        return int(open(state_file + ".metered").read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
 class NM(dbus.service.Object):
     def __init__(self):
         super().__init__(bus, "/org/freedesktop/NetworkManager")
         self.state = read_state()
+        self.metered = read_metered()
 
     @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
     def Get(self, iface, prop):
-        return dbus.UInt32(self.state)
+        return dbus.UInt32(self.metered if prop == "Metered" else self.state)
+
+    @dbus.service.signal("org.freedesktop.DBus.Properties", signature="sa{sv}as")
+    def PropertiesChanged(self, iface, changed, invalidated):
+        pass
 
     @dbus.service.signal("org.freedesktop.NetworkManager", signature="u")
     def StateChanged(self, state):
@@ -49,6 +63,11 @@ def poll():
         nm.state = s
         nm.StateChanged(dbus.UInt32(s))
         print("StateChanged", s, flush=True)
+    m = read_metered()
+    if m != nm.metered:
+        nm.metered = m
+        nm.PropertiesChanged("org.freedesktop.NetworkManager", {"Metered": dbus.UInt32(m)}, [])
+        print("Metered", m, flush=True)
     return True
 
 

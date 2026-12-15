@@ -1114,7 +1114,12 @@ mod tests {
             .unwrap();
         let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
         assert_eq!((st.replan, st.held), (1, 1));
-        let trash = s.ops(true).unwrap().into_iter().find(|o| o.kind == "trash").unwrap();
+        let trash = s
+            .ops(true)
+            .unwrap()
+            .into_iter()
+            .find(|o| o.kind == "trash")
+            .unwrap();
         assert_eq!(trash.not_before, 0.0, "released");
         std::fs::remove_dir_all(dir).ok();
     }
