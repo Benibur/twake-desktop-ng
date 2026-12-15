@@ -7,6 +7,10 @@
 #                                 service; screenshots copied to app/screenshots/ (default out: /tmp/tdesk-e2e-app)
 #        bin/e2e app-real [outdir] Electron UI and its service client against the REAL twake-sync (core/, built
 #                                 in tdesk-rust:22.04), mounting the Drive of instance ui (default out: /tmp/tdesk-e2e-real)
+#        bin/e2e office [outdir]  embedded office editor (lot 7) against the test stack: real twake-sync mounting the
+#                                 Drive of instance claire (folder /OTL-app-<stamp>), OnlyOffice 10.0.0 of the stack,
+#                                 real network cut; ONLY=assets,online,offline,switch,div,crash (default: all);
+#                                 screenshots 08-* copied to app/screenshots/ (default out: /tmp/tdesk-e2e-office)
 #        bin/e2e shell            interactive shell in the container (session started)
 # The repository root is mounted at /repo (pnpm workspace: node_modules symlinks point to /repo/node_modules).
 set -euo pipefail
@@ -55,6 +59,29 @@ case "${1:-help}" in
     echo "report: $OUT/report-real.md"
     exit "$rc"
     ;;
+  office)
+    OUT="${2:-/tmp/tdesk-e2e-office}"; rm -rf "$OUT"; mkdir -p "$OUT/rpc"; chmod 700 "$OUT"; ensure_deps
+    ( cd app && node scripts/fetch-x2t.mjs )
+    docker image inspect tdesk-rust:22.04 >/dev/null 2>&1 || docker build -t tdesk-rust:22.04 infra/rust
+    docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
+      tdesk-rust:22.04 cargo build --release -p twake-sync
+    ( cd app && pnpm build )
+    # OAuth token of claire (io.cozy.files: enough for /office/:id/open), kept in a mode-700 directory, reused while valid.
+    TOKDIR="$HOME/.config/tdesk/office-e2e"; mkdir -p "$TOKDIR"; chmod 700 "$TOKDIR"
+    tokval() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$TOKDIR/token.json" "$1"; }
+    if [ ! -s "$TOKDIR/token.json" ] || [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(tokval access_token)" "$(tokval instance)/files/io.cozy.files.root-dir")" != 200 ]; then
+      ( umask 077; bin/stack token claire io.cozy.files > "$TOKDIR/token.json.tmp" && mv "$TOKDIR/token.json.tmp" "$TOKDIR/token.json" )
+    fi
+    node app/tests/e2e/office/helper.mjs "$OUT" "$TOKDIR/token.json" "$PWD/infra/datasets/small/tree/Projets/Lancement 2027" > "$OUT/helper.log" 2>&1 &
+    HELPER=$!
+    trap 'touch "$OUT/rpc/stop"; wait $HELPER 2>/dev/null || true' EXIT
+    rc=0
+    run -w /repo/app -v "$TOKDIR:/secrets:ro" -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" \
+      -e ONLY="${ONLY:-}" "$IMG" node tests/e2e/office/run-office-e2e.mjs || rc=$?
+    mkdir -p app/screenshots && cp "$OUT"/screenshots/08-*.png app/screenshots/ 2>/dev/null || true
+    echo "report: $OUT/report-office.md"
+    exit "$rc"
+    ;;
   shell) OUT=/tmp/tdesk-e2e; mkdir -p "$OUT"; ensure_deps; run -it "$IMG" bash ;;
-  *) sed -n '2,11p' "$0" ;;
+  *) sed -n '2,15p' "$0" ;;
 esac

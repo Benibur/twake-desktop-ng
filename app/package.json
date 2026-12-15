@@ -9,7 +9,9 @@
   "type": "module",
   "packageManager": "pnpm@12.4.2",
   "scripts": {
-    "setup": "node node_modules/electron/install.js",
+    "setup": "node node_modules/electron/install.js && node scripts/fetch-x2t.mjs",
+    "fetch-x2t": "node scripts/fetch-x2t.mjs",
+    "office-manifest": "node scripts/office-manifest.mjs",
     "build": "node scripts/build-main.mjs && vite build",
     "typecheck": "tsc -p .",
     "test": "vitest run",

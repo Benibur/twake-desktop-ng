@@ -14,7 +14,10 @@ de synchronisation (`twake-sync`) par son API locale JSON-RPC et affiche ce qu'i
 | Résolution des conflits (liste, modifié des deux côtés, supprimé sur le serveur) | `src/renderer/views/Conflict.tsx` | `conflit.html` |
 
 Captures (Linux, conteneur `tdesk-e2e`) : `screenshots/` (`01-` assistant, `02-` menu, `03-` Activité,
-`04-` panneau, `05-` préférences, `06-` conflits, `07-` avec le vrai `twake-sync`).
+`04-` panneau, `05-` préférences, `06-` conflits, `07-` avec le vrai `twake-sync`, `08-` éditeur Office).
+
+**Éditeur Office intégré (lot 7)** : `src/office/`, documenté à part dans `README-office.md` (OnlyOffice en ligne
+et hors ligne, bascule, éditeurs pris chez la plateforme, coopération avec le service, `bin/e2e office`).
 
 ## Organisation
 

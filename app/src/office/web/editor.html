@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' oo: https: data: blob:; script-src 'self' oo: https: 'unsafe-inline' 'unsafe-eval'; style-src 'self' oo: https: 'unsafe-inline'; img-src 'self' oo: https: data: blob:; frame-src oo: https:; connect-src oo: https: wss: data: blob:">
+  <title>Twake Desktop NG</title>
+  <link rel="stylesheet" href="/local/editor.css">
+</head>
+<body>
+  <header id="bar">
+    <span class="fi" id="fi">W</span>
+    <span class="title" id="title"></span>
+    <span class="mode" id="mode" title="Mode d'édition"><i></i><span id="mode-text"></span></span>
+    <span class="avs" id="avs"></span>
+    <span class="saved" id="saved"></span>
+    <span class="grow"></span>
+    <button class="credit" id="credit" type="button">Éditeur basé sur ONLYOFFICE</button>
+  </header>
+  <div id="banner" hidden></div>
+  <div id="about" class="popover" hidden>
+    <h4>À propos de l'éditeur</h4>
+    <p id="notice"></p>
+    <button type="button" id="about-close">Fermer</button>
+  </div>
+  <div id="mode-pop" class="popover" hidden></div>
+  <main id="wrap"><div id="placeholder"></div></main>
+  <script src="/local/editor.js"></script>
+</body>
+</html>

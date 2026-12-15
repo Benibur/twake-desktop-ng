@@ -323,3 +323,24 @@
   netlink propre à Linux dans twake-core) : module réservé à Linux, signatures adaptées, suite Windows
   9/9 après correction. Lot 6 (interface) fusionné ; témoin vert. Détails : `docs/arbitrages.md` § E.
 - Incident : `pnpm store prune` lancé par un agent sur le magasin partagé `/opt/pnpm-store`.
+
+## 2026-12-15 — Lot 7 : OnlyOffice intégré dans l'application (agent, branche dédiée)
+- `app/src/office/` : interface « moteur Office » + adaptateur OnlyOffice ; éditeurs **pris chez le serveur
+  OnlyOffice de la plateforme** (build lu dans `api.js`, jeu élagué `manifest.json` + polices d'`AllFonts.js`,
+  cache par version, « fetch-through ») ; x2t-wasm 9.3.2 seule ressource livrée (sha512), dans un `utilityProcess` ;
+  fenêtre avec la barre de la maquette (pastille de mode, avatars, état d'enregistrement, bandeaux, mention
+  ONLYOFFICE) ; bascule (3 s), retour automatique, divergence ; journal anti-plantage avec récupération.
+- Décision proposée (ADR 015) : **un seul envoyeur par document**. Fichiers du montage édités en local : écrits dans
+  le montage, envoyés par `twake-sync` ; après une bascule, rien dans le montage avant le retour (sinon course avec
+  la sauvegarde finale de notre session OnlyOffice, D2 bis).
+- Impasses et corrections en route : x2t.js chargé comme module ES (le `package.json` de l'app est `"type":
+  "module"`) → `package.json` CommonJS posé à côté ; contrôle de format appliqué à tort à la sortie de x2t (`DOCY;v10`
+  binaire) au lieu de l'extraction (`DOCY;v5`) ; fausse divergence quand le service envoyait notre propre Ctrl+S
+  avant le retour (l'éditeur retient le md5 de ce qu'il a écrit) ; l'extraction n'est pas stable octet pour octet
+  (5 envois successifs) → compteur de modifications du faux serveur ; réouverture en ligne qui ne finit pas juste
+  après un envoi (DS qui ferme encore la session) → nouvelle configuration et nouvel essai ; fichiers d'éditeur
+  refusés (403) par le DS → ignorés.
+- Vérifié : `bin/e2e office` (vrai `twake-sync` sur claire, coupure réelle) ; 37 tests unitaires.
+- Ouvert : heuristique D2 bis (API des sessions), curseur perdu à la bascule, `item.info` / verrou d'édition à
+  ajouter au service, rafraîchissement du jeton, Windows/macOS.
+
