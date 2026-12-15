@@ -21,7 +21,9 @@ import type { TrayAction, TrayItem } from '../shared/trayMenu';
 import { AccountStore, binaryRunner } from './account';
 import { ConfigStore } from './config';
 import { findSyncBinary, ServiceManager } from './service';
-import type { ServiceMode } from './service';
+import type { ManagedService, ServiceMode } from './service';
+import { WindowsServiceManager } from './service-windows';
+import { setItemResolver } from '../office/mount';
 import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
@@ -58,11 +60,19 @@ const SYNC_BIN = findSyncBinary(flag('sync-bin') ?? process.env.TDESK_SYNC_BIN, 
 const secrets = new AccountStore(SYNC_BIN ? binaryRunner(SYNC_BIN) : async () => ({ code: 127, stdout: '', stderr: 'twake-sync introuvable (paquet incomplet ?)' }));
 // The app installs and starts the real service, unless another service was chosen explicitly
 // (mock, or a socket started by a test).
-const MANAGED = !flag('service') && !process.env.TDESK_SERVICE && process.platform === 'linux' && !!SYNC_BIN;
-const serviceManager = SYNC_BIN ? new ServiceManager({
-  bin: SYNC_BIN, userData: USER_DATA, log,
-  mode: (process.env.TDESK_SERVICE_MODE as ServiceMode | undefined) || undefined,
-}) : undefined;
+const MANAGED = !flag('service') && !process.env.TDESK_SERVICE && (process.platform === 'linux' || process.platform === 'win32') && !!SYNC_BIN;
+/** The service's own view of itself (Windows: pid, exe, root), null when it does not answer. */
+const probeService = async () => {
+  if (!client.connected) return null;
+  const s = await Promise.race([client.call('status'), new Promise<null>(r => setTimeout(() => r(null), 3000))]);
+  return s as { pid?: number; exe?: string; root?: string } | null;
+};
+const serviceManager: ManagedService | undefined = !SYNC_BIN ? undefined
+  : process.platform === 'win32' ? new WindowsServiceManager({ bin: SYNC_BIN, userData: USER_DATA, log, probe: probeService })
+  : new ServiceManager({
+    bin: SYNC_BIN, userData: USER_DATA, log,
+    mode: (process.env.TDESK_SERVICE_MODE as ServiceMode | undefined) || undefined,
+  });
 if (TEST && process.env.TDESK_TEST_ACCOUNT && !config.get().account) config.set({ account: JSON.parse(process.env.TDESK_TEST_ACCOUNT) });
 
 // ---------------------------------------------------------------- office editor (lot 7, src/office)
@@ -96,6 +106,13 @@ let mockServer: { close: () => Promise<void> } | undefined;
 const MOCK_SOCKET = path.join(USER_DATA, 'run', 'mock-service.sock');
 const socketPath = SERVICE.startsWith('mock') ? MOCK_SOCKET : SERVICE.replace(/^socket:/, '');
 const client = new ServiceClient(new SocketTransport(socketPath));
+// Windows: no extended attributes on the Drive folder; the office editor asks the service for the server id.
+if (process.platform === 'win32' || process.env.TDESK_ITEM_INFO_RPC === '1') {
+  setItemResolver(async p => {
+    const it = await client.call('item.info', { local_path: path.resolve(p) });
+    return { id: it.id, rev: it.rev, state: it.state };
+  });
+}
 
 async function startMock() {
   if (!SERVICE.startsWith('mock')) return;

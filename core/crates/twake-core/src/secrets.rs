@@ -163,6 +163,73 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// `account …` subcommand of the service binaries (`twake-sync`, `twake-vfs`): what the app runs
+/// to write, read and delete the account (`app/src/main/account.ts`).
+pub enum AccountAction {
+    /// Store the account given as JSON (read from stdin by the caller).
+    Save(String),
+    /// Print the account: public view, or the full JSON with `secrets`.
+    Show {
+        secrets: bool,
+    },
+    Delete,
+    /// Renew the access token now (refresh_token grant) and store it.
+    Refresh,
+}
+
+/// Runs an [`AccountAction`] against `store`, prints its JSON result on stdout and returns the
+/// process exit code (3: no account, for `show`).
+pub fn account_command(
+    store: std::sync::Arc<dyn SecretStore>,
+    action: AccountAction,
+) -> Result<i32> {
+    match action {
+        AccountAction::Save(json) => {
+            let mut acc = Account::from_json(&json)?;
+            acc.updated_at.get_or_insert_with(crate::util::now_s);
+            store.save(&acc)?;
+            println!(
+                "{}",
+                serde_json::json!({"saved": true, "store": store.describe(), "instance": acc.instance})
+            );
+        }
+        AccountAction::Show { secrets } => match store.load()? {
+            Some(a) if secrets => println!("{}", a.to_json()),
+            Some(a) => {
+                let mut v = a.public_view();
+                v["store"] = serde_json::json!(store.describe());
+                println!("{v}");
+            }
+            None => {
+                println!(
+                    "{}",
+                    serde_json::json!({"account": null, "store": store.describe()})
+                );
+                return Ok(3);
+            }
+        },
+        AccountAction::Delete => {
+            let deleted = store.delete()?;
+            println!(
+                "{}",
+                serde_json::json!({"deleted": deleted, "store": store.describe()})
+            );
+        }
+        AccountAction::Refresh => {
+            let acc = store
+                .load()?
+                .ok_or_else(|| Error::Other("no account".into()))?;
+            let c = crate::api::Client::with_account(acc, store.clone())?;
+            c.refresh_now()?;
+            let a = store
+                .load()?
+                .ok_or_else(|| Error::Other("account vanished".into()))?;
+            println!("{}", a.public_view());
+        }
+    }
+    Ok(0)
+}
+
 /// The secret store of the OS (Secret Service on Linux, Credential Manager on Windows).
 pub fn os_store() -> Result<Box<dyn SecretStore>> {
     #[cfg(target_os = "linux")]

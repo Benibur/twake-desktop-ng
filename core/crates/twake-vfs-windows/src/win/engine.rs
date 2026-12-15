@@ -21,8 +21,8 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use twake_core::api::Client;
@@ -41,6 +41,79 @@ const SETTLE: Duration = Duration::from_millis(1000);
 pub enum Wake {
     Local,
     Realtime(twake_core::realtime::Signal),
+    /// JSON-RPC request (pause/resume, pin, resync…).
+    Api,
+}
+
+/// State shared by the engine and the JSON-RPC server (`rpc.rs`).
+pub struct Shared {
+    pub root: PathBuf,
+    pub db_path: PathBuf,
+    pub local_path: PathBuf,
+    pub paused: AtomicBool,
+    /// Incremented at each pause/resume: a timed pause only resumes its own pause.
+    pub pause_gen: AtomicU64,
+    /// Last status written by the engine (JSON object, states of the app's contract).
+    pub status: Mutex<serde_json::Value>,
+    /// Figures merged into the status: `last_sync_at`, `offline_since`, `quota`, `items`,
+    /// `paused_until`.
+    pub figures: Mutex<serde_json::Value>,
+    pub offline_since: Arc<AtomicI64>,
+    /// Files being hydrated by "Always keep on this device".
+    pub hydrating: Arc<Mutex<HashSet<PathBuf>>>,
+    tx: Mutex<Option<Sender<Wake>>>,
+}
+
+impl Shared {
+    pub fn new(
+        root: PathBuf,
+        db_path: PathBuf,
+        local_path: PathBuf,
+        offline_since: Arc<AtomicI64>,
+    ) -> Self {
+        Self {
+            root,
+            db_path,
+            local_path,
+            paused: AtomicBool::new(false),
+            pause_gen: AtomicU64::new(0),
+            status: Mutex::new(serde_json::json!({"state": "starting"})),
+            figures: Mutex::new(serde_json::json!({})),
+            offline_since,
+            hydrating: Arc::new(Mutex::new(HashSet::new())),
+            tx: Mutex::new(None),
+        }
+    }
+
+    pub fn set_sender(&self, tx: Sender<Wake>) {
+        *self.tx.lock().unwrap() = Some(tx);
+    }
+
+    pub fn wake(&self, w: Wake) {
+        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+            let _ = tx.send(w);
+        }
+    }
+
+    /// Sets (or removes, with `Value::Null`) one of the UI figures.
+    pub fn set_figure(&self, key: &str, v: serde_json::Value) {
+        let mut f = self.figures.lock().unwrap();
+        if let Some(o) = f.as_object_mut() {
+            if v.is_null() {
+                o.remove(key);
+            } else {
+                o.insert(key.into(), v);
+            }
+        }
+    }
+
+    /// Absolute path of a path relative to the sync root (`/`-separated).
+    pub fn abs(&self, rel: &str) -> PathBuf {
+        if rel.is_empty() {
+            return self.root.clone();
+        }
+        self.root.join(rel.replace('/', "\\"))
+    }
 }
 
 pub struct Engine {
@@ -54,6 +127,7 @@ pub struct Engine {
     pub poll: Duration,
     pub custom_states: bool,
     pub hydrating: Arc<Mutex<HashSet<PathBuf>>>,
+    pub shared: Arc<Shared>,
     work_counter: u64,
     /// Custom state currently shown per ino (None entries are not stored).
     shown: HashMap<u64, &'static str>,
@@ -188,6 +262,7 @@ impl Engine {
         offline_since: Arc<AtomicI64>,
         poll: Duration,
         custom_states: bool,
+        shared: Arc<Shared>,
     ) -> Self {
         Self {
             root,
@@ -199,7 +274,8 @@ impl Engine {
             offline_since,
             poll,
             custom_states,
-            hydrating: Arc::new(Mutex::new(HashSet::new())),
+            hydrating: shared.hydrating.clone(),
+            shared,
             work_counter: 0,
             shown: HashMap::new(),
             warned_names: HashSet::new(),
@@ -943,6 +1019,31 @@ impl Engine {
         Ok((pulled, pushed))
     }
 
+    /// UI figures after a cycle that reached the server: last sync, tree size (when something
+    /// changed), quota (every 60 s; needs the `io.cozy.settings` scope).
+    fn after_successful_cycle(&self, changed: bool, last_quota: &mut Option<Instant>) {
+        self.shared
+            .set_figure("offline_since", serde_json::Value::Null);
+        self.shared
+            .set_figure("last_sync_at", serde_json::json!(twake_core::util::now_s()));
+        if changed && let Ok(t) = self.store.tree_stats() {
+            self.shared
+                .set_figure("items", serde_json::json!(t.visible_files + t.visible_dirs));
+        }
+        if last_quota.is_none_or(|t| t.elapsed() > Duration::from_secs(60))
+            && let Some(c) = &self.client
+        {
+            *last_quota = Some(Instant::now());
+            match c.disk_usage() {
+                Ok((used, total)) => self.shared.set_figure(
+                    "quota",
+                    serde_json::json!({"used_bytes": used, "total_bytes": total}),
+                ),
+                Err(e) => tracing::debug!("quota not available: {e}"),
+            }
+        }
+    }
+
     fn write_status(&self, state: &str, extra: serde_json::Value) {
         let mut v = serde_json::json!({
             "state": state,
@@ -958,12 +1059,19 @@ impl Engine {
         if std::fs::write(&tmp, v.to_string()).is_ok() {
             let _ = std::fs::rename(&tmp, &self.status_path);
         }
+        // The app's contract says "syncing" where status.json (tests/windows) says "pending".
+        if v["state"] == "pending" {
+            v["state"] = serde_json::json!("syncing");
+        }
+        *self.shared.status.lock().unwrap() = v;
     }
 
     pub fn run(mut self, rx: Receiver<Wake>) {
         let t0 = Instant::now();
         let mut offline = false;
         let mut realtime_up = false;
+        let mut first = true;
+        let mut last_quota: Option<Instant> = None;
         loop {
             let t = Instant::now();
             let started_at = SystemTime::now()
@@ -975,25 +1083,43 @@ impl Engine {
                 Ok((_, r)) => retry = r,
                 Err(e) => tracing::error!("local scan: {e:#}"),
             }
-            let net = self.remote_cycle();
-            if self.client.is_none() || net.is_err() {
+            // Paused: local changes are still queued, nothing goes to or comes from the server.
+            let paused = self.shared.paused.load(Ordering::Relaxed);
+            let net = if paused {
+                Ok((0, 0))
+            } else {
+                self.remote_cycle()
+            };
+            if paused || self.client.is_none() || net.is_err() {
                 // Offline (or no credentials): still reflect what the store knows.
                 if let Err(e) = self.apply_remote() {
                     tracing::error!("apply remote changes: {e:#}");
                 }
             }
+            let mut error = serde_json::json!({});
             let (state, pulled, pushed) = match net {
+                Ok(_) if paused => ("paused", 0, 0),
                 Ok((pulled, pushed)) => {
                     self.offline_since.store(0, Ordering::Relaxed);
                     if offline {
                         tracing::info!("back online");
+                        let _ = self.store.log_activity("online", serde_json::json!({}));
                         offline = false;
                     }
+                    self.after_successful_cycle(first || pulled + pushed > 0, &mut last_quota);
+                    first = false;
                     ("syncing", pulled, pushed)
                 }
                 Err(e) if e.is_network() => {
                     if !offline {
                         tracing::warn!("offline, local changes stay queued: {e}");
+                        let _ = self
+                            .store
+                            .log_activity("offline", serde_json::json!({"error": e.to_string()}));
+                        self.shared.set_figure(
+                            "offline_since",
+                            serde_json::json!(twake_core::util::now_s()),
+                        );
                         offline = true;
                     }
                     if self.offline_since.load(Ordering::Relaxed) == 0 {
@@ -1003,6 +1129,13 @@ impl Engine {
                 }
                 Err(e) => {
                     tracing::error!("sync cycle failed: {e}");
+                    // auth_expired: the app shows "reconnect your account".
+                    let kind = if e.is_auth() {
+                        "auth_expired"
+                    } else {
+                        "service"
+                    };
+                    error = serde_json::json!({"error": e.to_string(), "error_kind": kind});
                     ("error", 0, 0)
                 }
             };
@@ -1024,13 +1157,16 @@ impl Engine {
                     "cycle"
                 );
             }
-            self.write_status(
-                state,
-                serde_json::json!({"since_start_s": t0.elapsed().as_secs_f64(), "started_at": started_at,
+            let mut extra = serde_json::json!({"since_start_s": t0.elapsed().as_secs_f64(), "started_at": started_at,
                     "last_cycle_s": t.elapsed().as_secs_f64(), "pulled": pulled, "pushed": pushed,
-                    "realtime": realtime_up, "hydrating": self.hydrating.lock().unwrap().len()}),
-            );
-            let wait = if retry {
+                    "realtime": realtime_up, "hydrating": self.hydrating.lock().unwrap().len()});
+            if let (Some(o), Some(e)) = (extra.as_object_mut(), error.as_object()) {
+                o.extend(e.clone());
+            }
+            self.write_status(state, extra);
+            let wait = if paused {
+                Duration::from_secs(3600)
+            } else if retry {
                 Duration::from_secs(1)
             } else if offline {
                 Duration::from_secs(5)
@@ -1049,7 +1185,7 @@ impl Engine {
             let delay = match wake {
                 Some(Wake::Local) => Duration::from_millis(500),
                 Some(Wake::Realtime(_)) => Duration::from_millis(100),
-                None => Duration::ZERO,
+                Some(Wake::Api) | None => Duration::ZERO,
             };
             let mut track = |w: &Wake| {
                 if let Wake::Realtime(sig) = w {

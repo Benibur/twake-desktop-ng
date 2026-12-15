@@ -1,0 +1,692 @@
+//! Local service API of the Windows service: the same JSON-RPC 2.0 contract as `twake-sync`
+//! (`core/README.md`, « API locale du service »; `app/src/service/contract.ts`), over a named
+//! pipe (`pipe.rs`) instead of a Unix socket. One JSON object per line in each direction.
+//!
+//! What differs on Windows (Cloud Files instead of FUSE):
+//! - "Always keep on this device" is the pin state of the placeholder itself (what Explorer
+//!   sets too): `pin` / `unpin` / `cache.evict` set it, the engine hydrates or dehydrates;
+//!   `tree.list` and `cache.list` read the placeholders' attributes;
+//! - the content cache is the hydrated placeholders; Windows (Storage Sense) may dehydrate
+//!   unpinned files, `cache_limit_bytes` is kept as a setting only;
+//! - `item.info {path | local_path | id}`: server id, revision and sync state of an item (the
+//!   Linux mount gives them as extended attributes; Windows has none): used by the office
+//!   editor to open a document of `C:\Users\<u>\Twake Drive`.
+
+use super::cf;
+use super::engine::{Shared, Wake};
+use super::local::LocalDb;
+use serde_json::{Value, json};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use twake_core::planner::Resolution;
+use twake_core::store::{Node, Store, TMP_ID_PREFIX};
+use windows::Win32::Storage::CloudFilters::{
+    CF_PIN_STATE_PINNED, CF_PIN_STATE_UNPINNED, CF_PIN_STATE_UNSPECIFIED,
+};
+
+struct RpcError {
+    code: i64,
+    message: String,
+}
+
+fn err(code: i64, message: impl Into<String>) -> RpcError {
+    RpcError {
+        code,
+        message: message.into(),
+    }
+}
+
+impl From<twake_core::Error> for RpcError {
+    fn from(e: twake_core::Error) -> Self {
+        let code = match &e {
+            twake_core::Error::NotFound(_) => -32004,
+            e if e.is_network() => -32003,
+            _ => -32000,
+        };
+        err(code, e.to_string())
+    }
+}
+
+impl From<anyhow::Error> for RpcError {
+    fn from(e: anyhow::Error) -> Self {
+        err(-32000, format!("{e:#}"))
+    }
+}
+
+/// Serves one client connection (called on its own thread by `pipe::serve`).
+pub fn handle(conn: File, shared: &Arc<Shared>) {
+    if let Err(e) = handle_inner(conn, shared) {
+        tracing::debug!("rpc connection closed: {e}");
+    }
+}
+
+fn handle_inner(conn: File, shared: &Arc<Shared>) -> std::io::Result<()> {
+    let mut out = conn.try_clone()?;
+    let reader = BufReader::new(conn);
+    let store = Store::open(&shared.db_path).map_err(std::io::Error::other)?;
+    let local = LocalDb::open(&shared.local_path).map_err(std::io::Error::other)?;
+    for line in reader.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(e) => {
+                write_line(
+                    &mut out,
+                    &json!({"jsonrpc": "2.0", "id": null,
+                    "error": {"code": -32700, "message": format!("parse error: {e}")}}),
+                )?;
+                continue;
+            }
+        };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req["method"].as_str().unwrap_or("").to_owned();
+        let params = req.get("params").cloned().unwrap_or(json!({}));
+        if method == "subscribe" {
+            write_line(
+                &mut out,
+                &json!({"jsonrpc": "2.0", "id": id, "result": {"subscribed": true}}),
+            )?;
+            return stream_events(&mut out, &store, shared, &params);
+        }
+        let resp = match dispatch(&store, &local, shared, &method, &params) {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(e) => {
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": e.code, "message": e.message}})
+            }
+        };
+        if !id.is_null() {
+            write_line(&mut out, &resp)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_line(out: &mut File, v: &Value) -> std::io::Result<()> {
+    let mut s = v.to_string();
+    s.push('\n');
+    out.write_all(s.as_bytes())?;
+    out.flush()
+}
+
+/// Pushes `event` notifications (new activity entries, status changes) until the client
+/// disconnects. The activity table is the event source: nothing is lost between polls.
+fn stream_events(
+    out: &mut File,
+    store: &Store,
+    shared: &Shared,
+    params: &Value,
+) -> std::io::Result<()> {
+    let mut last = match params["after_id"].as_i64() {
+        Some(a) => a,
+        None => store.last_activity_id().unwrap_or(0),
+    };
+    let mut last_status = String::new();
+    loop {
+        for a in store.activity_since(last, 100).unwrap_or_default() {
+            last = a.id;
+            write_line(
+                out,
+                &json!({"jsonrpc": "2.0", "method": "event",
+                "params": {"type": "activity", "entry": a}}),
+            )?;
+        }
+        let st = status_value(store, shared);
+        let key = json!([
+            st["state"],
+            st["pending_ops"],
+            st["conflicts"],
+            st["offline"],
+            st["paused"],
+            st["error_kind"]
+        ])
+        .to_string();
+        if key != last_status {
+            last_status = key;
+            write_line(
+                out,
+                &json!({"jsonrpc": "2.0", "method": "event",
+                "params": {"type": "status", "status": st}}),
+            )?;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn status_value(store: &Store, shared: &Shared) -> Value {
+    let mut st = shared.status.lock().unwrap().clone();
+    let paused = shared.paused.load(Ordering::Relaxed);
+    if let Some(o) = st.as_object_mut() {
+        for (k, v) in shared
+            .figures
+            .lock()
+            .unwrap()
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            o.insert(k.clone(), v.clone());
+        }
+        o.insert(
+            "pending_ops".into(),
+            json!(store.pending_ops().unwrap_or(0)),
+        );
+        // Conflicts the app can resolve (`conflicts.list`). The local changes the server refused
+        // (412) are only parked on Windows for now (no conflict copy yet): `parked_ops`, and the
+        // "Conflit" state in Explorer.
+        let open = store.conflicts(true).map(|c| c.len()).unwrap_or(0);
+        o.insert("conflicts".into(), json!(open));
+        o.insert("paused".into(), json!(paused));
+        let offline = shared.offline_since.load(Ordering::Relaxed) != 0;
+        o.insert("offline".into(), json!(offline));
+        if paused {
+            o.insert("state".into(), json!("paused"));
+        }
+        o.insert(
+            "cache_limit_bytes".into(),
+            json!(store.cache_limit().unwrap_or(0)),
+        );
+        let db_bytes = [
+            shared.db_path.clone(),
+            shared.db_path.with_extension("db-wal"),
+        ]
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum::<u64>();
+        o.insert("db_bytes".into(), json!(db_bytes));
+        // Identity of this process, for the app's service manager (restart, update check).
+        o.insert("platform".into(), json!("windows"));
+        o.insert("root".into(), json!(shared.root));
+        o.insert("pid".into(), json!(std::process::id()));
+        o.insert(
+            "exe".into(),
+            json!(
+                std::env::current_exe()
+                    .ok()
+                    .map(|p| p.to_string_lossy().into_owned())
+            ),
+        );
+        o.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
+    }
+    st
+}
+
+/// Node designated by `{"id": …}`, `{"path": "/Docs/x"}` (drive path) or `{"local_path":
+/// "C:\\Users\\u\\Twake Drive\\Docs\\x"}` (resolved by the placeholder's identity when it has
+/// one: right even for an item renamed locally and not yet sent).
+fn target(store: &Store, shared: &Shared, params: &Value) -> Result<Node, RpcError> {
+    let n = if let Some(id) = params["id"].as_str() {
+        store.node_by_id(id)?
+    } else if let Some(p) = params["path"].as_str() {
+        store.resolve(p)?
+    } else if let Some(lp) = params["local_path"].as_str() {
+        let lp = PathBuf::from(lp);
+        let by_identity = cf::placeholder_info(&lp)
+            .ok()
+            .flatten()
+            .and_then(|ph| ph.ino)
+            .map(|ino| store.node_by_ino(ino))
+            .transpose()?
+            .flatten();
+        match by_identity {
+            Some(n) => Some(n),
+            None => match drive_path(&shared.root, &lp) {
+                Some(p) => store.resolve(&p)?,
+                None => return Err(err(-32602, "not in the Twake Drive folder")),
+            },
+        }
+    } else {
+        return Err(err(-32602, "expected \"id\", \"path\" or \"local_path\""));
+    };
+    n.ok_or_else(|| err(-32004, "no such item"))
+}
+
+/// `C:\Users\u\Twake Drive\Docs\x` → `/Docs/x` (case-insensitive prefix, like NTFS).
+fn drive_path(root: &Path, p: &Path) -> Option<String> {
+    let (r, s) = (root.to_string_lossy(), p.to_string_lossy());
+    let (r, s) = (r.trim_end_matches('\\'), s.trim_end_matches('\\'));
+    if s.len() < r.len() || !s[..r.len()].eq_ignore_ascii_case(r) {
+        return None;
+    }
+    let rest = &s[r.len()..];
+    if !rest.is_empty() && !rest.starts_with('\\') {
+        return None;
+    }
+    Some(if rest.is_empty() {
+        "/".into()
+    } else {
+        rest.replace('\\', "/")
+    })
+}
+
+/// Where a node is on disk (local base first: right even before the next scan).
+fn local_abs(
+    store: &Store,
+    local: &LocalDb,
+    shared: &Shared,
+    n: &Node,
+) -> Result<PathBuf, RpcError> {
+    if let Some(it) = local.get(n.ino)? {
+        return Ok(shared.abs(&it.rel));
+    }
+    let p = store.path_of(n)?;
+    Ok(shared.abs(p.trim_start_matches('/')))
+}
+
+fn attrs(p: &Path) -> Option<u32> {
+    std::fs::symlink_metadata(p)
+        .ok()
+        .map(|m| m.file_attributes())
+}
+
+fn hydrated(a: u32) -> bool {
+    a & (cf::ATTR_RECALL_ON_DATA_ACCESS | cf::ATTR_OFFLINE) == 0
+}
+
+/// Files of a local folder: (count, hydrated count, bytes), not following reparse points.
+fn local_stats(dir: &Path) -> (u64, u64, u64) {
+    let (mut files, mut avail, mut bytes) = (0, 0, 0);
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let Ok(md) = e.metadata() else { continue };
+            let a = md.file_attributes();
+            if a & cf::ATTR_DIRECTORY != 0 {
+                stack.push(e.path());
+            } else {
+                files += 1;
+                bytes += md.file_size();
+                if hydrated(a) {
+                    avail += 1;
+                }
+            }
+        }
+    }
+    (files, avail, bytes)
+}
+
+/// Sync state of one item, the values of the Linux mount's `user.twake.state`:
+/// `online`, `cached`, `pinned`, `pending`, `syncing`, `conflict`.
+fn item_state(store: &Store, local: &LocalDb, shared: &Shared, n: &Node, abs: &Path) -> String {
+    let ops = store.ops_of(n.ino).unwrap_or_default();
+    if ops.iter().any(|o| o.state != "pending") {
+        return "conflict".into();
+    }
+    if !ops.is_empty() || n.id.starts_with(TMP_ID_PREFIX) {
+        return "pending".into();
+    }
+    if local.get(n.ino).ok().flatten().is_some_and(|i| i.dirty) {
+        return "syncing".into();
+    }
+    if shared.hydrating.lock().unwrap().contains(abs) {
+        return "syncing".into();
+    }
+    match attrs(abs) {
+        Some(a) if a & cf::ATTR_PINNED != 0 => "pinned".into(),
+        Some(a) if hydrated(a) && a & cf::ATTR_DIRECTORY == 0 => "cached".into(),
+        _ => "online".into(),
+    }
+}
+
+fn tree_list(
+    store: &Store,
+    local: &LocalDb,
+    shared: &Shared,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let dir = target(
+        store,
+        shared,
+        &json!({"path": params["path"].as_str().unwrap_or("/"), "id": params["id"]}),
+    )?;
+    if !dir.is_dir() {
+        return Err(err(-32602, "not a folder"));
+    }
+    let with_files = params["files"].as_bool().unwrap_or(false);
+    let dir_abs = local_abs(store, local, shared, &dir)?;
+    let inherited = attrs(&dir_abs).is_some_and(|a| a & cf::ATTR_PINNED != 0);
+    let base = store.path_of(&dir)?;
+    let mut out = Vec::new();
+    for c in store.children(&dir.id)? {
+        if !c.is_dir() && !with_files {
+            continue;
+        }
+        if !super::engine::valid_windows_name(&c.name) {
+            continue;
+        }
+        let path = if base == "/" {
+            format!("/{}", c.name)
+        } else {
+            format!("{base}/{}", c.name)
+        };
+        let abs = local_abs(store, local, shared, &c)?;
+        let a = attrs(&abs).unwrap_or(0);
+        let pinned = a & cf::ATTR_PINNED != 0;
+        let mut v = json!({"id": c.id, "path": path, "name": c.name,
+            "type": if c.is_dir() { "directory" } else { "file" }, "pinned": pinned,
+            "pinned_by_parent": inherited && pinned});
+        if c.is_dir() {
+            let s = store.subtree_stats(&c.id)?;
+            v["size"] = json!(s.bytes);
+            v["files"] = json!(s.files);
+            v["has_children"] = json!(s.has_dirs || (with_files && s.files > 0));
+            if pinned {
+                let (files, avail, _) = local_stats(&abs);
+                let done = avail >= files;
+                v["offline_state"] = json!(if done { "up_to_date" } else { "downloading" });
+                if !done {
+                    v["progress"] = json!((avail * 100).checked_div(files).unwrap_or(100));
+                }
+                v["partially_pinned"] = json!(false);
+            } else {
+                v["offline_state"] = json!("none");
+                v["partially_pinned"] = json!(false);
+            }
+        } else {
+            v["size"] = json!(c.size);
+            v["has_children"] = json!(false);
+            v["offline_state"] = json!(match (pinned, hydrated(a)) {
+                (_, true) if a != 0 => "up_to_date",
+                (true, _) => "downloading",
+                _ => "none",
+            });
+        }
+        out.push(v);
+    }
+    Ok(json!(out))
+}
+
+/// Hydrated files, biggest first (`cache.list`).
+fn cache_list(
+    store: &Store,
+    local: &LocalDb,
+    shared: &Shared,
+    limit: usize,
+) -> Result<Value, RpcError> {
+    let mut v = Vec::new();
+    for it in local.all()? {
+        if it.is_dir {
+            continue;
+        }
+        let abs = shared.abs(&it.rel);
+        let Some(a) = attrs(&abs) else { continue };
+        if !hydrated(a) {
+            continue;
+        }
+        let Some(n) = store.node_by_ino(it.ino)? else {
+            continue;
+        };
+        v.push(
+            json!({"id": n.id, "path": format!("/{}", it.rel), "size": n.size,
+            "last_open_at": null, "pinned": a & cf::ATTR_PINNED != 0}),
+        );
+    }
+    v.sort_by_key(|e| std::cmp::Reverse(e["size"].as_u64().unwrap_or(0)));
+    v.truncate(limit);
+    Ok(json!(v))
+}
+
+/// "Free up space": unpinned state (Explorer's own command does the same), then the
+/// content of every hydrated file below is dropped now (the engine would do it at its next
+/// scan anyway). `{all: true}`: every hydrated file that is not pinned.
+fn cache_evict(
+    store: &Store,
+    local: &LocalDb,
+    shared: &Shared,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let all = params["all"].as_bool() == Some(true);
+    let (root, prefix) = if all {
+        (shared.root.clone(), String::new())
+    } else {
+        let n = target(store, shared, params)?;
+        let abs = local_abs(store, local, shared, &n)?;
+        if let Some(parent) = abs.parent()
+            && parent != shared.root
+            && attrs(parent).is_some_and(|a| a & cf::ATTR_PINNED != 0)
+        {
+            return Err(err(-32000, "kept on this device by a parent folder"));
+        }
+        cf::set_pin(&abs, CF_PIN_STATE_UNPINNED)?;
+        let rel = local.get(n.ino)?.map(|i| i.rel).unwrap_or_default();
+        (abs, rel)
+    };
+    let (mut files, mut bytes) = (0u64, 0u64);
+    for it in local.all()? {
+        if it.is_dir
+            || !(prefix.is_empty() || it.rel == prefix || it.rel.starts_with(&format!("{prefix}/")))
+        {
+            continue;
+        }
+        let abs = shared.abs(&it.rel);
+        let Some(a) = attrs(&abs) else { continue };
+        if !hydrated(a) || (all && a & cf::ATTR_PINNED != 0) {
+            continue;
+        }
+        match cf::placeholder_info(&abs) {
+            Ok(Some(ph)) if ph.in_sync => {}
+            _ => continue, // local change not sent yet: never dropped
+        }
+        let size = std::fs::metadata(&abs).map(|m| m.file_size()).unwrap_or(0);
+        match cf::dehydrate(&abs).and_then(|_| {
+            if all {
+                Ok(())
+            } else {
+                cf::set_pin(&abs, CF_PIN_STATE_UNSPECIFIED)
+            }
+        }) {
+            Ok(()) => {
+                files += 1;
+                bytes += size;
+                cf::shell_refresh(&abs);
+            }
+            Err(e) => tracing::debug!("free up space {}: {e:#}", abs.display()),
+        }
+    }
+    if !all {
+        let _ = cf::set_pin(&root, CF_PIN_STATE_UNSPECIFIED);
+        cf::shell_refresh(&root);
+    }
+    if files > 0 {
+        store.log_activity(
+            "evicted",
+            json!({"files": files, "bytes": bytes, "path": params["path"]}),
+        )?;
+    }
+    shared.wake(Wake::Local);
+    Ok(json!({"evicted_files": files, "evicted_bytes": bytes}))
+}
+
+fn dispatch(
+    store: &Store,
+    local: &LocalDb,
+    shared: &Arc<Shared>,
+    method: &str,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    Ok(match method {
+        "status" => status_value(store, shared),
+        "activity" => {
+            let limit = params["limit"].as_u64().unwrap_or(50).min(500) as usize;
+            let entries = match params["after_id"].as_i64() {
+                Some(a) => store.activity_since(a, limit)?,
+                None => store.activity_recent(limit)?,
+            };
+            json!(entries)
+        }
+        "ops.list" => {
+            let all = params["all"].as_bool().unwrap_or(false);
+            let mut v = Vec::new();
+            for op in store.ops(!all)? {
+                let path = match store.node_by_ino(op.ino)? {
+                    Some(n) => Some(store.path_of(&n)?),
+                    None => None,
+                };
+                let mut o = serde_json::to_value(&op).unwrap_or_default();
+                o["item_path"] = json!(path);
+                v.push(o);
+            }
+            json!(v)
+        }
+        "conflicts.list" => {
+            let all = params["all"].as_bool().unwrap_or(false);
+            let mut v = Vec::new();
+            for c in store.conflicts(!all)? {
+                let orig = store.node_by_ino(c.orig_ino)?;
+                let copy = store.node_by_ino(c.copy_ino)?;
+                let mut o = serde_json::to_value(&c).unwrap_or_default();
+                o["orig_path"] = json!(orig.as_ref().map(|n| store.path_of(n)).transpose()?);
+                o["copy_path"] = json!(copy.as_ref().map(|n| store.path_of(n)).transpose()?);
+                o["copy_uploaded"] = json!(copy.as_ref().map(|n| !n.is_tmp()));
+                v.push(o);
+            }
+            json!(v)
+        }
+        "conflicts.resolve" => {
+            let id = params["id"]
+                .as_i64()
+                .ok_or_else(|| err(-32602, "expected \"id\""))?;
+            let choice: Resolution = params["choice"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"choice\": keep_both | mine | server"))?
+                .parse()
+                .map_err(|e: twake_core::Error| err(-32602, e.to_string()))?;
+            let pending = shared.db_path.with_file_name("pending");
+            let mut store = Store::open(&shared.db_path)?;
+            store.resolve_conflict(id, choice, &pending)?;
+            shared.wake(Wake::Api);
+            json!({"resolved": id})
+        }
+        "pin" | "unpin" => {
+            let n = target(store, shared, params)?;
+            let abs = local_abs(store, local, shared, &n)?;
+            let pin = if method == "pin" {
+                CF_PIN_STATE_PINNED
+            } else {
+                CF_PIN_STATE_UNSPECIFIED
+            };
+            cf::set_pin(&abs, pin)?;
+            if method == "pin" && n.is_dir() {
+                // Children inherit the pin state; the engine hydrates what is not on disk.
+                pin_tree(&abs);
+            }
+            cf::shell_refresh(&abs);
+            let path = store.path_of(&n)?;
+            store.log_activity(method, json!({"path": path, "id": n.id}))?;
+            shared.wake(Wake::Local);
+            json!({"id": n.id, "path": path, "pinned": method == "pin"})
+        }
+        "pause" | "resume" => {
+            let pause = method == "pause";
+            shared.paused.store(pause, Ordering::Relaxed);
+            let generation = shared.pause_gen.fetch_add(1, Ordering::Relaxed) + 1;
+            let duration = params["duration_s"].as_f64().filter(|d| pause && *d > 0.0);
+            let until = duration.map(|d| twake_core::util::now_s() + d);
+            shared.set_figure("paused_until", json!(until));
+            store.log_activity(method, json!({"duration_s": duration}))?;
+            if let Some(d) = duration {
+                let shared = Arc::clone(shared);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs_f64(d));
+                    if shared.pause_gen.load(Ordering::Relaxed) == generation {
+                        shared.paused.store(false, Ordering::Relaxed);
+                        shared.set_figure("paused_until", Value::Null);
+                        if let Ok(s) = Store::open(&shared.db_path) {
+                            let _ = s.log_activity("resume", json!({"auto": true}));
+                        }
+                        shared.wake(Wake::Api);
+                    }
+                });
+            }
+            shared.wake(Wake::Api);
+            json!({"paused": pause, "paused_until": until})
+        }
+        "tree.list" => tree_list(store, local, shared, params)?,
+        "cache.list" => {
+            let limit = params["limit"].as_u64().unwrap_or(20).min(500) as usize;
+            cache_list(store, local, shared, limit)?
+        }
+        "cache.evict" => cache_evict(store, local, shared, params)?,
+        "item.info" => {
+            let n = target(store, shared, params)?;
+            let abs = local_abs(store, local, shared, &n)?;
+            json!({"id": n.id, "rev": n.rev, "path": store.path_of(&n)?, "local_path": abs,
+                "name": n.name, "type": if n.is_dir() { "directory" } else { "file" },
+                "size": n.size, "md5": n.md5, "state": item_state(store, local, shared, &n, &abs)})
+        }
+        "resync" => {
+            store.log_activity("resync", json!({}))?;
+            store.reset_feeds()?;
+            shared.wake(Wake::Api);
+            json!({"started": true})
+        }
+        "settings.get" => json!({"cache_limit_bytes": store.cache_limit()?}),
+        "settings.set" => {
+            if let Some(v) = params.get("cache_limit_bytes") {
+                let limit = v
+                    .as_u64()
+                    .ok_or_else(|| err(-32602, "cache_limit_bytes: integer expected"))?;
+                store.set_setting("cache_limit_bytes", &limit.to_string())?;
+                // Windows manages the space of unpinned files itself (Storage Sense).
+                json!({"cache_limit_bytes": limit, "evicted_files": 0, "evicted_bytes": 0})
+            } else {
+                return Err(err(-32602, "known settings: cache_limit_bytes"));
+            }
+        }
+        "" => return Err(err(-32600, "invalid request: no method")),
+        other => return Err(err(-32601, format!("method not found: {other}"))),
+    })
+}
+
+/// Pins every placeholder below `dir` (Explorer does it for its own command).
+fn pin_tree(dir: &Path) {
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if let Err(e) = cf::set_pin(&p, CF_PIN_STATE_PINNED) {
+                tracing::debug!("{e:#}");
+            }
+            if e.metadata()
+                .is_ok_and(|m| m.file_attributes() & cf::ATTR_DIRECTORY != 0)
+            {
+                stack.push(p);
+            }
+        }
+    }
+}
+
+/// Minimal client (`twake-vfs rpc`): one request, one response (or, for `subscribe`,
+/// events until EOF).
+pub fn call(data_dir: &Path, method: &str, params: Value, follow: bool) -> anyhow::Result<Value> {
+    let mut s = super::pipe::connect(data_dir)?;
+    let req = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let mut line = req.to_string();
+    line.push('\n');
+    s.write_all(line.as_bytes())?;
+    let mut reader = BufReader::new(s);
+    let mut buf = String::new();
+    reader.read_line(&mut buf)?;
+    let resp: Value = serde_json::from_str(&buf)?;
+    if follow {
+        println!("{resp}");
+        for l in reader.lines() {
+            println!("{}", l?);
+        }
+    }
+    Ok(resp)
+}

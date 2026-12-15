@@ -165,6 +165,23 @@ export interface ServiceMethods {
   'cache.list': [{ limit?: number } | undefined, CachedFile[]];
   'cache.evict': [{ path?: string; id?: string; all?: boolean }, { evicted_files: number; evicted_bytes: number }];
   'resync': [Record<string, never> | undefined, { started: boolean }];
+  // Windows service (twake-vfs): server id, revision and state of an item of the Drive folder (the Linux
+  // mount gives them as extended attributes, Windows has none). Used by the office editor.
+  'item.info': [{ path?: string; local_path?: string; id?: string }, ItemInfo];
+}
+
+/** `item.info`: `state` takes the values of the Linux mount's user.twake.state attribute. */
+export interface ItemInfo {
+  id: string;
+  rev: string;
+  path: string;
+  local_path?: string;
+  name: string;
+  type: 'directory' | 'file';
+  size?: number;
+  md5?: string | null;
+  /** online | cached | pinned | pending | syncing | conflict */
+  state: string;
 }
 
 export type MethodName = keyof ServiceMethods;
@@ -174,7 +191,7 @@ export type ResultOf<M extends MethodName> = ServiceMethods[M][1];
 /** Methods the renderer may call through the preload bridge (everything above). */
 export const METHODS: MethodName[] = [
   'status', 'activity', 'ops.list', 'conflicts.list', 'conflicts.resolve', 'pin', 'unpin', 'pause',
-  'resume', 'settings.get', 'settings.set', 'tree.list', 'cache.list', 'cache.evict', 'resync',
+  'resume', 'settings.get', 'settings.set', 'tree.list', 'cache.list', 'cache.evict', 'resync', 'item.info',
 ];
 
 /** JSON-RPC error codes used by twake-sync. */
@@ -188,8 +205,10 @@ export const RPC_ERRORS = {
   NOT_FOUND: -32004,
 } as const;
 
-/** Default socket of the real service (twake-sync mount --data-dir default). */
-export function defaultSocketPath(home: string, platform: string = process.platform): string {
-  if (platform === 'win32') return '\\\\.\\pipe\\twake-sync';
+/** Default endpoint of the real service (twake-sync mount --data-dir default). Windows: the service (twake-vfs)
+ *  listens on a named pipe whose name it writes into `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe` (readable by the
+ *  user only: the app never talks to a pipe squatted by someone else); `pipefile:` = read the name there. */
+export function defaultSocketPath(home: string, platform: string = process.platform, localAppData = process.env.LOCALAPPDATA): string {
+  if (platform === 'win32') return `pipefile:${localAppData || `${home}\\AppData\\Local`}\\TwakeDesktop\\twake-sync.pipe`;
   return `${home}/.local/share/twake-desktop/twake-sync.sock`;
 }
