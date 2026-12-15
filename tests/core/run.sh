@@ -11,6 +11,10 @@
 #        READ_ONLY=1               skip the write tests
 #        SKIP_READ=1               skip the read tests (alice)
 #        SKIP_WRITE=1              skip write-in-container.sh (still runs the tree tests unless READ_ONLY=1)
+#        SKIP_TREE=1 / SKIP_LOT5=1 skip the tree tests / the lot 5 tests (conflicts, cache + API)
+#        ONLY=<name>               run only tests/core/<name>-in-container.sh (against claire)
+# Lot 5: conflicts-in-container.sh (planner rules, pending folder, rm -r, resolution via the API),
+#        cache-in-container.sh (pinning, LRU eviction, xattr states, JSON-RPC API, pause, offline event).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
@@ -32,11 +36,26 @@ run() {
     --entrypoint bash tdesk-e2e:22.04 "$@"
 }
 rc=0
+sharing_ready() { python3 -I tests/core/srvapi.py "$OUT/token.json" exists "/Drive Équipe" 2>/dev/null; }
+if [ -n "${ONLY:-}" ]; then   # ONLY=conflicts -> tests/core/conflicts-in-container.sh (claire token)
+  if [ -n "${TOKEN_FILE_CLAIRE:-}" ]; then cp "$TOKEN_FILE_CLAIRE" "$OUT/token-claire.json"
+  else bin/stack token claire io.cozy.files > "$OUT/token-claire.json"; fi
+  [ "$ONLY" != sharing ] || bin/stack token bob io.cozy.files > "$OUT/token-bob.json"
+  run "/tests/$ONLY-in-container.sh"; exit $?
+fi
 [ "${SKIP_READ:-0}" = 1 ] || run /tests/in-container.sh || rc=$?
 if [ "${READ_ONLY:-0}" != 1 ]; then
   if [ -n "${TOKEN_FILE_CLAIRE:-}" ]; then cp "$TOKEN_FILE_CLAIRE" "$OUT/token-claire.json"
   else bin/stack token claire io.cozy.files > "$OUT/token-claire.json"; fi
   [ "${SKIP_WRITE:-0}" = 1 ] || run /tests/write-in-container.sh || rc=$((rc + $?))
-  run /tests/tree-in-container.sh || rc=$((rc + $?))
+  [ "${SKIP_TREE:-0}" = 1 ] || run /tests/tree-in-container.sh || rc=$((rc + $?))
+  # Lot 5
+  [ "${SKIP_LOT5:-0}" = 1 ] || run /tests/conflicts-in-container.sh || rc=$((rc + $?))
+  [ "${SKIP_LOT5:-0}" = 1 ] || run /tests/cache-in-container.sh || rc=$((rc + $?))
+  # Sharing (dataset "sharing": bin/stack reset sharing); skipped if the dataset is absent.
+  if [ "${SKIP_LOT5:-0}" != 1 ] && sharing_ready; then
+    bin/stack token bob io.cozy.files > "$OUT/token-bob.json"
+    run /tests/sharing-in-container.sh || rc=$((rc + $?))
+  elif [ "${SKIP_LOT5:-0}" != 1 ]; then echo "SKIP  sharing tests: run 'bin/stack reset sharing' first"; fi
 fi
 exit $rc

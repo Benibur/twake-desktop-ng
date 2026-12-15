@@ -1,19 +1,25 @@
 //! FUSE 3 filesystem over the SQLite store.
 //!
-//! - lookup / getattr / readdir are answered from SQLite only: the tree stays browsable offline.
-//! - read downloads the file on first use into the content cache (md5 checked), then serves
-//!   it from there. Offline and not cached → EIO (logged), as in the architecture (§ 3.4).
-//! - extended attributes: `user.twake.state` = online | cached, plus `user.twake.id` and
-//!   `user.twake.rev` for debugging.
-//! - write path (simple cases): create / open for writing / write / truncate go to a work
-//!   file in the cache; on `release` the new content is recorded (local_seq bumped) and an
-//!   upload is queued in `ops` (offline queue), executed by the sync engine thread.
+//! - lookup / getattr / readdir are answered from SQLite only (visible state of the
+//!   three-state model): the tree stays browsable offline.
+//! - read: the visible content is the local edit (pending folder) if any, else the cached
+//!   server content, else it is downloaded on first read (md5 checked). Offline and not on
+//!   the device → EIO at once (the network watcher knows), plus an `offline_read` JSON event
+//!   in the activity log (for the UI notification).
+//! - extended attributes: `user.twake.state` = online | cached | pinned | pending | syncing |
+//!   conflict, plus `user.twake.id`, `user.twake.rev` (debugging).
+//! - write path: create / open for writing / write / truncate go to a work file in the
+//!   **pending folder** (never evicted); on `release` the new content is recorded and an
+//!   upload is queued. Once uploaded, the file moves into the cache.
 //! - tree operations: mkdir, rename/move, unlink/rmdir (to the Twake trash) are applied to
-//!   SQLite at once (visible immediately, offline included) and queued as ops.
-//!   A rename onto an existing file ("atomic save" of editors: write a temp file, rename
-//!   it over the original) uploads the content as a **new version of the target** (same
-//!   server id, `If-Match`), not as a new file.
+//!   SQLite at once and queued. Deletions are held briefly so that `rm -r` (children first,
+//!   then the folder) collapses into **one** trash of the folder.
+//!   A rename onto an existing file ("atomic save") uploads the content as a new version of
+//!   the target (same server id, `If-Match`).
+//! - read-only shared folders and drives (and the "Drives partagés" folder): EACCES on any
+//!   change.
 
+use crate::engine::Shared;
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner,
     OpenFlags, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyXattr,
@@ -23,6 +29,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -30,12 +37,15 @@ use twake_core::api::Client;
 use twake_core::cache::ContentCache;
 use twake_core::store::{Node, Store};
 use twake_core::util::Md5Writer;
-use twake_core::{Error, ROOT_DIR_ID};
+use twake_core::{Error, ROOT_DIR_ID, SHARED_DRIVES_DIR_ID};
 
 const TTL: Duration = Duration::from_secs(1);
 pub const XATTR_STATE: &str = "user.twake.state";
 const XATTR_ID: &str = "user.twake.id";
 const XATTR_REV: &str = "user.twake.rev";
+/// Deletions are held this long (and pushed back by every new deletion) so that `rm -r`
+/// collapses into a single trash of the folder.
+pub const TRASH_HOLD_S: f64 = 1.5;
 
 struct Handle {
     ino: u64,
@@ -45,50 +55,23 @@ struct Handle {
 
 /// State of a handle opened for writing.
 struct WriteState {
-    path: std::path::PathBuf,
+    path: PathBuf,
     dirty: std::sync::atomic::AtomicBool,
     /// Server revision the edit is based on (If-Match); None for a new file.
     base_rev: Option<String>,
 }
 
-/// Shared "offline hint": Unix time of the last network failure (0 = online).
-/// Set by failed downloads and by the poll thread, cleared by a successful pull.
-/// While it is recent, reads of non-cached files fail at once instead of waiting
-/// for DNS/connect timeouts again (the kernel may retry a failed read several times).
-#[derive(Clone, Default)]
-pub struct NetState(Arc<AtomicU64>);
-
-impl NetState {
-    const HOLD_SECS: u64 = 10;
-    fn now() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
-    }
-    pub fn set_offline(&self) {
-        self.0.store(Self::now(), Ordering::Relaxed);
-    }
-    pub fn set_online(&self) {
-        self.0.store(0, Ordering::Relaxed);
-    }
-    pub fn recently_offline(&self) -> bool {
-        let t = self.0.load(Ordering::Relaxed);
-        t != 0 && Self::now().saturating_sub(t) < Self::HOLD_SECS
-    }
-}
-
 pub struct TwakeFs {
     store: Mutex<Store>,
     client: Option<Arc<Client>>,
-    cache: ContentCache,
+    cache: Arc<ContentCache>,
+    /// Pending folder: local contents not yet uploaded (never evicted).
+    pending_dir: PathBuf,
     uid: u32,
     gid: u32,
     handles: Mutex<HashMap<u64, Arc<Handle>>>,
     next_fh: AtomicU64,
-    net: NetState,
-    /// Wakes the ops thread when an upload is queued.
-    ops_signal: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    shared: Arc<Shared>,
 }
 
 fn errno_of(e: &Error) -> Errno {
@@ -102,33 +85,41 @@ impl TwakeFs {
     pub fn new(
         store: Store,
         client: Option<Arc<Client>>,
-        cache: ContentCache,
-        net: NetState,
+        cache: Arc<ContentCache>,
+        pending_dir: PathBuf,
+        shared: Arc<Shared>,
     ) -> Self {
         // SAFETY: getuid/getgid cannot fail.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let _ = std::fs::create_dir_all(&pending_dir);
         Self {
             store: Mutex::new(store),
             client,
             cache,
+            pending_dir,
             uid,
             gid,
             handles: Mutex::new(HashMap::new()),
             next_fh: AtomicU64::new(1),
-            net,
-            ops_signal: Mutex::new(None),
+            shared,
         }
     }
 
-    pub fn set_ops_signal(&self, tx: std::sync::mpsc::Sender<()>) {
-        *self.ops_signal.lock().unwrap() = Some(tx);
+    fn work_path(&self, ino: u64, fh: u64) -> PathBuf {
+        self.pending_dir
+            .join(format!("{ino}-{fh}-{}", std::process::id()))
     }
 
-    fn work_path(&self, ino: u64, fh: u64) -> std::path::PathBuf {
-        self.cache
-            .dir()
-            .join("work")
-            .join(format!("{ino}-{fh}-{}", std::process::id()))
+    /// EACCES when the node (or its folder) is read-only for this account.
+    fn check_writable(&self, node: &Node) -> Result<(), Errno> {
+        match self.store.lock().unwrap().is_read_only(node) {
+            Ok(false) => Ok(()),
+            Ok(true) => {
+                tracing::warn!(name = %node.name, "read-only (shared folder or drive): change refused");
+                Err(Errno::EACCES)
+            }
+            Err(e) => Err(Self::store_err("read-only check", e)),
+        }
     }
 
     /// Creates the work file of a write handle: a copy of the current content, or empty.
@@ -137,9 +128,8 @@ impl TwakeFs {
         node: &Node,
         fh: u64,
         truncate: bool,
-    ) -> Result<(File, std::path::PathBuf), Error> {
+    ) -> Result<(File, PathBuf), Error> {
         let path = self.work_path(node.ino, fh);
-        std::fs::create_dir_all(path.parent().unwrap())?;
         if !truncate && node.size > 0 {
             let mut src = self.open_content(node)?;
             let mut dst = File::create(&path)?;
@@ -184,33 +174,43 @@ impl TwakeFs {
     /// Records the content of a closed write handle and queues its upload.
     fn commit(&self, ino: u64, w: &WriteState) -> Result<(), Error> {
         let mut f = File::open(&w.path)?;
-        let mut hw = twake_core::util::Md5Writer::new(std::io::sink());
+        let mut hw = Md5Writer::new(std::io::sink());
         std::io::copy(&mut f, &mut hw)?;
         let size = hw.written;
         let (_, md5) = hw.finish();
         let path = w.path.to_string_lossy().into_owned();
-        let obsolete = {
-            let store = self.store.lock().unwrap();
+        let old_op = {
+            let mut store = self.store.lock().unwrap();
             store.set_local_content(ino, size, &md5)?;
             let node = store
                 .node_by_ino(ino)?
                 .ok_or_else(|| Error::NotFound(format!("ino {ino}")))?;
-            let old_cache = store.cache_put(&twake_core::store::CacheEntry {
-                id: node.id.clone(),
-                rev: node.rev.clone(),
-                md5: md5.clone(),
-                size,
-                path: path.clone(),
-            })?;
-            let old_op = store.enqueue_upload(ino, w.base_rev.as_deref(), &path, &md5, size)?;
+            let old = store.enqueue_upload(ino, w.base_rev.as_deref(), &path, &md5, size)?;
             tracing::info!(ino, id = %node.id, name = %node.name, bytes = size, "local change queued for upload");
-            [old_cache, old_op]
+            old
         };
-        for old in obsolete.into_iter().flatten().filter(|p| p != &path) {
-            let _ = std::fs::remove_file(old);
+        if let Some(old) = old_op {
+            self.discard(&old);
         }
-        self.signal_ops();
+        self.shared.wake_local();
         Ok(())
+    }
+
+    /// Deletes a superseded pending file, unless still used by a handle or an op.
+    fn discard(&self, path: &str) {
+        if path.is_empty() || self.path_in_use(path) {
+            return;
+        }
+        if self
+            .store
+            .lock()
+            .unwrap()
+            .path_referenced(path)
+            .unwrap_or(true)
+        {
+            return;
+        }
+        let _ = std::fs::remove_file(path);
     }
 
     fn node(&self, ino: INodeNo) -> Result<Node, Errno> {
@@ -255,33 +255,39 @@ impl TwakeFs {
         }
     }
 
-    /// Opens the cached content of `node`, downloading it first if needed.
+    /// Opens the visible content of `node`: local edit, cache, or download.
     fn open_content(&self, node: &Node) -> Result<File, Error> {
         if node.size == 0 {
             return Ok(File::open("/dev/null")?); // nothing to download
         }
-        if let Some(f) = self.cached_file(node)? {
+        if let Some(f) = self.local_file(node)? {
             return Ok(f);
+        }
+        if node.local_content || node.is_tmp() {
+            return Err(Error::Other(format!(
+                "local content of {} not found in the pending folder",
+                node.name
+            )));
         }
         let lock = self.cache.lock_for(&node.id);
         let _guard = lock.lock().unwrap();
         // Another reader may have downloaded it while we waited.
-        if let Some(f) = self.cached_file(node)? {
+        if let Some(f) = self.local_file(node)? {
             return Ok(f);
         }
         let client = self
             .client
             .as_ref()
             .ok_or_else(|| Error::Network("no credentials: offline-only mount".into()))?;
-        if self.net.recently_offline() {
-            return Err(Error::Network("offline (recent network failure)".into()));
+        if self.shared.net.recently_offline() {
+            return Err(Error::Network("offline".into()));
         }
         let t0 = std::time::Instant::now();
         let entry = match self.cache.download(client, node) {
             Ok(e) => e,
             Err(e) => {
                 if e.is_network() {
-                    self.net.set_offline();
+                    self.shared.net.set_offline();
                 }
                 return Err(e);
             }
@@ -290,30 +296,30 @@ impl TwakeFs {
             id = %node.id, name = %node.name, bytes = entry.size,
             ms = t0.elapsed().as_millis() as u64, "downloaded on demand"
         );
-        let old = self.store.lock().unwrap().cache_put(&entry)?;
-        if let Some(old) = old {
-            let _ = std::fs::remove_file(old);
+        let f = File::open(&entry.path)?; // opened before eviction may run
+        {
+            let store = self.store.lock().unwrap();
+            if let Some(old) = store.cache_put(&entry)? {
+                let _ = std::fs::remove_file(old);
+            }
+            let limit = store.cache_limit()?;
+            self.cache.evict(&store, limit)?;
         }
-        Ok(File::open(&entry.path)?)
+        Ok(f)
     }
 
-    fn cached_file(&self, node: &Node) -> Result<Option<File>, Error> {
-        let entry = self.store.lock().unwrap().cache_valid_for(node)?;
-        match entry {
-            Some(e) => match File::open(&e.path) {
+    /// Content already on the device: pending local edit, or valid cached server content.
+    fn local_file(&self, node: &Node) -> Result<Option<File>, Error> {
+        let path = self.store.lock().unwrap().local_content_path(node)?;
+        match path {
+            Some(p) => match File::open(&p) {
                 Ok(f) => {
                     let _ = self.store.lock().unwrap().cache_touch(&node.id);
                     Ok(Some(f))
                 }
-                Err(_) => Ok(None), // cache file removed behind our back: re-download
+                Err(_) => Ok(None), // removed behind our back: re-download
             },
             None => Ok(None),
-        }
-    }
-
-    fn signal_ops(&self) {
-        if let Some(tx) = self.ops_signal.lock().unwrap().as_ref() {
-            let _ = tx.send(());
         }
     }
 
@@ -322,16 +328,35 @@ impl TwakeFs {
         errno_of(&e)
     }
 
+    /// Offline read of a file that is not on the device: EIO + JSON event for the UI.
+    fn offline_read(&self, node: &Node, e: &Error) {
+        let store = self.store.lock().unwrap();
+        let path = store.path_of(node).unwrap_or_else(|_| node.name.clone());
+        tracing::warn!(path = %path, "offline: not downloaded, read refused ({e})");
+        let _ = store.log_activity(
+            "offline_read",
+            serde_json::json!({"path": path, "id": node.id, "size": node.size,
+                "message": "Fichier non disponible hors ligne"}),
+        );
+    }
+
     /// unlink (`dir == false`) or rmdir (`dir == true`) of `name` in `parent`.
     fn remove(&self, parent: INodeNo, name: &OsStr, dir: bool) -> Result<(), Errno> {
         let name = name.to_str().ok_or(Errno::ENOENT)?;
         let p = self.node(parent)?;
+        let n = self
+            .store
+            .lock()
+            .unwrap()
+            .child(&p.id, name)
+            .map_err(|e| Self::store_err("remove", e))?
+            .ok_or(Errno::ENOENT)?;
+        self.check_writable(&n)?;
+        if p.id == SHARED_DRIVES_DIR_ID {
+            return Err(Errno::EACCES); // a drive root cannot be deleted by a member
+        }
         let obsolete = {
             let mut store = self.store.lock().unwrap();
-            let n = store
-                .child(&p.id, name)
-                .map_err(|e| Self::store_err("remove", e))?
-                .ok_or(Errno::ENOENT)?;
             if dir && !n.is_dir() {
                 return Err(Errno::ENOTDIR);
             }
@@ -347,17 +372,15 @@ impl TwakeFs {
                 return Err(Errno::ENOTEMPTY);
             }
             let obsolete = store
-                .local_trash(n.ino)
+                .local_trash(n.ino, TRASH_HOLD_S, false)
                 .map_err(|e| Self::store_err("trash", e))?;
             tracing::info!(name, id = %n.id, "deleted locally (to the Twake trash)");
             obsolete
         };
         for path in obsolete {
-            if !self.path_in_use(&path) {
-                let _ = std::fs::remove_file(path);
-            }
+            self.discard(&path);
         }
-        self.signal_ops();
+        self.shared.wake_local();
         Ok(())
     }
 
@@ -399,6 +422,17 @@ impl TwakeFs {
                 .map_err(|e| Self::store_err("rename", e))?;
             (src, dst)
         };
+        self.check_writable(&src)?;
+        self.check_writable(&np)?;
+        if p.id == SHARED_DRIVES_DIR_ID || np.id == SHARED_DRIVES_DIR_ID {
+            return Err(Errno::EACCES);
+        }
+        if src.feed != np.feed {
+            // Between the personal drive and a shared drive (POST /sharings/drives/move):
+            // not supported yet.
+            tracing::warn!(name, "move across drives is not supported yet");
+            return Err(Errno::EXDEV);
+        }
         let Some(dst) = dst else {
             // Plain rename and/or move.
             self.store
@@ -407,7 +441,7 @@ impl TwakeFs {
                 .local_move(src.ino, &np.id, newname)
                 .map_err(|e| Self::store_err("rename", e))?;
             tracing::info!(from = name, to = newname, id = %src.id, "renamed/moved locally");
-            self.signal_ops();
+            self.shared.wake_local();
             return Ok(());
         };
         if dst.ino == src.ino {
@@ -430,13 +464,13 @@ impl TwakeFs {
                     return Err(Errno::ENOTEMPTY);
                 }
                 store
-                    .local_trash(dst.ino)
+                    .local_trash(dst.ino, 0.0, false)
                     .map_err(|e| Self::store_err("rename", e))?;
                 store
                     .local_move(src.ino, &np.id, newname)
                     .map_err(|e| Self::store_err("rename", e))?;
                 drop(store);
-                self.signal_ops();
+                self.shared.wake_local();
                 return Ok(());
             }
             (false, false) => {}
@@ -456,7 +490,6 @@ impl TwakeFs {
             let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
             let path = self.work_path(src.ino, fh);
             let copied = (|| -> Result<(String, u64), Error> {
-                std::fs::create_dir_all(path.parent().unwrap())?;
                 let mut from = self.open_content(&src)?;
                 let mut to = Md5Writer::new(File::create(&path)?);
                 std::io::copy(&mut from, &mut to)?;
@@ -485,33 +518,53 @@ impl TwakeFs {
             )
             .map_err(|e| Self::store_err("rename-over", e))?;
         for path in obsolete {
-            if !self.path_in_use(&path) {
-                let _ = std::fs::remove_file(path);
-            }
+            self.discard(&path);
         }
         tracing::info!(from = name, to = newname, target = %dst.id, "rename-over: new version of the target queued");
-        self.signal_ops();
+        self.shared.wake_local();
         Ok(())
+    }
+
+    /// Sync state of a node, by priority: conflict > syncing > pending > pinned > cached > online.
+    fn state_of(&self, node: &Node) -> Result<&'static str, Error> {
+        let store = self.store.lock().unwrap();
+        if store.in_open_conflict(node.ino)? {
+            return Ok("conflict");
+        }
+        if self.shared.inflight.lock().unwrap().contains(&node.ino) {
+            return Ok("syncing");
+        }
+        if node.is_tmp()
+            || node.local_content
+            || node.local_moved
+            || store.has_pending_ops(node.ino)?
+        {
+            return Ok("pending");
+        }
+        let pinned = store.is_pinned(node)?;
+        if node.is_dir() {
+            return Ok(if pinned { "pinned" } else { "online" });
+        }
+        // An empty file has no content to download: always available.
+        let present = node.size == 0
+            || store
+                .cache_valid_for(node)?
+                .is_some_and(|e| Path::new(&e.path).exists());
+        Ok(match (present, pinned) {
+            (true, true) => "pinned",
+            (true, false) => "cached",
+            (false, _) => "online",
+        })
     }
 
     fn xattr_value(&self, node: &Node, name: &str) -> Result<Option<Vec<u8>>, Errno> {
         Ok(match name {
-            XATTR_STATE if !node.is_dir() => {
-                // An empty file has no content to download: always available.
-                let cached = node.size == 0
-                    || self
-                        .store
-                        .lock()
-                        .unwrap()
-                        .cache_valid_for(node)
-                        .map_err(|_| Errno::EIO)?
-                        .is_some_and(|e| std::path::Path::new(&e.path).exists());
-                Some(if cached {
-                    b"cached".to_vec()
-                } else {
-                    b"online".to_vec()
-                })
-            }
+            XATTR_STATE => Some(
+                self.state_of(node)
+                    .map_err(|_| Errno::EIO)?
+                    .as_bytes()
+                    .to_vec(),
+            ),
             XATTR_ID => Some(node.id.as_bytes().to_vec()),
             XATTR_REV => Some(node.rev.as_bytes().to_vec()),
             _ => None,
@@ -526,7 +579,12 @@ fn valid_name(name: &OsStr) -> Option<&str> {
 }
 
 fn base_rev_of(n: &Node) -> Option<String> {
-    (!n.id.starts_with(twake_core::store::TMP_ID_PREFIX)).then(|| n.rev.clone())
+    (!n.is_tmp()).then(|| {
+        n.base
+            .as_ref()
+            .map(|b| b.rev.clone())
+            .unwrap_or(n.rev.clone())
+    })
 }
 
 fn reply_xattr(reply: ReplyXattr, size: u32, data: &[u8]) {
@@ -610,6 +668,9 @@ impl Filesystem for TwakeFs {
             if node.is_dir() {
                 return reply.error(Errno::EISDIR);
             }
+            if let Err(e) = self.check_writable(&node) {
+                return reply.error(e);
+            }
             let handle = fh.and_then(|fh| self.handles.lock().unwrap().get(&fh.0).cloned());
             let result = match handle.as_ref().filter(|h| h.write.is_some()) {
                 Some(h) => {
@@ -678,6 +739,9 @@ impl Filesystem for TwakeFs {
             Ok(_) => return reply.error(Errno::ENOTDIR),
             Err(e) => return reply.error(e),
         };
+        if let Err(e) = self.check_writable(&p) {
+            return reply.error(e);
+        }
         let created = {
             let store = self.store.lock().unwrap();
             match store.child(&p.id, name) {
@@ -771,6 +835,9 @@ impl Filesystem for TwakeFs {
             Ok(_) => return reply.error(Errno::ENOTDIR),
             Err(e) => return reply.error(e),
         };
+        if let Err(e) = self.check_writable(&p) {
+            return reply.error(e);
+        }
         let created = {
             let mut store = self.store.lock().unwrap();
             match store.child(&p.id, name) {
@@ -782,7 +849,7 @@ impl Filesystem for TwakeFs {
         match created {
             Ok(n) => {
                 tracing::info!(name, parent = %p.name, "directory created locally");
-                self.signal_ops();
+                self.shared.wake_local();
                 reply.entry(&TTL, &self.attr(&n), Generation(0))
             }
             Err(e) => {
@@ -886,6 +953,9 @@ impl Filesystem for TwakeFs {
             let fh = self.new_handle(n.ino, None, None);
             return reply.opened(FileHandle(fh), FopenFlags::empty());
         }
+        if let Err(e) = self.check_writable(&n) {
+            return reply.error(e);
+        }
         // Writing: work on a copy (downloaded first unless truncated).
         let truncate = flags.0 & libc::O_TRUNC != 0;
         let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
@@ -906,8 +976,8 @@ impl Filesystem for TwakeFs {
             }
             Err(e) => {
                 if e.is_network() {
-                    self.net.set_offline();
-                    tracing::warn!(name = %n.name, "offline: cannot open for writing, not downloaded ({e})");
+                    self.shared.net.set_offline();
+                    self.offline_read(&n, &e);
                 } else {
                     tracing::error!(name = %n.name, "open for writing failed: {e}");
                 }
@@ -947,7 +1017,7 @@ impl Filesystem for TwakeFs {
                         }
                         Err(e) => {
                             if e.is_network() {
-                                tracing::warn!(name = %node.name, "offline: \"{}\" is not downloaded ({e})", node.name);
+                                self.offline_read(&node, &e);
                             } else {
                                 tracing::error!(name = %node.name, "download failed: {e}");
                             }
@@ -1045,17 +1115,11 @@ impl Filesystem for TwakeFs {
     }
 
     fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
-        let n = match self.node(ino) {
-            Ok(n) => n,
-            Err(e) => return reply.error(e),
-        };
+        if let Err(e) = self.node(ino) {
+            return reply.error(e);
+        }
         let mut names = Vec::new();
-        let list: &[&str] = if n.is_dir() {
-            &[XATTR_ID, XATTR_REV]
-        } else {
-            &[XATTR_STATE, XATTR_ID, XATTR_REV]
-        };
-        for name in list {
+        for name in [XATTR_STATE, XATTR_ID, XATTR_REV] {
             names.extend_from_slice(name.as_bytes());
             names.push(0);
         }

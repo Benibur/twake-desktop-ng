@@ -334,7 +334,7 @@ impl Engine {
                     if let Some(node) = self.store.node_by_ino(it.ino)?
                         && !node.trashed
                     {
-                        let obsolete = self.store.local_trash(it.ino)?;
+                        let obsolete = self.store.local_trash(it.ino, 0.0, false)?;
                         Self::remove_files(obsolete);
                         tracing::info!(path = it.rel, "deleted locally: moved to the Twake trash");
                     }
@@ -934,7 +934,7 @@ impl Engine {
             if let Err(e) = self.apply_remote() {
                 tracing::error!("apply remote changes: {e:#}");
             }
-            let r = ops::run_pending(&client, &mut self.store)?;
+            let r = ops::run_pending(&client, &mut self.store, &ops::Ctx::default())?;
             pushed += r.done;
             if r.done == 0 {
                 break;

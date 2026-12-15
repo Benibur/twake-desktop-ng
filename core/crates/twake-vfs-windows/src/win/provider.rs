@@ -270,7 +270,7 @@ fn fetch(p: &Provider, t: &Transfer, ident: &[u8], size: i64) -> Result<u64, (NT
         offset: 0,
         buf: Vec::with_capacity(CHUNK),
     };
-    let res = client.download(&node.id, &mut w);
+    let res = client.download(None, &node.id, &mut w);
     match res {
         Ok(d) => {
             if let Some(expected) = &node.md5

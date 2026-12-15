@@ -5,7 +5,7 @@
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 TZ=Europe/Paris
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      xvfb xauth openbox x11-utils imagemagick dbus dbus-x11 python3 python3-dbus python3-gi \
+      xvfb xauth openbox x11-utils imagemagick dbus dbus-x11 python3 python3-dbus python3-gi libglib2.0-bin \
       gnome-keyring libsecret-1-0 libnotify-bin \
       fuse3 squashfs-tools squashfuse attr iproute2 iputils-ping curl ca-certificates xz-utils \
       libgtk-3-0 libnss3 libasound2 libgbm1 libxss1 libxtst6 libatk-bridge2.0-0 libdrm2 libxkbcommon0 \

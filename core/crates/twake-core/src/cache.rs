@@ -1,8 +1,15 @@
-//! On-demand content cache: `<cache_dir>/<id>/<rev>`, written to a temp file, checked
-//! against the server md5, then renamed into place (never a half-written file).
+//! Content on the device.
+//!
+//! - **Cache** (`<cache_dir>/<id>/<rev>`): server contents, downloaded to a temp file, checked
+//!   against the server md5, then renamed into place (never a half-written file). Evicted
+//!   least recently used first when over the size limit (setting `cache_limit_bytes`, 10 GB by
+//!   default), except the contents of pinned items.
+//! - **Pending folder** (`<data_dir>/pending/`, managed by the callers): local edits not yet
+//!   uploaded (work files of open handles, queued uploads, conflict copies). Never evicted;
+//!   a file moves into the cache once uploaded ([`ContentCache::promote`]).
 
 use crate::api::Client;
-use crate::store::{CacheEntry, Node};
+use crate::store::{CacheEntry, Node, Store};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -42,8 +49,12 @@ impl ContentCache {
             .clone()
     }
 
-    /// Downloads the current content of `node` into the cache and returns the entry to
-    /// record in the store. Fails with `Error::Integrity` if the md5 does not match.
+    fn final_path(&self, id: &str, rev: &str) -> PathBuf {
+        self.dir.join(id).join(sanitize(rev))
+    }
+
+    /// Downloads the current **remote** content of `node` into the cache and returns the
+    /// entry to record in the store. Fails with `Error::Integrity` if the md5 does not match.
     pub fn download(&self, client: &Client, node: &Node) -> Result<CacheEntry> {
         if node.is_dir() {
             return Err(Error::Other(format!("{} is a directory", node.id)));
@@ -55,8 +66,8 @@ impl ContentCache {
             .join(format!("{}.{}.{}", node.id, std::process::id(), n));
         let result = (|| {
             let f = File::create(&tmp)?;
-            let d = client.download(&node.id, BufWriter::new(f))?;
-            if let Some(expected) = &node.md5
+            let d = client.download(crate::drive_of(&node.feed), &node.id, BufWriter::new(f))?;
+            if let Some(expected) = &node.remote.md5
                 && &d.md5 != expected
             {
                 return Err(Error::Integrity {
@@ -73,9 +84,8 @@ impl ContentCache {
                 return Err(e);
             }
         };
-        let final_dir = self.dir.join(&node.id);
-        fs::create_dir_all(&final_dir)?;
-        let final_path = final_dir.join(sanitize(&node.rev));
+        let final_path = self.final_path(&node.id, &node.rev);
+        fs::create_dir_all(final_path.parent().unwrap())?;
         fs::rename(&tmp, &final_path)?;
         Ok(CacheEntry {
             id: node.id.clone(),
@@ -84,6 +94,68 @@ impl ContentCache {
             size: d.size,
             path: final_path.to_string_lossy().into_owned(),
         })
+    }
+
+    /// Moves an uploaded pending file into the cache (it is now the server content of
+    /// `id`/`rev`). Falls back to a copy across filesystems.
+    pub fn promote(
+        &self,
+        pending: &str,
+        id: &str,
+        rev: &str,
+        md5: &str,
+        size: u64,
+    ) -> Result<CacheEntry> {
+        let final_path = self.final_path(id, rev);
+        fs::create_dir_all(final_path.parent().unwrap())?;
+        if fs::rename(pending, &final_path).is_err() {
+            fs::copy(pending, &final_path)?;
+            fs::remove_file(pending)?;
+        }
+        Ok(CacheEntry {
+            id: id.to_owned(),
+            rev: rev.to_owned(),
+            md5: md5.to_owned(),
+            size,
+            path: final_path.to_string_lossy().into_owned(),
+        })
+    }
+
+    /// Evicts least recently used contents until the cache fits in `limit` bytes. Pinned
+    /// contents are never evicted (nor pending ones: they are not in the cache).
+    /// Returns (files evicted, bytes freed).
+    pub fn evict(&self, store: &Store, limit: u64) -> Result<(u64, u64)> {
+        let (mut used, _) = store.cache_usage()?;
+        let (mut files, mut freed) = (0, 0);
+        while used > limit {
+            let batch = store.cache_eviction_candidates(64)?;
+            if batch.is_empty() {
+                break; // everything left is pinned
+            }
+            for e in batch {
+                if used <= limit {
+                    break;
+                }
+                // Only files inside the cache directory are ever deleted.
+                if Path::new(&e.path).starts_with(&self.dir) {
+                    let _ = fs::remove_file(&e.path);
+                    let _ = fs::remove_dir(Path::new(&e.path).parent().unwrap_or(&self.dir));
+                }
+                store.cache_remove(&e.id)?;
+                used = used.saturating_sub(e.size);
+                freed += e.size;
+                files += 1;
+            }
+        }
+        if files > 0 {
+            tracing::info!(
+                files,
+                freed,
+                limit,
+                "cache: evicted least recently used contents"
+            );
+        }
+        Ok((files, freed))
     }
 }
 
@@ -103,27 +175,14 @@ fn sanitize(rev: &str) -> String {
 mod tests {
     use super::*;
     use crate::api::Credentials;
-    use crate::store::Kind;
     use crate::sync::testserver;
     use crate::util::md5_base64;
 
-    fn node(md5: &str) -> Node {
-        Node {
-            ino: 2,
-            id: "f1".into(),
-            parent_id: Some(crate::ROOT_DIR_ID.into()),
-            name: "a.txt".into(),
-            kind: Kind::File,
-            size: 3,
-            md5: Some(md5.into()),
-            mime: None,
-            executable: false,
-            rev: "1-abc".into(),
-            mtime: 0,
-            trashed: false,
-            remote_seq: None,
-            local_seq: 1,
-        }
+    fn node(s: &mut Store, md5: &str) -> Node {
+        crate::store::tests::initial(s);
+        let mut n = s.node_by_id("f1").unwrap().unwrap();
+        n.remote.md5 = Some(md5.into());
+        n
     }
 
     #[test]
@@ -139,15 +198,57 @@ mod tests {
         .unwrap();
         let dir = std::env::temp_dir().join(format!("twake-cache-test-{}", std::process::id()));
         let cache = ContentCache::new(&dir).unwrap();
+        let mut s = Store::open_in_memory().unwrap();
 
-        let e = cache.download(&c, &node(&md5_base64(b"abc"))).unwrap();
+        let e = cache
+            .download(&c, &node(&mut s, &md5_base64(b"abc")))
+            .unwrap();
         assert_eq!(fs::read(&e.path).unwrap(), b"abc");
-        assert!(e.path.ends_with("/f1/1-abc"));
+        assert!(e.path.ends_with("/f1/1-f"));
 
-        let err = cache.download(&c, &node("bad")).unwrap_err();
+        let err = cache.download(&c, &node(&mut s, "bad")).unwrap_err();
         assert!(matches!(err, Error::Integrity { .. }), "{err:?}");
         // No leftover temp file.
         assert_eq!(fs::read_dir(dir.join("tmp")).unwrap().count(), 0);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn promote_and_evict_lru_but_not_pinned() {
+        let dir = std::env::temp_dir().join(format!("twake-evict-test-{}", std::process::id()));
+        let cache = ContentCache::new(&dir.join("cache")).unwrap();
+        let mut s = Store::open_in_memory().unwrap();
+        crate::store::tests::initial(&mut s);
+        fs::create_dir_all(dir.join("pending")).unwrap();
+        let put = |id: &str, age: i64| {
+            let p = dir.join("pending").join(id);
+            fs::write(&p, vec![0u8; 100]).unwrap();
+            let e = cache
+                .promote(p.to_str().unwrap(), id, "1-x", "m", 100)
+                .unwrap();
+            assert!(!p.exists() && Path::new(&e.path).exists());
+            s.cache_put(&e).unwrap();
+            s.conn
+                .execute(
+                    "UPDATE cache SET last_access = ?2 WHERE id = ?1",
+                    rusqlite::params![id, age],
+                )
+                .unwrap();
+            e.path
+        };
+        let p_old = put("f1", 1); // f1 is in Docs (pinned below)
+        let p_mid = put("x2", 2);
+        let p_new = put("x3", 3);
+        let d1 = s.node_by_id("d1").unwrap().unwrap();
+        s.set_pinned(d1.ino, true).unwrap();
+        // Limit 250: one of x2/x3 must go (the oldest, x2); f1 is pinned and stays.
+        assert_eq!(cache.evict(&s, 250).unwrap(), (1, 100));
+        assert!(
+            Path::new(&p_old).exists() && !Path::new(&p_mid).exists() && Path::new(&p_new).exists()
+        );
+        // Limit 0: everything evictable goes, the pinned content stays.
+        assert_eq!(cache.evict(&s, 0).unwrap(), (1, 100));
+        assert!(Path::new(&p_old).exists());
         fs::remove_dir_all(dir).ok();
     }
 }
