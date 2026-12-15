@@ -517,3 +517,8 @@
   relancés). CI : `windows-packages` vert.
 - Ouvert : signature, jeton du flux pour les builds de la CI (fichier `update-token` pour l'instant), format de
   version, superviseur du service, conflits Windows (copie de conflit), x2t dans l'installateur.
+
+## 2026-12-15 (après-midi) — Réponses de Ben sur la PWA ; liste des questions
+- Décisions PWA consignées (§ 9 bis du document PWA, arbitrages § I) ; maquette Drive sans colonne
+  « Disponibilité ». Nouvelle liste unique `docs/questions-en-attente.md` (31 points, recommandations).
+  À faire : association des extensions Office dans l'installateur Windows.

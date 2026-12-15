@@ -83,14 +83,12 @@
         <div class="window pwa" data-a="drive driveoff" data-title='Twake Drive <span class="pwa-url">— ben.twake.app</span>' data-icon='<span class="logo sm" style="background:linear-gradient(135deg,#4fb3ff,#297ef2)"><svg class="ico"><use href="#i-folder"/></svg></span>'>
           <div class="t-extra pwa-tools"><span><svg class="ico"><use href="#i-back"/></svg></span><span><svg class="ico"><use href="#i-refresh"/></svg></span><span><svg class="ico"><use href="#i-more"/></svg></span></div>
           <div class="win-body">
-            <div class="obanner" data-a="driveoff"><svg class="ico"><use href="#i-wifi-off"/></svg><span class="grow"><b>Hors ligne.</b> Drive affiche l'arborescence et les fichiers de cet ordinateur. Vos modifications seront envoyées au retour du réseau.</span></div>
+            <div class="obanner" data-a="driveoff"><svg class="ico"><use href="#i-wifi-off"/></svg><span class="grow"><b>Hors ligne</b> (bandeau de Twake Desktop NG, au-dessus de la page Drive inchangée). Drive affiche l'arborescence et les fichiers de cet ordinateur ; vos modifications seront envoyées au retour du réseau, puis la page se rechargera d'elle-même.</span></div>
             <div class="cz">
               <aside class="cz-side">
                 <div class="si on"><svg class="ico"><use href="#i-open"/></svg>Mes fichiers</div>
                 <div class="si"><svg class="ico"><use href="#i-history"/></svg>Récents</div>
-                <div class="si"><svg class="ico"><use href="#i-offline"/></svg>Disponibles hors ligne</div>
-                <div class="si" data-a="drive"><svg class="ico"><use href="#i-share"/></svg>Partages</div>
-                <div class="si dis" data-a="driveoff"><svg class="ico"><use href="#i-share"/></svg>Partages (en ligne)</div>
+                <div class="si"><svg class="ico"><use href="#i-share"/></svg>Partages</div>
                 <div class="si"><svg class="ico"><use href="#i-trash"/></svg>Corbeille</div>
                 <div style="margin-top:auto;padding:0 2px" class="small muted"><div class="progress" style="margin-bottom:5px"><i style="width:48%"></i></div>48,2 Go sur 100 Go</div>
               </aside>
@@ -134,7 +132,7 @@
     <h3>Drive hors ligne</h3>
     <ul>
       <li>La fenêtre Drive est l'application web Twake Drive (cozy-drive), dont les appels à l'API de la plateforme (cozy-stack) sont servis <b>par la base et le cache locaux</b> quand le réseau manque. Les états de fichiers sont les mêmes que dans l'explorateur.</li>
-      <li>Les fonctions purement en ligne (partages, liens publics) sont grisées, pas masquées.</li>
+      <li>L'application web Twake Drive est utilisée <b>sans modification</b> (décision de Ben, 2026-12-15) : pas de colonne « Disponibilité » ; l'état hors ligne est signalé par un bandeau de Twake Desktop NG au-dessus de la page, et la page se recharge d'elle-même au retour du réseau.</li>
     </ul>
     <h3>Autres applications</h3>
     <ul>
@@ -159,8 +157,8 @@
   ];
   const STI = { online: ['cloud', 'st-online', 'En ligne seulement'], cached: ['cached', 'st-offline', 'Sur cet appareil'], offline: ['offline', 'st-offline', 'Toujours disponible'], pending: ['pending', 'st-pending', 'En attente d\'envoi'], conflict: ['conflict', 'st-conflict', 'En conflit'] };
   function renderDrive(off) {
-    document.getElementById('czl').innerHTML = '<tr><th style="width:50%">Nom</th><th>Disponibilité</th><th>Modifié</th><th>Taille</th></tr>' +
-      F.map(([t, l, n, s, d, z]) => `<tr class="${off && s === 'online' ? 'dim' : ''}"><td><span class="nm">${t === 'folder' ? '<span class="fi folder" style="color:#4aa3f5"><svg><use href="#i-folder"/></svg></span>' : `<span class="fi ${t}">${l}</span>`}${n}</span></td><td><span class="stc ${STI[s][1]}"><svg class="ico"><use href="#i-${STI[s][0]}"/></svg><span class="small">${STI[s][2]}</span></span></td><td class="muted">${d}</td><td class="muted">${z}</td></tr>`).join('');
+    document.getElementById('czl').innerHTML = '<tr><th style="width:60%">Nom</th><th>Modifié</th><th>Taille</th></tr>' +
+      F.map(([t, l, n, s, d, z]) => `<tr class="${off && s === 'online' ? 'dim' : ''}"><td><span class="nm">${t === 'folder' ? '<span class="fi folder" style="color:#4aa3f5"><svg><use href="#i-folder"/></svg></span>' : `<span class="fi ${t}">${l}</span>`}${n}</span></td><td class="muted">${d}</td><td class="muted">${z}</td></tr>`).join('');
   }
   MK.sim('a', v => {
     renderDrive(v === 'driveoff');

@@ -499,6 +499,17 @@ aperçu d'un fichier épinglé, création d'un dossier, renommage), et voir les 
 
 ---
 
+## 9 bis. Décisions de Ben (2026-12-15)
+
+Fenêtre par application et liens entre applications : ok. Interception des requêtes de la fenêtre Drive :
+ok sur le principe. **Lanceur** : toutes les applications installées sur l'espace. **Pas de colonne
+« Disponibilité »** : Drive web est utilisé sans modification. **Retour du réseau** : rechargement
+automatique de la fenêtre Drive, avec une information visible. **Rapports d'erreur** vers
+`errors.cozycloud.cc` : **bloqués** dans nos fenêtres (le sujet des journaux d'erreur viendra plus tard).
+**Documents Office** ouverts depuis Drive : toujours dans l'éditeur de Twake Desktop NG, avec association
+des extensions docx, xlsx et pptx. Restent ouvertes : session web partagée, écritures hors ligne dans
+la fenêtre Drive (voir `docs/questions-en-attente.md`).
+
 ## 10. Questions pour Ben
 
 1. **Connexion S1** : d'accord pour que l'assistant garde la session web (« Se souvenir de moi ») afin que

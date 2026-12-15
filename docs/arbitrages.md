@@ -39,6 +39,14 @@
 automatique testée) ; dans Ubuntu, l'ancienne démo du lot 2 a été remplacée par l'application. Windows : le prototype du
 lot 4 (tâche `TwakeVfs`, instance `win`) est remplacé par le produit installé, version 0.1.2612150907, connecté à `winui` (E7).
 
+## I. Réponses de Ben sur la partie PWA (15 décembre, après-midi)
+
+Fenêtre par application et liens : ok. Interception pour Drive hors ligne : ok sur le principe
+(explications données). Lanceur : toutes les applications installées. Colonne « Disponibilité » retirée de la
+maquette. Retour du réseau : rechargement automatique avec information visible. Rapports d'erreur vers
+`errors.cozycloud.cc` : bloqués. Documents Office ouverts depuis Drive : éditeur de Twake Desktop NG, avec
+association des extensions Office. Questions restantes regroupées dans **`questions-en-attente.md`**.
+
 ## H. Retours de Ben sur l'application Linux (15 décembre) — ✅ fusionné
 
 Marque Twake (logo officiel Twake, thème Twake, plus de logo Cozy), menu réordonné (Ouvrir Twake Desktop,
