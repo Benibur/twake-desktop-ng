@@ -1,6 +1,6 @@
 # 019 — Déplacements entre le Drive personnel et les drives partagés
 
-_Date : 2026-12-15 — Statut : proposé (moteur de synchro, comblement des manques du lot 5). Précise l'ADR 003
+_Date : 2026-12-15 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé (moteur de synchro, comblement des manques du lot 5). Précise l'ADR 003
 (identité = identifiant serveur) et l'architecture § 4.7._
 
 ## Contexte

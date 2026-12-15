@@ -1,6 +1,6 @@
 # 014 — Windows : Cloud Files par `windows-rs`, compilation croisée GNU, sans identité de paquet
 
-_Date : 2026-12-14 — Statut : proposé (prototype du lot 4, `core/crates/twake-vfs-windows`)_
+_Date : 2026-12-14 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé (prototype du lot 4, `core/crates/twake-vfs-windows`)_
 
 ## Contexte
 L'ADR 002 retient la Cloud Files API avec la crate `cloud-filter` (expérimentale), repli sur `windows-rs`.

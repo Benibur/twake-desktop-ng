@@ -1,6 +1,6 @@
 # 023 — Linux : fenêtres au premier plan sous GNOME (XWayland, lancements avec jeton de démarrage)
 
-_Date : 2026-12-15 — Statut : proposé (retours de Ben sur l'application dans la VM Ubuntu 24.04)._
+_Date : 2026-12-15 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé (retours de Ben sur l'application dans la VM Ubuntu 24.04)._
 
 ## Contexte
 Dans la VM Ubuntu (GNOME 46, session Wayland), Ben a constaté que « Afficher toute l'activité… » ne faisait

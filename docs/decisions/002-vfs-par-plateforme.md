@@ -1,6 +1,6 @@
 # 002 — VFS par plateforme : Cloud Files, File Provider, FUSE 3
 
-_Date : 2026-12-13 — Statut : proposé (dossier d'architecture v0.1, § 3.2 à 3.4)_
+_Date : 2026-12-13 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé (dossier d'architecture v0.1, § 3.2 à 3.4)_
 
 ## Contexte
 Le Drive doit apparaître dans l'explorateur de chaque OS, avec des fichiers téléchargés à la demande

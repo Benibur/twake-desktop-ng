@@ -1,6 +1,6 @@
 # 021 — Rien n'est perdu : dossier « Récupérés » (plantage, partage retiré)
 
-_Date : 2026-12-15 — Statut : proposé. Prolonge l'architecture § 4.1 (4) et la décision de Ben sur le dossier
+_Date : 2026-12-15 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé. Prolonge l'architecture § 4.1 (4) et la décision de Ben sur le dossier
 « en attente d'envoi » (jamais nettoyé)._
 
 ## Contexte

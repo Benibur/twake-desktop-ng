@@ -1,6 +1,6 @@
 # 018 — Applications Twake en fenêtres, et Drive hors ligne par interception des requêtes
 
-_Date : 2026-12-15 — Statut : proposé (agent, à valider par Ben). Détail : `architecture/applications-pwa.md`._
+_Date : 2026-12-15 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé (agent, à valider par Ben). Détail : `architecture/applications-pwa.md`._
 
 ## Contexte
 Le cahier des charges (§ 5) demande d'ouvrir toutes les applications Twake dans des fenêtres de type PWA, et que

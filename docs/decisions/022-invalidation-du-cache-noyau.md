@@ -1,6 +1,6 @@
 # 022 — Invalidation du cache du noyau (FUSE) et durée de validité de 5 s
 
-_Date : 2026-12-15 — Statut : proposé. Précise l'architecture § 3.4 (VFS Linux)._
+_Date : 2026-12-15 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé. Précise l'architecture § 3.4 (VFS Linux)._
 
 ## Contexte
 Le noyau garde les entrées (nom → inode) et les attributs (taille, date) que le montage lui donne, pendant une

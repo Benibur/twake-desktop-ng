@@ -1,6 +1,6 @@
 # 009 — Stack Twake de test en conteneurs, publiée par dev-hub sous *.cozy.tdesk
 
-_Date : 2026-12-13 — Statut : proposé (environnement de test, § 4)_
+_Date : 2026-12-13 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé (environnement de test, § 4)_
 
 ## Contexte
 Les tests (serveur, conteneurs, VM) et le PC de Ben doivent joindre la même stack de test, avec

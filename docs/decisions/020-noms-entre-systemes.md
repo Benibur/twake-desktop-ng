@@ -1,6 +1,6 @@
 # 020 — Noms de fichiers entre systèmes (Linux, Windows, macOS)
 
-_Date : 2026-12-15 — Statut : proposé. Répond à l'architecture § 4.7 (« noms incompatibles », casse,
+_Date : 2026-12-15 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé. Répond à l'architecture § 4.7 (« noms incompatibles », casse,
 normalisation Unicode, chemins longs)._
 
 ## Contexte

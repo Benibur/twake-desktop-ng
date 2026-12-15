@@ -1,6 +1,6 @@
 # 010 — Affichage déporté : RDP par tunnel SSH, Guacamole en option
 
-_Date : 2026-12-13 — Statut : proposé (environnement de test, § 9)_
+_Date : 2026-12-13 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé (environnement de test, § 9)_
 
 ## Décision proposée
 - **RDP** pour toutes les VM : serveur natif de Windows 11, GNOME Remote Desktop sous Linux. Écoute

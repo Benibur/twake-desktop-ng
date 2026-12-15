@@ -1,6 +1,6 @@
 # 024 — Windows : service par tube nommé et clé Run, installateur NSIS construit par la CI, mise à jour par jeton déposé
 
-_Date : 2026-12-15 — Statut : proposé (lot 9, partie Windows). Précise les ADR 012, 015 et 017._
+_Date : 2026-12-15 — Statut : **accepté** par Ben le 2026-12-15 ; initialement proposé (lot 9, partie Windows). Précise les ADR 012, 015 et 017._
 
 ## Contexte
 Le produit Windows réunit l'interface Electron et le service `twake-vfs.exe` (Cloud Files, ADR 014). Il faut :
