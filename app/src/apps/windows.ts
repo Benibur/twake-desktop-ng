@@ -18,7 +18,7 @@ import path from 'node:path';
 import { DocsIndex, ResponseCache } from './cache';
 import { DriveOffline, worthKeeping } from './drive-offline';
 import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem } from './drive-offline';
-import { appUrl, classifyNavigation, isBlockedHost, officeFileIdOf, slugOfHost, spaceHosts } from './hosts';
+import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, spaceHosts } from './hosts';
 import type { SpaceHosts } from './hosts';
 
 export const APPS_PARTITION = 'persist:twake-apps';
@@ -259,6 +259,7 @@ export class AppWindows {
         void copy.arrayBuffer().then(buf => {
           this.driveOffline(s!).record({ method: req.method, url: req.url, headers: {}, body }, { status: res.status, headers: res.headers }, Buffer.from(buf));
           this.stats.recorded++;
+          if (slug === 'drive' && /javascript/.test(res.headers.get('content-type') ?? '')) this.prefetchReferenced(u.origin, Buffer.from(buf).toString('utf8'));
         }).catch(() => {});
       }
       return res;
@@ -302,6 +303,40 @@ export class AppWindows {
         } catch (e) { cr.abort(); reject(e); }
       })();
     });
+  }
+
+  /** Drive loads some files only when a feature is first used (e.g. the PDF viewer's worker,
+   *  `static/resource/….mjs`): the ones its scripts name explicitly are fetched and kept in the background, so that
+   *  the feature also works offline when it was never used online. */
+  private prefetched = new Set<string>();
+  private prefetchQueue: string[] = [];
+  private prefetchReferenced(origin: string, js: string) {
+    for (const m of js.matchAll(/["'`/](static\/(?:resource|js|css|media)\/[\w./-]+?\.(?:m?js|css|wasm|json))["'`]/g)) {
+      const url = `${origin}/${m[1]}`;
+      if (this.prefetched.has(url)) continue;
+      this.prefetched.add(url);
+      if (this.drive?.cache.get('GET', url)) continue;
+      this.prefetchQueue.push(url);
+    }
+    if (this.prefetchQueue.length && !this.draining) void this.drainPrefetch();
+  }
+  private draining = false;
+  private async drainPrefetch() {
+    this.draining = true;
+    while (this.prefetchQueue.length && !this.offline) {
+      const url = this.prefetchQueue[0];
+      try {
+        const res = await this.passThrough(new Request(url));
+        const s = this.space();
+        if (res.status === 200 && s) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          this.driveOffline(s).record({ method: 'GET', url, headers: {}, body: '' }, { status: 200, headers: res.headers }, buf);
+          this.d.log('apps-prefetched', { path: new URL(url).pathname, bytes: buf.length });
+        }
+      } catch (e) { this.d.log('apps-prefetch-failed', { url, error: String(e) }); }
+      this.prefetchQueue.shift();
+    }
+    this.draining = false;
   }
 
   private async local(s: SpaceHosts, req: GlobalRequest, body?: string): Promise<GlobalResponse> {
@@ -444,7 +479,7 @@ export class AppWindows {
     const current = w.wc.getURL();
     if (/^https:/.test(current) && slugOfHost(s, safeHost(current)) === null && /^https:/.test(e.url)) return;
     const t = classifyNavigation(s, w.slug, e.url);
-    if (t.kind === 'same') { if (officeFileIdOf(e.url)) this.checkOfficeRoute(w, e.url, e); return; }
+    if (t.kind === 'same') { if (fileRouteOf(e.url)) this.checkOfficeRoute(w, e.url, e); return; }
     e.preventDefault();
     if (t.kind === 'app') this.open(t.slug, e.url);
     else this.external(e.url);
@@ -453,7 +488,8 @@ export class AppWindows {
   windowOpen(w: AppWindow, url: string): { action: 'deny' } {
     const s = this.space();
     if (!s) return { action: 'deny' };
-    if (officeFileIdOf(url) && slugOfHost(s, safeHost(url)) === 'drive') { this.checkOfficeRoute(w, url); return { action: 'deny' }; }
+    // Ctrl+click on an Office document in Drive: a new tab on the editor route → our editor.
+    if (fileRouteOf(url)?.kind === 'onlyoffice' && slugOfHost(s, safeHost(url)) === 'drive') { this.checkOfficeRoute(w, url, { preventDefault: () => {} } as Electron.Event); return { action: 'deny' }; }
     const t = classifyNavigation(s, w.slug, url);
     const slug = slugOfHost(s, safeHost(url));
     if (slug) this.open(slug, url);
@@ -467,22 +503,26 @@ export class AppWindows {
     this.d.openExternal(url);
   }
 
-  /** Drive route of the web office editor → Twake Desktop NG's editor (the Drive window stays where it was). */
+  /** Drive route that opens an Office document (its web editor, or its viewer) → Twake Desktop NG's editor; the
+   *  Drive window goes back to where it was. Other files, and other formats (odt…), stay in Drive. */
   checkOfficeRoute(w: AppWindow, url: string, e?: Electron.Event) {
     if (w.slug !== 'drive') return;
-    const id = officeFileIdOf(url);
-    if (!id) return;
-    e?.preventDefault(); // a full navigation is stopped now (decided below, asynchronously)
+    const r = fileRouteOf(url);
+    if (!r) return;
+    const known = this.drive?.docs.get(r.id)?.attributes.name as string | undefined;
+    // A full navigation must be stopped now; the decision below is asynchronous.
+    if (e && (r.kind === 'onlyoffice' || (known && OFFICE_EXT.test(known)))) e.preventDefault();
     void (async () => {
       type Info = ServiceItem & { local_path?: string };
-      const item: Info | null = this.d.serviceConnected() ? (await this.d.rpc('item.info', { id }).catch(() => null)) as Info | null : null;
-      // Other formats (odt…) stay in Drive's own editor.
-      if (item && !OFFICE_EXT.test(item.name)) { if (e) void w.wc.loadURL(url); return; }
+      const item: Info | null = this.d.serviceConnected() ? (await this.d.rpc('item.info', { id: r.id }).catch(() => null)) as Info | null : null;
+      const name = item?.name ?? known;
+      const office = name ? OFFICE_EXT.test(name) : r.kind === 'onlyoffice';
+      if (!office) { if (e && r.kind === 'onlyoffice') void w.wc.loadURL(url); return; }
       if (!e && w.wc.navigationHistory.canGoBack()) w.wc.navigationHistory.goBack();
       const p = item ? (item.local_path || path.join(this.d.mountPoint(), ...item.path.split('/').filter(Boolean))) : null;
       this.stats.officeOpened++;
-      this.d.log('app-office-open', { id, via: p ? 'mount' : 'api' });
-      this.d.openOffice(p && fs.existsSync(p) ? { path: p } : { id });
+      this.d.log('app-office-open', { id: r.id, route: r.kind, via: p ? 'mount' : 'api' });
+      this.d.openOffice(p && fs.existsSync(p) ? { path: p } : { id: r.id });
     })();
   }
 

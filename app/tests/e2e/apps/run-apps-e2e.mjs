@@ -220,13 +220,14 @@ async function scOnline() {
   // Office document → the editor of Twake Desktop NG, not Drive's web editor.
   const docx = docs.find(n => /\.docx$/.test(n));
   if (docx) {
-    await clickText('drive', docx, 1);
+    await clickText('drive', docx, 2);
     const opened = await waitFor(async () => (await hook('state')) && (await app.evaluate(() => globalThis.__tdesk.office?.sessions() ?? [])).length > 0, 20000);
     const sessions = await app.evaluate(() => globalThis.__tdesk.office?.sessions() ?? []);
     check('Document Office ouvert depuis Drive → éditeur de Twake Desktop NG (fichier du montage)', !!opened && sessions.some(s => s.store === 'mount'),
       JSON.stringify(sessions.map(s => ({ name: s.name, store: s.store, mode: s.mode }))));
     check('La fenêtre Drive reste sur le dossier (pas l\'éditeur web de Drive)', !(await win('drive')).url.includes('onlyoffice'), (await win('drive')).url);
-    await app.evaluate(({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) if (/docx|Office|—/.test(w.getTitle()) && !/Twake Desktop NG$/.test(w.getTitle())) w.destroy(); });
+    await sleep(3000);
+    await app.evaluate(({ BrowserWindow }, n) => { for (const w of BrowserWindow.getAllWindows()) if (w.getTitle().includes(n)) w.destroy(); }, docx.replace(/\.docx$/, ''));
   }
   const s2 = await apps('state');
   metrics.cacheOnline = s2.cache; metrics.docsKnown = s2.docs;
@@ -267,7 +268,7 @@ async function scOffline() {
   const pdf = docs.find(n => /\.pdf$/.test(n));
   if (pdf) {
     const before = (await apps('state')).stats.drive?.local ?? 0;
-    await clickText('drive', pdf, 1).catch(() => {});
+    await clickText('drive', pdf, 2).catch(() => {});
     const served = await waitFor(() => appLog().some(e => e.event === 'drive-offline-content'), 15000);
     check('Hors ligne : aperçu d\'un PDF disponible sur l\'appareil (contenu lu dans le cache du service)', !!served,
       JSON.stringify(appLog().filter(e => e.event === 'drive-offline-content').slice(-1)[0] ?? {}) + `, réponses locales ${before} → ${(await apps('state')).stats.drive?.local}`);
@@ -292,13 +293,17 @@ async function scOffline() {
   check('Autre application hors ligne : page « a besoin du réseau »', !!nn, (await apps('band', 'settings'))?.text);
   await sleep(800);
   await shot('settings', '12-apps-5-application-hors-ligne.png');
-  // Listening TCP sockets of the app: only the debugging ports Playwright adds (--inspect, --remote-debugging-port).
-  const ss = sh('ss', ['-ltnpH']).split('\n').filter(l => /electron/.test(l));
-  const pid = app.process().pid;
-  const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-  const debugFlags = args.filter(a => /^--(inspect|remote-debugging-port)/.test(a));
-  check('Aucun port TCP ouvert par l\'application (ss -ltnp ; seuls les ports de débogage de Playwright)', ss.length <= debugFlags.length && ss.every(l => /127\.0\.0\.1:/.test(l)),
-    `${ss.length} socket(s) d'Electron, drapeaux de test ${debugFlags.join(' ')}`);
+  // Listening TCP sockets of the app: only the debugging endpoints of the test harness (Playwright starts Electron
+  // with a DevTools port and a Node inspector), recognised by their /json/version answer.
+  const lines = sh('ss', ['-ltnpH']).split('\n').filter(l => /electron/.test(l));
+  const kinds = [];
+  for (const l of lines) {
+    const port = /127\.0\.0\.1:(\d+)/.exec(l)?.[1];
+    const v = port ? await fetch(`http://127.0.0.1:${port}/json/version`).then(r => r.json()).catch(() => null) : null;
+    kinds.push(v ? (v.Browser || '').split('/')[0] || 'devtools' : `autre (${l.trim().split(/\s+/)[3]})`);
+  }
+  check('Aucun port TCP ouvert par l\'application (ss -ltnp : seulement les points de débogage du banc de test)',
+    kinds.every(k => /^(Chrome|node\.js|devtools)$/.test(k)), `${lines.length} socket(s) d'Electron : ${kinds.join(', ') || 'aucun'}`);
 }
 
 /** Drive's "Nouveau dossier" from its own toolbar (button "Créer" / "Nouveau" → "Dossier"), then a name. */
@@ -340,7 +345,7 @@ async function scBack() {
   check('Retour du réseau : fenêtre Drive rechargée automatiquement', !!reloaded);
   const fine = await waitFor(async () => { const b = await apps('band', 'drive'); return b?.kind === 'updated' ? b : false; }, 30000);
   check('Après rechargement : Drive en ligne, bandeau « … est à jour »', !!fine, fine?.text);
-  const online = await showsAll(ROOT().slice(0, 3), 20000);
+  const online = await showsAll(DOCS(), 20000); // the reload keeps the folder that was shown (Documents)
   const st = await apps('state');
   check('Drive affiché depuis le serveur (aucune réponse locale depuis le retour du réseau)', !!online && !st.offline && st.stats.local === localBefore, `passées ${st.stats.passed}, locales ${localBefore} → ${st.stats.local}`);
   await shot('drive', '12-apps-7-drive-a-jour.png');

@@ -57,12 +57,21 @@ export function classifyNavigation(s: SpaceHosts, fromSlug: string, url: string)
   return { kind: 'app', slug };
 }
 
-/** Drive route that opens a document in the web office editor (`#/onlyoffice/<file id>`), or null. Creation
- *  routes (`/onlyoffice/create/…`) are left to Drive. */
-export function officeFileIdOf(url: string): string | null {
-  const hash = url.split('#')[1] ?? '';
-  const m = /^\/?onlyoffice\/([^/?#]+)/.exec(hash);
-  return m && m[1] !== 'create' ? decodeURIComponent(m[1]) : null;
+/** Drive routes that open a file (hash router):
+ *  - `#/onlyoffice/<id>` or `#/onlyoffice/<drive id>/<id>` (shared drive): Drive's web office editor, used when the
+ *    office flag of the space is on; creation (`/onlyoffice/create/…`) is left to Drive;
+ *  - `#/…/file/<id>` (folder, recent, shared drive…): Drive's viewer, used for Office documents when the office flag
+ *    is off. Twake Desktop NG opens Office documents in its own editor in both cases (Ben, 2026-12-15). */
+export function fileRouteOf(url: string): { id: string; kind: 'onlyoffice' | 'viewer' } | null {
+  const hash = (url.split('#')[1] ?? '').split('?')[0];
+  const o = /^\/?onlyoffice\/([^/]+)(?:\/([^/]+))?/.exec(hash);
+  if (o) {
+    if (o[1] === 'create') return null;
+    const id = o[2] && o[2] !== 'paywall' ? o[2] : o[1];
+    return { id: decodeURIComponent(id), kind: 'onlyoffice' };
+  }
+  const v = /\/file\/([^/]+)\/?$/.exec(hash);
+  return v ? { id: decodeURIComponent(v[1]), kind: 'viewer' } : null;
 }
 
 /** Hosts whose requests are dropped in our windows: error reports of the Twake web apps (Sentry of Cozy Cloud,

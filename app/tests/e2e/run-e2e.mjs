@@ -178,13 +178,15 @@ async function testWizard() {
     // in its window without a second login.
     await hook(app, 'openApp', ['drive']);
     const driveUrl = `https://${INSTANCE.replace(/^([^.]+)\./, '$1-drive.')}/`;
-    let w = null;
-    for (let i = 0; i < 80; i++) {
+    // Drive itself is shown (its "Mon Drive" entry), not the login page of the space.
+    let w = null, shown = false;
+    for (let i = 0; i < 120 && !shown; i++) {
       w = (await app.evaluate(() => globalThis.__tdesk.apps.state())).windows.find(x => x.slug === 'drive');
-      if (w && w.url.startsWith(driveUrl)) break;
-      await sleep(250);
+      const text = w ? await app.evaluate(() => globalThis.__tdesk.apps.exec('drive', 'document.body ? document.body.innerText : ""')).catch(() => '') : '';
+      shown = !!w && w.url.startsWith(driveUrl) && text.includes('Mon Drive');
+      if (!shown) await sleep(250);
     }
-    check('Session web de l\'assistant gardée : fenêtre Drive ouverte sans seconde connexion', !!w && w.url.startsWith(driveUrl) && !w.url.includes('/auth/login'), w?.url.split('?')[0]);
+    check('Session web de l\'assistant gardée : fenêtre Drive ouverte sans seconde connexion', shown && !w.url.includes('/auth/login'), w?.url.split('?')[0]);
     await app.evaluate(() => globalThis.__tdesk.apps.close('drive'));
     await wiz.getByTestId('system-checks').getByText('FUSE 3 disponible').waitFor({ timeout: 5000 }).catch(() => {});
     check('Vérifications système (FUSE, barre système)', await wiz.getByText('FUSE 3 disponible').isVisible() && await wiz.getByText('Indicateur de barre système disponible').isVisible());

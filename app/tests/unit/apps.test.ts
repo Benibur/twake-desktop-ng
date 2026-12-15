@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DocsIndex, ResponseCache, scrubAppToken } from '../../src/apps/cache';
 import { DriveOffline, isWrite, resourceOf, ROOT_ID, WRITE_REFUSED } from '../../src/apps/drive-offline';
 import type { Notice, PlainRequest, ServiceItem } from '../../src/apps/drive-offline';
-import { appUrl, classifyNavigation, isBlockedHost, officeFileIdOf, slugOfHost, spaceHosts } from '../../src/apps/hosts';
+import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, spaceHosts } from '../../src/apps/hosts';
 import { matchSelector, runQuery, selectorDirId, UnsupportedQuery } from '../../src/apps/mango';
 
 const S = spaceHosts('https://alice.twake.app');
@@ -30,9 +30,12 @@ describe('hosts', () => {
     expect(classifyNavigation(S, 'drive', 'mailto:bob@example.org')).toEqual({ kind: 'external' });
   });
   it('recognises the office route of Drive and the blocked error reports', () => {
-    expect(officeFileIdOf('https://alice-drive.twake.app/#/onlyoffice/abc123')).toBe('abc123');
-    expect(officeFileIdOf('https://alice-drive.twake.app/#/folder/x/file/abc/onlyoffice')).toBeNull();
-    expect(officeFileIdOf('https://alice-drive.twake.app/#/onlyoffice/create/dir/text')).toBeNull();
+    expect(fileRouteOf('https://alice-drive.twake.app/#/onlyoffice/abc123?redirectLink=drive')).toEqual({ id: 'abc123', kind: 'onlyoffice' });
+    expect(fileRouteOf('https://alice-drive.twake.app/#/onlyoffice/drv/abc123')).toEqual({ id: 'abc123', kind: 'onlyoffice' });
+    expect(fileRouteOf('https://alice-drive.twake.app/#/onlyoffice/abc123/paywall')).toEqual({ id: 'abc123', kind: 'onlyoffice' });
+    expect(fileRouteOf('https://alice-drive.twake.app/#/onlyoffice/create/dir/text')).toBeNull();
+    expect(fileRouteOf('https://alice-drive.twake.app/#/folder/dir1/file/f1')).toEqual({ id: 'f1', kind: 'viewer' });
+    expect(fileRouteOf('https://alice-drive.twake.app/#/folder/dir1')).toBeNull();
     expect(isBlockedHost('errors.cozycloud.cc')).toBe(true);
     expect(isBlockedHost('alice.twake.app')).toBe(false);
   });
