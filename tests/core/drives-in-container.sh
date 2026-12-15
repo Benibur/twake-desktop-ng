@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Moves across shared drive boundaries (POST /sharings/drives/move, ADR 018), dataset "sharing"
+# Moves across shared drive boundaries (POST /sharings/drives/move, ADR 019), dataset "sharing"
 # (`bin/stack reset sharing`: alice owns "Drive Équipe" (bob rw, claire ro) and "Drive Projets"
 # (bob rw)). Inside tdesk-e2e:22.04, run by `ONLY=drives tests/core/run.sh`.
 # - bob (member, drives hosted by alice): personal -> drive, drive -> personal, drive -> other

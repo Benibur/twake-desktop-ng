@@ -1,7 +1,7 @@
 //! Moves across shared drive boundaries (personal drive ↔ shared drive, drive ↔ drive).
 //!
 //! cozy-stack refuses a `PATCH` that crosses a drive boundary (422): such moves go through
-//! `POST /sharings/drives/move` (ADR 018). The local side does not change: `rename(2)` in the
+//! `POST /sharings/drives/move` (ADR 019). The local side does not change: `rename(2)` in the
 //! mount is an ordinary local move (visible at once, offline included) and queues the usual
 //! `move` op; when the op runs, the executor compares the **drive zone** of the item's
 //! remote parent with the one of its visible parent and picks the route.

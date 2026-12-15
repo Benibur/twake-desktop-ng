@@ -1,4 +1,4 @@
-//! Nothing lost after a crash or a revoked share (ADR 020).
+//! Nothing lost after a crash or a revoked share (ADR 021).
 //!
 //! - **Pending folder after a crash** ([`reconcile_pending`], at mount): a work file no op
 //!   references is the leftover of a write handle that was never closed (crash between the

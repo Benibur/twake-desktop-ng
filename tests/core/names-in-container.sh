@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Names across operating systems (ADR 019, twake-core `names`): Unicode normalization, case,
+# Names across operating systems (ADR 020, twake-core `names`): Unicode normalization, case,
 # Windows-only restrictions, names Linux cannot hold. Inside tdesk-e2e:22.04, against claire,
 # in a temporary folder destroyed at the end. Run by `ONLY=names tests/core/run.sh`.
 set -uo pipefail

@@ -241,6 +241,18 @@ impl Engine {
         Ok(st)
     }
 
+    /// Best-effort author of the current server content of `n` (None when unknown).
+    fn author(&self, store: &Store, n: &twake_core::store::Node) -> Option<String> {
+        let members: Vec<(String, String)> = store
+            .shares()
+            .ok()?
+            .into_iter()
+            .filter_map(|s| Some((s.instance?, s.owner?)))
+            .collect();
+        let f = self.client().file_meta(drive_of(&n.feed), &n.id).ok()?;
+        twake_core::model::author_of(&f.data.attributes, self.client().base_url(), &members)
+    }
+
     /// Author of the server version of open conflicts (`conflicts.list` → `remote.modified_by`),
     /// looked up once per conflict.
     fn fill_conflict_authors(&self, store: &mut Store) -> twake_core::Result<()> {
@@ -304,9 +316,12 @@ impl Engine {
                                 let _ = std::fs::remove_file(old);
                             }
                             if updated {
+                                // Who changed it (best effort: one request per new version).
+                                let by = self.author(store, n);
                                 store.log_activity(
                                     "downloaded",
-                                    serde_json::json!({"path": store.path_of(n)?, "size": e.size}),
+                                    serde_json::json!({"path": store.path_of(n)?, "size": e.size,
+                                        "by": by}),
                                 )?;
                             }
                             total += 1;
@@ -470,9 +485,14 @@ impl Engine {
                     }
                     Err(e) => {
                         tracing::error!("sync cycle failed: {e}");
-                        // auth_expired: the app shows "reconnect your account".
+                        // auth_expired: the app shows "reconnect your account"; disk_full:
+                        // "free some space" (pending folder or cache could not be written).
                         let kind = if e.is_auth() {
                             "auth_expired"
+                        } else if matches!(&e, twake_core::Error::Io(io)
+                            if io.raw_os_error() == Some(libc::ENOSPC))
+                        {
+                            "disk_full"
                         } else {
                             "service"
                         };

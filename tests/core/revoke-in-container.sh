@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A shared drive revoked while a member has unsent changes (ADR 020): the drive disappears
+# A shared drive revoked while a member has unsent changes (ADR 021): the drive disappears
 # from the mount, the local changes are recovered into « Récupérés/<drive> » of the member's
 # own drive. DESTRUCTIVE for the dataset: alice removes bob from "Drive Projets"; run
 # `bin/stack reset sharing` afterwards. Run by `ONLY=revoke tests/core/run.sh`.

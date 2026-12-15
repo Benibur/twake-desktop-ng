@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Nothing lost after a crash (ADR 020, twake-core `recovery`): the pending folder is reconciled
+# Nothing lost after a crash (ADR 021, twake-core `recovery`): the pending folder is reconciled
 # with the ops when the mount starts. Inside tdesk-e2e:22.04, against claire.
 # Run by `ONLY=recovery tests/core/run.sh`.
 #  1. files open for writing when the service is killed (-9): a new file keeps its content in

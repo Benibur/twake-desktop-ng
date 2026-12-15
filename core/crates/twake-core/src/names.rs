@@ -1,4 +1,4 @@
-//! File names across operating systems (architecture § 4.7, ADR 019).
+//! File names across operating systems (architecture § 4.7, ADR 020).
 //!
 //! The server name is the truth and is never rewritten behind the user's back. Policy:
 //!

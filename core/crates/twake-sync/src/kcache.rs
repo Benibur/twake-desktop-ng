@@ -1,4 +1,4 @@
-//! Kernel cache invalidation (FUSE notifications), so that other applications see changes
+//! Kernel cache invalidation (FUSE notifications, ADR 022), so that other applications see changes
 //! made outside the kernel (server changes, planner decisions, API actions) at once instead
 //! of after the attribute/entry validity ([`crate::fs::TTL`]).
 //!

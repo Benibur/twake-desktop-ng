@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Kernel cache invalidation (FUSE notifications, ADR 019 bis in core/README): a change made on
+# Kernel cache invalidation (FUSE notifications, ADR 022): a change made on
 # the server becomes visible to applications that already looked at the file, without waiting
 # for the kernel's entry/attribute validity. Inside tdesk-e2e:22.04, against claire, realtime on.
 # Measures three modes (tests/core/inval.py, results in /out/inval-results.json):

@@ -697,7 +697,7 @@ fn mount(
         let s2 = shared.clone();
         twake_core::netwatch::spawn(shared.net.clone(), move |ev| s2.wake(engine::Wake::Net(ev)));
     }
-    // Leftovers of a crash in the pending folder, ops without content (ADR 020).
+    // Leftovers of a crash in the pending folder, ops without content (ADR 021).
     match twake_core::recovery::reconcile_pending(&mut store, &pending_dir) {
         Ok(r) if r.changed() => tracing::warn!(?r, "pending folder reconciled after a crash"),
         Ok(_) => {}
