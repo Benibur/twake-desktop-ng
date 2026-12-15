@@ -50,10 +50,12 @@ publish_linux() {
     ln -f "$dst"/*.deb "$dst"/*.rpm "$dst"/*.AppImage "$ch/"
     cp "$src/test-linux.yml" "$ch/.$channel-linux.yml.tmp"
     mv "$ch/.$channel-linux.yml.tmp" "$ch/$channel-linux.yml"
-    # Keep the installers of the 2 newest versions (a download may be in flight during a publish).
-    local keep; keep="$(find "$ch" -maxdepth 1 -type f -name 'twake-desktop-ng-*' -printf '%f\n' \
+    # Keep the Linux installers of the 2 newest Linux versions (a download may be in flight during a publish).
+    # Only deb/rpm/AppImage: the Windows installers of the same channel (test.yml) are not ours to prune.
+    local linux_files=(-name 'twake-desktop-ng-*.deb' -o -name 'twake-desktop-ng-*.rpm' -o -name 'twake-desktop-ng-*.AppImage')
+    local keep; keep="$(find "$ch" -maxdepth 1 -type f \( "${linux_files[@]}" \) -printf '%f\n' \
       | sed -E 's/^twake-desktop-ng-([0-9.]+)-.*/\1/' | sort -u -t. -k1,1n -k2,2n -k3,3n | tail -2)"
-    find "$ch" -maxdepth 1 -type f -name 'twake-desktop-ng-*' -printf '%f\n' | while read -r f; do
+    find "$ch" -maxdepth 1 -type f \( "${linux_files[@]}" \) -printf '%f\n' | while read -r f; do
       fv="$(sed -E 's/^twake-desktop-ng-([0-9.]+)-.*/\1/' <<<"$f")"
       grep -qxF "$fv" <<<"$keep" || rm -f "$ch/$f"
     done

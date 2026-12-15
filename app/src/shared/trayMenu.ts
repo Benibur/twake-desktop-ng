@@ -5,8 +5,19 @@ import type { ActivityEntry, SyncStatus } from '../service/contract';
 import { describeActivity, quotaLine, statusView } from './present';
 import type { StatusView } from './present';
 
+// 'main': main window ("Ouvrir Twake Desktop"); 'open-drive': the mount point in the file manager
+// ("Répertoires synchronisés"); 'apps': the Twake space in the browser ("Ouvrir Twake web").
 export type TrayAction =
-  | 'open-drive' | 'apps' | 'activity' | 'conflicts' | 'pause' | 'resume' | 'prefs' | 'quit' | 'panel' | 'restart-service' | 'wizard';
+  | 'main' | 'open-drive' | 'apps' | 'activity' | 'conflicts' | 'pause' | 'resume' | 'prefs' | 'quit' | 'panel' | 'restart-service' | 'wizard';
+
+/** Labels shared by the Linux menu, the panel's context menu and the panel (same order everywhere). */
+export const LABELS = {
+  main: 'Ouvrir Twake Desktop',
+  prefs: 'Préférences',
+  folders: 'Répertoires synchronisés',
+  web: 'Ouvrir Twake web',
+  quit: 'Quitter Twake Desktop NG',
+} as const;
 
 export interface TrayItem {
   label?: string;
@@ -31,6 +42,8 @@ export function stateLine(view: StatusView): string {
   return (view.kind === 'ok' ? '✓ ' : '') + view.title;
 }
 
+/** Linux tray menu. Order (Ben, 2026-12-15): state, then the priority actions (main window, preferences,
+ *  synchronised folders), then activity and conflicts, then pause, Twake web, quit. */
 export function buildLinuxMenu(input: TrayInput): TrayItem[] {
   if (input.onboarding) {
     return [
@@ -38,7 +51,7 @@ export function buildLinuxMenu(input: TrayInput): TrayItem[] {
       SEP,
       { label: 'Connecter mon compte Twake…', action: 'wizard' },
       SEP,
-      { label: 'Quitter Twake Desktop NG', action: 'quit' },
+      { label: LABELS.quit, action: 'quit' },
     ];
   }
   const { status, connected } = input;
@@ -47,7 +60,11 @@ export function buildLinuxMenu(input: TrayInput): TrayItem[] {
   const quota = quotaLine(status);
   if (quota && connected) items.push({ label: quota, enabled: false });
   if (!connected) items.push({ label: 'Relancer le service', action: 'restart-service' });
-  items.push(SEP, { label: 'Ouvrir Twake Drive', action: 'open-drive' }, { label: 'Applications Twake', action: 'apps' });
+  items.push(SEP,
+    { label: LABELS.main, action: 'main' },
+    { label: LABELS.prefs, action: 'prefs' },
+    { label: LABELS.folders, action: 'open-drive' },
+    SEP);
   const recent = input.activity.slice(0, 8).map(e => {
     const row = describeActivity(e, input.now);
     return { label: `${row.name} — ${row.meta.split(' · ')[0]}`, enabled: false };
@@ -64,21 +81,27 @@ export function buildLinuxMenu(input: TrayInput): TrayItem[] {
       ? { label: 'Reprendre la synchronisation', action: 'resume' }
       : { label: 'Mettre en pause la synchronisation', action: 'pause' });
   }
-  items.push({ label: 'Préférences…', action: 'prefs' }, SEP, { label: 'Quitter Twake Desktop NG', action: 'quit' });
+  items.push({ label: LABELS.web, action: 'apps' }, SEP, { label: LABELS.quit, action: 'quit' });
   return items;
 }
 
-/** Right-click menu of the panel mode (Windows/macOS). */
+/** Right-click menu of the panel mode (Windows/macOS): same order as the Linux menu. */
 export function buildPanelContextMenu(input: TrayInput): TrayItem[] {
   if (input.onboarding) return buildLinuxMenu(input);
   const view = statusView(input.status, input.connected, [], input.now);
   return [
     { label: stateLine(view), enabled: false },
     SEP,
-    { label: 'Ouvrir le panneau', action: 'panel' },
-    { label: 'Préférences…', action: 'prefs' },
+    { label: LABELS.main, action: 'main' },
+    { label: LABELS.prefs, action: 'prefs' },
+    { label: LABELS.folders, action: 'open-drive' },
     SEP,
-    { label: 'Quitter Twake Desktop NG', action: 'quit' },
+    ...(input.connected ? [input.status?.paused
+      ? { label: 'Reprendre la synchronisation', action: 'resume' as const }
+      : { label: 'Mettre en pause la synchronisation', action: 'pause' as const }] : []),
+    { label: LABELS.web, action: 'apps' },
+    SEP,
+    { label: LABELS.quit, action: 'quit' },
   ];
 }
 

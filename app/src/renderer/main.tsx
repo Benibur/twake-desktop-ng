@@ -21,6 +21,7 @@ function App() {
   const state = useUiState();
   if (!state) return <div style={{ display: 'grid', placeItems: 'center', height: '100%' }}><Spinner size="xlarge" /></div>;
   switch (twake().view) {
+    case 'main': return <Panel state={state} mode="main" />;
     case 'wizard': return <Wizard state={state} />;
     case 'panel': return <Panel state={state} mode="panel" />;
     case 'activity': return <Panel state={state} mode="activity" />;
@@ -29,13 +30,13 @@ function App() {
   }
 }
 
-const TITLES = { wizard: 'Bienvenue dans Twake Desktop NG', panel: 'Twake Desktop NG', activity: 'Activité — Twake Desktop NG', preferences: 'Préférences — Twake Desktop NG', conflict: 'Résoudre un conflit — Twake Desktop NG' };
+const TITLES = { main: 'Twake Desktop NG', wizard: 'Bienvenue dans Twake Desktop NG', panel: 'Twake Desktop NG', activity: 'Activité — Twake Desktop NG', preferences: 'Préférences — Twake Desktop NG', conflict: 'Résoudre un conflit — Twake Desktop NG' };
 document.title = TITLES[twake().view];
 document.documentElement.dataset.os = navigator.platform.startsWith('Win') ? 'win' : navigator.platform.startsWith('Mac') ? 'mac' : 'linux';
 createRoot(document.getElementById('root')!).render(
   // The app's own texts are French literals (see app/README.md); I18n is required by some cozy-ui
   // components, which bring their own French locales.
   <I18n lang="fr" dictRequire={() => ({})} polyglot={undefined} context={undefined}>
-    <BreakpointsProvider><CozyTheme variant="normal"><App /></CozyTheme></BreakpointsProvider>
+    <BreakpointsProvider><CozyTheme type="light"><App /></CozyTheme></BreakpointsProvider>
   </I18n>,
 );

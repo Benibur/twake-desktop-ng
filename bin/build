@@ -50,6 +50,10 @@ linux() {
     "$FEED" "$tok" > "$secrets/update.json")
   echo "== build $version -> $out (feed token embedded: $([ -n "$tok" ] && echo yes || echo no))"
 
+  # x2t-wasm (offline Office editor, shipped in resources/x2t): fetched on the host (sha512 checked; the build
+  # image has no unzip/python), git-ignored, mounted read-only into the build.
+  node app/scripts/fetch-x2t.mjs | tail -1
+
   local commit dirty
   commit="$(git rev-parse HEAD)"; dirty="$(git status --porcelain --untracked-files=no | wc -l)"
   git ls-files -z -co --exclude-standard | tar --null -T - -cf - | docker run --rm -i \
@@ -58,7 +62,7 @@ linux() {
     -e ELECTRON_CACHE=/cache/electron -e ELECTRON_BUILDER_CACHE=/cache/electron-builder \
     -v tdesk-cargo:/usr/local/cargo/registry -v tdesk-build-target:/target \
     -v tdesk-build-pnpm:/pnpm-store -v tdesk-build-cache:/cache \
-    -v "$secrets/update.json:/run/update.json:ro" -v "$out:/out" \
+    -v "$secrets/update.json:/run/update.json:ro" -v "$out:/out" -v "$PWD/app/vendor/x2t:/x2t:ro" \
     "$IMG" bash -euo pipefail -c '
       mkdir -p /work && tar -x -C /work && chmod -R go-w /work/app/packaging
       echo "== twake-sync (release)"
@@ -70,6 +74,7 @@ linux() {
       node node_modules/electron/install.js
       pnpm build >/dev/null
       node scripts/make-icons.mjs
+      mkdir -p vendor && cp -r /x2t vendor/x2t   # offline Office editor (resources/x2t)
       echo "== electron-builder"
       TDESK_TWAKE_SYNC=/target/release/twake-sync TDESK_UPDATE_CONFIG=/run/update.json \
         pnpm exec electron-builder --linux --x64 --config electron-builder.config.cjs --publish never \

@@ -8,13 +8,37 @@ de synchronisation (`twake-sync`) par son API locale JSON-RPC et affiche ce qu'i
 | Écran | Fichier | Maquette |
 |---|---|---|
 | Assistant de premier lancement (adresse → autorisation OAuth intégrée → emplacement → hors ligne → terminé) | `src/renderer/views/Wizard.tsx` | `connexion.html` |
+| Fenêtre principale « Twake Desktop » (état, raccourcis, applications Twake de l'espace, activité), toujours rouvrable | `src/renderer/views/Panel.tsx` (mode `main`), `src/renderer/AppsLauncher.tsx` | — |
 | Menu natif de la barre système (Linux) + fenêtre « Activité » | `src/shared/trayMenu.ts`, `src/renderer/views/Panel.tsx` | `barre-systeme.html` |
 | Panneau riche ancré à l'icône (Windows, macOS) | `src/renderer/views/Panel.tsx` | `barre-systeme.html` |
 | Préférences (Hors ligne, Cache et espace disque, Réseau, Compte, Avancé) | `src/renderer/views/Preferences.tsx` | `preferences.html` |
 | Résolution des conflits (liste, modifié des deux côtés, supprimé sur le serveur) | `src/renderer/views/Conflict.tsx` | `conflit.html` |
 
 Captures (Linux, conteneur `tdesk-e2e`) : `screenshots/` (`01-` assistant, `02-` menu, `03-` Activité,
-`04-` panneau, `05-` préférences, `06-` conflits, `07-` avec le vrai `twake-sync`, `08-` éditeur Office).
+`04-` panneau, `05-` préférences, `06-` conflits, `07-` avec le vrai `twake-sync`, `08-` éditeur Office,
+`10-` fenêtre principale ; `11-vm-` : paquet installé dans la VM Ubuntu 24.04, fenêtres au premier plan sous GNOME Wayland,
+menu lu par D-Bus dans `11-vm-menu-dbus.json`, par `tests/demo/vm-check-package.sh`).
+
+**Image de marque Twake** : logo officiel Twake (`src/shared/twakeMark.ts`, tracés du logo Twake Workplace de
+cozy-stack) pour l'icône de l'application, de la barre système (avec une pastille d'état) et des fenêtres ; thème
+Twake de cozy-ui (forcé en clair) et palette `@linagora/twake-css` ; fond décoratif de l'accueil Twake
+(`--twake-hero`, repris de l'assistant redessiné de cozy-desktop). Aucun logo Cozy.
+
+**Menu de la barre système** (même ordre dans le menu du clic droit et le pied du panneau Windows/macOS) : état
+(et quota), **Ouvrir Twake Desktop** (fenêtre principale), **Préférences**, **Répertoires synchronisés** (le point
+de montage dans le gestionnaire de fichiers) ; puis « Activité récente ▸ » (avec « Afficher toute l'activité… »),
+conflits ; puis pause / reprise, **Ouvrir Twake web** (l'espace Twake dans le navigateur), Quitter.
+Relancer l'application (liste des applications, autre `twake-desktop-ng`) ramène la fenêtre principale (verrou
+d'instance unique) ; démarrée sans `--hidden` (donc pas par l'entrée de démarrage de session), elle l'ouvre aussi.
+
+**GNOME sous Wayland** : Mutter refuse le focus à une fenêtre ouverte depuis le menu de l'icône (pas de jeton
+xdg-activation) et la place *sous* la fenêtre active : « Afficher toute l'activité… » semblait ne rien faire.
+L'application passe donc par XWayland : dans une session Wayland, elle se relance aussitôt avec
+`--ozone-platform=x11` (`app.commandLine.appendSwitch` arrive trop tard : plus aucune fenêtre) ;
+`TDESK_OZONE=wayland` ou `--ozone-platform=wayland` pour l'éviter et met la fenêtre au premier plan
+(`present()` : bref « toujours au-dessus »). Fichiers et le navigateur sont lancés par `gtk-launch` sous X11
+(jeton de démarrage) pour venir au premier plan, sauf si Fichiers montre déjà ce dossier dans une fenêtre
+(simple notification « … est prêt », comportement de Fichiers). Vérifié dans la VM Ubuntu 24.04 (ADR 023).
 
 **Éditeur Office intégré (lot 7)** : `src/office/`, documenté à part dans `README-office.md` (OnlyOffice en ligne
 et hors ligne, bascule, éditeurs pris chez la plateforme, coopération avec le service, `bin/e2e office`).
@@ -59,7 +83,9 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 | `--service=mock[:scénario]` | `TDESK_SERVICE` | service simulé dans le processus principal, sur `<userData>/run/mock-service.sock` ; scénarios : `up_to_date`, `syncing`, `offline`, `conflict`, `error`, `paused`, `starting` |
 | `--service=socket:/chemin` | `TDESK_SERVICE` | autre socket (défaut : socket du vrai service) |
 | `--tray-mode=panel\|menu` | `TDESK_TRAY_MODE` | force le panneau ancré (Windows/macOS) ou le menu natif (Linux) ; sert à tester le panneau sous Linux |
-| `--open=wizard\|activity\|preferences\|conflict\|panel` | `TDESK_OPEN` | ouvre une fenêtre au démarrage |
+| `--open=main\|wizard\|activity\|preferences\|conflict\|panel` | `TDESK_OPEN` | ouvre une fenêtre au démarrage |
+| `--hidden` | — | démarrage de session : aucune fenêtre (sinon la fenêtre principale s'ouvre) |
+| — | `TDESK_OZONE=wayland` | garde Wayland natif (par défaut : XWayland dans une session Wayland, voir plus haut) |
 | — | `TDESK_USER_DATA` | dossier des données (réglages, secrets, journaux) ; forcé en 700 |
 | — | `TDESK_PASSWORD_STORE` | `--password-store` de Chromium (plus utilisé pour le compte) |
 | `--sync-bin=` | `TDESK_SYNC_BIN` | chemin de `twake-sync` (compte dans le coffre, service) |
@@ -113,8 +139,8 @@ Extension `python3-nautilus` (API 4.0, Nautilus 43+, repli 3.0) : emblèmes d'ap
 `user.twake.state` (icônes propres `linux/icons/emblems/twake-*.svg` : en ligne, sur cet appareil, toujours conservé,
 en attente, envoi, conflit), colonne « Twake » (état en mots), menu contextuel « Toujours conserver sur cet appareil »
 (`pin`) et « Libérer de l'espace » (`cache.evict`) sur le socket du service ; l'emblème est relu pendant 20 s après
-l'action (téléchargement en arrière-plan). Installation : `~/.local/share/nautilus-python/extensions/` et
-`~/.local/share/icons/hicolor/scalable/emblems/` (paquet : `/usr/share/…`), puis `nautilus -q`.
+l'action (téléchargement en arrière-plan). Installation : livrée par les paquets deb/rpm dans `/usr/share/nautilus-python/extensions/` et
+`/usr/share/icons/hicolor/scalable/emblems/` ; à la main : `~/.local/share/…` (mêmes sous-dossiers), puis `nautilus -q`.
 **Vérifié dans Nautilus 46** (Ubuntu 24.04, conteneur `tdesk-nautilus`, `tests/nautilus/run.sh`) : les emblèmes
 s'affichent en grille et en liste, les deux entrées du menu changent l'état (captures `screenshots/09-*`).
 

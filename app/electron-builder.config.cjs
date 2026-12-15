@@ -13,8 +13,19 @@ if (!twakeSync || !fs.existsSync(twakeSync)) throw new Error('TDESK_TWAKE_SYNC m
 const updateConfig = process.env.TDESK_UPDATE_CONFIG;
 const unit = here('packaging/linux/twake-sync.service');
 const electronVersion = require(here('node_modules/electron/package.json')).version;
+// x2t-wasm (offline Office editing, app/README-office.md), fetched by scripts/fetch-x2t.mjs: shipped in
+// resources/x2t when present (bin/build always fetches it).
+const x2tVersion = fs.readFileSync(here('src/office/x2t.ts'), 'utf8').match(/version: '([^']+)'/)[1];
+const x2t = here('vendor/x2t', x2tVersion);
 
-const fpmFiles = [`${unit}=/usr/lib/systemd/user/twake-sync.service`];
+// Nautilus extension (emblems, "Toujours conserver" / "Libérer de l'espace", app/README.md) and its emblems:
+// system-wide, loaded by python3-nautilus (recommended) for every user.
+const emblems = fs.readdirSync(here('linux/icons/emblems')).filter(f => f.endsWith('.svg'));
+const fpmFiles = [
+  `${unit}=/usr/lib/systemd/user/twake-sync.service`,
+  `${here('linux/nautilus/twake_desktop_ng.py')}=/usr/share/nautilus-python/extensions/twake_desktop_ng.py`,
+  ...emblems.map(f => `${here('linux/icons/emblems', f)}=/usr/share/icons/hicolor/scalable/emblems/${f}`),
+];
 
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
@@ -42,6 +53,7 @@ module.exports = {
     { from: twakeSync, to: 'bin/twake-sync' },
     { from: unit, to: 'systemd/twake-sync.service' },
     ...(updateConfig ? [{ from: updateConfig, to: 'update.json' }] : []),
+    ...(fs.existsSync(path.join(x2t, 'x2t.wasm')) ? [{ from: x2t, to: 'x2t' }] : []),
   ],
   artifactName: 'twake-desktop-ng-${version}-${arch}.${ext}',
   // Update metadata (test-linux.yml) for the token-protected feed (docs/decisions/015). The app sets the
@@ -52,6 +64,12 @@ module.exports = {
     category: 'Network',
     icon: 'dist/icons',
     synopsis: 'Votre Twake Drive dans le gestionnaire de fichiers',
+    // "Ouvrir avec Twake Desktop NG" for Office documents (embedded editor, app/README-office.md).
+    mimeTypes: [
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    ],
     description: 'Twake Desktop NG : le Twake Drive dans le gestionnaire de fichiers (fichiers à la demande, '
       + 'hors ligne, synchronisation), avec le service twake-sync (FUSE 3).',
     maintainer: 'Linagora <twake-desktop@linagora.com>',
@@ -70,7 +88,7 @@ module.exports = {
     packageName: 'twake-desktop-ng',
     // electron-builder's defaults + FUSE 3 (ADR 006: required, no fallback).
     depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'fuse3'],
-    recommends: ['libappindicator3-1', 'gnome-keyring'],
+    recommends: ['libappindicator3-1', 'gnome-keyring', 'python3-nautilus'],
     afterInstall: 'packaging/linux/after-install.tpl',
     afterRemove: 'packaging/linux/after-remove.tpl',
     fpm: fpmFiles,

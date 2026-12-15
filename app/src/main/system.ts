@@ -1,8 +1,9 @@
 // OS integration helpers: system checks of the wizard, disk space, launch at login, reachability.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { DiskInfo, NetCheck, SystemChecks } from '../shared/ipc';
 
 const run = (cmd: string, args: string[]) => new Promise<string | null>(resolve => {
@@ -38,14 +39,51 @@ export async function diskInfo(p: string): Promise<DiskInfo> {
   return { path: dir, free: s.bavail * s.bsize, total: s.blocks * s.bsize };
 }
 
-/** Launch at login. Linux: XDG autostart entry; elsewhere: Electron's login item settings. */
-export function setLaunchAtLogin(enabled: boolean, exec: string, setLoginItem: (o: { openAtLogin: boolean }) => void) {
+/** Quotes one argument of a desktop entry's Exec key (freedesktop Desktop Entry spec, "The Exec key"). */
+export function desktopExecArg(a: string): string {
+  return /[\s"'\\`$<>~|&;*?#()]/.test(a) ? `"${a.replace(/(["`$\\])/g, '\\$1')}"` : a;
+}
+
+/** The XDG autostart entry: starts the app hidden in the tray at login. */
+export function autostartEntry(command: string[]): string {
+  return ['[Desktop Entry]', 'Type=Application', 'Name=Twake Desktop NG', 'Comment=Votre Twake Drive dans le gestionnaire de fichiers',
+    `Exec=${[...command, '--hidden'].map(desktopExecArg).join(' ')}`, 'Icon=twake-desktop-ng', 'Terminal=false',
+    'X-GNOME-Autostart-enabled=true', ''].join('\n');
+}
+
+/** Launch at login. Linux: XDG autostart entry (rewritten at each start: the command depends on the package
+ *  type); elsewhere: Electron's login item settings. */
+export function setLaunchAtLogin(enabled: boolean, command: string[], setLoginItem: (o: { openAtLogin: boolean }) => void) {
   if (process.platform !== 'linux') { setLoginItem({ openAtLogin: enabled }); return; }
   const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart');
   const file = path.join(dir, 'twake-desktop-ng.desktop');
   if (!enabled) { fs.rmSync(file, { force: true }); return; }
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Twake Desktop NG\nExec=${exec} --hidden\nX-GNOME-Autostart-enabled=true\n`);
+  const entry = autostartEntry(command);
+  if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === entry) return;
+  fs.writeFileSync(file, entry);
+}
+
+/** Linux: opens a folder or a URL with its default application through `gtk-launch` under X11, so the launch
+ *  carries a startup-notification id with a timestamp and GNOME raises the new window. Through xdg-open / gio
+ *  (Electron's shell.openPath / openExternal) GNOME refuses it the focus and only shows a "« … » est prêt"
+ *  notification: "Répertoires synchronisés" and "Ouvrir Twake web" seemed to do nothing (VM Ubuntu 24.04).
+ *  Returns false when this is not possible (other OS, no X display, no gtk-launch): use Electron's shell then. */
+export async function launchRaised(target: string, kind: 'folder' | 'url'): Promise<boolean> {
+  if (process.platform !== 'linux' || !process.env.DISPLAY) return false;
+  const mime = kind === 'folder' ? 'inode/directory' : `x-scheme-handler/${new URL(target).protocol.replace(/:$/, '')}`;
+  const desktop = (await run('xdg-mime', ['query', 'default', mime]))?.trim().split(';')[0];
+  if (!desktop) return false;
+  const uri = kind === 'folder' ? pathToFileURL(target).href : target;
+  // stdio ignored and own process group: the launched application (a snap Firefox started directly by
+  // gtk-launch) must not inherit pipes to this process, it would die of SIGPIPE when they close.
+  return new Promise(resolve => {
+    const child = spawn('gtk-launch', [desktop.replace(/\.desktop$/, ''), uri], { stdio: 'ignore', detached: true, env: { ...process.env, GDK_BACKEND: 'x11' } });
+    const timer = setTimeout(() => resolve(true), 10000); // still starting: assume it works
+    child.once('error', () => { clearTimeout(timer); resolve(false); });
+    child.once('exit', code => { clearTimeout(timer); resolve(code === 0); });
+    child.unref();
+  });
 }
 
 /** Reachability of the Twake space (public /version route), with latency. */

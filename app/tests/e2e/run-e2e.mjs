@@ -220,8 +220,12 @@ async function testTrayMenu() {
     const l = labels(layout).map(s => s.replace(/ /g, ' '));
     fs.writeFileSync(path.join(OUT, 'tray-menu-conflict.json'), JSON.stringify(layout, null, 2));
     check('Menu : ligne d\'état', l[0] === '2 conflits à résoudre', l[0]);
-    for (const want of ['Ouvrir Twake Drive', 'Applications Twake', 'Activité récente', 'Résoudre 2 conflits…', 'Mettre en pause la synchronisation', 'Préférences…', 'Quitter Twake Desktop NG'])
+    for (const want of ['Ouvrir Twake Desktop', 'Préférences', 'Répertoires synchronisés', 'Activité récente', 'Résoudre 2 conflits…', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', 'Quitter Twake Desktop NG'])
       check(`Menu : « ${want} »`, l.includes(want));
+    // Priority actions right after the state lines, "Ouvrir Twake web" low in the menu (Ben, 15 December).
+    const firstAction = l.indexOf('Ouvrir Twake Desktop');
+    check('Menu : ordre (Twake Desktop, Préférences, Répertoires synchronisés en haut ; Twake web en bas)',
+      l.slice(firstAction, firstAction + 3).join('|') === 'Ouvrir Twake Desktop|Préférences|Répertoires synchronisés' && l.indexOf('Ouvrir Twake web') > l.indexOf('Mettre en pause la synchronisation'), l.join(' | '));
     const sub = layout.find(n => n.label === 'Activité récente')?.children ?? [];
     check('Sous-menu « Activité récente »', sub.length >= 3 && labels(sub).includes('Afficher toute l\'activité…'), labels(sub).slice(0, 3).join(' | '));
     let r = await renderMenu(app, layout, true);
@@ -272,9 +276,24 @@ async function testTrayMenu() {
     await dbusmenu('click', 'Relancer le service');
     await act.getByTestId('status-title').filter({ hasNotText: 'Service arrêté' }).waitFor({ timeout: 8000 }).catch(() => {});
     check('« Relancer le service » depuis le menu → reconnecté', (await act.getByTestId('status-title').textContent()) !== 'Service arrêté');
-    await dbusmenu('click', 'Préférences…');
+    await dbusmenu('click', 'Préférences');
     await page(app, 'preferences');
-    check('Clic D-Bus « Préférences… » → fenêtre Préférences', true);
+    check('Clic D-Bus « Préférences » → fenêtre Préférences', true);
+    // "Ouvrir Twake Desktop" opens the main window; closed, it opens again (always reopenable).
+    await dbusmenu('click', 'Ouvrir Twake Desktop');
+    let main = await page(app, 'main');
+    await main.getByTestId('status-title').waitFor();
+    check('Clic D-Bus « Ouvrir Twake Desktop » → fenêtre principale (état, raccourcis, applications)',
+      await main.getByTestId('main-actions').isVisible() && await main.getByTestId('apps-launcher').isVisible() && await main.getByTestId('twake-wordmark').isVisible());
+    await shot(app, 'main', '10-fenetre-principale.png');
+    await main.close();
+    await sleep(500);
+    await dbusmenu('click', 'Ouvrir Twake Desktop');
+    main = await page(app, 'main');
+    check('Fenêtre principale fermée puis rouverte depuis le menu', await main.getByTestId('status-title').isVisible());
+    await main.getByTestId('main-actions').getByRole('button', { name: 'Préférences' }).click();
+    await page(app, 'preferences');
+    check('Fenêtre principale → « Préférences »', true);
   } catch (e) {
     check('Menu de la barre système : déroulé complet', false, String(e.message || e).split('\n')[0]);
     await shot(app, '*', '99-erreur-tray.png');
@@ -312,7 +331,7 @@ async function testPanel() {
     await sleep(800);
     await shot(app, 'panel', '04-panneau-onglet-conflits.png');
     const menu = await hook(app, 'trayMenu');
-    check('Panneau : menu du clic droit (Ouvrir le panneau, Préférences, Quitter)', JSON.stringify(menu.map(i => i.action).filter(Boolean)) === '["panel","prefs","quit"]');
+    check('Panneau : menu du clic droit (même ordre que le menu Linux)', JSON.stringify(menu.map(i => i.action).filter(Boolean)) === '["main","prefs","open-drive","pause","apps","quit"]', JSON.stringify(menu.map(i => i.action).filter(Boolean)));
   } catch (e) {
     check('Panneau : déroulé complet', false, String(e.message || e).split('\n')[0]);
   } finally { await close(app); }

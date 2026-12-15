@@ -1,5 +1,6 @@
-/* Twake Desktop NG — window layouts (from the mockup), on top of cozy-ui and @linagora/twake-css.
-   Colors come from the Twake palette variables (--twake-palette-*). */
+/* Twake Desktop NG — window layouts (from the mockup), on top of cozy-ui (Twake theme) and @linagora/twake-css.
+   Colors come from the Twake palette variables (--twake-palette-*); decorative background of the Twake
+   onboarding (cozy-desktop's redesigned wizard, Figma): --twake-hero. */
 :root {
   --brand: var(--twake-palette-primary-main, #0a84ff);
   --brand-dark: var(--twake-palette-primary-dark, #006bd8);
@@ -13,10 +14,13 @@
   --muted: var(--twake-palette-grey-700, #757779);
   --line: var(--twake-palette-grey-300, #e1e3e6);
   --bg: var(--twake-palette-grey-100, #f3f6f9);
+  --text: var(--twake-palette-text-primary, #1f2430);
+  --twake-hero: radial-gradient(103.89% 81.75% at 95.41% 106.34%, #eaf8ef 6%, rgba(234, 248, 239, 0) 79.68%),
+    radial-gradient(323.89% 221.63% at -21.39% 8.81%, #faf1f1 0%, #fff0f0 15.29%, #fbf3fe 25%, #e5f0fa 40.79%);
 }
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; }
-body { font-family: Lato, Cantarell, "Noto Sans", "DejaVu Sans", "Segoe UI", -apple-system, sans-serif; font-size: 14px; color: var(--twake-palette-text-primary, #1f2430); background: #fff; overflow: hidden; }
+body { font-family: Inter, Lato, Cantarell, "Noto Sans", "DejaVu Sans", "Segoe UI", -apple-system, sans-serif; font-size: 14px; color: var(--twake-palette-text-primary, #1f2430); background: #fff; overflow: hidden; }
 .grow { flex: 1; min-width: 0; }
 .row { display: flex; gap: 8px; align-items: center; }
 .muted { color: var(--muted); }
@@ -60,18 +64,48 @@ body { font-family: Lato, Cantarell, "Noto Sans", "DejaVu Sans", "Segoe UI", -ap
 .act .meta { font-size: 11.5px; color: var(--muted); }
 .act .txt { flex: 1; min-width: 0; }
 .p-quota { padding: 8px 16px 10px; font-size: 11.5px; color: var(--muted); background: #fff; border-top: 1px solid var(--line); }
-.p-foot { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); }
+.p-foot { display: grid; grid-template-columns: repeat(5, 1fr); border-top: 1px solid var(--line); }
 .p-foot button { all: unset; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px; font-size: 11.5px; color: #333; text-align: center; }
 .p-foot button:hover { background: #e9ecf0; }
 
+.p-foot button:disabled, .m-actions button:disabled { opacity: .5; cursor: default; }
+
+/* ---- main window ("Ouvrir Twake Desktop") ---- */
+.wordmark { display: inline-flex; align-items: center; gap: 10px; }
+.wordmark .wm-text { white-space: nowrap; letter-spacing: -0.01em; color: var(--text); }
+.wordmark .wm-text b { font-weight: 700; }
+.wordmark .wm-text span { color: #97a3b7; font-weight: 500; }
+.main-window { background: #fff; }
+.main-window .m-top { display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--twake-hero); border-bottom: 1px solid var(--line); }
+.m-account { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); max-width: 55%; overflow: hidden; }
+.m-account .avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--brand); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 12px; flex: none; }
+.m-account .small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 4px 16px 12px; }
+.m-actions button { all: unset; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 4px; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; text-align: center; color: var(--text); background: #fff; }
+.m-actions button:hover { background: var(--brand-soft); border-color: var(--brand); }
+.m-actions button svg { color: var(--brand); }
+.apps { padding: 4px 16px 12px; display: flex; flex-direction: column; gap: 14px; }
+.apps .sect-h { margin-bottom: 0; }
+.apps-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; }
+.app-tile { all: unset; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 4px; border-radius: 10px; }
+.app-tile:hover { background: var(--bg); }
+.app-tile img { border-radius: 10px; }
+.app-letter { width: 40px; height: 40px; border-radius: 10px; background: var(--brand-soft); color: var(--brand-dark); display: grid; place-items: center; font-weight: 700; }
+.app-name { font-size: 12px; text-align: center; max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.apps-empty { padding: 6px 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.link { all: unset; cursor: pointer; color: var(--brand); font-weight: 600; }
+.main-window .p-tabs { border-top: 1px solid var(--line); padding-top: 4px; }
+.main-window .p-list { min-height: 160px; }
+
 /* ---- wizard ---- */
 .wiz { display: grid; grid-template-columns: 220px 1fr; height: 100%; }
-.wiz-side { background: linear-gradient(180deg, var(--brand-dark), var(--brand)); color: #fff; padding: 26px 20px; display: flex; flex-direction: column; gap: 6px; }
-.wiz-side .logo { margin-bottom: 16px; }
-.wiz-step { display: flex; gap: 10px; align-items: center; padding: 7px 8px; border-radius: 6px; font-size: 13px; opacity: .65; }
-.wiz-step i { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid #fff; display: grid; place-items: center; font-style: normal; font-size: 11px; flex: none; }
-.wiz-step.cur { opacity: 1; background: rgba(255,255,255,.15); font-weight: 700; }
-.wiz-step.done { opacity: .95; } .wiz-step.done i { background: #fff; color: var(--brand); }
+.wiz-side { background: var(--twake-hero); color: var(--text); padding: 24px 18px; display: flex; flex-direction: column; gap: 6px; border-right: 1px solid var(--line); }
+.wiz-side .wordmark { margin-bottom: 20px; }
+.wiz-step { display: flex; gap: 10px; align-items: center; padding: 7px 8px; border-radius: 8px; font-size: 13px; color: var(--muted); }
+.wiz-step i { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid currentColor; display: grid; place-items: center; font-style: normal; font-size: 11px; flex: none; }
+.wiz-step.cur { color: var(--brand-dark); background: rgba(255,255,255,.75); font-weight: 700; }
+.wiz-step.cur i { border-color: var(--brand); background: var(--brand); color: #fff; }
+.wiz-step.done { color: var(--text); } .wiz-step.done i { background: var(--ok); border-color: var(--ok); color: #fff; }
 .wiz-main { padding: 28px 32px; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
 .wiz-main > * { flex-shrink: 0; }
 .wiz-main h2 { margin: 0; font-size: 20px; font-weight: 700; }

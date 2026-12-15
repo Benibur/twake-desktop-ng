@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ServiceClient, RpcError } from '../service/client';
 import { SocketTransport } from '../service/transport';
 import { defaultSocketPath, METHODS } from '../service/contract';
@@ -14,7 +15,7 @@ import type { ActivityEntry, Conflict, MethodName, ServiceEvent, SyncStatus } fr
 import { MockService, serveMock } from '../service/mock/server';
 import type { ScenarioName } from '../service/mock/scenarios';
 import { IPC } from '../shared/ipc';
-import type { Bounds, PrefsTab, RpcReply, UiAction, UiConfig, UiState, ViewName, WizardEvent } from '../shared/ipc';
+import type { AppsList, Bounds, PrefsTab, RpcReply, TwakeApp, UiAction, UiConfig, UiState, ViewName, WizardEvent } from '../shared/ipc';
 import { statusView } from '../shared/present';
 import { buildLinuxMenu, buildPanelContextMenu, tooltip } from '../shared/trayMenu';
 import type { TrayAction, TrayItem } from '../shared/trayMenu';
@@ -25,7 +26,7 @@ import type { ServiceMode } from './service';
 import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
-import { diskInfo, hasTrayHost, netCheck, setLaunchAtLogin, systemChecks } from './system';
+import { diskInfo, hasTrayHost, launchRaised, netCheck, setLaunchAtLogin, systemChecks } from './system';
 import { OfficeManager, registerOfficeSchemes } from '../office';
 import { startUpdater } from './updater';
 
@@ -38,6 +39,19 @@ const TRAY_MODE: 'menu' | 'panel' = (flag('tray-mode') ?? process.env.TDESK_TRAY
 const OPEN = flag('open') ?? process.env.TDESK_OPEN;
 if (process.env.TDESK_USER_DATA) app.setPath('userData', process.env.TDESK_USER_DATA);
 if (process.env.TDESK_PASSWORD_STORE) app.commandLine.appendSwitch('password-store', process.env.TDESK_PASSWORD_STORE);
+// GNOME on Wayland refuses focus to a window opened from the tray menu (no xdg-activation token for a click
+// made in the shell): Mutter stacks it *below* the focused window, so "Afficher toute l'activité…" or
+// "Préférences" seemed to do nothing. Under XWayland the window manager raises it (ADR 019). Opt out with
+// --ozone-platform=wayland or TDESK_OZONE=wayland. The platform must be given on the command line:
+// app.commandLine.appendSwitch() comes too late for the browser process (it stays on Wayland while its GPU
+// process switches to X11: no window at all, seen in the VM), so the app starts itself again with the flag.
+const RELAUNCH_X11 = process.platform === 'linux' && !!process.env.DISPLAY && (process.env.XDG_SESSION_TYPE === 'wayland' || !!process.env.WAYLAND_DISPLAY)
+  && !argv.some(a => a.startsWith('--ozone-platform')) && process.env.TDESK_OZONE !== 'wayland' && !TEST;
+if (RELAUNCH_X11) {
+  // AppImage: start the image again (its mount point goes away with this process).
+  app.relaunch({ execPath: process.env.APPIMAGE || process.execPath, args: [...argv, '--ozone-platform=x11'] });
+  app.exit(0);
+}
 app.setName('Twake Desktop NG');
 registerOfficeSchemes(); // privileged oo:// scheme of the embedded office editor (before 'ready')
 
@@ -69,7 +83,9 @@ if (TEST && process.env.TDESK_TEST_ACCOUNT && !config.get().account) config.set(
 let office: OfficeManager | undefined;
 const OFFICE_EXT = /\.(docx|xlsx|pptx)$/i;
 /** Files to open given on the command line ("Open with Twake Desktop NG", --open-file=…). */
-const filesToOpen = (args: string[]) => args.flatMap(a => a.startsWith('--open-file=') ? [a.slice(12)] : (!a.startsWith('-') && OFFICE_EXT.test(a) ? [a] : []));
+// The desktop entry passes %U: local files may come as file:// URIs (Nautilus "Ouvrir avec").
+const filesToOpen = (args: string[]) => args.flatMap(a => a.startsWith('--open-file=') ? [a.slice(12)]
+  : (!a.startsWith('-') && OFFICE_EXT.test(a) ? [a.startsWith('file://') ? fileURLToPath(a) : a] : []));
 function officeAccount() {
   if (TEST && process.env.TDESK_TEST_TOKEN_FILE) {
     try { const t = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8')); return { instance: t.instance, accessToken: t.access_token }; } catch { return null; }
@@ -214,6 +230,7 @@ function broadcastState() {
 const windows = new Map<ViewName, BrowserWindow>();
 const windowArgs = new Map<number, Record<string, string>>();
 const SIZES: Record<ViewName, { width: number; height: number; title: string }> = {
+  main: { width: 560, height: 720, title: 'Twake Desktop NG' },
   wizard: { width: 800, height: 580, title: 'Bienvenue dans Twake Desktop NG' },
   panel: { width: 380, height: 600, title: 'Twake Desktop NG' },
   activity: { width: 440, height: 620, title: 'Activité — Twake Desktop NG' },
@@ -233,7 +250,7 @@ function openView(view: ViewName, args: Record<string, string> = {}): BrowserWin
     windowArgs.set(existing.webContents.id, args);
     existing.webContents.send(IPC.state, { args });
     if (view === 'panel') positionPanel(existing);
-    existing.show(); existing.focus();
+    present(existing);
     return existing;
   }
   const size = SIZES[view];
@@ -249,12 +266,29 @@ function openView(view: ViewName, args: Record<string, string> = {}): BrowserWin
   windowArgs.set(w.webContents.id, args);
   const target = rendererUrl(view);
   if (target.url) void w.loadURL(target.url); else void w.loadFile(target.file!, { query: target.query });
-  w.once('ready-to-show', () => { if (panel) positionPanel(w); w.show(); });
+  w.once('ready-to-show', () => { if (panel) positionPanel(w); w.show(); if (!panel) present(w); });
   if (panel && !TEST) w.on('blur', () => w.hide());
-  w.webContents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' }; });
+  w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) void openUrl(url); return { action: 'deny' }; });
   w.on('closed', () => { windows.delete(view); if (view === 'wizard') closeAuthView(); });
   log('window-open', { view, args });
   return w;
+}
+
+/** Brings a window to the front, even when another application has the focus (tray menu click, second
+ *  launch from the app grid). On Linux (X11/XWayland) a short "always on top" makes the window manager
+ *  raise it where a plain focus request may be refused. */
+function present(w: BrowserWindow) {
+  if (w.isMinimized()) w.restore();
+  w.show(); w.focus();
+  if (process.platform === 'linux' && !TEST) {
+    w.setAlwaysOnTop(true); w.moveTop();
+    setTimeout(() => { if (!w.isDestroyed()) { w.setAlwaysOnTop(false); w.focus(); } }, 400);
+  }
+}
+
+/** Main window ("Ouvrir Twake Desktop", launcher icon, second launch); the wizard while not connected. */
+function openMain(): BrowserWindow {
+  return openView(config.get().account ? 'main' : 'wizard');
 }
 
 function positionPanel(w: BrowserWindow) {
@@ -325,6 +359,7 @@ function togglePanel() {
 async function trayAction(a: TrayAction) {
   log('tray-action', { action: a });
   switch (a) {
+    case 'main': return openMain();
     case 'open-drive': return uiAction({ type: 'open-drive' });
     case 'apps': return uiAction({ type: 'apps' });
     case 'activity': return openView('activity');
@@ -353,18 +388,20 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
   switch (a.type) {
     case 'open-drive': {
       const mp = config.get().mountPoint;
-      if (fs.existsSync(mp)) return shell.openPath(mp);
+      if (fs.existsSync(mp)) return openFolder(mp);
       const url = appUrl('drive');
-      return url ? shell.openExternal(url) : undefined;
+      return url ? openUrl(url) : undefined;
     }
-    case 'apps': { const url = appUrl('home'); return url ? shell.openExternal(url) : undefined; }
-    case 'open-twake': { const acc = config.get().account; return acc ? shell.openExternal(acc.url) : undefined; }
+    case 'apps': { const url = appUrl('home'); return url ? openUrl(url) : undefined; }
+    case 'open-twake': { const acc = config.get().account; return acc ? openUrl(acc.url) : undefined; }
     case 'open-prefs': return void openView('preferences', a.tab ? { tab: a.tab } : {});
     case 'open-conflicts': return void openView('conflict', a.id !== undefined ? { id: String(a.id) } : {});
     case 'open-activity': return void openView('activity');
+    case 'open-main': return void openMain();
+    case 'open-app': { const url = appUrl(a.slug); return url ? openUrl(url) : undefined; }
     case 'close': return BrowserWindow.fromWebContents(sender!)?.close();
     case 'restart-service': return restartService();
-    case 'open-logs': return shell.openPath(LOG_DIR);
+    case 'open-logs': return openFolder(LOG_DIR);
     case 'diagnostic': {
       const file = path.join(LOG_DIR, `diagnostic-${Date.now()}.json`);
       const s = uiState();
@@ -378,10 +415,22 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
       if (OFFICE_EXT.test(p) && office) return openOffice(p);
       return fs.existsSync(p) ? shell.openPath(p) : undefined;
     }
-    case 'open-url': return /^https:\/\//.test(a.url) ? shell.openExternal(a.url) : undefined;
+    case 'open-url': return /^https:\/\//.test(a.url) ? openUrl(a.url) : undefined;
     case 'logout': return logout();
     case 'quit': return app.quit();
   }
+}
+
+/** Folder in the file manager / URL in the browser, brought to the front (system.ts, launchRaised). */
+async function openFolder(p: string) {
+  const raised = !TEST && await launchRaised(p, 'folder');
+  log('open-folder', { via: raised ? 'gtk-launch' : 'shell' });
+  return raised ? '' : shell.openPath(p);
+}
+async function openUrl(u: string) {
+  const raised = !TEST && await launchRaised(u, 'url');
+  log('open-url', { host: new URL(u).host, via: raised ? 'gtk-launch' : 'shell' });
+  return raised ? undefined : shell.openExternal(u);
 }
 
 async function logout() {
@@ -486,6 +535,7 @@ function registerIpc() {
   ipcMain.handle(IPC.action, (e, a: UiAction) => uiAction(a, e.sender));
   ipcMain.handle(IPC.disk, () => diskInfo(config.get().mountPoint));
   ipcMain.handle(IPC.net, () => netCheck(config.get().account?.url));
+  ipcMain.handle(IPC.apps, () => listApps());
   ipcMain.handle(IPC.wizCheck, (_e, addr: string) => checkAddress(addr));
   ipcMain.handle(IPC.wizStartAuth, async (e, url: string, bounds: Bounds) => {
     try { await startAuth(url, bounds, e.sender); }
@@ -520,19 +570,77 @@ function registerIpc() {
 
 function applyLaunchAtLogin(enabled: boolean) {
   if (TEST) return; // never touch the session of the machine running the tests
-  try { setLaunchAtLogin(enabled, process.execPath, o => app.setLoginItemSettings(o)); } catch (e) { log('autostart-failed', { error: String(e) }); }
+  try { setLaunchAtLogin(enabled, launchCommand(), o => app.setLoginItemSettings(o)); } catch (e) { log('autostart-failed', { error: String(e) }); }
+}
+
+/** Command line that starts this app: the AppImage file, the packaged executable, or (development) Electron
+ *  with the app directory. */
+function launchCommand(): string[] {
+  if (process.env.APPIMAGE) return [process.env.APPIMAGE];
+  return app.isPackaged ? [process.execPath] : [process.execPath, '--no-sandbox', app.getAppPath()];
+}
+
+// ---------------------------------------------------------------- Twake apps (launcher of the main window)
+let appsCache: { at: number; url: string; list: TwakeApp[] } | undefined;
+/** Installed web apps of the space (GET /apps/, scope io.cozy.apps:GET), icons inlined as data URLs. */
+async function listApps(): Promise<AppsList> {
+  const acc = config.get().account;
+  if (!acc) return { apps: [] };
+  if (appsCache && appsCache.url === acc.url && Date.now() - appsCache.at < 10 * 60_000) return { apps: appsCache.list };
+  try {
+    const get = async (p: string, token: string) => fetch(`${acc.url}${p}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: AbortSignal.timeout(8000) });
+    let sec = await secrets.load();
+    if (!sec) return { apps: [], error: 'compte introuvable dans le coffre' };
+    let r = await get('/apps/', sec.access_token);
+    if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); sec = (await secrets.load()) ?? sec; r = await get('/apps/', sec.access_token); }
+    if (!r.ok) return { apps: [], error: `HTTP ${r.status}` };
+    const body = await r.json() as { data?: { attributes: { slug: string; name: string; name_prefix?: string; state?: string }; links?: { icon?: string } }[] };
+    // The home app is "Ouvrir Twake web"; French names for the apps whose manifest name is English.
+    const hidden = new Set(['onboarding', 'home']);
+    const FR: Record<string, string> = { settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
+    const items = (body.data ?? []).filter(d => d.attributes.state !== 'installing' && !hidden.has(d.attributes.slug));
+    const list = await Promise.all(items.map(async d => {
+      const a = d.attributes;
+      const name = FR[a.slug] ?? a.name.replace(/^(Cozy|Twake)\s+/i, '');
+      let icon: string | undefined;
+      if (d.links?.icon) {
+        try {
+          const ir = await get(d.links.icon, sec!.access_token);
+          const type = ir.headers.get('content-type') ?? 'image/svg+xml';
+          if (ir.ok && /^image\//.test(type)) icon = `data:${type.split(';')[0]};base64,${Buffer.from(await ir.arrayBuffer()).toString('base64')}`;
+        } catch { /* no icon: initial letter */ }
+      }
+      return { slug: a.slug, name, url: appUrl(a.slug) ?? acc.url, icon };
+    }));
+    list.sort((x, y) => (x.slug === 'drive' ? -1 : y.slug === 'drive' ? 1 : x.name.localeCompare(y.name, 'fr')));
+    appsCache = { at: Date.now(), url: acc.url, list };
+    log('apps-listed', { count: list.length });
+    return { apps: list };
+  } catch (e) {
+    log('apps-error', { error: String(e) });
+    return { apps: [], error: (e as Error).message };
+  }
 }
 
 // ---------------------------------------------------------------- lifecycle
-if (!TEST && !app.requestSingleInstanceLock()) app.quit();
+if (!TEST && !RELAUNCH_X11 && !app.requestSingleInstanceLock()) app.quit();
+// Launching the app again (app grid, dock, file manager) brings the main window to the front.
 app.on('second-instance', (_e, args) => {
   const files = filesToOpen(args.slice(1));
   if (files.length) { files.forEach(openOffice); return; }
-  openView(config.get().account ? (TRAY_MODE === 'panel' ? 'panel' : 'activity') : 'wizard');
+  if (args.includes('--hidden')) return; // autostart entry while already running
+  log('second-instance');
+  openMain();
 });
 app.on('window-all-closed', () => { /* keep running in the tray */ });
+// SIGTERM (end of the session, systemctl, pkill) and Ctrl+C: quit like "Quitter" does. Electron's own handling
+// ended in a SIGTRAP crash under X11 (Ubuntu's crash report dialog at the next login, seen in the VM).
+if (process.platform !== 'win32' && !RELAUNCH_X11) {
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => { log('signal', { signal: sig }); app.quit(); });
+}
 
 app.whenReady().then(async () => {
+  if (RELAUNCH_X11) return; // this process is exiting (see RELAUNCH_X11)
   log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE, trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED });
   registerIpc();
   await refreshOfficeAccount();
@@ -551,11 +659,13 @@ app.whenReady().then(async () => {
   const acc = config.get().account;
   void secrets.describe().then(() => broadcastState()).catch(() => {});
   if (acc && MANAGED) void ensureService();
+  if (acc && config.get().launchAtLogin) applyLaunchAtLogin(true); // keeps the autostart command current
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
   else if (!acc) openView('wizard');
-  else if (process.platform === 'linux' && !argv.includes('--hidden') && !(await hasTrayHost())) {
-    // Pure GNOME without the AppIndicator extension: no tray icon, show the Activity window.
-    openView('activity');
+  else if (!argv.includes('--hidden') && !TEST) openMain(); // started by the user (not the session autostart)
+  else if (process.platform === 'linux' && !(await hasTrayHost())) {
+    // Pure GNOME without the AppIndicator extension: no tray icon, show the main window anyway.
+    openMain();
   }
   if (TEST) {
     (globalThis as Record<string, unknown>).__tdesk = {

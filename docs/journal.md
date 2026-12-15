@@ -448,3 +448,45 @@
   `revoke` 9, `bigfile` 9, `nm` 16.
 - Ouvert : suffixes locaux de casse sous Windows/macOS (VFS), « Récupérés » envoyé au serveur ou local seulement
   (question pour Ben), reprise d'envoi interrompu.
+
+## 2026-12-15 — Retours de Ben sur l'application Linux (agent, branche `linux-ui-feedback`)
+
+- **Image de marque** : l'icône (application, barre système, fenêtres, paquets) était un nuage blanc sur carré bleu,
+  trop proche de Cozy Drive. Remplacée par le **logo officiel Twake** (tracés du logo Twake Workplace de
+  `cozy-stack/assets/icons`, le même que l'assistant redessiné de cozy-desktop), dessiné par le code (petit
+  rastériseur de chemins SVG dans `icons.ts`, toujours aucun binaire dans le dépôt), avec la pastille d'état.
+  Thème : cozy-ui en thème Twake forcé en clair, fond « hero » de l'accueil Twake, logo + « Twake Desktop ».
+  L'icône `app-icon.svg` de twake-drive est encore le nuage orange : écartée (c'est l'icône de l'app Drive).
+- **Menu** : « Ouvrir Twake Desktop », « Préférences », « Répertoires synchronisés » en haut, « Ouvrir Twake web »
+  en bas ; même ordre dans le panneau Windows/macOS. Nouvelle **fenêtre principale** (état, raccourcis,
+  applications Twake de l'espace par `GET /apps/`, activité) : toujours rouvrable, ramenée par une seconde
+  exécution (liste des applications) et ouverte quand l'application est lancée à la main.
+- **« Afficher toute l'activité… » ne marchait pas** : la fenêtre était bien créée (vue par le protocole DevTools,
+  `visibilityState: visible`) mais GNOME sous Wayland la plaçait **sous** la fenêtre active (pas de jeton
+  d'activation pour un clic dans le menu de GNOME Shell). Même cause pour « Ouvrir Twake Drive » et « Applications
+  Twake » (Fichiers et Firefox lancés par `xdg-open` : simple notification « … est prêt » ; Ben avait cliqué
+  plusieurs fois, visible dans `app.jsonl`). Corrigé : XWayland + mise au premier plan, et `gtk-launch` sous X11
+  pour Fichiers et le navigateur (ADR 023, proposé). Vérifié dans la VM, avant et après.
+- **Fenêtre impossible à rouvrir** : c'était l'assistant (écran « Votre Drive est prêt ») au premier lancement ;
+  une fois l'appareil connecté, le menu n'offrait plus de moyen de le rouvrir, et aucune fenêtre principale
+  n'existait. L'écran final propose maintenant « Ouvrir Twake Desktop ».
+- Trouvé en passant : l'entrée de démarrage de session avait un `Exec=` cassé (`…/electron --hidden` sans
+  l'application en développement ; chemin `/opt/Twake Desktop NG/…` non protégé par des guillemets pour le
+  paquet) : corrigée et réécrite à chaque démarrage. Les paquets livrent maintenant l'extension Nautilus et ses
+  emblèmes, x2t (éditeur Office hors ligne) et l'association aux docx/xlsx/pptx. `bin/publish` n'efface plus les
+  installateurs Windows du canal `test` (il ne gardait que les 2 dernières versions, toutes plateformes confondues).
+- Le paquet construit d'abord avec `app.commandLine.appendSwitch('ozone-platform', 'x11')` **n'affichait plus
+  aucune fenêtre** (processus principal en Wayland, GPU en X11 : « XGetWindowAttributes failed for window 1 ») ;
+  le test de développement passait car le drapeau était donné sur la ligne de commande. Corrigé : l'application se
+  relance avec le drapeau. Leçon : vérifier le paquet lui-même dans la VM, pas seulement l'application de
+  développement. Un rapport de plantage d'Ubuntu (apport) est apparu en tuant cette version cassée ; supprimé.
+- Limite connue : « Répertoires synchronisés » alors que Fichiers montre déjà `~/Twake Drive` → notification
+  « « Twake Drive » est prêt » au lieu de la fenêtre (Fichiers ne réutilise pas le jeton pour une fenêtre existante).
+- « Ouvrir Twake web » n'ouvrait rien avec le paquet : le Firefox de la VM (snap) lancé par `gtk-launch` héritait
+  des tubes de sortie de l'application et mourait de SIGPIPE quand Node les fermait (délai de `execFile`).
+  Corrigé : `gtk-launch` détaché, sorties ignorées ; chaque ouverture est notée dans `app.jsonl` (`open-folder`,
+  `open-url`, moyen utilisé).
+- Mise à jour de la VM par le chemin normal : l'application installée (0.1.2612150113, puis les versions
+  suivantes) a trouvé et téléchargé la nouvelle version sur le canal `test` ; le paquet téléchargé a été installé
+  par `apt` (le clic sur la notification passe par `pkexec`, qui demande le mot de passe administrateur).
+  Scripts : `tests/demo/vm-install-package.sh <version> [--via-update]`, `tests/demo/vm-check-package.sh <version>`.
