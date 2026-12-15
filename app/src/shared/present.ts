@@ -1,0 +1,186 @@
+// Presentation helpers shared by the main process (tray menu, notifications) and the renderers.
+// They only turn what the service reports into French texts: no sync logic here.
+import type { ActivityEntry, Conflict, PendingOp, SyncStatus } from '../service/contract';
+
+const nbsp = ' ';
+
+/** "48,2 Go", "620 Mo", "51 Ko" (binary units, French notation). */
+export function formatBytes(n: number | undefined | null): string {
+  if (n === undefined || n === null || !Number.isFinite(n)) return '—';
+  const units = ['octets', 'Ko', 'Mo', 'Go', 'To'];
+  let v = n, u = 0;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  if (u === 0) return `${Math.round(v)}${nbsp}${v < 2 ? 'octet' : 'octets'}`;
+  const s = v < 100 ? (Math.round(v * 10) / 10).toString().replace('.', ',') : Math.round(v).toString();
+  return `${s}${nbsp}${units[u]}`;
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+export const clock = (at: number) => { const d = new Date(at * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+
+/** "à l'instant", "il y a 25 min", "10:02" (today), "hier", "12 déc.". */
+export function formatRelative(at: number | undefined, now = Date.now() / 1000): string {
+  if (!at) return '';
+  const diff = now - at;
+  if (diff < 60) return 'à l\'instant';
+  if (diff < 3600) return `il y a ${Math.floor(diff / 60)}${nbsp}min`;
+  const d = new Date(at * 1000), n = new Date(now * 1000);
+  const sameDay = d.toDateString() === n.toDateString();
+  if (sameDay) return clock(at);
+  const y = new Date(n); y.setDate(n.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return 'hier';
+  const months = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+  return `${d.getDate()} ${months[d.getMonth()]}`;
+}
+
+/** "20 s", "4 min", "1 h 52". */
+export function formatDuration(s: number): string {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return `${s}${nbsp}s`;
+  if (s < 3600) return `${Math.round(s / 60)}${nbsp}min`;
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return m ? `${h}${nbsp}h${nbsp}${pad(m)}` : `${h}${nbsp}h`;
+}
+
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
+
+export type ViewKind = 'ok' | 'sync' | 'offline' | 'conflict' | 'error' | 'paused' | 'stopped' | 'starting';
+export interface Banner { tone: 'info' | 'warn' | 'err'; text: string; action?: { id: 'resume' | 'conflicts' | 'free-space' | 'restart-service'; label: string } }
+export interface StatusView { kind: ViewKind; title: string; sub: string; banner?: Banner }
+
+/** Header of the panel / Activity window / first tray menu line. */
+export function statusView(status: SyncStatus | null, connected: boolean, conflicts: Conflict[] = [], now = Date.now() / 1000): StatusView {
+  if (!connected || !status) {
+    return {
+      kind: 'stopped', title: 'Service arrêté', sub: 'Le service de synchronisation ne répond pas',
+      banner: { tone: 'err', text: 'Vos fichiers ne sont pas synchronisés tant que le service est arrêté.', action: { id: 'restart-service', label: 'Relancer le service' } },
+    };
+  }
+  const pending = status.pending_ops;
+  if (status.paused || status.state === 'paused') {
+    return {
+      kind: 'paused', title: 'Synchronisation en pause',
+      sub: status.paused_until ? `Reprise automatique dans ${formatDuration(status.paused_until - now)}` : `${plural(pending, 'modification', 'modifications')} en attente`,
+      banner: { tone: 'warn', text: 'Les fichiers déjà présents restent utilisables ; les autres ne seront pas téléchargés.', action: { id: 'resume', label: 'Reprendre' } },
+    };
+  }
+  if (status.state === 'offline' || status.offline) {
+    return {
+      kind: 'offline', title: 'Hors ligne',
+      sub: [status.offline_since ? `Depuis ${clock(status.offline_since)}` : '', pending ? `${plural(pending, 'modification', 'modifications')} en attente` : 'Aucune modification en attente'].filter(Boolean).join(' · '),
+      banner: { tone: 'info', text: 'Vos fichiers conservés restent disponibles. Les modifications seront envoyées automatiquement au retour du réseau.' },
+    };
+  }
+  if (status.state === 'error') {
+    const diskFull = status.error_kind === 'disk_full';
+    return {
+      kind: 'error', title: 'Synchronisation bloquée', sub: status.error || 'Erreur du service de synchronisation',
+      banner: diskFull
+        ? { tone: 'err', text: 'L\'espace disque est presque plein : le préchargement est suspendu.', action: { id: 'free-space', label: 'Libérer de l\'espace…' } }
+        : { tone: 'err', text: status.error || 'Le service a rencontré une erreur. Il réessaiera automatiquement.' },
+    };
+  }
+  if (status.conflicts > 0) {
+    const one = conflicts.length === 1 ? conflicts[0] : undefined;
+    return {
+      kind: 'conflict', title: `${plural(status.conflicts, 'conflit', 'conflits')} à résoudre`, sub: 'Le reste est à jour',
+      banner: {
+        tone: 'err',
+        text: one
+          ? `« ${one.orig_name} » a été modifié sur cet ordinateur et sur le serveur. Les deux versions sont conservées.`
+          : 'Des fichiers ont été modifiés à deux endroits. Toutes les versions sont conservées.',
+        action: { id: 'conflicts', label: 'Résoudre…' },
+      },
+    };
+  }
+  if (status.state === 'syncing') {
+    const t = status.transfer;
+    const items = t?.items ?? pending;
+    return {
+      kind: 'sync', title: `Synchronisation… ${plural(items, 'élément', 'éléments')}`,
+      sub: t ? `Envoi de ${formatBytes(t.total_bytes)}${t.eta_s ? ` · environ ${formatDuration(t.eta_s)}` : ''}` : 'Recherche des modifications',
+    };
+  }
+  if (status.state === 'starting') return { kind: 'starting', title: 'Démarrage…', sub: 'Lecture de l\'état de votre Drive' };
+  return {
+    kind: 'ok', title: 'Votre Drive est à jour',
+    sub: status.last_sync_at ? `Dernière synchronisation ${formatRelative(status.last_sync_at, now)}` : (pending ? `${plural(pending, 'modification', 'modifications')} en attente` : 'Tout est synchronisé'),
+  };
+}
+
+export type FileKind = 'folder' | 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'img' | 'md' | 'file';
+export function fileKind(name: string, isDir = false): FileKind {
+  if (isDir) return 'folder';
+  const ext = name.toLowerCase().split('.').pop() ?? '';
+  if (!name.includes('.')) return 'folder';
+  if (['doc', 'docx', 'odt'].includes(ext)) return 'docx';
+  if (['xls', 'xlsx', 'ods', 'csv'].includes(ext)) return 'xlsx';
+  if (['ppt', 'pptx', 'odp'].includes(ext)) return 'pptx';
+  if (ext === 'pdf') return 'pdf';
+  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'heic', 'mov', 'mp4'].includes(ext)) return 'img';
+  if (['md', 'txt'].includes(ext)) return 'md';
+  return 'file';
+}
+
+export type RowIcon = 'check' | 'download' | 'sync' | 'pending' | 'cloud' | 'conflict' | 'error' | 'pause' | 'play' | 'pin' | 'unpin' | 'offline' | 'online' | 'info';
+export interface Row { name: string; meta: string; icon: RowIcon; kind: FileKind; path?: string; progress?: number }
+
+const baseName = (p?: string) => (p ?? '').split('/').filter(Boolean).pop() ?? '';
+const parentDir = (p?: string) => (p ?? '').split('/').filter(Boolean).slice(0, -1).join('/');
+
+/** One activity entry as a list row (name, meta line, state icon). */
+export function describeActivity(e: ActivityEntry, now = Date.now() / 1000): Row {
+  const path = e.data.path;
+  const name = baseName(path) || e.data.name || '';
+  const when = formatRelative(e.at, now);
+  const where = parentDir(path);
+  const kind = fileKind(name);
+  const by = e.data.by ? ` par ${e.data.by}` : '';
+  const r = (meta: string, icon: RowIcon, n = name): Row => ({ name: n, meta: [meta, when].filter(Boolean).join(' · '), icon, kind: n === name ? kind : 'file', path });
+  switch (e.kind) {
+    case 'uploaded': return r(`Envoyé${where ? ` · ${where}` : ''}`, 'check');
+    case 'downloaded': return r(`Modifié${by} · téléchargé`, 'download');
+    case 'created': return r(`Ajouté${by || ' par vous'}${where ? ` · ${where}` : ''}`, 'check');
+    case 'renamed': return r(`Renommé${e.data.from ? ` (${e.data.from} → ${name})` : ''}`, 'check');
+    case 'moved': return r(`Déplacé${where ? ` vers ${where}` : ''}`, 'check');
+    case 'trashed': return r(`Mis à la corbeille${by}`, 'check');
+    case 'conflict': return r(`Conflit${e.data.by ? ` · modifié par ${e.data.by} en même temps que vous` : ''}`, 'conflict');
+    case 'conflict_resolved': return r('Conflit résolu', 'check');
+    case 'rename_conflict': case 'name_clash': return r('Nom en double · renommé automatiquement', 'conflict');
+    case 'offline_read': return r('Ouverture impossible : non téléchargé', 'cloud');
+    case 'offline': return r('Connexion perdue', 'offline', 'Hors ligne');
+    case 'online': return r('Connexion rétablie', 'online', 'En ligne');
+    case 'restore': return r('Restauré depuis la corbeille', 'check');
+    case 'redownload': return r('Téléchargé à nouveau', 'download');
+    case 'forbidden': return r('Modification refusée : accès en lecture seule', 'error');
+    case 'quota_exceeded': return r('Envoi impossible : espace Twake plein', 'error');
+    case 'pin': return r('Toujours disponible sur cet appareil', 'pin');
+    case 'unpin': return r('N\'est plus conservé en permanence', 'unpin');
+    case 'pinned_downloaded': return r(`Disponible hors ligne${e.data.files ? ` · ${plural(e.data.files, 'fichier', 'fichiers')}` : ''}`, 'check', name || 'Préchargement');
+    case 'prefetch_suspended': return r(`Préchargement suspendu${e.data.total ? ` · ${formatBytes(e.data.done as number)} sur ${formatBytes(e.data.total as number)}` : ''}`, 'error');
+    case 'pause': return r('Synchronisation mise en pause', 'pause', 'Pause');
+    case 'resume': return r('Synchronisation reprise', 'play', 'Reprise');
+    case 'resync': return r('Vérification de tous les fichiers demandée', 'sync', 'Vérification');
+    default: return r(e.kind, 'info', name || e.kind);
+  }
+}
+
+/** A queued operation as a list row. */
+export function describeOp(op: PendingOp, paused = false): Row {
+  const name = baseName(op.item_path ?? '');
+  const isDir = op.kind === 'mkdir';
+  if (op.state === 'running' && op.size) {
+    const done = op.progress_bytes ?? 0;
+    return { name, meta: `Envoi · ${formatBytes(done)} sur ${formatBytes(op.size)}`, icon: 'sync', kind: fileKind(name), path: op.item_path ?? undefined, progress: Math.round((done / op.size) * 100) };
+  }
+  const label: Record<string, string> = { upload: 'En attente d\'envoi', mkdir: 'Dossier en attente de création', move: 'Déplacement ou renommage en attente', trash: 'Suppression en attente', download: 'Téléchargement en attente' };
+  const meta = paused ? 'En attente (pause)' : (label[op.kind] ?? 'En attente') + (op.last_error ? ` · ${op.last_error}` : '');
+  return { name, meta, icon: 'pending', kind: fileKind(name, isDir), path: op.item_path ?? undefined };
+}
+
+/** Quota line: "48,2 Go utilisés sur 100 Go". */
+export function quotaLine(status: SyncStatus | null): string | undefined {
+  const q = status?.quota;
+  if (!q) return undefined;
+  return q.total_bytes ? `${formatBytes(q.used_bytes)} utilisés sur ${formatBytes(q.total_bytes)}` : `${formatBytes(q.used_bytes)} utilisés`;
+}

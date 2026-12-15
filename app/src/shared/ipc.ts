@@ -1,0 +1,107 @@
+// Types shared by the main process, the preload bridge and the renderers.
+import type { Conflict, MethodName, ParamsOf, ResultOf, ServiceEvent, SyncStatus } from '../service/contract';
+
+export type ViewName = 'wizard' | 'panel' | 'activity' | 'preferences' | 'conflict';
+export type PrefsTab = 'offline' | 'cache' | 'net' | 'account' | 'adv';
+
+export interface Account {
+  url: string;
+  name?: string;
+  clientId?: string;
+  deviceName: string;
+}
+
+export interface UiConfig {
+  account: Account | null;
+  mountPoint: string;
+  offlineMode: 'on_demand' | 'keep_all';
+  launchAtLogin: boolean;
+  keepOpenedFiles: boolean;
+  refreshPolicy: 'always' | 'unmetered' | 'manual';
+  minFree: string;
+  evictAfter: string;
+  uploadLimit: string;
+  downloadLimit: string;
+  meteredPolicy: 'upload_only' | 'suspend' | 'normal';
+  proxy: 'system' | 'none' | 'manual';
+  officeCollaborative: boolean;
+  updateChannel: 'test' | 'stable';
+  logLevel: 'normal' | 'debug';
+}
+
+export interface UiState {
+  status: SyncStatus | null;
+  connected: boolean;
+  conflicts: Conflict[];
+  config: UiConfig;
+  platform: NodeJS.Platform;
+  trayMode: 'menu' | 'panel';
+  appVersion: string;
+  serviceDescription: string;
+  keyringBackend: string;
+  hostname: string;
+  /** Window arguments (e.g. preferences tab, conflict id). */
+  args: Record<string, string>;
+}
+
+export interface SystemChecks { fuse: boolean; fileManager: string | null; trayHost: boolean }
+export interface AddressCheck { ok: boolean; url?: string; name?: string; error?: string }
+export interface DiskInfo { path: string; free: number; total: number }
+export interface NetCheck { reachable: boolean; latencyMs?: number; host: string }
+
+export type UiAction =
+  | { type: 'open-drive' } | { type: 'apps' } | { type: 'open-twake' }
+  | { type: 'open-prefs'; tab?: PrefsTab } | { type: 'open-conflicts'; id?: number } | { type: 'open-activity' }
+  | { type: 'close' } | { type: 'restart-service' } | { type: 'open-logs' } | { type: 'diagnostic' }
+  | { type: 'open-path'; path: string } | { type: 'logout' } | { type: 'quit' };
+
+export type WizardEvent =
+  | { type: 'auth-url'; url: string }
+  | { type: 'auth-done'; account: Account }
+  | { type: 'auth-error'; message: string };
+
+export interface Bounds { x: number; y: number; width: number; height: number }
+
+export type RpcReply<T> = { ok: true; result: T } | { ok: false; error: { code?: number; message: string } };
+
+/** API exposed by the preload script as `window.twake`. */
+export interface TwakeBridge {
+  view: ViewName;
+  rpc<M extends MethodName>(method: M, params?: ParamsOf<M>): Promise<ResultOf<M>>;
+  onEvent(cb: (e: ServiceEvent) => void): () => void;
+  onState(cb: (s: Partial<UiState>) => void): () => void;
+  getState(): Promise<UiState>;
+  setConfig(patch: Partial<UiConfig>): Promise<UiConfig>;
+  action(a: UiAction): Promise<unknown>;
+  diskInfo(): Promise<DiskInfo>;
+  netCheck(): Promise<NetCheck>;
+  wizard: {
+    checkAddress(address: string): Promise<AddressCheck>;
+    startAuth(url: string, bounds: Bounds): Promise<void>;
+    setAuthBounds(bounds: Bounds): Promise<void>;
+    cancelAuth(): Promise<void>;
+    systemChecks(): Promise<SystemChecks>;
+    chooseFolder(current: string): Promise<string | null>;
+    finish(choices: { mountPoint: string; offlineMode: UiConfig['offlineMode']; pinned: string[]; launchAtLogin: boolean }): Promise<void>;
+    onEvent(cb: (e: WizardEvent) => void): () => void;
+  };
+}
+
+export const IPC = {
+  rpc: 'tdesk:rpc',
+  event: 'tdesk:event',
+  state: 'tdesk:state',
+  getState: 'tdesk:get-state',
+  setConfig: 'tdesk:set-config',
+  action: 'tdesk:action',
+  disk: 'tdesk:disk',
+  net: 'tdesk:net',
+  wizCheck: 'tdesk:wiz-check',
+  wizStartAuth: 'tdesk:wiz-start-auth',
+  wizBounds: 'tdesk:wiz-bounds',
+  wizCancel: 'tdesk:wiz-cancel',
+  wizChecks: 'tdesk:wiz-checks',
+  wizFolder: 'tdesk:wiz-folder',
+  wizFinish: 'tdesk:wiz-finish',
+  wizEvent: 'tdesk:wiz-event',
+} as const;

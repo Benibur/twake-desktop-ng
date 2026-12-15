@@ -1,0 +1,332 @@
+// Mock sync service: speaks the twake-sync JSON-RPC protocol over a Unix socket (mode 600), with
+// scripted states. Used by `pnpm dev`, the unit tests and the e2e tests until the real service
+// is wired. Extra control methods (mock only): `mock.scenario {name, animate?}`, `mock.state`,
+// `mock.activity {kind, data}` (appends an entry), `mock.conflict` (adds a content conflict).
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { lineDecoder } from '../transport';
+import { RPC_ERRORS } from '../contract';
+import type { ActivityEntry, CachedFile, Conflict, PendingOp, ServiceEvent, ServiceSettings, SyncStatus, TreeNode } from '../contract';
+import { SCENARIOS, TREE, buildScenario } from './scenarios';
+import type { FolderSeed, ScenarioName } from './scenarios';
+
+class Fail extends Error { constructor(readonly code: number, msg: string) { super(msg); } }
+
+interface Node { id: string; path: string; name: string; type: 'directory' | 'file'; size: number; pinned: boolean; downloading?: number; children: Node[] }
+
+const now = () => Date.now() / 1000;
+const MB = 1024 * 1024;
+
+export interface MockOptions { scenario?: ScenarioName; animate?: boolean; log?: (msg: string) => void }
+
+export class MockService {
+  status!: SyncStatus;
+  activity: ActivityEntry[] = [];
+  ops: PendingOp[] = [];
+  conflicts: Conflict[] = [];
+  settings: ServiceSettings = { cache_limit_bytes: 10 * 1024 * MB, min_free_bytes: 5 * 1024 * MB, evict_after_days: 30, upload_limit_bps: null, download_limit_bps: null };
+  root!: Node;
+  cache: CachedFile[] = [];
+  scenario: ScenarioName = 'up_to_date';
+  private nextActivityId = 1;
+  private beforePause?: SyncStatus['state'];
+  private subscribers = new Set<(e: ServiceEvent) => void>();
+  private timers: NodeJS.Timeout[] = [];
+  private animate = false;
+  calls: { method: string; params: unknown }[] = [];
+
+  constructor(private readonly opts: MockOptions = {}) {
+    this.setScenario(opts.scenario ?? 'up_to_date', opts.animate ?? false);
+  }
+
+  setScenario(name: ScenarioName, animate = false) {
+    if (!SCENARIOS.includes(name)) throw new Fail(RPC_ERRORS.INVALID_PARAMS, `unknown scenario: ${name}`);
+    this.timers.forEach(clearTimeout);
+    this.timers = [];
+    const d = buildScenario(name, now());
+    this.scenario = name;
+    this.animate = animate;
+    this.status = d.status;
+    this.settings.cache_limit_bytes = d.status.cache_limit_bytes;
+    this.ops = d.ops;
+    this.conflicts = d.conflicts;
+    this.nextActivityId = 1;
+    // Stored oldest first; `activity` returns the most recent first.
+    this.activity = [...d.activity].reverse().map(a => ({ ...a, id: this.nextActivityId++ }));
+    this.root = buildTree();
+    pinPath(this.root, '/Documents', true);
+    pinPath(this.root, '/Projets/Lancement 2027', true);
+    if (name === 'syncing') findNode(this.root, '/Projets/Lancement 2027')!.downloading = 72;
+    this.cache = [
+      { id: 'c1', path: '/Projets/Lancement 2027/Présentation comité.pptx', size: 7.8 * MB, last_open_at: now() - 86400, pinned: false },
+      { id: 'c2', path: '/Photos/2026/Vacances-2026-0412.mov', size: 1.2 * 1024 * MB, last_open_at: now() - 23 * 86400, pinned: false },
+      { id: 'c3', path: '/Documents/Rapport annuel 2025.pdf', size: 48 * MB, last_open_at: now() - 3 * 86400, pinned: true },
+    ];
+    this.pushStatus();
+    if (animate && name === 'syncing') this.animateSync();
+  }
+
+  /** Syncing scenario: the running upload progresses, then everything completes. */
+  private animateSync() {
+    const tick = () => {
+      const t = this.status.transfer;
+      if (!t || this.status.paused) { this.timers.push(setTimeout(tick, 500)); return; }
+      t.done_bytes = Math.min(t.total_bytes, t.done_bytes + 0.8 * MB);
+      t.eta_s = Math.max(0, Math.round((t.total_bytes - t.done_bytes) / (0.8 * MB) / 2));
+      const running = this.ops.find(o => o.state === 'running');
+      if (running && running.size) running.progress_bytes = Math.min(running.size, (running.progress_bytes ?? 0) + 0.8 * MB);
+      if (running && running.size && running.progress_bytes! >= running.size) {
+        this.ops = this.ops.filter(o => o !== running);
+        this.addActivity('uploaded', { path: running.item_path ?? '' });
+        const next = this.ops[0];
+        if (next) next.state = 'running';
+      }
+      if (t.done_bytes >= t.total_bytes) {
+        for (const o of this.ops) this.addActivity('uploaded', { path: o.item_path ?? '' });
+        this.ops = [];
+        this.status = { ...this.status, state: 'up_to_date', pending_ops: 0, transfer: undefined, last_sync_at: now() };
+        this.pushStatus();
+        return;
+      }
+      this.status = { ...this.status, pending_ops: this.ops.length };
+      this.pushStatus();
+      this.timers.push(setTimeout(tick, 500));
+    };
+    this.timers.push(setTimeout(tick, 500));
+  }
+
+  subscribe(cb: (e: ServiceEvent) => void, afterId?: number): () => void {
+    this.subscribers.add(cb);
+    // Like twake-sync: replay the activity entries after `after_id`, then the current status.
+    if (typeof afterId === 'number') this.activity.filter(a => a.id > afterId).forEach(entry => cb({ type: 'activity', entry }));
+    cb({ type: 'status', status: this.snapshot() });
+    return () => this.subscribers.delete(cb);
+  }
+
+  private emit(e: ServiceEvent) { this.subscribers.forEach(cb => cb(e)); }
+  private snapshot(): SyncStatus { return { ...this.status, at: now(), pending_ops: this.ops.length, conflicts: this.openConflicts().length }; }
+  private pushStatus() { this.emit({ type: 'status', status: this.snapshot() }); }
+  private openConflicts() { return this.conflicts.filter(c => c.state === 'open'); }
+
+  addActivity(kind: string, data: ActivityEntry['data']) {
+    const entry: ActivityEntry = { id: this.nextActivityId++, at: now(), kind, data };
+    this.activity.push(entry);
+    if (this.activity.length > 500) this.activity.shift();
+    this.emit({ type: 'activity', entry });
+    return entry;
+  }
+
+  handle(method: string, p: Record<string, unknown> = {}): unknown {
+    this.calls.push({ method, params: p });
+    this.opts.log?.(`rpc ${method} ${JSON.stringify(p)}`);
+    switch (method) {
+      case 'status': return this.snapshot();
+      case 'activity': {
+        const limit = Math.min(Number(p.limit ?? 50), 500);
+        if (typeof p.after_id === 'number') return this.activity.filter(a => a.id > (p.after_id as number)).slice(0, limit);
+        return [...this.activity].reverse().slice(0, limit);
+      }
+      case 'ops.list': return this.ops;
+      case 'conflicts.list': return p.all ? this.conflicts : this.openConflicts();
+      case 'conflicts.resolve': {
+        const c = this.conflicts.find(x => x.id === p.id);
+        if (typeof p.id !== 'number') throw new Fail(RPC_ERRORS.INVALID_PARAMS, 'expected "id"');
+        if (!c || c.state !== 'open') throw new Fail(RPC_ERRORS.NOT_FOUND, 'no such conflict');
+        if (!['keep_both', 'mine', 'server'].includes(p.choice as string)) throw new Fail(RPC_ERRORS.INVALID_PARAMS, 'expected "choice": keep_both | mine | server');
+        c.state = 'resolved';
+        c.resolution = p.choice as string;
+        this.addActivity('conflict_resolved', { path: c.orig_path ?? c.orig_name, choice: p.choice });
+        this.emit({ type: 'conflicts', conflicts: this.openConflicts() });
+        this.pushStatus();
+        return { resolved: c.id };
+      }
+      case 'pin': case 'unpin': {
+        const target = typeof p.path === 'string' ? p.path : findById(this.root, p.id as string)?.path;
+        if (!target) throw new Fail(RPC_ERRORS.INVALID_PARAMS, 'expected "id" or "path"');
+        const n = findNode(this.root, target);
+        if (!n) throw new Fail(RPC_ERRORS.NOT_FOUND, 'no such item');
+        const pin = method === 'pin';
+        pinPath(this.root, n.path, pin);
+        this.addActivity(method, { path: n.path, id: n.id });
+        if (pin && n.type === 'directory') {
+          n.downloading = 0;
+          const t = setTimeout(() => {
+            n.downloading = undefined;
+            this.addActivity('pinned_downloaded', { path: n.path, files: 12 });
+            this.pushStatus();
+          }, 1500);
+          this.timers.push(t);
+        }
+        this.status = { ...this.status, pinned_roots: countPinnedRoots(this.root) };
+        this.pushStatus();
+        return { id: n.id, path: n.path, pinned: pin };
+      }
+      case 'pause': case 'resume': {
+        const pause = method === 'pause';
+        if (pause && !this.status.paused) this.beforePause = this.status.state;
+        const dur = typeof p.duration_s === 'number' ? p.duration_s : undefined;
+        this.status = {
+          ...this.status, paused: pause,
+          state: pause ? 'paused' : (this.beforePause && this.beforePause !== 'paused' ? this.beforePause : 'up_to_date'),
+          paused_until: pause && dur ? now() + dur : undefined,
+        };
+        this.addActivity(method, {});
+        this.pushStatus();
+        return { paused: pause };
+      }
+      case 'settings.get': return { ...this.settings };
+      case 'settings.set': {
+        let evicted_files = 0, evicted_bytes = 0;
+        for (const [k, v] of Object.entries(p)) {
+          if (!(k in this.settings)) throw new Fail(RPC_ERRORS.INVALID_PARAMS, `unknown setting: ${k}`);
+          if (k === 'cache_limit_bytes' && (typeof v !== 'number' || v < 0)) throw new Fail(RPC_ERRORS.INVALID_PARAMS, 'cache_limit_bytes: integer expected');
+          (this.settings as unknown as Record<string, unknown>)[k] = v;
+        }
+        if (typeof p.cache_limit_bytes === 'number') {
+          const limit = p.cache_limit_bytes;
+          if (this.status.cache_bytes > limit) {
+            evicted_bytes = this.status.cache_bytes - limit;
+            evicted_files = Math.ceil(evicted_bytes / (10 * MB));
+          }
+          this.status = { ...this.status, cache_limit_bytes: limit, cache_bytes: Math.min(this.status.cache_bytes, limit) };
+          this.pushStatus();
+        }
+        return { ...this.settings, evicted_files, evicted_bytes };
+      }
+      case 'tree.list': {
+        const n = findNode(this.root, (p.path as string) || '/');
+        if (!n) throw new Fail(RPC_ERRORS.NOT_FOUND, 'no such item');
+        return n.children.filter(c => c.type === 'directory').map(c => toTreeNode(c));
+      }
+      case 'cache.list': return [...this.cache].sort((a, b) => b.size - a.size).slice(0, Number(p.limit ?? 20));
+      case 'cache.evict': {
+        const victims = this.cache.filter(c => !c.pinned && (p.all || c.path === p.path));
+        this.cache = this.cache.filter(c => !victims.includes(c));
+        const bytes = victims.reduce((s, c) => s + c.size, 0);
+        this.status = { ...this.status, cache_bytes: p.all ? 0 : Math.max(0, this.status.cache_bytes - bytes) };
+        this.pushStatus();
+        return { evicted_files: victims.length, evicted_bytes: bytes };
+      }
+      case 'resync': this.addActivity('resync', {}); return { started: true };
+      // ---- mock control ----
+      case 'mock.scenario': this.setScenario(p.name as ScenarioName, Boolean(p.animate)); return { scenario: this.scenario };
+      case 'mock.state': return { scenario: this.scenario, calls: this.calls.slice(-50) };
+      case 'mock.activity': return this.addActivity(String(p.kind), (p.data as ActivityEntry['data']) ?? {});
+      case 'mock.conflict': {
+        const id = Math.max(0, ...this.conflicts.map(c => c.id)) + 1;
+        const name = String(p.name ?? 'Notes atelier.md');
+        const c: Conflict = {
+          id, kind: 'content', orig_name: name, copy_name: name.replace(/(\.[^.]+)?$/, ' (conflit Ben)$1'),
+          orig_path: `/Projets/Lancement 2027/${name}`, created_at: now(), state: 'open', copy_uploaded: true,
+          local: { modified_at: now() - 600, size: 12 * 1024 }, remote: { modified_at: now() - 60, size: 13 * 1024, modified_by: 'Alice' },
+        };
+        this.conflicts.push(c);
+        this.addActivity('conflict', { path: c.orig_path!, by: 'Alice' });
+        this.emit({ type: 'conflicts', conflicts: this.openConflicts() });
+        this.pushStatus();
+        return c;
+      }
+      case '': throw new Fail(RPC_ERRORS.INVALID_REQUEST, 'invalid request: no method');
+      default: throw new Fail(RPC_ERRORS.METHOD_NOT_FOUND, `method not found: ${method}`);
+    }
+  }
+
+  dispose() { this.timers.forEach(clearTimeout); this.subscribers.clear(); }
+}
+
+function buildTree(): Node {
+  const root: Node = { id: 'io.cozy.files.root-dir', path: '/', name: '', type: 'directory', size: 0, pinned: false, children: [] };
+  let n = 0;
+  const add = (parent: Node, seed: FolderSeed) => {
+    const p = parent.path === '/' ? `/${seed.name}` : `${parent.path}/${seed.name}`;
+    const node: Node = { id: `dir-${++n}`, path: p, name: seed.name, type: 'directory', size: seed.size, pinned: false, children: [] };
+    parent.children.push(node);
+    seed.children?.forEach(c => add(node, c));
+    seed.files?.forEach(f => node.children.push({ id: `file-${++n}`, path: `${p}/${f.name}`, name: f.name, type: 'file', size: f.size, pinned: false, children: [] }));
+  };
+  TREE.forEach(s => add(root, s));
+  root.size = root.children.reduce((s, c) => s + c.size, 0);
+  return root;
+}
+
+function findNode(root: Node, p: string): Node | undefined {
+  const norm = p.replace(/\/+$/, '') || '/';
+  if (norm === '/') return root;
+  for (const c of root.children) {
+    if (c.path === norm) return c;
+    if (norm.startsWith(c.path + '/')) return findNode(c, norm);
+  }
+  return undefined;
+}
+
+function findById(root: Node, id: string): Node | undefined {
+  if (root.id === id) return root;
+  for (const c of root.children) { const f = findById(c, id); if (f) return f; }
+  return undefined;
+}
+
+function pinPath(root: Node, p: string, pinned: boolean) {
+  const n = findNode(root, p);
+  if (n) n.pinned = pinned;
+}
+
+const anyPinned = (n: Node): boolean => n.children.some(c => c.pinned || anyPinned(c));
+const countPinnedRoots = (n: Node): number => n.children.reduce((s, c) => s + (c.pinned ? 1 : countPinnedRoots(c)), 0);
+
+function toTreeNode(n: Node): TreeNode {
+  return {
+    id: n.id, path: n.path, name: n.name, type: n.type, size: n.size, pinned: n.pinned,
+    partially_pinned: !n.pinned && anyPinned(n),
+    offline_state: n.downloading !== undefined ? 'downloading' : n.pinned ? 'up_to_date' : 'none',
+    progress: n.downloading,
+    has_children: n.children.some(c => c.type === 'directory'),
+  };
+}
+
+/** Serves a MockService on a Unix socket (mode 600). Resolves once listening. */
+export async function serveMock(socketPath: string, service: MockService): Promise<{ close: () => Promise<void> }> {
+  fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+  try { fs.unlinkSync(socketPath); } catch { /* absent */ }
+  const conns = new Set<net.Socket>();
+  const server = net.createServer(sock => {
+    conns.add(sock);
+    let unsubscribe: (() => void) | undefined;
+    const write = (o: unknown) => { if (!sock.destroyed) sock.write(JSON.stringify(o) + '\n'); };
+    sock.on('data', lineDecoder(line => {
+      if (unsubscribe) return; // like twake-sync: a subscribed connection only streams events
+      let req: { id?: unknown; method?: unknown; params?: unknown };
+      try { req = JSON.parse(line); } catch (e) {
+        write({ jsonrpc: '2.0', id: null, error: { code: RPC_ERRORS.PARSE, message: `parse error: ${(e as Error).message}` } });
+        return;
+      }
+      const id = req.id ?? null;
+      if (req.method === 'subscribe') {
+        write({ jsonrpc: '2.0', id, result: { subscribed: true } });
+        const afterId = (req.params as { after_id?: unknown } | undefined)?.after_id;
+        unsubscribe = service.subscribe(ev => write({ jsonrpc: '2.0', method: 'event', params: ev }), typeof afterId === 'number' ? afterId : undefined);
+        return;
+      }
+      try {
+        const result = service.handle(typeof req.method === 'string' ? req.method : '', (req.params ?? {}) as Record<string, unknown>);
+        if (id !== null) write({ jsonrpc: '2.0', id, result });
+      } catch (e) {
+        const code = e instanceof Fail ? e.code : RPC_ERRORS.SERVICE;
+        if (id !== null) write({ jsonrpc: '2.0', id, error: { code, message: (e as Error).message } });
+      }
+    }));
+    sock.on('error', () => {});
+    sock.on('close', () => { unsubscribe?.(); conns.delete(sock); });
+  });
+  const oldMask = process.umask(0o177);
+  try {
+    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
+  } finally { process.umask(oldMask); }
+  fs.chmodSync(socketPath, 0o600);
+  return {
+    close: () => new Promise<void>(resolve => {
+      conns.forEach(c => c.destroy());
+      server.close(() => { try { fs.unlinkSync(socketPath); } catch { /* gone */ } resolve(); });
+    }),
+  };
+}

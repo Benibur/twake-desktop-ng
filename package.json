@@ -1,0 +1,10 @@
+{
+  "name": "twake-desktop-ng",
+  "private": true,
+  "description": "Twake Desktop NG — pnpm workspace root (app/, tests/e2e/).",
+  "scripts": {
+    "test": "pnpm --filter twake-desktop-ng-app test",
+    "build": "pnpm --filter twake-desktop-ng-app build"
+  },
+  "packageManager": "pnpm@12.4.2"
+}

@@ -1,0 +1,16 @@
+# Twake Desktop NG — pnpm workspace (lot 6). prototypes/ keep their own lockfiles: install them with
+# `pnpm install --ignore-workspace` from their folder.
+packages:
+  - app
+  - tests/e2e
+# pnpm 12: build scripts are opt-in. Electron 45 has no install script anyway (bin/e2e and the app's
+# "setup" script run node_modules/electron/install.js).
+allowBuilds:
+  core-js: false
+  cozy-ui: false   # postinstall only patches its own dev deps
+  esbuild: true
+  highlight.js: false
+# cozy-ui depends on a git fork of mui-bottom-sheet; pnpm 12 refuses git sub-dependencies
+# (blockExoticSubdeps). The app never uses BottomSheet: take the registry release instead.
+overrides:
+  mui-bottom-sheet: 1.0.3

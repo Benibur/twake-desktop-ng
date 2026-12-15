@@ -1,0 +1,195 @@
+// Contract between the Electron UI and the sync service (twake-sync) local API.
+//
+// Wire protocol (same as core/crates/twake-sync/src/rpc.rs on the lot 5 branch):
+// JSON-RPC 2.0 over a Unix socket (mode 600), one JSON object per line in each direction.
+// A connection can chain requests. `subscribe` turns the connection into an event stream: the
+// server answers `{subscribed: true}` then pushes `{"method": "event", "params": ServiceEvent}`
+// notifications until the client disconnects (so the client uses a second connection for it).
+//
+// Field names are snake_case, as produced by the Rust service. Everything marked "PROPOSED" is
+// not implemented by twake-sync yet: the mock implements it, the UI degrades gracefully when the
+// real service answers -32601 (method not found). See app/README.md for the full contract.
+
+/** Global state. `starting` is reported by twake-sync before its first cycle. */
+export type SyncState = 'up_to_date' | 'syncing' | 'offline' | 'paused' | 'error' | 'starting';
+
+export interface SyncStatus {
+  state: SyncState;
+  pending_ops: number;
+  conflicts: number;
+  offline: boolean;
+  paused: boolean;
+  cache_bytes: number;
+  cache_files: number;
+  cache_limit_bytes: number;
+  pinned_roots?: number;
+  pinned_files?: number;
+  /** Unix time (seconds, float) of the status snapshot. */
+  at?: number;
+  /** Error message when state = error. */
+  error?: string;
+  // Engine diagnostics reported by twake-sync (not used by the UI, shown in "Avancé").
+  since_start_s?: number;
+  last_cycle_s?: number;
+  pulled?: number;
+  pushed?: number;
+  fetched?: number;
+  planner?: unknown;
+  realtime?: unknown;
+  // ---- PROPOSED (optional) fields used by the UI when present ----
+  /** Machine-readable error kind, e.g. "disk_full", "quota_exceeded", "auth_expired". */
+  error_kind?: string;
+  /** Unix time of the last successful sync cycle. */
+  last_sync_at?: number;
+  /** Unix time at which the service went offline. */
+  offline_since?: number;
+  /** Unix time at which a timed pause ends. */
+  paused_until?: number;
+  /** Items currently transferring and their aggregate progress. */
+  transfer?: { items: number; done_bytes: number; total_bytes: number; eta_s?: number };
+  /** Number of items tracked in the local tree. */
+  items?: number;
+  /** Bytes kept because they are pinned ("toujours disponible"). */
+  pinned_bytes?: number;
+  /** Account quota, as known by the service. */
+  quota?: { used_bytes: number; total_bytes?: number };
+  /** Local local-database size. */
+  db_bytes?: number;
+}
+
+/** Activity log entry (table `activity` of the service). */
+export interface ActivityEntry {
+  id: number;
+  /** Unix time, seconds (float). */
+  at: number;
+  /**
+   * Known kinds (twake-sync): offline_read, offline, online, conflict, conflict_resolved,
+   * rename_conflict, name_clash, restore, redownload, forbidden, quota_exceeded, pin, unpin,
+   * pause, resume, pinned_downloaded.
+   * PROPOSED kinds (mock): uploaded, downloaded, created, renamed, moved, trashed, prefetch_suspended.
+   */
+  kind: string;
+  /** Kind-specific data; usually {path} and, for remote changes, {by}. */
+  data: { path?: string; name?: string; from?: string; to?: string; by?: string; size?: number; files?: number; [k: string]: unknown };
+}
+
+/** Operation waiting in the offline queue (`ops.list`). */
+export interface PendingOp {
+  id: number;
+  /** upload | mkdir | move | trash | restore … */
+  kind: string;
+  state: string;
+  attempts: number;
+  last_error?: string | null;
+  not_before?: number;
+  item_path?: string | null;
+  size?: number;
+  // PROPOSED: transfer progress of a running upload.
+  progress_bytes?: number;
+}
+
+export type ConflictChoice = 'keep_both' | 'mine' | 'server';
+
+export interface Conflict {
+  id: number;
+  /** "content" (twake-sync). PROPOSED: "deleted_remote", "rename". */
+  kind: string;
+  orig_name: string;
+  copy_name: string;
+  orig_path?: string | null;
+  copy_path?: string | null;
+  copy_uploaded?: boolean | null;
+  created_at: number;
+  state: string;
+  resolution?: string | null;
+  // ---- PROPOSED details for the dialog ----
+  local?: { modified_at?: number; size?: number };
+  remote?: { modified_at?: number; size?: number; modified_by?: string; trashed?: boolean };
+}
+
+export interface ServiceSettings {
+  cache_limit_bytes: number;
+  // PROPOSED settings (mock only for now).
+  min_free_bytes?: number;
+  evict_after_days?: number | null;
+  upload_limit_bps?: number | null;
+  download_limit_bps?: number | null;
+}
+
+/** PROPOSED `tree.list`: folder children with their offline state, for the pinning tree. */
+export interface TreeNode {
+  id: string;
+  path: string;
+  name: string;
+  type: 'directory' | 'file';
+  size?: number;
+  pinned: boolean;
+  /** True when some descendant is pinned (partial check box). */
+  partially_pinned?: boolean;
+  /** none | downloading | up_to_date */
+  offline_state?: string;
+  progress?: number;
+  has_children?: boolean;
+}
+
+/** PROPOSED `cache.list`: largest cached files. */
+export interface CachedFile {
+  id: string;
+  path: string;
+  size: number;
+  last_open_at?: number;
+  pinned: boolean;
+}
+
+export type ServiceEvent =
+  | { type: 'status'; status: SyncStatus }
+  | { type: 'activity'; entry: ActivityEntry }
+  // PROPOSED: pushed when the conflict list changes (the UI can also refetch on a status change).
+  | { type: 'conflicts'; conflicts: Conflict[] };
+
+/** Method name -> [params, result]. */
+export interface ServiceMethods {
+  status: [Record<string, never> | undefined, SyncStatus];
+  activity: [{ limit?: number; after_id?: number } | undefined, ActivityEntry[]];
+  'ops.list': [{ all?: boolean } | undefined, PendingOp[]];
+  'conflicts.list': [{ all?: boolean } | undefined, Conflict[]];
+  'conflicts.resolve': [{ id: number; choice: ConflictChoice }, { resolved: number }];
+  pin: [{ id?: string; path?: string }, { id: string; path: string; pinned: boolean }];
+  unpin: [{ id?: string; path?: string }, { id: string; path: string; pinned: boolean }];
+  pause: [{ duration_s?: number } | undefined, { paused: boolean }];
+  resume: [Record<string, never> | undefined, { paused: boolean }];
+  'settings.get': [Record<string, never> | undefined, ServiceSettings];
+  'settings.set': [Partial<ServiceSettings>, ServiceSettings & { evicted_files?: number; evicted_bytes?: number }];
+  // PROPOSED
+  'tree.list': [{ path?: string }, TreeNode[]];
+  'cache.list': [{ limit?: number } | undefined, CachedFile[]];
+  'cache.evict': [{ path?: string; all?: boolean }, { evicted_files: number; evicted_bytes: number }];
+  'resync': [Record<string, never> | undefined, { started: boolean }];
+}
+
+export type MethodName = keyof ServiceMethods;
+export type ParamsOf<M extends MethodName> = ServiceMethods[M][0];
+export type ResultOf<M extends MethodName> = ServiceMethods[M][1];
+
+/** Methods the renderer may call through the preload bridge (everything above). */
+export const METHODS: MethodName[] = [
+  'status', 'activity', 'ops.list', 'conflicts.list', 'conflicts.resolve', 'pin', 'unpin', 'pause',
+  'resume', 'settings.get', 'settings.set', 'tree.list', 'cache.list', 'cache.evict', 'resync',
+];
+
+/** JSON-RPC error codes used by twake-sync. */
+export const RPC_ERRORS = {
+  PARSE: -32700,
+  INVALID_REQUEST: -32600,
+  METHOD_NOT_FOUND: -32601,
+  INVALID_PARAMS: -32602,
+  SERVICE: -32000,
+  OFFLINE: -32003,
+  NOT_FOUND: -32004,
+} as const;
+
+/** Default socket of the real service (twake-sync mount --data-dir default). */
+export function defaultSocketPath(home: string, platform: string = process.platform): string {
+  if (platform === 'win32') return '\\\\.\\pipe\\twake-sync';
+  return `${home}/.local/share/twake-desktop/twake-sync.sock`;
+}

@@ -7,15 +7,16 @@
 #   reset [dataset]         destroy and recreate the test instances, then load the dataset (default: small)
 #   reset large             only (re)create the dedicated instance "large" and load 100 000 elements into it
 #                           (alice, bob and claire are left untouched)
-#   reset win               only (re)create the dedicated instance "win" (Windows VM tests, lot 4) and load
-#                           the full "small" tree into it (like alice); other instances are left untouched
+#   reset win | ui          only (re)create the dedicated instance "win" (Windows VM tests, lot 4) or "ui"
+#                           (Electron UI e2e tests, lot 6: OAuth wizard) and load the full "small" tree into
+#                           it (like alice); other instances are left untouched
 #   instances               list instances
 #   passwords               print the instances' URLs and passwords
 #   token <instance> [scope]  create an OAuth client + access token for automated tests (JSON)
 #   cli <args…>             run `cozy-stack <args…>` inside the stack container
 # Instances: alice, bob, claire -> https://<name>.cozy.tdesk.dev.sonadresse.com (outside the SSO).
 # Extra instances: large (performance tests, dataset "large"), win (Windows VM, dataset "small"),
-# created by `reset large` / `reset win` only.
+# ui (UI e2e tests, dataset "small"), created by `reset large` / `reset win` / `reset ui` only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
@@ -24,7 +25,7 @@ CONF_DIR="$HOME/.config/tdesk"
 ENV_FILE="$CONF_DIR/stack.env"
 DOMAIN_SUFFIX="cozy.tdesk.dev.sonadresse.com"
 INSTANCES=(alice bob claire)
-EXTRA_INSTANCES=(large win)  # created on demand by `reset <name>`, never by a plain `reset`
+EXTRA_INSTANCES=(large win ui)  # created on demand by `reset <name>`, never by a plain `reset`
 dc() { docker compose -f infra/stack/compose.yml --env-file "$ENV_FILE" "$@"; }
 rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
 need_env() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/stack init' first." >&2; exit 1; }; }
@@ -72,14 +73,16 @@ case "$cmd" in
   reset)
     need_env
     dataset="${1:-small}"
-    if [ "$dataset" = win ]; then
-      # Dedicated instance for the Windows VM (lot 4): only this one is destroyed and recreated.
+    if [ "$dataset" = win ] || [ "$dataset" = ui ]; then
+      # Dedicated instance for the Windows VM (lot 4) or the UI tests (lot 6): only this one is
+      # destroyed and recreated.
       wait_stack
-      ensure_password win
-      d="win.$DOMAIN_SUFFIX"
+      ensure_password "$dataset"
+      d="$dataset.$DOMAIN_SUFFIX"
+      name="$(python3 -c "import sys; print(sys.argv[1].capitalize())" "$dataset")"
       cli instances destroy --force "$d" >/dev/null 2>&1 || true
       cli instances add "$d" --apps drive,settings,home --locale fr \
-        --email "win@example.invalid" --public-name "Win" --passphrase "$(envval PASSWORD_win)" >/dev/null
+        --email "$dataset@example.invalid" --public-name "$name" --passphrase "$(envval "PASSWORD_$dataset")" >/dev/null
       cli features flags --domain "$d" '{"drive.office.enabled": true, "drive.office.write": true}' >/dev/null
       echo "instance $d recreated"
       cli files import --domain "$d" --from /datasets/small/tree --to /
@@ -120,5 +123,5 @@ case "$cmd" in
     tok="$(cli instances token-oauth "$d" "$cid" "$scope")"
     python3 -c 'import json,sys; print(json.dumps({"instance": sys.argv[1], "client_id": sys.argv[2], "access_token": sys.argv[3]}))' "https://$d" "$cid" "$tok"
     ;;
-  *) sed -n '2,16p' "$0" ;;
+  *) sed -n '2,17p' "$0" ;;
 esac
