@@ -103,10 +103,28 @@ impl KernelCache {
                     inodes.push(p);
                 }
             }
-            let changed = if to > from {
-                store.changed_since(from).unwrap_or_default()
-            } else {
+            // Big batches (initial pull of a drive, resync): walk the inodes the kernel
+            // knows instead of every changed row.
+            let changed: Vec<Node> = if to <= from {
                 Vec::new()
+            } else if (to - from) as usize > 4 * names.len() + 1000 {
+                let known: Vec<u64> = names.keys().copied().collect();
+                let mut v = Vec::new();
+                for ino in known {
+                    match store.node_by_ino(ino) {
+                        Ok(Some(n)) if n.local_seq > from => v.push(n),
+                        Ok(None) => {
+                            if let Some((p, n, _)) = names.remove(&ino) {
+                                entries.push((p, n));
+                                inodes.push(p);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                v
+            } else {
+                store.changed_since(from).unwrap_or_default()
             };
             for node in changed {
                 let Some((kp, kname, _)) = names.get(&node.ino).cloned() else {
