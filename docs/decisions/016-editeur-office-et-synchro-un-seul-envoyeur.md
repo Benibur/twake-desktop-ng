@@ -24,7 +24,17 @@ Option 3.
 - Après une bascule en ligne → local : rien dans le montage avant le retour du réseau (journal privé) ; au retour,
   l'éditeur écrit le fichier une fois le montage à jour de la sauvegarde finale de sa propre session, ou crée la
   copie de conflit comme nouveau fichier.
-- Sans montage : l'éditeur envoie lui-même.
+- Sans fichier dans un dossier Twake Drive du poste : l'éditeur envoie lui-même. Ce cas n'existe **qu'après une
+  bascule** en ligne → local (document récupéré dans la mémoire de l'éditeur en ligne) d'un document qui n'a pas
+  de fichier synchronisé sur ce poste (macOS avant son intégration, service arrêté) : journal privé, puis
+  `PUT If-Match` au retour.
+- Retour du réseau avec un vrai conflit (précisé par Ben le 2026-12-15) : notre version devient la copie de
+  conflit, l'original garde la version du serveur ; la fenêtre reste sur notre version (la copie, rouverte en
+  collaboratif), avec un bandeau « Modifié par … pendant votre absence : ouvrir sa version ».
+- Préférence « Édition collaborative » désactivée (toujours en local, gardée) : le verrou d'édition empêche le
+  service de remplacer le fichier ouvert ; un changement du serveur donne une copie de conflit à l'enregistrement.
+
+_Vocabulaire : le « montage » désigne le dossier Twake Drive visible dans l'explorateur (pas le cache)._
 
 ## Conséquences
 - Pas de double envoi ni de version écrasée par construction ; une seule logique de conflit pour le Drive (celle

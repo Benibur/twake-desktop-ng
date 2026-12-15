@@ -522,3 +522,14 @@
 - Décisions PWA consignées (§ 9 bis du document PWA, arbitrages § I) ; maquette Drive sans colonne
   « Disponibilité ». Nouvelle liste unique `docs/questions-en-attente.md` (31 points, recommandations).
   À faire : association des extensions Office dans l'installateur Windows.
+
+## 2026-12-15 (soir) — Tous les points en suspens tranchés
+
+Quatre passages de questions avec Ben (`questions-en-attente.md`) : PWA (cookie de session partagé, Drive en
+lecture seule hors ligne d'abord), synchro (2.1-2.8, « Récupérés » envoyé, notification sur déplacement entre
+instances), compte, Office (verrou d'édition, retéléchargement des documents en cache édités récemment, x2t
+compilé par nous, fenêtre qui reste sur notre version en cas de conflit au retour, préférence collaborative
+gardée), paquets Windows, docs (page « Accès et outils » sans mot de passe). API des sessions OnlyOffice et
+historique lors d'un déplacement entre instances : contributions à préparer avec Ben, pas de signalement.
+ADR 002, 004, 007-010, 012, 014, 018-024 acceptées, 011 reportée, décisions A1-A8 acceptées.
+Anomalie notée : sans session systemd utilisateur, relancer l'application relance le service.

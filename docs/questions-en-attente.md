@@ -22,17 +22,11 @@ parenthèses ; répondre « ok » la valide. Les développements reprennent quan
 A.1, A.2, B.1 à B.5, C.1 à C.3, D.1 (page publique sans mots de passe) et E : **oui**. ADR 002, 004, 007 à 010,
 012, 014, 018 à 024 passées en « accepté », 011 en « reporté » ; décisions A1 à A8 acceptées.
 
-## Restent à trancher
+## Tranché par Ben le 2026-12-15 (quatrième passage)
 
-- **F.1 Éditeur sans dossier Twake Drive (ADR 016).** Le cas n'existe qu'**après une bascule** en ligne → local :
-  le document vient de la mémoire de l'éditeur en ligne, pas d'un fichier du disque. S'il n'a pas de fichier dans
-  un dossier Twake Drive de ce poste (macOS avant son intégration, drive non synchronisé, service arrêté),
-  l'éditeur garde son travail dans un journal privé et l'envoie lui-même au retour du réseau. (oui ; ADR 016
-  reformulée en ce sens)
-- **F.2 Retour du réseau quand quelqu'un a modifié le document pendant la coupure.** Notre version devient une
-  copie de conflit « … (conflit Ben AAAA-MM-JJ) », l'original prend la version du serveur. La fenêtre reste sur
-  **notre travail** (la copie, rouverte en collaboratif), avec un bandeau « Modifié par Alice pendant votre
-  absence : ouvrir sa version ». Variante : rouvrir la version du serveur. (rester sur notre copie)
-- **F.3 Préférence « Édition collaborative » désactivée** (toujours en local, même en ligne) : à garder ? Si oui,
-  un changement fait sur le serveur pendant l'édition donne une copie de conflit au prochain enregistrement.
-  (la garder, pour les utilisateurs qui veulent travailler seuls)
+F.1 (éditeur qui envoie lui-même : seulement après une bascule, document sans fichier dans le dossier Twake Drive
+du poste), F.2 (retour avec vrai conflit : la fenêtre reste sur notre version, la copie de conflit rouverte en
+collaboratif, bandeau « ouvrir sa version ») et F.3 (préférence « Édition collaborative » désactivable gardée) :
+**oui**.
+
+**Plus aucun point en suspens au 2026-12-15.** Les développements reprennent.
