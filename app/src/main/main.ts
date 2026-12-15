@@ -23,6 +23,7 @@ import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
 import { diskInfo, hasTrayHost, netCheck, setLaunchAtLogin, systemChecks } from './system';
+import { startUpdater } from './updater';
 
 // ---------------------------------------------------------------- options
 const argv = process.argv.slice(1);
@@ -457,6 +458,7 @@ app.whenReady().then(async () => {
   await startMock();
   client.start();
   createTray();
+  startUpdater({ userData: USER_DATA, channel: config.get().updateChannel, log, enabled: !TEST });
   const acc = config.get().account;
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
   else if (!acc) openView('wizard');

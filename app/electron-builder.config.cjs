@@ -1,0 +1,88 @@
+// electron-builder configuration of Twake Desktop NG (Linux: deb, rpm, AppImage). Run by `bin/build linux`
+// inside the tdesk-build:22.04 container (see infra/build/Dockerfile), after `pnpm build` and `cargo build`.
+// Inputs (environment):
+//   TDESK_TWAKE_SYNC     path of the twake-sync binary to ship (required)
+//   TDESK_UPDATE_CONFIG  optional JSON file {feed, token?} copied to resources/update.json (src/main/updater.ts)
+// The version comes from the command line (-c.extraMetadata.version=…), not from package.json.
+const fs = require('node:fs');
+const path = require('node:path');
+
+const here = (...p) => path.join(__dirname, ...p);
+const twakeSync = process.env.TDESK_TWAKE_SYNC;
+if (!twakeSync || !fs.existsSync(twakeSync)) throw new Error('TDESK_TWAKE_SYNC must point to the twake-sync binary');
+const updateConfig = process.env.TDESK_UPDATE_CONFIG;
+const unit = here('packaging/linux/twake-sync.service');
+const electronVersion = require(here('node_modules/electron/package.json')).version;
+
+const fpmFiles = [`${unit}=/usr/lib/systemd/user/twake-sync.service`];
+
+/** @type {import('electron-builder').Configuration} */
+module.exports = {
+  appId: 'app.twake.desktop.ng', // distinct from cozy-desktop ("Twake Desktop", io.cozy.desktop)
+  productName: 'Twake Desktop NG',
+  executableName: 'twake-desktop-ng',
+  copyright: 'Copyright © 2026 Linagora',
+  directories: { output: 'release', buildResources: 'packaging' },
+  // The Electron binary already fetched by `node node_modules/electron/install.js`: no second download.
+  electronDist: here('node_modules/electron/dist'),
+  electronVersion,
+  // Main, preload and renderer are bundled (esbuild, vite): no node_modules in the package.
+  files: ['package.json', 'dist/**', '!dist/**/*.map', '!dist/icons/**', '!dist/main/mock-service.cjs', '!dist/main/service-client.cjs'],
+  // package.json stays a dev manifest: metadata needed by the deb/rpm targets and the desktop integration.
+  extraMetadata: {
+    homepage: 'https://github.com/Benibur/twake-desktop-ng',
+    author: { name: 'Linagora', email: 'twake-desktop@linagora.com' },
+    // Wayland app_id / X11 WM_CLASS = name of the .desktop file: windows are grouped under its icon.
+    desktopName: 'twake-desktop-ng.desktop',
+  },
+  npmRebuild: false,
+  nodeGypRebuild: false,
+  asar: true,
+  extraResources: [
+    { from: twakeSync, to: 'bin/twake-sync' },
+    { from: unit, to: 'systemd/twake-sync.service' },
+    ...(updateConfig ? [{ from: updateConfig, to: 'update.json' }] : []),
+  ],
+  artifactName: 'twake-desktop-ng-${version}-${arch}.${ext}',
+  // Update metadata (test-linux.yml) for the token-protected feed (docs/decisions/015). The app sets the
+  // feed URL itself at run time (channel chosen in the preferences); this entry only names the files.
+  publish: [{ provider: 'generic', url: 'https://updates.tdesk.dev.sonadresse.com/test', channel: 'test' }],
+  linux: {
+    target: ['deb', 'rpm', 'AppImage'],
+    category: 'Network',
+    icon: 'dist/icons',
+    synopsis: 'Votre Twake Drive dans le gestionnaire de fichiers',
+    description: 'Twake Desktop NG : le Twake Drive dans le gestionnaire de fichiers (fichiers à la demande, '
+      + 'hors ligne, synchronisation), avec le service twake-sync (FUSE 3).',
+    maintainer: 'Linagora <twake-desktop@linagora.com>',
+    vendor: 'Linagora',
+    desktop: {
+      entry: {
+        Name: 'Twake Desktop NG',
+        GenericName: 'Synchronisation Twake Drive',
+        Comment: 'Votre Twake Drive dans le gestionnaire de fichiers',
+        Keywords: 'Twake;Drive;sync;synchronisation;cloud;',
+        StartupWMClass: 'twake-desktop-ng',
+      },
+    },
+  },
+  deb: {
+    packageName: 'twake-desktop-ng',
+    // electron-builder's defaults + FUSE 3 (ADR 006: required, no fallback).
+    depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'fuse3'],
+    recommends: ['libappindicator3-1', 'gnome-keyring'],
+    afterInstall: 'packaging/linux/after-install.tpl',
+    afterRemove: 'packaging/linux/after-remove.tpl',
+    fpm: fpmFiles,
+  },
+  rpm: {
+    packageName: 'twake-desktop-ng',
+    depends: ['gtk3', 'libnotify', 'nss', 'libXScrnSaver', '(libXtst or libXtst6)', 'xdg-utils', 'at-spi2-core', '(libuuid or libuuid1)', 'libsecret', 'fuse3'],
+    afterInstall: 'packaging/linux/after-install.tpl',
+    afterRemove: 'packaging/linux/after-remove.tpl',
+    // No /usr/lib/.build-id links: they would clash with any other Electron app packaged as rpm.
+    fpm: ['--rpm-rpmbuild-define', '_build_id_links none', ...fpmFiles],
+  },
+  // AppImage: static type-2 runtime (mounts with fusermount3, no libfuse2, absent from Ubuntu 24.04+).
+  toolsets: { appimage: '1.0.3' },
+};

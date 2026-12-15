@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows infra/datasets/small/load.sh infra/e2e/session.sh
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows bin/build bin/publish bin/deploy-vms infra/datasets/small/load.sh infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh
       - name: JSON and YAML are valid
         run: |
           python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('**/*.json', recursive=True) if 'node_modules' not in f]"
@@ -82,3 +82,20 @@ jobs:
         with:
           name: e2e-app
           path: ${{ runner.temp }}/e2e-app
+
+  linux-packages:
+    # Linux packages (deb, rpm, AppImage) of twake-sync + the Electron app, built like on the server: in the
+    # tdesk-build:22.04 container (Ubuntu 22.04 baseline, ADR 006), `bin/build linux`. No update feed token in
+    # CI (public repository, docs/decisions/015): these packages do not update themselves.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the tdesk-build image
+        run: bin/build image
+      - name: Build deb, rpm and AppImage
+        run: bin/build linux --no-token --out "$RUNNER_TEMP/packages"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: ${{ runner.temp }}/packages
+          retention-days: 14

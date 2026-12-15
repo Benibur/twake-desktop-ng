@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Twake Desktop NG — publish test builds (docs/decisions/015). Served by dev-hub's Caddy:
+#   ~/tdesk-builds/site     -> https://builds.tdesk.dev.sonadresse.com  (download page, behind the SSO)
+#   ~/tdesk-builds/updates  -> https://updates.tdesk.dev.sonadresse.com (electron-updater feed, bearer token)
+# Usage: bin/publish <command>
+#   linux <version> [--channel test] [--notes TEXT] [--no-channel] [--force]
+#                     copy .tdesk-out/packages/<version> to the download page; unless --no-channel, also put
+#                     it on the update channel (installers hard-linked, then <channel>-linux.yml replaced
+#                     atomically: apps see the new version only once every file is in place)
+#   report <version>  attach the VM test report (.tdesk-out/deploy/<version>/report: report.md + screenshots)
+#   index             regenerate the download page
+#   list              published versions and the version of each channel
+# Keeps the newest $TDESK_KEEP_VERSIONS (default 8) versions on the page, the 2 newest in each channel.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ROOT="${TDESK_BUILDS_DIR:-$HOME/tdesk-builds}"
+SITE="$ROOT/site"; FEED="$ROOT/updates"
+KEEP="${TDESK_KEEP_VERSIONS:-8}"
+mkdir -p "$SITE/linux" "$FEED"
+
+channel_version() { sed -n 's/^version: //p' "$FEED/${1:-test}/${1:-test}-linux.yml" 2>/dev/null || true; }
+index() { python3 -I infra/build/builds-site.py "$SITE" "$(channel_version test)"; }
+sorted_versions() { find "$1" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -t. -k1,1n -k2,2n -k3,3n; }
+
+publish_linux() {
+  local v="${1:?version}"; shift
+  local channel=test notes="" to_channel=1 force=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --channel) channel="$2"; shift 2 ;;
+      --notes) notes="$2"; shift 2 ;;
+      --no-channel) to_channel=0; shift ;;
+      --force) force=1; shift ;;
+      *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  local src=".tdesk-out/packages/$v" dst="$SITE/linux/$v"
+  [ -f "$src/build-info.json" ] || { echo "no build in $src (bin/build linux --version $v)" >&2; exit 1; }
+  if [ -e "$dst" ] && [ "$force" = 0 ]; then echo "$v is already published (--force to replace)" >&2; exit 1; fi
+  if [ "$to_channel" = 1 ] && ! grep -q '"feedToken": true' "$src/build-info.json"; then
+    echo "warning: $v has no feed token embedded: once installed, it will not update itself" >&2
+  fi
+  rm -rf "$dst.tmp"; mkdir -p "$dst.tmp"
+  cp --reflink=auto "$src"/*.deb "$src"/*.rpm "$src"/*.AppImage "$src/SHA256SUMS" "$src/build-info.json" "$dst.tmp/"
+  [ -z "$notes" ] || printf '%s\n' "$notes" > "$dst.tmp/notes.md"
+  rm -rf "$dst"; mv "$dst.tmp" "$dst"
+  echo "page: $v"
+  if [ "$to_channel" = 1 ]; then
+    local ch="$FEED/$channel"; mkdir -p "$ch"
+    ln -f "$dst"/*.deb "$dst"/*.rpm "$dst"/*.AppImage "$ch/"
+    cp "$src/test-linux.yml" "$ch/.$channel-linux.yml.tmp"
+    mv "$ch/.$channel-linux.yml.tmp" "$ch/$channel-linux.yml"
+    # Keep the installers of the 2 newest versions (a download may be in flight during a publish).
+    local keep; keep="$(find "$ch" -maxdepth 1 -type f -name 'twake-desktop-ng-*' -printf '%f\n' \
+      | sed -E 's/^twake-desktop-ng-([0-9.]+)-.*/\1/' | sort -u -t. -k1,1n -k2,2n -k3,3n | tail -2)"
+    find "$ch" -maxdepth 1 -type f -name 'twake-desktop-ng-*' -printf '%f\n' | while read -r f; do
+      fv="$(sed -E 's/^twake-desktop-ng-([0-9.]+)-.*/\1/' <<<"$f")"
+      grep -qxF "$fv" <<<"$keep" || rm -f "$ch/$f"
+    done
+    echo "channel $channel: $v"
+  fi
+  sorted_versions "$SITE/linux" | head -n -"$KEEP" | while read -r old; do rm -rf "${SITE:?}/linux/$old"; echo "pruned $old"; done
+  index
+}
+
+report() {
+  local v="${1:?version}" src=".tdesk-out/deploy/${1:-}/report"
+  [ -d "$SITE/linux/$v" ] || { echo "$v is not published" >&2; exit 1; }
+  [ -d "$src" ] || { echo "no report in $src (bin/deploy-vms)" >&2; exit 1; }
+  rm -rf "$SITE/linux/$v/report"; mkdir -p "$SITE/linux/$v/report"
+  cp "$src"/report.md "$src"/*.png "$SITE/linux/$v/report/" 2>/dev/null || true
+  index
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  linux) publish_linux "$@" ;;
+  report) report "$@" ;;
+  index) index ;;
+  list) sorted_versions "$SITE/linux"; for c in "$FEED"/*/; do [ -d "$c" ] && echo "channel $(basename "$c"): $(channel_version "$(basename "$c")")"; done ;;
+  *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
+esac

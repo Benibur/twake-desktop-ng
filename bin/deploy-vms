@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Twake Desktop NG — deploy a Linux build into the test VMs, smoke-test it, and (optionally) test the update
+# channel end to end. The VMs must be running with their current state: `bin/vm resume ubuntu|fedora`
+# (never `bin/vm start` here: it wipes the overlay disk, i.e. the current demo).
+# Usage: bin/deploy-vms [--version N] [--update-to M] [--vms "ubuntu fedora"] [--keep-running]
+#   N  build to test (default: newest .tdesk-out/packages/*); published on the "test" channel first
+#   M  newer build (bin/build linux --version M) published during the run, to check that the installed
+#      apps see it: the AppImage must replace itself and relaunch as M; the deb/rpm apps must download it,
+#      then the downloaded package is installed with apt/dnf (what the notification click does, with pkexec)
+# Per VM: install the deb (Ubuntu) / rpm (Fedora) with sudo apt/dnf, start the PACKAGED twake-sync unit
+# (token of the test instance alice, mount ~/TwakeDriveNG), start the app in the GNOME session, check
+# (process, version, tray item, JSON-RPC socket, update feed), screenshots (QMP), logs.
+# Output: .tdesk-out/deploy/<N>/report/ (report.md + screenshots, attached to the download page) and logs/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -n "${DOCKER_HOST:-}" ] || . /etc/profile.d/devtools.sh
+VERSION="" UPDATE_TO="" VMS="ubuntu fedora" KEEP=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) VERSION="$2"; shift 2 ;;
+    --update-to) UPDATE_TO="$2"; shift 2 ;;
+    --vms) VMS="$2"; shift 2 ;;
+    --keep-running) KEEP=1; shift ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$VERSION" ] || VERSION="$(find .tdesk-out/packages -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
+PKG=".tdesk-out/packages/$VERSION"
+[ -f "$PKG/build-info.json" ] || { echo "no build $VERSION: bin/build linux" >&2; exit 1; }
+[ -z "$UPDATE_TO" ] || [ -f ".tdesk-out/packages/$UPDATE_TO/build-info.json" ] || { echo "no build $UPDATE_TO: bin/build linux --version $UPDATE_TO" >&2; exit 1; }
+OUT=".tdesk-out/deploy/$VERSION"; rm -rf "$OUT"; mkdir -p "$OUT/report" "$OUT/logs"
+REPORT="$OUT/report/report.md"
+RESULTS="$OUT/logs/results.txt"; : > "$RESULTS"
+
+UD_APP=/home/tdesk/.cache/tdesk-smoke/app        # userData of the packaged app (smoke tests only)
+UD_AI=/home/tdesk/.cache/tdesk-smoke/appimage    # userData of the AppImage
+AI=/home/tdesk/Applications/twake-desktop-ng.AppImage
+
+say() { echo "== $*"; echo "## $*" >> "$RESULTS"; }
+# Run a step of tests/packaging/vm-smoke.sh in the VM; keep its ok/FAIL lines.
+smoke() { local vm="$1"; shift; bin/vm ssh "$vm" bash -s -- "$@" < tests/packaging/vm-smoke.sh 2>&1 | sed "s/^/[$vm] /" | tee -a "$RESULTS" || true; }
+shot() { bin/vm screenshot "$1" "$OUT/report/$2.png" >/dev/null && echo "[$1] screenshot $2.png" | tee -a "$RESULTS"; }
+pkgfile() { case "$1" in ubuntu) ls "$2"/*.deb ;; *) ls "$2"/*.rpm ;; esac; }
+
+for vm in $VMS; do
+  bin/vm ssh "$vm" true 2>/dev/null || { echo "VM $vm unreachable: bin/vm resume $vm" >&2; exit 1; }
+done
+
+say "publish $VERSION on the test channel"
+bin/publish linux "$VERSION" --force --notes "Version de test $VERSION (bin/deploy-vms)." | tee -a "$RESULTS"
+
+for vm in $VMS; do
+  say "$vm: install $VERSION"
+  f="$(pkgfile "$vm" "$PKG")"
+  bin/vm ssh "$vm" "cat > /tmp/$(basename "$f")" < "$f"
+  smoke "$vm" install "/tmp/$(basename "$f")"
+  say "$vm: packaged sync service"
+  bin/stack token alice io.cozy.files | bin/vm ssh "$vm" 'umask 077; mkdir -p ~/.config/tdesk-smoke && cat > ~/.config/tdesk-smoke/tok.json'
+  smoke "$vm" service
+  say "$vm: app (first launch: wizard)"
+  bin/vm ssh "$vm" "rm -rf $UD_APP $UD_AI; mkdir -p ~/.cache/tdesk-smoke"
+  smoke "$vm" app tdesk-app /usr/bin/twake-desktop-ng "$UD_APP" 0
+  smoke "$vm" check pkg "$UD_APP" "$VERSION"
+  sleep 3; shot "$vm" "$vm-1-assistant"
+  say "$vm: app (Preferences > Avancé: version, service)"
+  smoke "$vm" app tdesk-app /usr/bin/twake-desktop-ng "$UD_APP" 0 --open=preferences --tab=adv
+  smoke "$vm" check pkg "$UD_APP" "$VERSION"
+  smoke "$vm" wait-log "$UD_APP" update-enabled "$VERSION" 20
+  sleep 4; shot "$vm" "$vm-2-preferences"
+done
+
+if [ -n "$UPDATE_TO" ]; then
+  for vm in $VMS; do
+    say "$vm: AppImage $VERSION"
+    bin/vm ssh "$vm" "mkdir -p ~/Applications && cat > $AI && chmod +x $AI" < "$(ls "$PKG"/*.AppImage)"
+    smoke "$vm" app tdesk-appimage "$AI" "$UD_AI" 1 --open=preferences --tab=adv
+    smoke "$vm" check appimage "$UD_AI" "$VERSION"
+  done
+  say "publish $UPDATE_TO on the test channel"
+  bin/publish linux "$UPDATE_TO" --force --notes "Version de test $UPDATE_TO (test de mise à jour, bin/deploy-vms)." | tee -a "$RESULTS"
+  want_sha="$(grep AppImage ".tdesk-out/packages/$UPDATE_TO/SHA256SUMS" | cut -d' ' -f1)"
+  for vm in $VMS; do
+    say "$vm: AppImage self-update to $UPDATE_TO"
+    smoke "$vm" wait-log "$UD_AI" update-downloaded "$UPDATE_TO" 300
+    smoke "$vm" wait-log "$UD_AI" start "$UPDATE_TO" 120
+    got="$(bin/vm ssh "$vm" "sha256sum $AI" | cut -d' ' -f1)"
+    if [ "$got" = "$want_sha" ]; then echo "[$vm] ok   $AI replaced by the $UPDATE_TO AppImage (sha256)"; else echo "[$vm] FAIL $AI sha256 $got != $want_sha"; fi | tee -a "$RESULTS"
+    smoke "$vm" check appimage "$UD_AI" "$UPDATE_TO"
+    sleep 4; shot "$vm" "$vm-3-appimage-mise-a-jour"
+    say "$vm: deb/rpm app downloads $UPDATE_TO, then the downloaded package is installed"
+    smoke "$vm" wait-log "$UD_APP" update-downloaded "$UPDATE_TO" 180
+    ext=$([ "$vm" = ubuntu ] && echo deb || echo rpm)
+    dl="$(bin/vm ssh "$vm" "find ~/.cache -path '*updater*' -name 'twake-desktop-ng-$UPDATE_TO*.$ext' | head -1")"
+    if [ -n "$dl" ]; then
+      echo "[$vm] ok   package downloaded by the app: $dl" | tee -a "$RESULTS"
+      smoke "$vm" stop tdesk-appimage
+      smoke "$vm" install "$dl"
+      smoke "$vm" app tdesk-app /usr/bin/twake-desktop-ng "$UD_APP" 0 --open=preferences --tab=adv
+      smoke "$vm" check pkg "$UD_APP" "$UPDATE_TO"
+      sleep 4; shot "$vm" "$vm-4-paquet-mis-a-jour"
+    else
+      echo "[$vm] FAIL no downloaded .$ext in ~/.cache/*updater*" | tee -a "$RESULTS"
+    fi
+  done
+fi
+
+for vm in $VMS; do
+  sync_unit="$(bin/vm ssh "$vm" 'cat /tmp/tdesk-sync-unit 2>/dev/null' || true)"
+  smoke "$vm" logs "$UD_APP" tdesk-app "${sync_unit:-twake-sync.service}" > "$OUT/logs/$vm-app.log" 2>&1 || true
+  smoke "$vm" logs "$UD_AI" tdesk-appimage > "$OUT/logs/$vm-appimage.log" 2>&1 || true
+  if [ "$KEEP" = 0 ]; then
+    smoke "$vm" stop tdesk-app tdesk-appimage "${sync_unit:-twake-sync.service}" >/dev/null
+  fi
+done
+
+oks=$(grep -c ' ok ' "$RESULTS" || true); fails=$(grep -c ' FAIL ' "$RESULTS" || true)
+{
+  echo "# Déploiement dans les VM — Twake Desktop NG $VERSION"
+  echo
+  echo "_$(date -u '+%Y-%m-%d %H:%M UTC') · VM : $VMS · mise à jour vers : ${UPDATE_TO:-—} · **$oks vérifications OK, $fails échec(s)**_"
+  echo
+  for p in "$OUT"/report/*.png; do [ -e "$p" ] && echo "- [$(basename "$p")]($(basename "$p"))"; done
+  echo
+  echo '```'
+  cat "$RESULTS"
+  echo '```'
+} > "$REPORT"
+bin/publish report "$VERSION" >/dev/null 2>&1 || true
+echo "== report: $REPORT ($oks ok, $fails failed); logs: $OUT/logs"
+[ "$fails" = 0 ]

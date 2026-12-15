@@ -7,3 +7,4 @@ infra/datasets/large/tree/
 .tdesk-out/
 app/dist/
 app/test-results/
+app/release/
