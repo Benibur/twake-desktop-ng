@@ -1,100 +1,69 @@
 # Questions et points à valider (liste tenue à jour)
 
-_Mise à jour : 2026-12-15. Remplace la lecture section par section de `arbitrages.md`. Pour chaque
-point : ma recommandation entre parenthèses. Répondre « ok » valide la recommandation._
+_Mise à jour : 2026-12-15, après les retours de Ben. Pour chaque point : ma recommandation entre
+parenthèses ; répondre « ok » la valide. Les développements reprennent quand tout est répondu._
 
-## 1. Applications Twake en mode PWA (dossier `architecture/applications-pwa.md`, ADR 018)
+## Tranché par Ben le 2026-12-15 (second passage)
 
-Déjà tranché par Ben le 2026-12-15 : une fenêtre par application et liens entre applications (ok) ;
-principe de l'interception pour Drive hors ligne (ok) ; **lanceur = toutes les applications installées**
-sur l'espace (une application sans mode hors ligne reste une page web dans une fenêtre) ; **colonne
-« Disponibilité » retirée** de la maquette (Drive web utilisé sans modification) ; **retour du réseau :
-rechargement automatique** de la fenêtre Drive, avec une information visible pour l'utilisateur ;
-**rapports d'erreur vers `errors.cozycloud.cc` bloqués** dans nos fenêtres ; **documents Office ouverts
-depuis Drive → éditeur de Twake Desktop NG**, et association des extensions docx/xlsx/pptx à l'application
-(faite sous Linux par le paquet ; à faire dans l'installateur Windows).
+- **PWA** : 1.1 cookie de session web gardé dans la session partagée des fenêtres d'applications (ok) ;
+  1.2 fenêtre Drive **en lecture seule hors ligne** dans un premier temps (ok) ; 1.3 ADR 018 acceptée.
+- **Synchro** : 2.1 gzip, 2.2 heure locale, 2.3 et 2.4 masquer, 2.5 réseau interne Docker, 2.7 cache noyau 5 s :
+  ok. 2.6 et 2.8 : sous réserve des explications ci-dessous.
+- **Compte** : 3.1 à 3.4 ok (ADR 023 acceptée).
+- **Paquets, Windows** : 5.1 à 5.8 ok (ADR 024 acceptée).
+- **6.1 API des sessions OnlyOffice** : ne pas l'adresser à l'équipe cozy-stack ; on la développera ensemble et
+  on proposera une contribution.
+- **6.2 Déplacement vers le drive partagé d'une autre instance** : pas de signalement, mais une **contribution** :
+  lors du déplacement dans Drive web, une fenêtre de dialogue prévient que les membres du partage auront accès au
+  document et propose de transmettre ou non l'historique du document.
 
-Reste à trancher :
+## Restent à trancher
 
-- **1.1 Session web partagée.** Pour ouvrir Drive, Paramètres, etc. sans redemander le mot de passe, il
-  faut garder le **cookie de session web** obtenu quand l'utilisateur se connecte dans l'assistant. Au
-  lot 6, la page de connexion de l'assistant tourne dans une session jetable : le cookie est perdu, et
-  chaque fenêtre d'application redemanderait la connexion. Proposition : faire tourner la connexion de
-  l'assistant dans la session persistante partagée par les fenêtres d'applications (comme « se souvenir
-  de moi » dans un navigateur). Le jeton de l'appareil (OAuth, ADR 015) reste séparé et n'est jamais
-  donné aux pages web. Conséquence : le cookie est conservé sur le disque dans le profil de l'application,
-  comme dans un navigateur. (oui)
-- **1.2 Écritures hors ligne dans la fenêtre Drive.** Hors ligne, l'utilisateur peut-il, **dans la
-  fenêtre Drive**, créer un dossier, renommer, déplacer, supprimer, importer un fichier ? Option v1 : oui
-  tout de suite. Option prudente : **lecture seule d'abord** (parcourir, ouvrir, télécharger ; les boutons
-  d'écriture affichent « disponible au retour du réseau »), puis les écritures à l'étape suivante (§ 8.4 du
-  plan). Dans les deux cas, l'utilisateur peut déjà tout faire hors ligne dans l'explorateur de fichiers.
-  (lecture seule d'abord, écritures juste après)
-- **1.3 Valider l'ADR 018** une fois 1.1 et 1.2 tranchés. (oui)
+### A. Cycle de vie (ADR 004)
+- **A.1 « Quitter » dans le menu de l'icône** : aujourd'hui il ferme l'interface ; le service de synchro continue
+  (le dossier Twake Drive reste disponible dans l'explorateur). L'arrêter ferait disparaître le dossier de
+  l'explorateur. (garder ce comportement, et le dire dans le menu : « Quitter (la synchronisation continue) » ;
+  l'arrêt de la synchro reste « Suspendre » ou la déconnexion)
+- **A.2 Anomalie trouvée** : sous Linux **sans session systemd utilisateur** (rare : conteneurs, certaines
+  sessions distantes), relancer l'application relance le service. À corriger. (oui)
 
-## 2. Moteur de synchro
+### B. OnlyOffice (ADR 007, 016)
+- **B.1 Vocabulaire** : remplacer « montage » par « dossier Twake Drive » dans les documents. (oui)
+- **B.2 Bascule sans faux conflit** : la règle « une version de notre propre lignée n'est pas un conflit » est déjà
+  appliquée (voir l'explication) ; la rendre exacte grâce à l'API des sessions (6.1). (oui)
+- **B.3 Verrou d'édition (4.1)** dans le service de synchro. (oui)
+- **B.4 Documents édités récemment (4.2, reformulé)** : quand le serveur OnlyOffice enregistre une nouvelle
+  version d'un document que l'utilisateur vient d'éditer **et qui était dans le cache**, le service télécharge
+  cette nouvelle version au lieu de laisser une version périmée. Rien ne change pour les autres fichiers (règle
+  normale du cache). (oui)
+- **B.5 Compiler x2t nous-mêmes (4.3)**. (oui)
 
-- **2.1 Compression gzip** sur les mandataires de la plateforme (le client l'accepte déjà). (oui ; à
-  proposer à l'équipe plateforme pour la production)
-- **2.2 Date des copies de conflit** « (conflit Claire AAAA-MM-JJ) » : en heure locale plutôt qu'en UTC.
-  (heure locale)
-- **2.3 Dossier technique « Partages reçus »** de la plateforme : le masquer et montrer les partages à
-  leur place logique. (masquer)
-- **2.4 Raccourci « Drive Équipe.url »** déposé par la plateforme à la racine : le masquer dans le
-  montage, puisque le drive apparaît sous « Drives partagés ». (masquer)
-- **2.5 Référence des mesures** : réseau interne Docker (le chemin public du banc de test plafonne à
-  1,2 Mo/s à cause du Docker rootless). (d'accord)
-- **2.6 Dossier « Récupérés »** (contenus sauvés après un plantage ou un partage révoqué) : dossier
-  ordinaire du Drive, envoyé sur le serveur (fait ; compte dans le quota), ou local seulement. (envoyé)
-- **2.7 Durée de validité du cache noyau** de 5 s, sans effet visible grâce aux notifications. (oui)
-- **2.8 Valider les ADR 019 à 022** (déplacements entre drives, noms entre systèmes, « Récupérés »,
-  invalidation du cache noyau). (oui)
+### C. Synchro (2.6, 2.8, ADR 019 à 022)
+- **C.1 Dossier « Récupérés »** envoyé sur le serveur. (oui)
+- **C.2 Déplacement entre instances depuis le poste** : dans l'explorateur, aucune fenêtre de dialogue n'est
+  possible (un glisser-déposer est un simple renommage). En attendant la contribution 6.2 : faire le
+  déplacement et afficher une **notification** (« déplacé dans le drive d'Alice : les membres y ont accès,
+  l'historique n'a pas suivi »). Quand la plateforme saura transmettre l'historique : le transmettre par
+  défaut ? (notification maintenant ; historique transmis par défaut ensuite)
+- **C.3 Valider les ADR 019 à 022** après les explications. (oui)
 
-## 3. Compte, service, application
+### D. Documentation
+- **D.1 Page « Accès et outils »** sur le site de documentation : VM (adresses des visionneuses, SSH, RDP),
+  instances de test, commandes utiles. Le dépôt est public : **pas de mot de passe dans la page**, seulement la
+  commande qui l'affiche (`bin/stack passwords`, `bin/vm user-password`…). Variante : une page privée servie
+  depuis `~/.config/tdesk` derrière Authelia, jamais dans le dépôt. (page publique sans mots de passe ; je te
+  donne les mots de passe à la demande)
 
-- **3.1 Nom de l'appareil** dans le compte Twake : « Twake Desktop NG (<nom de la machine>) ». (oui)
-- **3.2 Session sans trousseau** (connexion automatique au poste) : laisser gnome-keyring demander de
-  créer un trousseau à la première connexion. (oui, comme Chrome)
-- **3.3 Déconnexion** : archiver les données locales (base, cache) dans un dossier daté, sans jamais
-  perdre le dossier « en attente d'envoi ». (archiver)
-- **3.4 Valider l'ADR 023** : sous GNOME Wayland, l'application tourne sous XWayland pour que ses
-  fenêtres passent au premier plan. (oui, en attendant mieux côté Electron)
+### E. ADR et décisions encore « proposées », appliquées depuis
+- **002** VFS par plateforme (Cloud Files sous Windows, File Provider sous macOS, FUSE sous Linux).
+- **004** après A.1.
+- **007** après les explications (texte corrigé).
+- **008** VM QEMU/KVM en conteneurs rootless ; **009** stack de test publiée sous `*.cozy.tdesk` ;
+  **010** affichage déporté (RDP, visionneuses web) ; **011** macOS (reporté, statut « reporté ») ;
+  **012** build, CI, signature reportée, distribution par builds/updates.tdesk.
+- **014** Windows par `windows-rs` et compilation croisée GNU, après les explications.
+- **A1 à A8** (première nuit) : VM depuis les images cloud, Windows par dockur, RDP GNOME en connexion à
+  distance, ports 8230-8236, copie sur écriture btrfs désactivée sur les disques de VM, jeux `sharing` et
+  `large` faits plus tard (faits depuis), squelette de CI, drapeaux Office posés à chaque remise à zéro.
 
-## 4. Éditeur Office
-
-- **4.1 Verrou d'édition** dans le service (`edit.begin/end`) : pendant l'édition locale d'un document, le
-  service ne rapatrie pas une version distante par-dessus. (`item.info` existe déjà sous Windows.) (oui)
-- **4.2 Garder en cache les documents ouverts récemment** dans l'éditeur, pour qu'ils restent
-  disponibles hors ligne malgré la sauvegarde tardive du serveur OnlyOffice. (oui)
-- **4.3 Compiler nous-mêmes x2t en WebAssembly** depuis ONLYOFFICE/core avant la première diffusion
-  (celui de CryptPad dérive d'Euro-Office). (oui)
-
-## 5. Paquets, mises à jour, Windows
-
-- **5.1 Dépôt apt/dnf signé** : plus tard, avec la clé GPG du projet. (plus tard)
-- **5.2 Extension AppIndicator dans la VM Fedora** pour y tester l'icône de barre système. (oui)
-- **5.3 Démarrage du service Windows par la clé « Run »** de l'utilisateur (sans droits administrateur).
-  (oui)
-- **5.4 Jeton du canal de mise à jour sous Windows** : fichier déposé à la main tant que les installateurs
-  viennent de la CI publique. (oui)
-- **5.5 Signature Windows** : attendre le vrai certificat. (attendre)
-- **5.6 Numéros de version** `aa.MMjj.HHmm` (compatibles Windows) pour Linux et Windows. (oui, avant une
-  diffusion plus large)
-- **5.7 Fonctions Windows qui exigent une identité de paquet** (panneau d'état de l'Explorateur,
-  commandes de menu propres) : les essayer avec un paquet MSIX signé par un certificat de test. (plus tard,
-  avec la signature)
-- **5.8 Valider l'ADR 024** (service Windows, installateur, mise à jour). (oui)
-
-## 6. Plateforme Twake (équipe cozy-stack)
-
-- **6.1 Proposer la spécification de l'API des sessions OnlyOffice** (`specs/api-sessions-onlyoffice.md`)
-  comme projet indépendant. (oui ; dis-moi à qui l'adresser)
-- **6.2 Signaler** que le déplacement vers un drive partagé d'une autre instance copie puis détruit la
-  source (nouvel identifiant, historique perdu). (oui)
-
-## 7. ADR encore marquées « proposé » mais appliquées depuis
-
-002 (VFS par plateforme), 004 (barre système), 007 (OnlyOffice), 008 à 012 (environnement de test, CI,
-distribution), 014 (Windows avec `windows-rs`) : elles décrivent ce qui est construit et testé.
-**Les passer en « accepté » en bloc ?** (oui) — de même que les décisions A1 à A8 de la première nuit
-(implicitement validées avec le lot 1).
+(toutes acceptées)

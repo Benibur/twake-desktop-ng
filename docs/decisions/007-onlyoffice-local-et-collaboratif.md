@@ -28,7 +28,9 @@ Versions des éditeurs alignées sur celle du serveur de la plateforme.
 
 ## Conséquences
 - Une seule fenêtre intégrée, avec indicateur de mode et bascule maîtrisée.
-- Imitation d'un protocole non documenté à maintenir à chaque version d'OnlyOffice.
+- Imitation du protocole interne entre les éditeurs et le Document Server (socket.io) : son code est ouvert
+  (dépôts `server` et `sdkjs`, AGPLv3), c'est ce qui permet de l'imiter, mais il n'a ni spécification publique
+  ni garantie de stabilité ; à revérifier à chaque version d'OnlyOffice (tests `bin/e2e office`).
 - Obligations AGPLv3 et conditions supplémentaires : mentions ONLYOFFICE visibles dans l'interface,
   publication des sources, aucun usage de la marque.
 - Taille de l'application augmentée (environ 100 à 200 Mo, à mesurer).
