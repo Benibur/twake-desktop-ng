@@ -25,4 +25,4 @@ tungstenite = { version = "0.30.0", default-features = false, features = ["hands
 secret-service = { version = "6.0.0", features = ["crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_SystemInformation"] }

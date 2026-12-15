@@ -434,7 +434,7 @@ fn set_aside_foreign_root(root: &Path, local_db: &Path) -> Result<()> {
     }
     let stamp = format!(
         "{} {}",
-        twake_core::util::today_utc(),
+        twake_core::util::today_local(),
         engine::now() % 86400
     );
     let name = root

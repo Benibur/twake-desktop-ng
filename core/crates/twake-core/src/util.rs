@@ -87,17 +87,39 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
     Some(days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se - offset)
 }
 
-/// Today's date (UTC) as "YYYY-MM-DD" (conflict copy names).
-pub fn today_utc() -> String {
+/// Today's date in the user's time zone as "YYYY-MM-DD" (conflict copies, recovered files, set-aside
+/// folders): the calendar day the user sees, not UTC (Ben, 2026-12-15, 2.2). Same rule as the UI
+/// (`conflictName` in app/src/office/platform.ts).
+#[cfg(unix)]
+pub fn today_local() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| d.as_secs() as libc::time_t)
         .unwrap_or(0);
-    let (y, m, d) = civil_from_days(secs.div_euclid(86400));
-    format!("{y:04}-{m:02}-{d:02}")
+    // SAFETY: localtime_r only writes into `tm`, which outlives the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+        let (y, m, d) = civil_from_days((secs as i64).div_euclid(86400));
+        return format!("{y:04}-{m:02}-{d:02}");
+    }
+    format!(
+        "{:04}-{:02}-{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday
+    )
+}
+
+/// Today's date in the user's time zone as "YYYY-MM-DD" (see the Unix version).
+#[cfg(windows)]
+pub fn today_local() -> String {
+    // SAFETY: GetLocalTime has no preconditions.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
 /// Inverse of [`days_from_civil`] (Howard Hinnant's algorithm).
+#[cfg_attr(windows, allow(dead_code))]
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
@@ -149,6 +171,52 @@ mod tests {
         assert_eq!(parse_rfc3339("garbage"), None);
         assert_eq!(civil_from_days(1797199169 / 86400), (2026, 12, 13));
         assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(today_utc().len(), 10);
+        assert_eq!(today_local().len(), 10);
+    }
+
+    /// Helper run in a child process with a given TZ (see `today_is_local_date`).
+    #[test]
+    #[ignore]
+    fn print_today_local() {
+        println!("TODAY={}", today_local());
+    }
+
+    /// Conflict copy dates follow the local time zone: UTC+14 and UTC-12 are always on different
+    /// days, and each must match `date +%F` in that zone (POSIX TZ strings: no tzdata needed).
+    #[cfg(unix)]
+    #[test]
+    fn today_is_local_date() {
+        let ours = |tz: &str| {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "util::tests::print_today_local", "--ignored", "--nocapture"])
+                .env("TZ", tz)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.lines()
+                .find_map(|l| l.strip_prefix("TODAY="))
+                .unwrap_or_else(|| panic!("no output for {tz}: {text}"))
+                .to_string()
+        };
+        let date = |tz: &str| {
+            let out = std::process::Command::new("date")
+                .arg("+%F")
+                .env("TZ", tz)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let mut seen = Vec::new();
+        for tz in ["XST-14", "YST12"] {
+            // (the two commands may straddle midnight in that zone: one retry)
+            let (mut got, mut want) = (ours(tz), date(tz));
+            if got != want {
+                (got, want) = (ours(tz), date(tz));
+            }
+            assert_eq!(got, want, "TZ={tz}");
+            seen.push(got);
+        }
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert_ne!(seen[0], seen[1], "UTC+14 and UTC-12 give the same day: not local time");
     }
 }

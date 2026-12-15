@@ -210,7 +210,7 @@ pub fn recover_file(
     size: u64,
 ) -> Result<u64> {
     let dir = recovered_dir(store, sub)?;
-    let date = crate::util::today_utc();
+    let date = crate::util::today_local();
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),

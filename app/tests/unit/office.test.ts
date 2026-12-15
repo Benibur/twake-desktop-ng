@@ -106,6 +106,20 @@ describe('helpers', () => {
     expect(conflictName('Plan de lancement.docx', 'Claire', d)).toBe('Plan de lancement (conflit Claire 2026-12-15).docx');
     expect(conflictName('Plan.docx', 'Claire', d, 2)).toBe('Plan (conflit Claire 2026-12-15 2).docx');
   });
+  it('dates conflict copies in local time, not UTC (2.2)', () => {
+    const saved = process.env.TZ;
+    try {
+      const d = new Date('2026-12-15T23:30:00Z');
+      process.env.TZ = 'Europe/Paris'; // 00:30 on the 16th
+      expect(conflictName('Plan.docx', 'Claire', d)).toBe('Plan (conflit Claire 2026-12-16).docx');
+      process.env.TZ = 'America/New_York'; // 18:30 on the 15th
+      expect(conflictName('Plan.docx', 'Claire', d)).toBe('Plan (conflit Claire 2026-12-15).docx');
+      process.env.TZ = 'Pacific/Kiritimati'; // UTC+14
+      expect(conflictName('Plan.docx', 'Claire', new Date('2026-12-31T12:00:00Z'))).toBe('Plan (conflit Claire 2027-01-01).docx');
+    } finally {
+      if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved;
+    }
+  });
   it('x2t version-matching rule', () => {
     expect(x2tCompat('10.0.0-169', 'DOCY;v5')).toEqual({ ok: true, level: 'format' });
     expect(x2tCompat('9.3.1', 'XLSY;v2')).toEqual({ ok: true, level: 'exact' });
