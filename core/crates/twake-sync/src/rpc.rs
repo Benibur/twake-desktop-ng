@@ -5,6 +5,13 @@
 //! Methods: `status`, `activity`, `ops.list`, `conflicts.list`, `conflicts.resolve`, `pin`,
 //! `unpin`, `pause`, `resume`, `settings.get`, `settings.set`, `subscribe` (then the server
 //! pushes `event` notifications: `{"type": "activity", ...}` and `{"type": "status", ...}`).
+//!
+//! For the office editor (ADR 016): `item.info {path | local_path | id}` (server id, revision,
+//! state: what the extended attributes give, without `getfattr`), `edit.begin {id, lease_s}`
+//! / `edit.end {id}` (edit lock: server changes to the file are held back while it is open in
+//! the local editor; the lock is a lease renewed by calling `edit.begin` again, and is dropped
+//! when the connection that took it closes) and `cache.keep_fresh {id, duration_s}` (new
+//! server versions of a recently edited document are downloaded into the cache at once).
 
 use crate::engine::{Shared, Wake};
 use serde_json::{Value, json};
@@ -13,7 +20,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use twake_core::planner::Resolution;
 use twake_core::settings::Settings;
@@ -37,13 +44,17 @@ pub fn serve(path: &Path, shared: Arc<Shared>) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("rpc".into())
         .spawn(move || {
+            static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { continue };
                 let shared = shared.clone();
+                let conn_id = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
                 std::thread::spawn(move || {
-                    if let Err(e) = handle(conn, &shared) {
+                    if let Err(e) = handle(conn, &shared, conn_id) {
                         tracing::debug!("rpc connection closed: {e}");
                     }
+                    // Edit locks do not outlive the editor's connection.
+                    shared.unlock_conn(conn_id);
                 });
             }
         })?;
@@ -73,7 +84,7 @@ impl From<twake_core::Error> for RpcError {
     }
 }
 
-fn handle(conn: UnixStream, shared: &Arc<Shared>) -> std::io::Result<()> {
+fn handle(conn: UnixStream, shared: &Arc<Shared>, conn_id: u64) -> std::io::Result<()> {
     let mut out = conn.try_clone()?;
     let reader = BufReader::new(conn);
     let mut store = Store::open(&shared.db_path).map_err(std::io::Error::other)?;
@@ -103,7 +114,7 @@ fn handle(conn: UnixStream, shared: &Arc<Shared>) -> std::io::Result<()> {
             )?;
             return stream_events(&mut out, &store, shared, &params);
         }
-        let resp = match dispatch(&mut store, shared, &method, &params) {
+        let resp = match dispatch(&mut store, shared, conn_id, &method, &params) {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err(e) => {
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": e.code, "message": e.message}})
@@ -204,6 +215,10 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
             json!(store.conflicts(true).map(|c| c.len()).unwrap_or(0)),
         );
         o.insert("paused".into(), json!(paused));
+        o.insert(
+            "edit_locks".into(),
+            json!(shared.edit_locks.lock().unwrap().len()),
+        );
         o.insert("offline".into(), json!(shared.net.recently_offline()));
         o.insert("metered".into(), json!(shared.net.metered()));
         o.insert(
@@ -306,13 +321,14 @@ fn tree_list(store: &Store, params: &Value) -> Result<Value, RpcError> {
 /// sent are never in the cache (pending folder).
 fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
     let entries = if params["all"].as_bool() == Some(true) {
+        store.clear_keep_fresh(true)?;
         store
             .cache_eviction_candidates(usize::MAX >> 1)?
             .into_iter()
             .map(|e| (e.id, e.path, e.size))
             .collect::<Vec<_>>()
     } else {
-        let n = target(store, params)?;
+        let n = target_any(store, shared, params)?;
         if n.pinned {
             store.set_pinned(n.ino, false)?;
             store.log_activity("unpin", json!({"path": store.path_of(&n)?, "id": n.id}))?;
@@ -323,7 +339,11 @@ fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, 
                 format!("kept on this device by the folder {}", store.path_of(&a)?),
             ));
         }
-        store.cache_entries_under(&n.id)?
+        let entries = store.cache_entries_under(&n.id)?;
+        for (id, _, _) in &entries {
+            store.set_keep_fresh(id, None)?;
+        }
+        entries
     };
     let (mut files, mut bytes) = (0u64, 0u64);
     for (id, path, size) in entries {
@@ -390,9 +410,69 @@ fn target(store: &Store, params: &Value) -> Result<Node, RpcError> {
     n.ok_or_else(|| err(-32004, "no such item"))
 }
 
+/// Like [`target`], also accepting `{"local_path": "/home/u/Twake Drive/Docs/x"}` (a path in
+/// the mount, with the local names the mount shows).
+fn target_any(store: &Store, shared: &Shared, params: &Value) -> Result<Node, RpcError> {
+    let Some(lp) = params["local_path"].as_str() else {
+        return target(store, params);
+    };
+    let mp = shared
+        .mountpoint
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| err(-32000, "not mounted"))?;
+    let abs = std::path::absolute(lp).map_err(|e| err(-32602, e.to_string()))?;
+    let rel = abs
+        .strip_prefix(&mp)
+        .map(Path::to_path_buf)
+        .or_else(|_| {
+            // Through a symbolic link (e.g. ~/Twake Drive -> the mount point).
+            let parent = abs.parent().ok_or(())?;
+            let canon = std::fs::canonicalize(parent).map_err(|_| ())?;
+            let rel = canon.strip_prefix(&mp).map_err(|_| ())?;
+            Ok::<_, ()>(rel.join(abs.file_name().ok_or(())?))
+        })
+        .map_err(|_| err(-32004, format!("{lp}: not in the Twake Drive folder")))?;
+    let mut cur = store
+        .node_by_id(twake_core::ROOT_DIR_ID)?
+        .ok_or_else(|| err(-32004, "no such item"))?;
+    for part in rel.iter() {
+        let name = part.to_str().ok_or_else(|| err(-32004, "no such item"))?;
+        cur = store
+            .lookup_child(&cur.id, name)?
+            .ok_or_else(|| err(-32004, "no such item"))?;
+    }
+    Ok(cur)
+}
+
+/// `item.info`: what the office editor needs to know about a file of the mount.
+fn item_info(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
+    let n = target_any(store, shared, params)?;
+    let path = store.path_of(&n)?;
+    let local_path = shared.mountpoint.lock().unwrap().as_ref().map(|mp| {
+        let mut p = mp.clone();
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            p.push(twake_core::names::local_name(part).as_ref());
+        }
+        p
+    });
+    let state = crate::fs::item_state(store, shared, &n)?;
+    let lock = shared.edit_lock(&n.id);
+    Ok(
+        json!({"id": n.id, "rev": n.rev, "path": path, "local_path": local_path,
+        "name": n.name, "type": if n.is_dir() { "directory" } else { "file" },
+        "size": n.size, "md5": n.md5, "state": state,
+        "edit_lock": lock.map(|l| json!({"since": l.since, "until": l.until})),
+        "held_rev": store.held_rev(&n.id)?,
+        "keep_fresh_until": store.keep_fresh_until(&n.id)?}),
+    )
+}
+
 fn dispatch(
     store: &mut Store,
     shared: &Arc<Shared>,
+    conn_id: u64,
     method: &str,
     params: &Value,
 ) -> Result<Value, RpcError> {
@@ -444,7 +524,7 @@ fn dispatch(
             json!({"resolved": id})
         }
         "pin" | "unpin" => {
-            let n = target(store, params)?;
+            let n = target_any(store, shared, params)?;
             store.set_pinned(n.ino, method == "pin")?;
             store.log_activity(method, json!({"path": store.path_of(&n)?, "id": n.id}))?;
             shared.wake(Wake::Api);
@@ -477,6 +557,52 @@ fn dispatch(
             json!({"paused": pause, "paused_until": until})
         }
         "tree.list" => tree_list(store, params)?,
+        "item.info" => item_info(store, shared, params)?,
+        "edit.begin" => {
+            let n = target_any(store, shared, params)?;
+            if n.is_dir() {
+                return Err(err(-32602, "not a file"));
+            }
+            let lease = params["lease_s"]
+                .as_f64()
+                .unwrap_or(crate::engine::EDIT_LEASE_S);
+            let renewed = shared.edit_lock(&n.id).is_some();
+            let l = shared.lock_edit(&n.id, conn_id, lease);
+            if !renewed {
+                tracing::info!(id = %n.id, lease, "edit lock taken");
+                store.log_activity(
+                    "edit_begin",
+                    json!({"path": store.path_of(&n)?, "id": n.id}),
+                )?;
+            }
+            json!({"id": n.id, "rev": n.rev, "locked": true, "since": l.since, "until": l.until,
+                "lease_s": l.until - twake_core::util::now_s()})
+        }
+        "edit.end" => {
+            let n = target_any(store, shared, params)?;
+            let released = shared.unlock_edit(&n.id);
+            let held = store.held_rev(&n.id)?;
+            if released {
+                tracing::info!(id = %n.id, held = ?held, "edit lock released");
+                store.log_activity(
+                    "edit_end",
+                    json!({"path": store.path_of(&n)?, "id": n.id, "held_rev": held}),
+                )?;
+            }
+            // The engine applies the held server change (if any) at its next cycle (woken now).
+            json!({"id": n.id, "released": released, "held_rev": held})
+        }
+        "cache.keep_fresh" => {
+            let n = target_any(store, shared, params)?;
+            if n.is_dir() {
+                return Err(err(-32602, "not a file"));
+            }
+            let d = params["duration_s"].as_f64().unwrap_or(KEEP_FRESH_S);
+            let until = (d > 0.0).then(|| twake_core::util::now_s() + d.min(KEEP_FRESH_MAX_S));
+            store.set_keep_fresh(&n.id, until)?;
+            shared.wake(Wake::Api);
+            json!({"id": n.id, "until": until})
+        }
         "cache.list" => {
             let limit = params["limit"].as_u64().unwrap_or(20).min(500) as usize;
             json!(store.cache_largest(limit)?)
@@ -505,6 +631,10 @@ fn dispatch(
         other => return Err(err(-32601, format!("method not found: {other}"))),
     })
 }
+
+/// Default and maximum duration of a "keep fresh" mark (`cache.keep_fresh`).
+pub const KEEP_FRESH_S: f64 = 7.0 * 86400.0;
+pub const KEEP_FRESH_MAX_S: f64 = 90.0 * 86400.0;
 
 /// "Keep mine" needs the content of the conflict copy on this device: download it if it
 /// was already uploaded and evicted.

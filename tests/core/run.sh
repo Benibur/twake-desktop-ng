@@ -16,7 +16,8 @@
 #        ONLY=keyring              account in the Secret Service + token refresh (instance ui, bin/stack account)
 #        ONLY=drives|inval|names|recovery|bigfile|nm  (2026-12-15 gaps; claire, or bob/alice of the
 #                                  "sharing" dataset); ONLY=revoke is destructive (bin/stack reset sharing after)
-#        SIZE_MB=<n>               size of the bigfile test (default 2048; use a disk-backed outdir, not tmpfs)
+#        ONLY=editlock             office editor <-> service (item.info, edit.begin/end, cache.keep_fresh), claire
+#        SIZE_MB=<n>              size of the bigfile test (default 2048; use a disk-backed outdir, not tmpfs)
 #        TRIALS=<n>                trials of the inval measurement (default 10)
 # Lot 5: conflicts-in-container.sh (planner rules, pending folder, rm -r, resolution via the API),
 #        cache-in-container.sh (pinning, LRU eviction, xattr states, JSON-RPC API, pause, offline event).

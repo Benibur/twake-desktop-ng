@@ -118,6 +118,23 @@ CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+-- Server changes held back while the file is open in the local office editor (edit lock,
+-- `edit.begin`): applied once the lock is released, or as soon as the file has a local edit
+-- (the planner then makes the conflict copy). One row per item: the latest change wins.
+CREATE TABLE IF NOT EXISTS held_changes (
+  id       TEXT PRIMARY KEY,                -- server id
+  feed     TEXT NOT NULL,
+  rev      TEXT NOT NULL,                   -- revision held back ('' for a deletion)
+  change   TEXT NOT NULL,                   -- the changes-feed row, JSON
+  held_at  REAL NOT NULL
+);
+-- "Keep fresh" marks set by the office editor on documents edited recently (`cache.keep_fresh`):
+-- a new server version (e.g. written by the OnlyOffice Document Server) is downloaded into
+-- the cache at once, and the content is not evicted, until `until` (Unix seconds).
+CREATE TABLE IF NOT EXISTS keep_fresh (
+  id     TEXT PRIMARY KEY,
+  until  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS shares (
   sharing_id TEXT PRIMARY KEY,
   kind       TEXT NOT NULL,                 -- folder (synchronized sharing) | drive (shared drive)
@@ -360,6 +377,8 @@ pub struct ApplyStats {
     pub upserts: u64,
     pub unchanged: u64,
     pub deletes: u64,
+    /// Changes held back by an edit lock (see [`Store::set_edit_locked`]).
+    pub held: u64,
 }
 
 /// Counts of the tree reachable from the root (what the mount shows).
@@ -379,6 +398,9 @@ pub struct Store {
     /// Inodes of rows deleted by the changes feed since the last [`Store::take_gone`]
     /// (kernel cache invalidation).
     gone: std::cell::RefCell<Vec<u64>>,
+    /// Server ids under an edit lock (office editor): a server change to such a file, while
+    /// it has no local edit, is held back in `held_changes` instead of being applied.
+    edit_locked: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
 pub(crate) fn now() -> i64 {
@@ -521,6 +543,7 @@ impl Store {
         Ok(Self {
             conn,
             gone: Default::default(),
+            edit_locked: Default::default(),
         })
     }
 
@@ -586,102 +609,10 @@ impl Store {
         feed: &str,
         page: &ChangesPage,
     ) -> Result<(ApplyStats, Vec<String>)> {
+        let locked = self.edit_locked.borrow().clone();
         let tx = self.conn.transaction()?;
-        let mut seq: i64 = {
-            let v: String =
-                tx.query_row("SELECT value FROM meta WHERE key = 'local_seq'", [], |r| {
-                    r.get(0)
-                })?;
-            v.parse().unwrap_or(0)
-        };
-        let mut stats = ApplyStats::default();
-        let mut obsolete = Vec::new();
-        let mut gone_inos: Vec<u64> = Vec::new();
-        {
-            let mut upsert = tx.prepare_cached(
-                "INSERT INTO nodes (id, parent_id, name, kind, size, md5, mime, executable, rev, \
-                                    mtime, trashed, remote_seq, local_seq, feed) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
-                 ON CONFLICT (id) DO UPDATE SET \
-                   parent_id = excluded.parent_id, name = excluded.name, kind = excluded.kind, \
-                   size = excluded.size, md5 = excluded.md5, mime = excluded.mime, \
-                   executable = excluded.executable, rev = excluded.rev, mtime = excluded.mtime, \
-                   trashed = excluded.trashed, remote_seq = excluded.remote_seq, \
-                   local_seq = excluded.local_seq, feed = excluded.feed \
-                 WHERE nodes.rev IS NOT excluded.rev",
-            )?;
-            // A clean node is dropped; a node with local changes is kept as "gone on the
-            // server" (remote trashed, empty rev): the planner restores it with the local data.
-            // (A shared drive feed reports every change of the owner outside the drive as a
-            // deletion: only rows of this feed are concerned.)
-            let mut delete = tx.prepare_cached(
-                "DELETE FROM nodes WHERE id = ?1 AND feed = ?2 AND b_rev IS NULL \
-                 AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND state != 'failed') \
-                 RETURNING ino",
-            )?;
-            let mut gone = tx.prepare_cached(
-                "UPDATE nodes SET trashed = 1, rev = '', local_seq = ?2 WHERE id = ?1 AND feed = ?3",
-            )?;
-            // Root of a shared drive: shown under the local "Drives partagés" folder.
-            let drive_root: Option<String> = match crate::drive_of(feed) {
-                Some(sid) => tx
-                    .query_row(
-                        "SELECT root_id FROM shares WHERE sharing_id = ?1",
-                        params![sid],
-                        |r| r.get(0),
-                    )
-                    .optional()?,
-                None => None,
-            };
-            let mut del_cache =
-                tx.prepare_cached("DELETE FROM cache WHERE id = ?1 RETURNING path")?;
-            for change in &page.results {
-                stats.changes += 1;
-                if change.is_deleted() {
-                    if change.id == ROOT_DIR_ID {
-                        continue; // never drop the root
-                    }
-                    let dropped: Vec<i64> = delete
-                        .query_map(params![change.id, feed], |r| r.get(0))?
-                        .collect::<rusqlite::Result<_>>()?;
-                    let n = dropped.len() as u64;
-                    gone_inos.extend(dropped.into_iter().map(|i| i as u64));
-                    if n == 0 {
-                        seq += 1;
-                        gone.execute(params![change.id, seq, feed])?;
-                        continue;
-                    }
-                    stats.deletes += n;
-                    let paths: Vec<String> = del_cache
-                        .query_map(params![change.id], |r| r.get(0))?
-                        .collect::<rusqlite::Result<_>>()?;
-                    obsolete.extend(paths);
-                    continue;
-                }
-                let Some(doc) = change.doc.as_ref() else {
-                    continue;
-                };
-                seq += 1;
-                let n = if drive_root.as_deref() == Some(change.id.as_str()) {
-                    let mut d = doc.clone();
-                    d.dir_id = Some(crate::SHARED_DRIVES_DIR_ID.to_owned());
-                    d.trashed = false;
-                    d.path = None;
-                    upsert_doc(&mut upsert, change, &d, seq, feed)?
-                } else {
-                    upsert_doc(&mut upsert, change, doc, seq, feed)?
-                };
-                if n == 1 {
-                    stats.upserts += 1
-                } else {
-                    stats.unchanged += 1
-                }
-            }
-        }
-        tx.execute(
-            "UPDATE meta SET value = ?1 WHERE key = 'local_seq'",
-            params![seq.to_string()],
-        )?;
+        let changes: Vec<&Change> = page.results.iter().collect();
+        let (stats, obsolete, gone_inos) = apply_changes(&tx, feed, &changes, &locked)?;
         tx.execute(
             "INSERT INTO feeds (feed, last_seq, updated_at) VALUES (?1, ?2, ?3) \
              ON CONFLICT (feed) DO UPDATE SET last_seq = excluded.last_seq, updated_at = excluded.updated_at",
@@ -690,6 +621,120 @@ impl Store {
         tx.commit()?;
         self.gone.borrow_mut().extend(gone_inos);
         Ok((stats, obsolete))
+    }
+
+    /// Server ids under an edit lock (set by the engine before each pull). A server change to
+    /// one of these files is held back while the file has no local edit: the local content
+    /// the editor opened is not replaced under it. Changes to files with a local edit are
+    /// applied as usual (the planner makes a conflict copy of the local version).
+    pub fn set_edit_locked(&self, ids: std::collections::HashSet<String>) {
+        *self.edit_locked.borrow_mut() = ids;
+    }
+
+    /// Applies the held changes whose file is no longer locked, or now has a local edit (so
+    /// that the planner sees the server change and keeps the local version in a conflict
+    /// copy). Returns the stats and the cache files made obsolete.
+    pub fn release_held(&mut self) -> Result<(ApplyStats, Vec<String>)> {
+        let locked = self.edit_locked.borrow().clone();
+        let rows: Vec<(String, String, String)> = {
+            let mut st = self
+                .conn
+                .prepare_cached("SELECT id, feed, change FROM held_changes ORDER BY held_at")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut total = ApplyStats::default();
+        let mut obsolete = Vec::new();
+        if rows.is_empty() {
+            return Ok((total, obsolete));
+        }
+        let tx = self.conn.transaction()?;
+        let mut gone = Vec::new();
+        for (id, feed, json) in rows {
+            if locked.contains(&id) && node_is_clean(&tx, &id)? {
+                continue;
+            }
+            tx.execute("DELETE FROM held_changes WHERE id = ?1", params![id])?;
+            let Ok(change) = serde_json::from_str::<Change>(&json) else {
+                tracing::warn!(id, "unreadable held change dropped");
+                continue;
+            };
+            tracing::info!(id, "held server change applied (edit lock released)");
+            let (st, ob, g) = apply_changes(&tx, &feed, &[&change], &Default::default())?;
+            total.changes += st.changes;
+            total.upserts += st.upserts;
+            total.unchanged += st.unchanged;
+            total.deletes += st.deletes;
+            obsolete.extend(ob);
+            gone.extend(g);
+        }
+        tx.commit()?;
+        self.gone.borrow_mut().extend(gone);
+        Ok((total, obsolete))
+    }
+
+    /// Revision of the server change held back for `id`, if any (`item.info`).
+    pub fn held_rev(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT rev FROM held_changes WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Marks `id` "keep fresh" until `until` (Unix seconds); `None` removes the mark.
+    pub fn set_keep_fresh(&self, id: &str, until: Option<f64>) -> Result<()> {
+        match until {
+            Some(u) => self.conn.execute(
+                "INSERT INTO keep_fresh (id, until) VALUES (?1, ?2) \
+                 ON CONFLICT (id) DO UPDATE SET until = excluded.until",
+                params![id, u],
+            )?,
+            None => self
+                .conn
+                .execute("DELETE FROM keep_fresh WHERE id = ?1", params![id])?,
+        };
+        Ok(())
+    }
+
+    /// Removes every "keep fresh" mark (`all`, for `cache.evict {all}`), or the expired ones.
+    pub fn clear_keep_fresh(&self, all: bool) -> Result<usize> {
+        Ok(if all {
+            self.conn.execute("DELETE FROM keep_fresh", [])?
+        } else {
+            self.conn
+                .execute("DELETE FROM keep_fresh WHERE until <= ?1", params![now_f()])?
+        })
+    }
+
+    /// End of the "keep fresh" mark of `id` (Unix seconds), if still valid.
+    pub fn keep_fresh_until(&self, id: &str) -> Result<Option<f64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT until FROM keep_fresh WHERE id = ?1 AND until > ?2",
+                params![id, now_f()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Files marked "keep fresh" whose current server content is not in the cache: to
+    /// download at once (like pinned files). Files with a local edit are skipped.
+    pub fn fresh_to_fetch(&self, limit: usize) -> Result<Vec<Node>> {
+        let sql = format!(
+            "SELECT {NODE_COLS} FROM nodes WHERE id IN (SELECT id FROM keep_fresh WHERE until > ?2) \
+               AND kind = 'file' AND l_md5 IS NULL AND {V_TRASHED} = 0 AND id NOT LIKE 'tmp-%' \
+               AND size > 0 \
+               AND NOT EXISTS (SELECT 1 FROM cache c WHERE c.id = nodes.id AND c.md5 = nodes.md5) \
+             LIMIT ?1"
+        );
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let rows = st.query_map(params![limit as i64, now_f()], Node::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn extend_gone(&self, inos: &[u64]) {
@@ -967,9 +1012,10 @@ impl Store {
                UNION SELECT n.id FROM p CROSS JOIN nodes n ON n.vis_parent = p.id) \
              SELECT c.id, c.rev, c.md5, c.size, c.path FROM cache c \
              WHERE c.id NOT IN (SELECT id FROM p) AND c.last_access < ?2 \
+               AND c.id NOT IN (SELECT id FROM keep_fresh WHERE until > ?3) \
              ORDER BY c.last_access, c.rowid LIMIT ?1";
         let mut st = self.conn.prepare(sql)?;
-        let rows = st.query_map(params![limit as i64, cutoff], |r| {
+        let rows = st.query_map(params![limit as i64, cutoff, now_f()], |r| {
             Ok(CacheEntry {
                 id: r.get(0)?,
                 rev: r.get(1)?,
@@ -2149,6 +2195,171 @@ fn collapse_children(tx: &rusqlite::Transaction<'_>, dir_id: &str) -> Result<usi
         );
     }
     Ok(n)
+}
+
+/// True when the file `id` exists and has no local change (no base snapshot, no local
+/// content, no op waiting): a server change can be held back for it.
+fn node_is_clean(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT b_rev IS NULL AND l_md5 IS NULL AND l_size IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND state != 'failed') \
+             FROM nodes WHERE id = ?1 AND kind = 'file'",
+            params![id],
+            |r| r.get::<_, bool>(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Current remote revision of node `id`.
+fn node_rev(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<Option<String>> {
+    Ok(tx
+        .query_row("SELECT rev FROM nodes WHERE id = ?1", params![id], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+/// Applies changes-feed rows to the remote columns (inside `tx`; the caller moves the feed
+/// position). A change to a file in `locked` that has no local edit is held back in
+/// `held_changes` instead. Returns the stats, the cache files made obsolete and the inodes
+/// of the dropped rows.
+fn apply_changes(
+    tx: &rusqlite::Transaction<'_>,
+    feed: &str,
+    changes: &[&Change],
+    locked: &std::collections::HashSet<String>,
+) -> Result<(ApplyStats, Vec<String>, Vec<u64>)> {
+    let mut seq: i64 = {
+        let v: String =
+            tx.query_row("SELECT value FROM meta WHERE key = 'local_seq'", [], |r| {
+                r.get(0)
+            })?;
+        v.parse().unwrap_or(0)
+    };
+    let mut stats = ApplyStats::default();
+    let mut obsolete = Vec::new();
+    let mut gone_inos: Vec<u64> = Vec::new();
+    {
+        let mut upsert = tx.prepare_cached(
+            "INSERT INTO nodes (id, parent_id, name, kind, size, md5, mime, executable, rev, \
+                                mtime, trashed, remote_seq, local_seq, feed) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
+             ON CONFLICT (id) DO UPDATE SET \
+               parent_id = excluded.parent_id, name = excluded.name, kind = excluded.kind, \
+               size = excluded.size, md5 = excluded.md5, mime = excluded.mime, \
+               executable = excluded.executable, rev = excluded.rev, mtime = excluded.mtime, \
+               trashed = excluded.trashed, remote_seq = excluded.remote_seq, \
+               local_seq = excluded.local_seq, feed = excluded.feed \
+             WHERE nodes.rev IS NOT excluded.rev",
+        )?;
+        // A clean node is dropped; a node with local changes is kept as "gone on the
+        // server" (remote trashed, empty rev): the planner restores it with the local data.
+        // (A shared drive feed reports every change of the owner outside the drive as a
+        // deletion: only rows of this feed are concerned.)
+        let mut delete = tx.prepare_cached(
+            "DELETE FROM nodes WHERE id = ?1 AND feed = ?2 AND b_rev IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND state != 'failed') \
+             RETURNING ino",
+        )?;
+        let mut gone = tx.prepare_cached(
+            "UPDATE nodes SET trashed = 1, rev = '', local_seq = ?2 WHERE id = ?1 AND feed = ?3",
+        )?;
+        // Root of a shared drive: shown under the local "Drives partagés" folder.
+        let drive_root: Option<String> = match crate::drive_of(feed) {
+            Some(sid) => tx
+                .query_row(
+                    "SELECT root_id FROM shares WHERE sharing_id = ?1",
+                    params![sid],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            None => None,
+        };
+        let mut del_cache = tx.prepare_cached("DELETE FROM cache WHERE id = ?1 RETURNING path")?;
+        let any_held: bool =
+            tx.query_row("SELECT EXISTS (SELECT 1 FROM held_changes)", [], |r| {
+                r.get(0)
+            })?;
+        let mut hold = tx.prepare_cached(
+            "INSERT INTO held_changes (id, feed, rev, change, held_at) VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT (id) DO UPDATE SET feed = excluded.feed, rev = excluded.rev, \
+               change = excluded.change, held_at = excluded.held_at",
+        )?;
+        for &change in changes {
+            stats.changes += 1;
+            if !locked.is_empty() && locked.contains(&change.id) && node_is_clean(tx, &change.id)? {
+                let rev = change
+                    .doc
+                    .as_ref()
+                    .map(|d| d.rev.clone())
+                    .unwrap_or_default();
+                let deleted = change.is_deleted();
+                if deleted || node_rev(tx, &change.id)?.as_deref() != Some(rev.as_str()) {
+                    tracing::info!(id = %change.id, rev, "server change held back: file open in the editor");
+                    hold.execute(params![
+                        change.id,
+                        feed,
+                        if deleted { "" } else { rev.as_str() },
+                        serde_json::to_string(change)?,
+                        now_f()
+                    ])?;
+                    stats.held += 1;
+                    continue;
+                }
+            }
+            if any_held {
+                // Applied while an older change is held (the file got a local edit
+                // meanwhile): the held one is obsolete.
+                tx.execute("DELETE FROM held_changes WHERE id = ?1", params![change.id])?;
+            }
+            if change.is_deleted() {
+                if change.id == ROOT_DIR_ID {
+                    continue; // never drop the root
+                }
+                let dropped: Vec<i64> = delete
+                    .query_map(params![change.id, feed], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let n = dropped.len() as u64;
+                gone_inos.extend(dropped.into_iter().map(|i| i as u64));
+                if n == 0 {
+                    seq += 1;
+                    gone.execute(params![change.id, seq, feed])?;
+                    continue;
+                }
+                stats.deletes += n;
+                let paths: Vec<String> = del_cache
+                    .query_map(params![change.id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                obsolete.extend(paths);
+                continue;
+            }
+            let Some(doc) = change.doc.as_ref() else {
+                continue;
+            };
+            seq += 1;
+            let n = if drive_root.as_deref() == Some(change.id.as_str()) {
+                let mut d = doc.clone();
+                d.dir_id = Some(crate::SHARED_DRIVES_DIR_ID.to_owned());
+                d.trashed = false;
+                d.path = None;
+                upsert_doc(&mut upsert, change, &d, seq, feed)?
+            } else {
+                upsert_doc(&mut upsert, change, doc, seq, feed)?
+            };
+            if n == 1 {
+                stats.upserts += 1
+            } else {
+                stats.unchanged += 1
+            }
+        }
+    }
+    tx.execute(
+        "UPDATE meta SET value = ?1 WHERE key = 'local_seq'",
+        params![seq.to_string()],
+    )?;
+    Ok((stats, obsolete, gone_inos))
 }
 
 fn upsert_doc(

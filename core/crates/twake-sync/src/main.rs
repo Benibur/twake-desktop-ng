@@ -682,6 +682,9 @@ fn mount(
         .store(!o.kernel_inval, std::sync::atomic::Ordering::Relaxed);
     let mut fs = fs::TwakeFs::new(store, client.clone(), cache, pending_dir, shared.clone());
     fs.ttl = Duration::from_secs_f64(o.ttl.max(0.0));
+    // For `item.info {local_path}` (office editor): a plain directory until mounted.
+    *shared.mountpoint.lock().unwrap() =
+        Some(std::fs::canonicalize(mountpoint).unwrap_or_else(|_| mountpoint.to_owned()));
     rpc::serve(&rpc::socket_path(data_dir), shared.clone()).context("JSON-RPC socket")?;
 
     // Sync engine: its own SQLite connection (WAL: FUSE readers are not blocked).

@@ -593,6 +593,137 @@ mod tests {
         );
     }
 
+    fn change(rev: &str, seq: &str, md5: &str) -> crate::model::ChangesPage {
+        page(&format!(
+            r#"{{"last_seq":"{seq}","results":[{}]}}"#,
+            file_md5("f1", rev, "d1", "a.txt", seq, md5)
+        ))
+    }
+
+    #[test]
+    fn edit_lock_holds_server_changes_until_released() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.set_edit_locked(["f1".to_owned()].into());
+        let (st, _) = s
+            .apply_page("personal", &change("2-f", "6-a", "v2"))
+            .unwrap();
+        assert_eq!(st.held, 1);
+        let n = s.node_by_id("f1").unwrap().unwrap();
+        assert_eq!(
+            (n.rev.as_str(), n.md5.as_deref()),
+            ("1-f", Some("x")),
+            "not replaced"
+        );
+        assert_eq!(s.held_rev("f1").unwrap().as_deref(), Some("2-f"));
+        assert_eq!(
+            s.last_seq("personal").unwrap().as_deref(),
+            Some("6-a"),
+            "feed moves on"
+        );
+        // A newer version while still locked: the latest is held.
+        s.apply_page("personal", &change("3-f", "7-a", "v3"))
+            .unwrap();
+        assert_eq!(s.held_rev("f1").unwrap().as_deref(), Some("3-f"));
+        // Still locked: nothing released.
+        s.release_held().unwrap();
+        assert_eq!(s.node_by_id("f1").unwrap().unwrap().rev, "1-f");
+        // Lock released: the held version is applied.
+        s.set_edit_locked(Default::default());
+        let (st, _) = s.release_held().unwrap();
+        assert_eq!(st.upserts, 1);
+        let n = s.node_by_id("f1").unwrap().unwrap();
+        assert_eq!((n.rev.as_str(), n.md5.as_deref()), ("3-f", Some("v3")));
+        assert_eq!(s.held_rev("f1").unwrap(), None);
+    }
+
+    #[test]
+    fn edit_lock_then_local_save_gives_a_conflict_copy() {
+        // Office editor "always local" (officeCollaborative=false): a server change while the
+        // file is open is held; the editor saves into the mount; the held change is then
+        // applied and the planner keeps OUR version in the conflict copy, the original takes
+        // the server version: nothing overwritten.
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.set_edit_locked(["f1".to_owned()].into());
+        s.apply_page("personal", &change("2-f", "6-a", "theirs"))
+            .unwrap();
+        let ino = edit(&mut s, "f1", "mine", "/p/1");
+        assert_eq!(
+            s.node_by_ino(ino).unwrap().unwrap().base.unwrap().rev,
+            "1-f",
+            "the local edit is based on the version the editor opened"
+        );
+        let (st, _) = s.release_held().unwrap();
+        assert_eq!(st.upserts, 1, "file has a local edit: held change applied");
+        let (plan, _) = s.plan("Claire").unwrap();
+        assert_eq!(plan.content_conflicts, 1);
+        let orig = s.node_by_ino(ino).unwrap().unwrap();
+        assert_eq!(
+            (orig.md5.as_deref(), orig.local_content),
+            (Some("theirs"), false)
+        );
+        let date = crate::util::today_utc();
+        let copy = s
+            .resolve(&format!("/Docs/a (conflit Claire {date}).txt"))
+            .unwrap()
+            .expect("conflict copy");
+        assert_eq!(copy.md5.as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn edit_lock_applies_changes_to_files_with_a_local_edit() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        edit(&mut s, "f1", "mine", "/p/1");
+        s.set_edit_locked(["f1".to_owned()].into());
+        let (st, _) = s
+            .apply_page("personal", &change("2-f", "6-a", "theirs"))
+            .unwrap();
+        assert_eq!((st.held, st.upserts), (0, 1));
+        // Our own upload echoed by the feed (same rev) is not held either.
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.set_edit_locked(["f1".to_owned()].into());
+        let (st, _) = s
+            .apply_page("personal", &change("1-f", "6-a", "x"))
+            .unwrap();
+        assert_eq!(st.held, 0);
+    }
+
+    #[test]
+    fn keep_fresh_marks() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let now = crate::util::now_s();
+        s.set_keep_fresh("f1", Some(now + 60.0)).unwrap();
+        assert!(s.keep_fresh_until("f1").unwrap().is_some());
+        let todo = s.fresh_to_fetch(10).unwrap();
+        assert_eq!(todo.len(), 1, "not in the cache: to download");
+        s.cache_put(&crate::store::CacheEntry {
+            id: "f1".into(),
+            rev: "1-f".into(),
+            md5: "x".into(),
+            size: 3,
+            path: "/c/f1".into(),
+        })
+        .unwrap();
+        assert!(s.fresh_to_fetch(10).unwrap().is_empty(), "up to date");
+        assert!(
+            s.cache_eviction_candidates(10).unwrap().is_empty(),
+            "kept fresh: not evicted"
+        );
+        // A new server version (e.g. saved by the Document Server): to download again.
+        s.apply_page("personal", &change("2-f", "6-a", "v2"))
+            .unwrap();
+        assert_eq!(s.fresh_to_fetch(10).unwrap().len(), 1);
+        // Expired mark: normal cache rules.
+        s.set_keep_fresh("f1", Some(now - 1.0)).unwrap();
+        assert!(s.fresh_to_fetch(10).unwrap().is_empty());
+        assert_eq!(s.cache_eviction_candidates(10).unwrap().len(), 1);
+        assert_eq!(s.clear_keep_fresh(false).unwrap(), 1);
+    }
+
     #[test]
     fn content_conflict_makes_a_copy() {
         let mut s = Store::open_in_memory().unwrap();
