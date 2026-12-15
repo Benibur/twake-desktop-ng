@@ -14,6 +14,13 @@
 //!   renamed over the original) ⇒ new version of that item;
 //! - a regular file/directory elsewhere ⇒ created; it is converted into a placeholder;
 //! - an item of the base missing for longer than [`DELETE_GRACE_S`] ⇒ deleted (Twake trash).
+//!
+//! After each pull the planner of `twake-core` runs (same rules as `twake-sync`): a content
+//! conflict makes a conflict copy of the local version, which is then placed on disk
+//! ([`Engine::place_conflict_copies`]). Office editor integration (ADR 016, as in
+//! `twake-sync`): **edit locks** (`edit.begin` / `edit.end`) hold back server changes to a file
+//! open in the local editor; **keep fresh** marks (`cache.keep_fresh`) hydrate at once the new
+//! server versions of recently edited documents.
 
 use super::cf;
 use super::local::{Item, LocalDb};
@@ -26,6 +33,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use twake_core::api::Client;
+use twake_core::editlock::{EditLock, EditLocks};
 use twake_core::store::{Node, Store, TMP_ID_PREFIX};
 use twake_core::util::Md5Writer;
 use twake_core::{ROOT_DIR_ID, ops, sync};
@@ -61,6 +69,8 @@ pub struct Shared {
     pub offline_since: Arc<AtomicI64>,
     /// Files being hydrated by "Always keep on this device".
     pub hydrating: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Edit locks of the office editor (server id -> lease).
+    pub edit_locks: EditLocks,
     tx: Mutex<Option<Sender<Wake>>>,
 }
 
@@ -81,6 +91,7 @@ impl Shared {
             figures: Mutex::new(serde_json::json!({})),
             offline_since,
             hydrating: Arc::new(Mutex::new(HashSet::new())),
+            edit_locks: EditLocks::default(),
             tx: Mutex::new(None),
         }
     }
@@ -104,6 +115,34 @@ impl Shared {
             } else {
                 o.insert(key.into(), v);
             }
+        }
+    }
+
+    /// Takes or renews the edit lock of `id` on behalf of RPC connection `conn`.
+    pub fn lock_edit(&self, id: &str, conn: u64, lease_s: f64) -> EditLock {
+        self.edit_locks.lock(id, conn, lease_s)
+    }
+
+    /// Releases the edit lock of `id` (true if there was one); the engine then applies the
+    /// server change held back meanwhile.
+    pub fn unlock_edit(&self, id: &str) -> bool {
+        let had = self.edit_locks.unlock(id);
+        if had {
+            self.wake(Wake::Api);
+        }
+        had
+    }
+
+    /// The RPC connection `conn` closed (editor gone): its locks go with it.
+    pub fn unlock_conn(&self, conn: u64) {
+        let n = self.edit_locks.unlock_conn(conn);
+        if n > 0 {
+            tracing::info!(
+                conn,
+                locks = n,
+                "RPC connection closed: edit locks released"
+            );
+            self.wake(Wake::Api);
         }
     }
 
@@ -623,6 +662,12 @@ impl Engine {
         let (Some(node), Some(item)) = (self.store.node_by_ino(ino)?, self.local.get(ino)?) else {
             return Ok(false);
         };
+        if self.unplaced_conflict_copy(ino)? {
+            // Our version already went into a conflict copy not yet placed on disk: this file
+            // becomes that copy at the next cycle, it is not a new version of the original.
+            *retry = true;
+            return Ok(false);
+        }
         if std::fs::metadata(abs).is_ok_and(|m| recently_written(&m)) {
             *retry = true;
             return Ok(false);
@@ -725,6 +770,11 @@ impl Engine {
                 visible.insert(node.ino);
                 let mut placed = Some(rel.clone());
                 match self.local.get(node.ino)? {
+                    None if node.is_tmp() => {
+                        // Created on this device (e.g. a conflict copy not placed yet): its
+                        // content is local, there is nothing to fetch from the server.
+                        placed = None;
+                    }
                     None => {
                         let abs = self.abs(&rel);
                         if std::fs::symlink_metadata(&abs).is_ok() {
@@ -873,7 +923,10 @@ impl Engine {
                     path = rel,
                     "content changed on the server: placeholder updated"
                 );
-                if attrs & cf::ATTR_PINNED != 0 {
+                // Pinned, or a document edited recently in the office editor whose content was
+                // on this device ("keep fresh"): the new version is downloaded at once.
+                let fresh = self.store.keep_fresh_until(&node.id)?.is_some();
+                if attrs & cf::ATTR_PINNED != 0 || (fresh && hydrated) {
                     self.spawn_hydration(abs);
                 }
                 Ok(true)
@@ -1004,19 +1057,180 @@ impl Engine {
             return Ok((0, 0));
         };
         let (mut pulled, mut pushed) = (0, 0);
-        loop {
+        for round in 0..6 {
+            // Edit locks of the office editor: hold back server changes to the files open in
+            // the local editor; apply those held for files unlocked or edited since.
+            self.store.set_edit_locked(self.shared.edit_locks.locked().0);
+            let (released, obsolete) = self.store.release_held()?;
+            pulled += released.upserts + released.deletes;
+            Self::remove_files(obsolete);
             let st = sync::pull(&client, &mut self.store, 2000)?;
             pulled += st.changes;
+            // Changed on both sides: the planner decides (conflict copy of the local version,
+            // server name wins, restore…), as in twake-sync.
+            // (Network reachable here: the public name is looked up once, then kept.)
+            let who = self.who(&client);
+            let (plan, obsolete) = self.store.plan(&who)?;
+            if plan.changed() {
+                tracing::info!(?plan, "planner");
+            }
+            for p in obsolete {
+                if !self.store.path_referenced(&p)? {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+            if let Err(e) = self.place_conflict_copies() {
+                tracing::error!("conflict copies: {e:#}");
+            }
             if let Err(e) = self.apply_remote() {
                 tracing::error!("apply remote changes: {e:#}");
             }
             let r = ops::run_pending(&client, &mut self.store, &ops::Ctx::default())?;
             pushed += r.done;
-            if r.done == 0 {
+            if r.done == 0 && r.replan == 0 {
                 break;
             }
+            if round == 5 {
+                tracing::warn!("still changing after 6 rounds, continuing at the next cycle");
+            }
         }
+        let _ = self.store.clear_keep_fresh(false);
         Ok((pulled, pushed))
+    }
+
+    /// Public name of the account, used in the names of conflict copies.
+    fn who(&self, client: &Client) -> String {
+        if let Ok(Some(n)) = self.store.meta_get("public_name") {
+            return n;
+        }
+        match client.public_name() {
+            Ok(Some(n)) => {
+                let _ = self.store.meta_set("public_name", &n);
+                n
+            }
+            _ => "Twake Desktop".into(),
+        }
+    }
+
+    /// Does `ino` (an original) have a conflict copy made by the planner but not yet placed
+    /// on disk?
+    fn unplaced_conflict_copy(&self, ino: u64) -> Result<bool> {
+        for c in self.store.conflicts(true)? {
+            if c.kind == "content"
+                && c.orig_ino == ino
+                && c.copy_ino != ino
+                && self.local.get(c.copy_ino)?.is_none()
+                && self
+                    .store
+                    .node_by_ino(c.copy_ino)?
+                    .is_some_and(|n| n.is_tmp() && !n.trashed)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Content conflicts made by the planner (`make_conflict_copy`): the local version became
+    /// a new item, the conflict copy "Nom (conflit <qui> <date locale>).ext", uploaded as a
+    /// new file; the original keeps the server version. On disk, the file holding our version
+    /// is relabelled with the copy's identity and renamed to the copy's name (an editor that
+    /// keeps working on our version finds it there); `apply_remote` then puts a placeholder of
+    /// the server version back under the original name. True if something was placed.
+    pub fn place_conflict_copies(&mut self) -> Result<bool> {
+        let mut changed = false;
+        for c in self.store.conflicts(true)? {
+            if c.kind != "content" || c.orig_ino == c.copy_ino {
+                continue;
+            }
+            if self.local.get(c.copy_ino)?.is_some() {
+                continue;
+            }
+            let Some(copy) = self.store.node_by_ino(c.copy_ino)? else {
+                continue;
+            };
+            if !copy.is_tmp() || copy.trashed {
+                continue;
+            }
+            let Some(orig) = self.local.get(c.orig_ino)? else {
+                continue;
+            };
+            let dir_rel = orig.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            let copy_rel = join(dir_rel, &copy.name);
+            let (from, to) = (self.abs(&orig.rel), self.abs(&copy_rel));
+            if std::fs::symlink_metadata(&to).is_ok() {
+                tracing::warn!(path = copy_rel, "conflict copy: name taken on disk, retried later");
+                continue;
+            }
+            let attrs = std::fs::symlink_metadata(&from)
+                .map(|m| m.file_attributes())
+                .ok();
+            let ph = if attrs.is_some_and(|a| a & cf::ATTR_REPARSE_POINT != 0) {
+                cf::placeholder_info(&from).ok().flatten()
+            } else {
+                None
+            };
+            let ours_on_disk = match (&ph, attrs) {
+                // Placeholder of the original, modified locally: it holds our version.
+                (Some(ph), _) => ph.ino == Some(c.orig_ino) && !ph.in_sync,
+                // Regular file (atomic save not converted yet): our version too.
+                (None, Some(a)) => a & cf::ATTR_DIRECTORY == 0,
+                (None, None) => false,
+            };
+            if ours_on_disk {
+                // Relabel first, then rename: a failure leaves the file as it was.
+                if ph.is_some()
+                    && let Err(e) = cf::set_identity(&from, copy.ino)
+                {
+                    tracing::debug!(path = orig.rel, "conflict copy: relabel failed (in use?): {e:#}");
+                    continue;
+                }
+                if let Err(e) = std::fs::rename(&from, &to) {
+                    tracing::debug!(path = orig.rel, "conflict copy: rename failed (in use?): {e}");
+                    if ph.is_some() {
+                        let _ = cf::set_identity(&from, c.orig_ino);
+                    }
+                    continue;
+                }
+                if ph.is_none()
+                    && let Err(e) = cf::convert(&to, copy.ino, false)
+                {
+                    tracing::debug!("convert {}: {e:#}", to.display());
+                }
+                // The original comes back as a placeholder of the server version.
+                self.local.remove(c.orig_ino)?;
+            } else {
+                // Our version is only in the upload's snapshot (the file changed since, or is
+                // gone): the copy is written from it.
+                let Some(up) = self.store.pending_upload(c.copy_ino)? else {
+                    continue;
+                };
+                if let Err(e) = std::fs::copy(&up.path, &to) {
+                    tracing::warn!(path = copy_rel, "conflict copy: {e}");
+                    continue;
+                }
+                if let Err(e) = cf::convert(&to, copy.ino, false) {
+                    tracing::debug!("convert {}: {e:#}", to.display());
+                }
+            }
+            self.local.upsert(&Item {
+                ino: copy.ino,
+                rel: copy_rel.clone(),
+                is_dir: false,
+                md5: None,
+                rev: String::new(),
+                missing_since: None,
+                dirty: true,
+            })?;
+            cf::shell_refresh(&to);
+            tracing::warn!(
+                path = orig.rel,
+                copy = copy_rel,
+                "content conflict: local version placed in the conflict copy, original = server version"
+            );
+            changed = true;
+        }
+        Ok(changed)
     }
 
     /// UI figures after a cycle that reached the server: last sync, tree size (when something
@@ -1177,6 +1391,11 @@ impl Engine {
             } else {
                 self.poll
             };
+            // Edit lock leases: wake up when one expires (apply what it held back).
+            let wait = match self.shared.edit_locks.locked().1 {
+                Some(left) => wait.min(left + Duration::from_millis(50)),
+                None => wait,
+            };
             let wake = match rx.recv_timeout(wait) {
                 Ok(w) => Some(w),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -1200,5 +1419,25 @@ impl Engine {
                 track(&w);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        assert!(valid_windows_name("Plan (conflit Claire 2026-12-15).docx"));
+        assert!(!valid_windows_name("a:b interdit sous Windows.txt"));
+        assert!(!valid_windows_name("CON.txt"));
+        assert!(!valid_windows_name("COM1"));
+        assert!(valid_windows_name("COM10"));
+        assert!(!valid_windows_name("fin."));
+        assert!(ignored("~$Plan.docx") && ignored("~WRL0001.tmp") && ignored("desktop.ini"));
+        assert!(!ignored("Plan.docx"));
+        assert_eq!(join("", "a"), "a");
+        assert_eq!(join("Projets", "a"), "Projets/a");
+        assert!(is_under("Projets/a", "Projets") && !is_under("Projets2/a", "Projets"));
     }
 }

@@ -256,7 +256,7 @@ mod tests {
             .download(&c, &node(&mut s, &md5_base64(b"abc")))
             .unwrap();
         assert_eq!(fs::read(&e.path).unwrap(), b"abc");
-        assert!(e.path.ends_with("/f1/1-f"));
+        assert!(std::path::Path::new(&e.path).ends_with("f1/1-f"));
 
         let err = cache.download(&c, &node(&mut s, "bad")).unwrap_err();
         assert!(matches!(err, Error::Integrity { .. }), "{err:?}");

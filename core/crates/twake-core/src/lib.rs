@@ -11,6 +11,7 @@
 //!   restore; If-Match).
 //! - [`netwatch`]: fast offline detection (rtnetlink; NetworkManager over D-Bus when present).
 //! - [`secrets`]: OAuth account in the OS secret store (Secret Service, Credential Manager).
+//! - [`editlock`]: edit locks of the office editor (server changes held back, ADR 016).
 //! - [`realtime`]: WebSocket `/realtime/` subscription to `io.cozy.files`, used as a signal.
 //!
 //! Identity of an item is always its server id, never its path (ADR 003).
@@ -18,6 +19,7 @@
 pub mod api;
 pub mod cache;
 pub mod drives;
+pub mod editlock;
 pub mod error;
 pub mod model;
 pub mod names;

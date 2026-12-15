@@ -2667,6 +2667,7 @@ pub(crate) mod tests {
         let s = Store::open(&path).unwrap();
         assert!(s.resolve("/Projet partagé").unwrap().is_some());
         assert!(s.resolve("/Partages reçus").unwrap().is_none());
+        drop(s); // Windows: an open database cannot be deleted
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

@@ -10,7 +10,13 @@
 //!   unpinned files, `cache_limit_bytes` is kept as a setting only;
 //! - `item.info {path | local_path | id}`: server id, revision and sync state of an item (the
 //!   Linux mount gives them as extended attributes; Windows has none): used by the office
-//!   editor to open a document of `C:\Users\<u>\Twake Drive`.
+//!   editor to open a document of `C:\Users\<u>\Twake Drive`, and by the Drive window offline
+//!   (`dir_id`, `mime`, `mtime`, `pinned`, `available`: the content is on this device);
+//! - office editor (ADR 016), as in `twake-sync`: `edit.begin {id | path | local_path,
+//!   lease_s}` / `edit.end` (edit lock: server changes to the file are held back while it is
+//!   open in the local editor; a lease renewed by calling `edit.begin` again, dropped when the
+//!   connection that took it closes), `cache.keep_fresh {…, duration_s}` (new server versions
+//!   of a recently edited document are hydrated at once).
 
 use super::cf;
 use super::engine::{Shared, Wake};
@@ -59,13 +65,15 @@ impl From<anyhow::Error> for RpcError {
 }
 
 /// Serves one client connection (called on its own thread by `pipe::serve`).
-pub fn handle(conn: File, shared: &Arc<Shared>) {
-    if let Err(e) = handle_inner(conn, shared) {
+pub fn handle(conn: File, shared: &Arc<Shared>, conn_id: u64) {
+    if let Err(e) = handle_inner(conn, shared, conn_id) {
         tracing::debug!("rpc connection closed: {e}");
     }
+    // Edit locks do not outlive the editor's connection.
+    shared.unlock_conn(conn_id);
 }
 
-fn handle_inner(conn: File, shared: &Arc<Shared>) -> std::io::Result<()> {
+fn handle_inner(conn: File, shared: &Arc<Shared>, conn_id: u64) -> std::io::Result<()> {
     let mut out = conn.try_clone()?;
     let reader = BufReader::new(conn);
     let store = Store::open(&shared.db_path).map_err(std::io::Error::other)?;
@@ -96,7 +104,7 @@ fn handle_inner(conn: File, shared: &Arc<Shared>) -> std::io::Result<()> {
             )?;
             return stream_events(&mut out, &store, shared, &params);
         }
-        let resp = match dispatch(&store, &local, shared, &method, &params) {
+        let resp = match dispatch(&store, &local, shared, conn_id, &method, &params) {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err(e) => {
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": e.code, "message": e.message}})
@@ -178,11 +186,12 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
             "pending_ops".into(),
             json!(store.pending_ops().unwrap_or(0)),
         );
-        // Conflicts the app can resolve (`conflicts.list`). The local changes the server refused
-        // (412) are only parked on Windows for now (no conflict copy yet): `parked_ops`, and the
+        // Conflicts the app can resolve (`conflicts.list`): conflict copies made by the planner.
+        // Ops the server still refuses after a replan stay parked: `parked_ops`, and the
         // "Conflit" state in Explorer.
         let open = store.conflicts(true).map(|c| c.len()).unwrap_or(0);
         o.insert("conflicts".into(), json!(open));
+        o.insert("edit_locks".into(), json!(shared.edit_locks.len()));
         o.insert("paused".into(), json!(paused));
         let offline = shared.offline_since.load(Ordering::Relaxed) != 0;
         o.insert("offline".into(), json!(offline));
@@ -373,9 +382,12 @@ fn tree_list(
         let abs = local_abs(store, local, shared, &c)?;
         let a = attrs(&abs).unwrap_or(0);
         let pinned = a & cf::ATTR_PINNED != 0;
+        // dir_id, rev, md5, mime, mtime: what the Drive window needs to build file documents
+        // offline (lot 8, app/src/apps), as in twake-sync.
         let mut v = json!({"id": c.id, "path": path, "name": c.name,
             "type": if c.is_dir() { "directory" } else { "file" }, "pinned": pinned,
-            "pinned_by_parent": inherited && pinned});
+            "pinned_by_parent": inherited && pinned, "dir_id": dir.id, "rev": c.rev,
+            "md5": c.md5, "mime": c.mime, "mtime": c.mtime});
         if c.is_dir() {
             let s = store.subtree_stats(&c.id)?;
             v["size"] = json!(s.bytes);
@@ -448,9 +460,11 @@ fn cache_evict(
 ) -> Result<Value, RpcError> {
     let all = params["all"].as_bool() == Some(true);
     let (root, prefix) = if all {
+        store.clear_keep_fresh(true)?;
         (shared.root.clone(), String::new())
     } else {
         let n = target(store, shared, params)?;
+        store.set_keep_fresh(&n.id, None)?;
         let abs = local_abs(store, local, shared, &n)?;
         if let Some(parent) = abs.parent()
             && parent != shared.root
@@ -512,6 +526,7 @@ fn dispatch(
     store: &Store,
     local: &LocalDb,
     shared: &Arc<Shared>,
+    conn_id: u64,
     method: &str,
     params: &Value,
 ) -> Result<Value, RpcError> {
@@ -621,9 +636,64 @@ fn dispatch(
         "item.info" => {
             let n = target(store, shared, params)?;
             let abs = local_abs(store, local, shared, &n)?;
+            let a = attrs(&abs);
+            // Lot 8 (Drive window offline): same fields as a `tree.list` entry, plus
+            // `available` (content on this device: hydrated placeholder or local file).
+            let available = !n.is_dir() && a.is_some_and(hydrated);
+            let lock = shared.edit_locks.get(&n.id);
             json!({"id": n.id, "rev": n.rev, "path": store.path_of(&n)?, "local_path": abs,
                 "name": n.name, "type": if n.is_dir() { "directory" } else { "file" },
-                "size": n.size, "md5": n.md5, "state": item_state(store, local, shared, &n, &abs)})
+                "size": n.size, "md5": n.md5, "state": item_state(store, local, shared, &n, &abs),
+                "dir_id": n.parent_id, "mime": n.mime, "mtime": n.mtime,
+                "pinned": a.is_some_and(|a| a & cf::ATTR_PINNED != 0), "available": available,
+                "edit_lock": lock.map(|l| json!({"since": l.since, "until": l.until})),
+                "held_rev": store.held_rev(&n.id)?,
+                "keep_fresh_until": store.keep_fresh_until(&n.id)?})
+        }
+        "edit.begin" => {
+            let n = target(store, shared, params)?;
+            if n.is_dir() {
+                return Err(err(-32602, "not a file"));
+            }
+            let lease = params["lease_s"]
+                .as_f64()
+                .unwrap_or(twake_core::editlock::EDIT_LEASE_S);
+            let renewed = shared.edit_locks.get(&n.id).is_some();
+            let l = shared.lock_edit(&n.id, conn_id, lease);
+            if !renewed {
+                tracing::info!(id = %n.id, lease, "edit lock taken");
+                store.log_activity(
+                    "edit_begin",
+                    json!({"path": store.path_of(&n)?, "id": n.id}),
+                )?;
+            }
+            json!({"id": n.id, "rev": n.rev, "locked": true, "since": l.since, "until": l.until,
+                "lease_s": l.until - twake_core::util::now_s()})
+        }
+        "edit.end" => {
+            let n = target(store, shared, params)?;
+            let released = shared.unlock_edit(&n.id);
+            let held = store.held_rev(&n.id)?;
+            if released {
+                tracing::info!(id = %n.id, held = ?held, "edit lock released");
+                store.log_activity(
+                    "edit_end",
+                    json!({"path": store.path_of(&n)?, "id": n.id, "held_rev": held}),
+                )?;
+            }
+            // The engine applies the held server change (if any) at its next cycle (woken).
+            json!({"id": n.id, "released": released, "held_rev": held})
+        }
+        "cache.keep_fresh" => {
+            let n = target(store, shared, params)?;
+            if n.is_dir() {
+                return Err(err(-32602, "not a file"));
+            }
+            let d = params["duration_s"].as_f64().unwrap_or(KEEP_FRESH_S);
+            let until = (d > 0.0).then(|| twake_core::util::now_s() + d.min(KEEP_FRESH_MAX_S));
+            store.set_keep_fresh(&n.id, until)?;
+            shared.wake(Wake::Api);
+            json!({"id": n.id, "until": until})
         }
         "resync" => {
             store.log_activity("resync", json!({}))?;
@@ -648,6 +718,10 @@ fn dispatch(
         other => return Err(err(-32601, format!("method not found: {other}"))),
     })
 }
+
+/// Default and maximum duration of a "keep fresh" mark (`cache.keep_fresh`), as in twake-sync.
+const KEEP_FRESH_S: f64 = 7.0 * 86400.0;
+const KEEP_FRESH_MAX_S: f64 = 90.0 * 86400.0;
 
 /// Pins every placeholder below `dir` (Explorer does it for its own command).
 fn pin_tree(dir: &Path) {
@@ -689,4 +763,23 @@ pub fn call(data_dir: &Path, method: &str, params: Value, follow: bool) -> anyho
         }
     }
     Ok(resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_paths() {
+        let root = Path::new(r"C:\Users\tdesk\Twake Drive");
+        let dp = |p: &str| drive_path(root, Path::new(p));
+        assert_eq!(dp(r"C:\Users\tdesk\Twake Drive").as_deref(), Some("/"));
+        assert_eq!(dp(r"c:\users\TDESK\twake drive\").as_deref(), Some("/"));
+        assert_eq!(
+            dp(r"C:\Users\tdesk\Twake Drive\Projets\Plan.docx").as_deref(),
+            Some("/Projets/Plan.docx")
+        );
+        assert_eq!(dp(r"C:\Users\tdesk\Twake Drive2\a.docx"), None);
+        assert_eq!(dp(r"C:\Users\tdesk\Documents\a.docx"), None);
+    }
 }

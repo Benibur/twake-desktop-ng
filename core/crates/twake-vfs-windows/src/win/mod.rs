@@ -532,7 +532,11 @@ fn run(
     shared.set_sender(tx.clone());
     let pipe_name = {
         let s = shared.clone();
-        pipe::serve(data_dir, move |conn| rpc::handle(conn, &s))?
+        let next_conn = std::sync::atomic::AtomicU64::new(1);
+        pipe::serve(data_dir, move |conn| {
+            let id = next_conn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            rpc::handle(conn, &s, id)
+        })?
     };
     {
         let tx = tx.clone();

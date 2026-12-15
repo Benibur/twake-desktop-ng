@@ -145,6 +145,8 @@ mod tests {
             0,
             "nothing written"
         );
+        // Free space is only measured on Unix (the Windows service has no content cache).
+        #[cfg(unix)]
         assert!(free_bytes(std::path::Path::new("/")).is_some());
     }
 }
