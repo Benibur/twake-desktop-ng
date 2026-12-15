@@ -25,6 +25,7 @@ const bridge: TwakeBridge = {
   action: a => ipcRenderer.invoke(IPC.action, a),
   diskInfo: () => ipcRenderer.invoke(IPC.disk),
   netCheck: () => ipcRenderer.invoke(IPC.net),
+  apps: () => ipcRenderer.invoke(IPC.apps),
   wizard: {
     checkAddress: a => ipcRenderer.invoke(IPC.wizCheck, a),
     startAuth: (url, b) => ipcRenderer.invoke(IPC.wizStartAuth, url, b),

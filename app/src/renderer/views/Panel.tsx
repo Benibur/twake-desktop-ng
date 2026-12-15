@@ -1,18 +1,21 @@
-// Status panel (Windows/macOS, frameless window anchored to the tray icon) and "Activité" window
-// (Linux). Same content; the panel adds the quota line and the quick-access footer.
+// Status panel (Windows/macOS, frameless window anchored to the tray icon), "Activité" window and main
+// window ("Ouvrir Twake Desktop"). Same state and lists; the panel adds the quota line and the quick-access
+// footer, the main window the shortcuts (same order as the tray menu) and the Twake apps launcher.
 import React, { useState } from 'react';
-import { Icon, FolderOpen, Apps, Gear } from '@linagora/twake-icons';
+import { Icon, FolderOpen, Gear, Globe, Laptop } from '@linagora/twake-icons';
 import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import Button from 'cozy-ui/transpiled/react/Buttons';
 import type { UiState } from '../../shared/ipc';
 import type { Banner } from '../../shared/present';
 import { describeActivity, describeOp, quotaLine, statusView, formatBytes } from '../../shared/present';
-import { BannerBox, Empty, FileBadge, PauseGlyph, PlayGlyph, RowItem, StatusHeader } from '../components';
+import { BannerBox, Empty, FileBadge, PauseGlyph, PlayGlyph, RowItem, StatusHeader, Wordmark } from '../components';
+import { AppsLauncher } from '../AppsLauncher';
+import { LABELS } from '../../shared/trayMenu';
 import { twake, useNow, useRpc } from '../hooks';
 
 type Tab = 'activity' | 'pending' | 'conflicts';
 
-export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activity' }) {
+export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activity' | 'main' }) {
   const [tab, setTab] = useState<Tab>('activity');
   const now = useNow();
   const { status, connected, conflicts } = state;
@@ -33,10 +36,33 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
   const initial = (state.config.account?.name ?? state.config.account?.url.replace(/^https?:\/\//, '') ?? '?').charAt(0).toUpperCase();
   const openRow = (p?: string) => p && void twake().action({ type: 'open-path', path: p });
 
+  const host = state.config.account?.url.replace(/^https?:\/\//, '');
+  const pauseButton = status?.paused
+    ? <button onClick={() => void twake().rpc('resume')} data-testid="pause-toggle"><Icon icon={PlayGlyph} size={18} />Reprendre</button>
+    : <button onClick={() => void twake().rpc('pause')} data-testid="pause-toggle" disabled={!connected}><Icon icon={PauseGlyph} size={18} />Mettre en pause</button>;
+
   return (
-    <div className={`panel ${mode === 'panel' ? 'frameless' : ''}`} data-testid={`view-${mode}`}>
+    <div className={`panel ${mode === 'panel' ? 'frameless' : ''} ${mode === 'main' ? 'main-window' : ''}`} data-testid={`view-${mode}`}>
+      {mode === 'main' && (
+        <div className="m-top">
+          <Wordmark size={26} />
+          <span className="grow" />
+          {state.config.account && <span className="m-account" title={state.config.account.url}><span className="avatar">{initial}</span><span className="small">{host}</span></span>}
+        </div>
+      )}
       <StatusHeader view={view} right={mode === 'panel' && state.config.account ? <span className="avatar" title={state.config.account.url}>{initial}</span> : undefined} />
       <BannerBox banner={view.banner} onAction={onBanner} />
+      {mode === 'main' && (
+        <>
+          <div className="m-actions" data-testid="main-actions">
+            <button onClick={() => void twake().action({ type: 'open-prefs' })}><Icon icon={Gear} size={18} />{LABELS.prefs}</button>
+            <button onClick={() => void twake().action({ type: 'open-drive' })}><Icon icon={FolderOpen} size={18} />{LABELS.folders}</button>
+            <button onClick={() => void twake().action({ type: 'apps' })}><Icon icon={Globe} size={18} />{LABELS.web}</button>
+            {pauseButton}
+          </div>
+          <AppsLauncher connectedTo={state.config.account?.url} />
+        </>
+      )}
       <div className="p-tabs" role="tablist">
         <button className={tab === 'activity' ? 'on' : ''} onClick={() => setTab('activity')}>Activité récente</button>
         <button className={tab === 'pending' ? 'on' : ''} onClick={() => setTab('pending')}>En attente <b data-testid="pending-count">{status?.pending_ops ?? 0}</b></button>
@@ -65,13 +91,13 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
               {quota}{status ? ` · ${formatBytes((status.pinned_bytes ?? 0) + status.cache_bytes)} conservés sur cet appareil` : ''}
             </div>
           )}
-          <div className="p-foot">
-            <button onClick={() => void twake().action({ type: 'open-drive' })}><Icon icon={FolderOpen} size={18} />Ouvrir le dossier</button>
-            <button onClick={() => void twake().action({ type: 'apps' })}><Icon icon={Apps} size={18} />Applications</button>
-            {status?.paused
-              ? <button onClick={() => void twake().rpc('resume')} data-testid="pause-toggle"><Icon icon={PlayGlyph} size={18} />Reprendre</button>
-              : <button onClick={() => void twake().rpc('pause')} data-testid="pause-toggle" disabled={!connected}><Icon icon={PauseGlyph} size={18} />Mettre en pause</button>}
-            <button onClick={() => void twake().action({ type: 'open-prefs' })}><Icon icon={Gear} size={18} />Préférences</button>
+          {/* Same order as the tray menu: main window, preferences, synchronised folders, then Twake web, pause. */}
+          <div className="p-foot" data-testid="panel-foot">
+            <button onClick={() => void twake().action({ type: 'open-main' })}><Icon icon={Laptop} size={18} />Twake Desktop</button>
+            <button onClick={() => void twake().action({ type: 'open-prefs' })}><Icon icon={Gear} size={18} />{LABELS.prefs}</button>
+            <button onClick={() => void twake().action({ type: 'open-drive' })}><Icon icon={FolderOpen} size={18} />{LABELS.folders}</button>
+            <button onClick={() => void twake().action({ type: 'apps' })}><Icon icon={Globe} size={18} />Twake web</button>
+            {pauseButton}
           </div>
         </>
       )}

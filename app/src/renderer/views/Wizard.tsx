@@ -11,7 +11,8 @@ import type { Account, SystemChecks, UiState } from '../../shared/ipc';
 import type { TreeNode } from '../../service/contract';
 import { formatBytes } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
-import { Logo } from '../components';
+import { Logo, Wordmark } from '../components';
+import { LABELS } from '../../shared/trayMenu';
 import { twake } from '../hooks';
 
 const STEPS = ['Votre compte', 'Autorisation', 'Emplacement', 'Hors ligne', 'C\'est prêt'];
@@ -63,7 +64,7 @@ export function Wizard({ state }: { state: UiState }) {
   return (
     <div className="wiz" data-testid="view-wizard" data-step={step}>
       <aside className="wiz-side">
-        <Logo size={52} />
+        <Wordmark size={30} />
         {STEPS.map((s, i) => {
           const k = i + 1;
           return <div key={s} className={`wiz-step${k === step ? ' cur' : ''}${k < step ? ' done' : ''}`}><i>{k < step ? <Icon icon={Check} size={10} /> : k}</i>{s}</div>;
@@ -146,11 +147,11 @@ export function Wizard({ state }: { state: UiState }) {
           {state.status?.state === 'syncing' && <div style={{ width: 320 }}><LinearProgress /></div>}
           <div className="card small" style={{ textAlign: 'left', maxWidth: 460, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
             <Logo size={28} kind="sync" />
-            <span>Twake Desktop NG reste actif dans {state.platform === 'win32' ? 'la zone de notification (en bas à droite).' : state.platform === 'darwin' ? 'la barre des menus (en haut à droite).' : 'la barre supérieure (en haut à droite).'} Cliquez sur son icône pour voir l'activité, ouvrir les applications Twake ou les préférences.</span>
+            <span>Twake Desktop NG reste actif dans {state.platform === 'win32' ? 'la zone de notification (en bas à droite)' : state.platform === 'darwin' ? 'la barre des menus (en haut à droite)' : 'la barre supérieure (en haut à droite)'} : cliquez sur son icône puis « {LABELS.main} » pour retrouver l'activité, les applications Twake et les préférences.</span>
           </div>
           <label className="row small"><Switch checked={launch} onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setLaunch(e.target.checked); void twake().setConfig({ launchAtLogin: e.target.checked }); }} />Lancer au démarrage de la session</label>
           <div className="row u-mt-half">
-            <Button variant="secondary" label="Applications Twake" onClick={() => void twake().action({ type: 'apps' })} />
+            <Button variant="secondary" label={LABELS.main} onClick={() => { void twake().action({ type: 'open-main' }); void twake().action({ type: 'close' }); }} data-testid="open-main" />
             <Button label={state.platform === 'win32' ? 'Ouvrir dans l\'Explorateur' : state.platform === 'darwin' ? 'Ouvrir dans le Finder' : 'Ouvrir dans Fichiers'} onClick={() => { void twake().action({ type: 'open-drive' }); void twake().action({ type: 'close' }); }} />
           </div>
         </section>

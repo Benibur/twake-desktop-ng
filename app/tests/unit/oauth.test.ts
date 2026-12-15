@@ -7,7 +7,8 @@ import { authorizeUrl, checkAddress, exchangeCode, makePkce, normalizeAddress, p
 import { AccountStore } from '../../src/main/account';
 import type { Runner } from '../../src/main/account';
 import { envFile, findSyncBinary, ServiceManager, systemdQuote, unitFile } from '../../src/main/service';
-import { iconPng } from '../../src/main/icons';
+import { drawIcon, iconPng } from '../../src/main/icons';
+import { autostartEntry } from '../../src/main/system';
 
 describe('addresses', () => {
   it('normalizes user input to a Twake space URL', () => {
@@ -155,5 +156,21 @@ describe('icons', () => {
     const png = iconPng(22, 'conflict');
     expect(png.subarray(1, 4).toString()).toBe('PNG');
     expect(png.readUInt32BE(16)).toBe(22);
+  });
+  it('draws the Twake mark (transparent corners, white shapes) and the state badge', () => {
+    const px = (b: Buffer, x: number, y: number) => [...b.subarray((y * 64 + x) * 4, (y * 64 + x) * 4 + 4)];
+    const plain = drawIcon(64), badge = drawIcon(64, 'conflict');
+    expect(px(plain, 0, 0)[3]).toBe(0);
+    expect(px(plain, 32, 12)).toEqual([255, 255, 255, 255]); // top white shape
+    expect(px(plain, 6, 32)[3]).toBe(255); // gradient square
+    const [r, g, b] = px(badge, 50, 50); // red badge (#FF3347) at the bottom right
+    expect(r).toBeGreaterThan(220); expect(g).toBeLessThan(90); expect(b).toBeLessThan(110);
+  });
+});
+
+describe('autostart', () => {
+  it('quotes the command of the desktop entry', () => {
+    expect(autostartEntry(['/opt/Twake Desktop NG/twake-desktop-ng'])).toContain('Exec="/opt/Twake Desktop NG/twake-desktop-ng" --hidden\n');
+    expect(autostartEntry(['/home/u/Apps/twake.AppImage'])).toContain('Exec=/home/u/Apps/twake.AppImage --hidden\n');
   });
 });

@@ -67,9 +67,10 @@ describe('tray menu', () => {
     const d = buildScenario('conflict', NOW);
     const m = buildLinuxMenu({ status: d.status, connected: true, activity: d.activity.map((a, i) => ({ ...a, id: i + 1 })), now: NOW });
     expect(labels(m).map(l => nb(l ?? ''))).toEqual([
-      '2 conflits à résoudre', '48,2 Go utilisés sur 100 Go', '---', 'Ouvrir Twake Drive', 'Applications Twake', 'Activité récente',
-      'Résoudre 2 conflits…', '---', 'Mettre en pause la synchronisation', 'Préférences…', '---', 'Quitter Twake Desktop NG',
+      '2 conflits à résoudre', '48,2 Go utilisés sur 100 Go', '---', 'Ouvrir Twake Desktop', 'Préférences', 'Répertoires synchronisés', '---',
+      'Activité récente', 'Résoudre 2 conflits…', '---', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', '---', 'Quitter Twake Desktop NG',
     ]);
+    expect(m.filter(i => i.action).map(i => i.action)).toEqual(['main', 'prefs', 'open-drive', 'conflicts', 'pause', 'apps', 'quit']);
     const sub = m.find(i => i.label === 'Activité récente')!.submenu!;
     expect(sub.at(-1)).toMatchObject({ label: 'Afficher toute l\'activité…', action: 'activity' });
   });
@@ -85,6 +86,6 @@ describe('tray menu', () => {
     expect(m.some(i => i.action === 'restart-service')).toBe(true);
     expect(m.some(i => i.action === 'pause')).toBe(false);
     expect(buildLinuxMenu({ status: null, connected: false, activity: [], onboarding: true }).filter(i => i.action).map(i => i.action)).toEqual(['wizard', 'quit']);
-    expect(buildPanelContextMenu({ status: null, connected: true, activity: [] }).map(i => i.action).filter(Boolean)).toEqual(['panel', 'prefs', 'quit']);
+    expect(buildPanelContextMenu({ status: null, connected: true, activity: [] }).map(i => i.action).filter(Boolean)).toEqual(['main', 'prefs', 'open-drive', 'pause', 'apps', 'quit']);
   });
 });

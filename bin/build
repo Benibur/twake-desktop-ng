@@ -70,6 +70,7 @@ linux() {
       node node_modules/electron/install.js
       pnpm build >/dev/null
       node scripts/make-icons.mjs
+      node scripts/fetch-x2t.mjs | tail -1   # offline Office editor (resources/x2t)
       echo "== electron-builder"
       TDESK_TWAKE_SYNC=/target/release/twake-sync TDESK_UPDATE_CONFIG=/run/update.json \
         pnpm exec electron-builder --linux --x64 --config electron-builder.config.cjs --publish never \

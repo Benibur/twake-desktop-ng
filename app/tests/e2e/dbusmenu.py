@@ -19,10 +19,23 @@ def item():
                         dbus_interface=dbus.PROPERTIES_IFACE)
     if not items:
         raise SystemExit("no StatusNotifierItem registered")
-    ref = str(items[-1])
-    service, path = (ref.split("/", 1)[0], "/" + ref.split("/", 1)[1]) if "/" in ref else (ref, "/StatusNotifierItem")
-    obj = bus.get_object(service, path)
-    props = obj.GetAll("org.kde.StatusNotifierItem", dbus_interface=dbus.PROPERTIES_IFACE)
+    # Our watcher registers "<service>/<path>"; GNOME's AppIndicator extension "<service>@<path>"
+    # and lists other items too (Ubuntu updates, livepatch): take the app's one (an Electron icon).
+    found = None
+    for ref in reversed([str(i) for i in items]):
+        sep = "@" if "@" in ref else "/"
+        service, path = (ref.split(sep, 1)[0], "/" + ref.split(sep, 1)[1].lstrip("/")) if sep in ref else (ref, "/StatusNotifierItem")
+        try:
+            props = bus.get_object(service, path).GetAll("org.kde.StatusNotifierItem", dbus_interface=dbus.PROPERTIES_IFACE)
+        except dbus.DBusException:
+            continue
+        if found is None or str(props.get("Id", "")).startswith("chrome_status_icon"):
+            found = (service, path, props)
+            if str(props.get("Id", "")).startswith("chrome_status_icon"):
+                break
+    if not found:
+        raise SystemExit("no reachable StatusNotifierItem")
+    service, path, props = found
     tip = props.get("ToolTip")
     return {"service": service, "path": path, "menu": str(props.get("Menu")), "title": str(props.get("Title", "")),
             "status": str(props.get("Status", "")), "tooltip": str(tip[2]) if tip else ""}

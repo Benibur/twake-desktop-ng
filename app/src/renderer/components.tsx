@@ -1,24 +1,44 @@
 // Shared UI pieces (status header, banners, activity rows, file badges), built on cozy-ui.
-import React from 'react';
+import React, { useId } from 'react';
 import { Icon, Check, CheckCircle, Cloud, CloudSync, Download, Offline, Online, Warning, WarningCircle, Clock, Info, Pin, Uncloud, Sync, Folder } from '@linagora/twake-icons';
 import Button from 'cozy-ui/transpiled/react/Buttons';
 import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import type { Banner, FileKind, Row, RowIcon, StatusView, ViewKind } from '../shared/present';
+import { BADGE_COLORS, MARK_GRADIENTS, MARK_SHAPES, MARK_SQUARE, MARK_VIEWBOX } from '../shared/twakeMark';
 
 const PauseGlyph = (p: React.SVGProps<SVGSVGElement>) => <svg viewBox="0 0 16 16" {...p}><rect x="3" y="2" width="3.5" height="12" rx="1" fill="currentColor" /><rect x="9.5" y="2" width="3.5" height="12" rx="1" fill="currentColor" /></svg>;
 const PlayGlyph = (p: React.SVGProps<SVGSVGElement>) => <svg viewBox="0 0 16 16" {...p}><path d="M4 2.5v11l9-5.5z" fill="currentColor" /></svg>;
 export { PauseGlyph, PlayGlyph };
 
-/** The app logo: rounded square with a cloud, plus the state dot (same drawing as the tray icon). */
+/** The app logo: the official Twake mark, plus the state badge (same drawing as the tray icon, icons.ts). */
 export function Logo({ kind, size = 36 }: { kind?: ViewKind; size?: number }) {
-  const dot: Partial<Record<ViewKind, string>> = { sync: '#297ef2', offline: '#7b8494', paused: '#7b8494', stopped: '#7b8494', conflict: '#d64541', error: '#d64541', starting: '#f0a020' };
-  const c = kind ? dot[kind] : undefined;
+  const c = kind ? (BADGE_COLORS as Partial<Record<ViewKind, string>>)[kind] : undefined;
+  const id = useId().replace(/:/g, '');
+  const { width: W, height: H } = MARK_VIEWBOX;
   return (
-    <svg className="logo" width={size} height={size} viewBox="0 0 100 100" aria-hidden>
-      <rect width="100" height="100" rx="22" fill="var(--brand)" />
-      <g fill="#fff"><circle cx="36" cy="56" r="14" /><circle cx="52" cy="45" r="18" /><circle cx="68" cy="57" r="13" /><rect x="36" y="50" width="32" height="20" /></g>
-      {c && <><circle cx="78" cy="78" r="25" fill="#fff" /><circle cx="78" cy="78" r="19" fill={c} /></>}
+    <svg className="logo" width={size} height={size} viewBox={`0 0 ${W} ${H}`} aria-hidden data-testid="twake-logo">
+      <defs>
+        {MARK_GRADIENTS.map((g, i) => (
+          <linearGradient key={i} id={`${id}g${i}`} x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} gradientUnits="userSpaceOnUse">
+            {g.stops.map((s, k) => <stop key={k} offset={s.offset} stopColor={s.color} stopOpacity={s.opacity ?? 1} />)}
+          </linearGradient>
+        ))}
+      </defs>
+      <path d={MARK_SQUARE} fill="#fff" />
+      {MARK_GRADIENTS.map((_, i) => <path key={i} d={MARK_SQUARE} fill={`url(#${id}g${i})`} />)}
+      {MARK_SHAPES.map((d, i) => <path key={i} d={d} fill="#fff" />)}
+      {c && <><circle cx={W * 0.78} cy={H * 0.78} r={W * 0.25} fill="#fff" /><circle cx={W * 0.78} cy={H * 0.78} r={W * 0.19} fill={c} /></>}
     </svg>
+  );
+}
+
+/** Twake mark + product name, as in the Twake Workplace logo (wizard, main window). */
+export function Wordmark({ size = 32, product = 'Desktop' }: { size?: number; product?: string }) {
+  return (
+    <span className="wordmark" data-testid="twake-wordmark">
+      <Logo size={size} />
+      <span className="wm-text" style={{ fontSize: size * 0.62 }}><b>Twake</b> <span>{product}</span></span>
+    </span>
   );
 }
 

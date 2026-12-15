@@ -38,14 +38,29 @@ export async function diskInfo(p: string): Promise<DiskInfo> {
   return { path: dir, free: s.bavail * s.bsize, total: s.blocks * s.bsize };
 }
 
-/** Launch at login. Linux: XDG autostart entry; elsewhere: Electron's login item settings. */
-export function setLaunchAtLogin(enabled: boolean, exec: string, setLoginItem: (o: { openAtLogin: boolean }) => void) {
+/** Quotes one argument of a desktop entry's Exec key (freedesktop Desktop Entry spec, "The Exec key"). */
+export function desktopExecArg(a: string): string {
+  return /[\s"'\\`$<>~|&;*?#()]/.test(a) ? `"${a.replace(/(["`$\\])/g, '\\$1')}"` : a;
+}
+
+/** The XDG autostart entry: starts the app hidden in the tray at login. */
+export function autostartEntry(command: string[]): string {
+  return ['[Desktop Entry]', 'Type=Application', 'Name=Twake Desktop NG', 'Comment=Votre Twake Drive dans le gestionnaire de fichiers',
+    `Exec=${[...command, '--hidden'].map(desktopExecArg).join(' ')}`, 'Icon=twake-desktop-ng', 'Terminal=false',
+    'X-GNOME-Autostart-enabled=true', ''].join('\n');
+}
+
+/** Launch at login. Linux: XDG autostart entry (rewritten at each start: the command depends on the package
+ *  type); elsewhere: Electron's login item settings. */
+export function setLaunchAtLogin(enabled: boolean, command: string[], setLoginItem: (o: { openAtLogin: boolean }) => void) {
   if (process.platform !== 'linux') { setLoginItem({ openAtLogin: enabled }); return; }
   const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart');
   const file = path.join(dir, 'twake-desktop-ng.desktop');
   if (!enabled) { fs.rmSync(file, { force: true }); return; }
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(file, `[Desktop Entry]\nType=Application\nName=Twake Desktop NG\nExec=${exec} --hidden\nX-GNOME-Autostart-enabled=true\n`);
+  const entry = autostartEntry(command);
+  if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === entry) return;
+  fs.writeFileSync(file, entry);
 }
 
 /** Reachability of the Twake space (public /version route), with latency. */

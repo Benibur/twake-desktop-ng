@@ -1,7 +1,8 @@
 // Types shared by the main process, the preload bridge and the renderers.
 import type { Conflict, MethodName, ParamsOf, ResultOf, ServiceEvent, SyncStatus } from '../service/contract';
 
-export type ViewName = 'wizard' | 'panel' | 'activity' | 'preferences' | 'conflict';
+// 'main': the main window ("Ouvrir Twake Desktop": state, shortcuts, Twake apps, activity), always reopenable.
+export type ViewName = 'main' | 'wizard' | 'panel' | 'activity' | 'preferences' | 'conflict';
 export type PrefsTab = 'offline' | 'cache' | 'net' | 'account' | 'adv';
 
 export interface Account {
@@ -44,6 +45,10 @@ export interface UiState {
   args: Record<string, string>;
 }
 
+/** A Twake application installed on the user's space (GET /apps/), for the launcher of the main window. */
+export interface TwakeApp { slug: string; name: string; url: string; icon?: string }
+export interface AppsList { apps: TwakeApp[]; error?: string }
+
 export interface SystemChecks { fuse: boolean; fileManager: string | null; trayHost: boolean }
 export interface AddressCheck { ok: boolean; url?: string; name?: string; error?: string }
 export interface DiskInfo { path: string; free: number; total: number }
@@ -53,7 +58,8 @@ export type UiAction =
   | { type: 'open-drive' } | { type: 'apps' } | { type: 'open-twake' }
   | { type: 'open-prefs'; tab?: PrefsTab } | { type: 'open-conflicts'; id?: number } | { type: 'open-activity' }
   | { type: 'close' } | { type: 'restart-service' } | { type: 'open-logs' } | { type: 'diagnostic' }
-  | { type: 'open-path'; path: string } | { type: 'open-url'; url: string } | { type: 'logout' } | { type: 'quit' };
+  | { type: 'open-path'; path: string } | { type: 'open-url'; url: string } | { type: 'logout' } | { type: 'quit' }
+  | { type: 'open-main' } | { type: 'open-app'; slug: string };
 
 export type WizardEvent =
   | { type: 'auth-url'; url: string }
@@ -75,6 +81,8 @@ export interface TwakeBridge {
   action(a: UiAction): Promise<unknown>;
   diskInfo(): Promise<DiskInfo>;
   netCheck(): Promise<NetCheck>;
+  /** Twake applications of the connected space (launcher of the main window). */
+  apps(): Promise<AppsList>;
   wizard: {
     checkAddress(address: string): Promise<AddressCheck>;
     startAuth(url: string, bounds: Bounds): Promise<void>;
@@ -98,6 +106,7 @@ export const IPC = {
   action: 'tdesk:action',
   disk: 'tdesk:disk',
   net: 'tdesk:net',
+  apps: 'tdesk:apps',
   wizCheck: 'tdesk:wiz-check',
   wizStartAuth: 'tdesk:wiz-start-auth',
   wizBounds: 'tdesk:wiz-bounds',
