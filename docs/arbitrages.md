@@ -67,6 +67,43 @@ encore de copie de conflit (lot 5) ; pas d'éditeur graphique réel piloté (pas
 l'Explorateur, commandes de menu propres) avec un paquet MSIX signé par un certificat de test ?
 (Ma recommandation : oui, au lot 6 avec l'interface.)
 
+### E2. Lot 5 : moteur de synchro complet — ✅ fusionné et poussé
+
+Les 8 points sont faits : dossier « en attente d'envoi » (jamais nettoyé) ; modèle à trois états
+complet avec toutes les règles de conflit de l'architecture (copie « (conflit Claire 2026-12-14) »,
+restauration, suffixes…) et leur résolution (garder les deux / la mienne / celle du serveur) ;
+`rm -r` = **une seule** mise à la corbeille du dossier ; détection du hors-ligne en **3 ms** (au lieu de
+8 s) par rtnetlink et NetworkManager ; envois par 4 en parallèle ; cache avec limite et épinglage ;
+**API locale JSON-RPC** (état, activité, file d'attente, conflits, épinglage, pause, réglages,
+événements) pour l'interface ; jeu de données **avec partages** (`bin/stack reset sharing` : dossier
+partagé en lecture-écriture et en lecture seule, drive partagé, invitations acceptées sans navigateur)
+et prise en charge des dossiers partagés (lecture seule respectée) et des **drives partagés**.
+
+| Seuils resserrés, 50 ms de latence | Résultat | Seuil |
+|---|---|---|
+| (a) synchro initiale de 100 000 éléments | **9,8 s** | 60 s |
+| (b) redémarrage sans changement | **0,4 s** | 5 s |
+| (c) 1 000 changements des deux côtés | **21,3 s** | 30 s |
+| (d) changement serveur visible en ligne | **0,3 s** | 2 s |
+
+**Vérifié** : 180 vérifications et 38 tests unitaires par l'agent ; **les 40 tests de conflits relancés
+par moi : verts**. À la fusion avec le lot 4, la compilation Windows cassait (écoute réseau propre à
+Linux) : corrigé, puis **suite Windows relancée : 9/9**.
+
+**Manque** : déplacement entre le Drive et un drive partagé (copie au lieu de déplacement), invalidation
+du cache noyau, noms incompatibles entre OS, partage révoqué, connexion limitée, enregistrement OAuth
+comme client `desktop`.
+
+**Questions** (ma recommandation entre parenthèses) :
+- Activer la compression gzip sur les mandataires de la plateforme ? (oui : le client l'accepte déjà)
+- Date des copies de conflit : UTC ou heure locale ? (heure locale, plus lisible)
+- Le dossier technique « Partages reçus » de la plateforme : l'afficher tel quel ou le masquer ? (le
+  masquer et montrer les partages à leur place logique)
+- Le raccourci « Drive Équipe.url » que la plateforme dépose à la racine : le masquer dans le montage ?
+  (oui, puisque le drive apparaît déjà sous « Drives partagés »)
+- Les mesures passent par le réseau interne de Docker (le chemin public du banc de test plafonne à
+  1,2 Mo/s à cause du Docker rootless) : d'accord comme référence ? (oui)
+
 ## A. Décisions prises seul (à valider ou corriger)
 
 | # | Décision | Pourquoi | Pour revenir en arrière |
