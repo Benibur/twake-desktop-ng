@@ -36,6 +36,22 @@
 automatique testée) ; dans Ubuntu, l'ancienne démo du lot 2 a été remplacée par l'application. Windows a
 le fournisseur Cloud Files en marche sur l'instance `win`.
 
+## G. Moteur de synchro : manques comblés (15 décembre) — ✅ fusionné
+
+Déplacements entre le Drive et les drives partagés (ADR 019), noms entre systèmes (ADR 020), dossier
+« Récupérés » après un plantage ou un partage révoqué (ADR 021), rafraîchissement du montage par
+notifications au noyau (ADR 022) : changement serveur visible en **0,145 s** au lieu de 1 s ; connexion
+limitée ; envoi en flux d'un fichier de 2 Go avec **18 Mo** de mémoire. Seuils du lot 2 toujours tenus.
+**Vérifié** : suites « drives » (27/27) et « inval » relancées par moi ; 57 tests Rust, clippy Linux et
+Windows propres après fusion.
+
+**Questions** (ma recommandation entre parenthèses) :
+- Le dossier « Récupérés » : dossier ordinaire du Drive, envoyé sur le serveur (fait : rien n'est perdu
+  même si le poste l'est, mais il compte dans le quota), ou dossier local seulement ? (envoyé, comme fait)
+- Entre deux instances, le serveur copie puis détruit la source lors d'un déplacement vers un drive
+  partagé : nouvel identifiant, historique perdu. Le signaler à l'équipe cozy-stack ? (oui)
+- Durée de validité du cache noyau de 5 s (sans effet visible grâce aux notifications) ? (oui)
+
 ## F. Partie PWA du dossier d'architecture (15 décembre) — à relire
 
 `docs/architecture/applications-pwa.md` et ADR 018 (proposé). Recommandation : une fenêtre par
