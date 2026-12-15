@@ -293,7 +293,7 @@ Détail : `docs/environnement/paquets-linux.md`.
   netwatch) : l'arrêt du service attend le délai puis tue. Délai ramené à 10 s dans l'unité ; à corriger dans
   `core/` (hors périmètre du lot 9).
 
-### E7. Lot 9 (partie Windows) : produit complet dans la VM Windows 11 — branche `lot9-windows`, pas fusionnée
+### E7. Lot 9 (partie Windows) : produit complet dans la VM Windows 11 — ✅ fusionné (CI verte, VM vérifiée par Claude)
 
 Le produit Windows tourne de bout en bout dans la VM : **installateur NSIS construit par la CI GitHub** (exécuteur
 Windows), installation silencieuse pour l'utilisateur (sans droits administrateur), **assistant avec la vraie
