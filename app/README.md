@@ -16,7 +16,8 @@ de synchronisation (`twake-sync`) par son API locale JSON-RPC et affiche ce qu'i
 
 Captures (Linux, conteneur `tdesk-e2e`) : `screenshots/` (`01-` assistant, `02-` menu, `03-` Activité,
 `04-` panneau, `05-` préférences, `06-` conflits, `07-` avec le vrai `twake-sync`, `08-` éditeur Office,
-`10-` fenêtre principale).
+`10-` fenêtre principale ; `11-vm-` : paquet installé dans la VM Ubuntu 24.04, fenêtres au premier plan sous GNOME Wayland,
+menu lu par D-Bus dans `11-vm-menu-dbus.json`, par `tests/demo/vm-check-package.sh`).
 
 **Image de marque Twake** : logo officiel Twake (`src/shared/twakeMark.ts`, tracés du logo Twake Workplace de
 cozy-stack) pour l'icône de l'application, de la barre système (avec une pastille d'état) et des fenêtres ; thème
