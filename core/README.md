@@ -302,6 +302,17 @@ JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. C
 | `cache.list` | `{limit?: 20}` | plus gros fichiers en cache : `{id, path, size, last_open_at, pinned}` |
 | `cache.evict` | `{path \| id}` ou `{all: true}` | `{evicted_files, evicted_bytes}` : « Libérer de l'espace » (retire l'épinglage de l'élément puis ses contenus en cache ; refusé, `-32000`, si un dossier parent est épinglé) ; `all` : tout le cache non épinglé. Les contenus en attente d'envoi ne sont jamais dans le cache |
 | `resync` | — | `{started: true}` : tous les flux sont relus depuis le début au cycle suivant |
+| `item.info` | `{path \| local_path \| id}` | **Windows seulement** (`twake-vfs`) : `{id, rev, path, local_path, name, type, size, md5, state}`, `state` ∈ `online`, `cached`, `pinned`, `pending`, `syncing`, `conflict` (valeurs de l'attribut `user.twake.state` du montage Linux) ; `local_path` est résolu par l'identité du fichier fantôme |
+
+**Windows (`twake-vfs run`, ADR 018)** : même contrat sur un **tube nommé** réservé à l'utilisateur (SID et SYSTEM ;
+clients distants refusés), `\\.\pipe\twake-desktop-ng.<SID>.<pid>` créé avec `FILE_FLAG_FIRST_PIPE_INSTANCE`, nom
+publié dans `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe` (les clients le lisent là). Différences : « toujours
+conserver » est l'état d'épinglage du fichier fantôme (`pin`, `unpin`, `cache.evict` le posent, le moteur télécharge
+ou libère) ; `tree.list` et `cache.list` lisent les attributs des fichiers ; `settings.set` garde `cache_limit_bytes`
+sans l'appliquer (Windows gère l'espace des fichiers non épinglés) ; `status` donne en plus `pid`, `exe`, `root`,
+`version`, `parked_ops` (envois refusés par le serveur, pas encore de copie de conflit sous Windows). Client :
+`twake-vfs rpc <méthode> ['<params JSON>'] [--follow]`. Compte : `twake-vfs account save | show [--secrets] |
+delete | refresh` (même code que `twake-sync`, `twake_core::secrets::account_command`).
 | `subscribe` | `{after_id?}` | `{subscribed: true}`, puis des notifications `{"method": "event", "params": …}` jusqu'à la déconnexion |
 
 Événements de `subscribe` : `{"type": "activity", "entry": {id, at, kind, data}}` pour chaque nouvelle entrée du

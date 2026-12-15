@@ -135,7 +135,9 @@ envoyer) → envoyé en tâche de fond dès que la plateforme répond. Effacé u
 - Depuis l'interface : l'action `open-path` (chemin du Drive, ex. activité récente) ouvre l'éditeur pour un fichier
   Office.
 - Chemin → identifiant : `user.twake.id` / `user.twake.rev` / `user.twake.state` par `getfattr` (paquet `attr`,
-  repli `python3`). **Proposé au service** : `item.info {path}` → `{id, rev, state}` (plus de dépendance externe) et
+  repli `python3`). **Windows** (pas d'attributs étendus) : le service répond à `item.info {local_path}` →
+  `{id, rev, state}` sur son tube nommé (`setItemResolver` dans `mount.ts`, branché par `main.ts` sous Windows ;
+  `TDESK_ITEM_INFO_RPC=1` le force ailleurs). Encore **proposé à `twake-sync`** : `item.info` (plus de dépendance externe) et
   `edit.begin/edit.end {id}` (verrou d'édition : ne pas rapatrier de version distante sur un fichier en cours
   d'édition locale, `onlyoffice.md` § 6).
 - Préférence « Édition collaborative » (`officeCollaborative`) à faux : toujours en local.
@@ -164,8 +166,8 @@ envoyer) → envoyé en tâche de fond dès que la plateforme répond. Effacé u
   ouverts récemment (préférence `keepOpenedFiles` existante).
 - « Comparer » (maquette, divergence) : pas fait. « Forcer le mode local pour ce document » : pas fait (seulement la
   préférence globale).
-- Windows et macOS : rien n'a tourné ailleurs que sous Linux ; leur VFS n'expose pas `user.twake.id` (passer par
-  `item.info` du service).
+- Windows : ouverture d'un docx du Twake Drive vérifiée dans la VM (`bin/deploy-windows`, identifiant par
+  `item.info`) ; mode local hors ligne non essayé sous Windows (x2t n'est pas livré dans l'installateur). macOS : rien.
 - Jetons : l'éditeur lit le jeton d'accès de l'application (`SecretStore`) ; pas de rafraîchissement sur 401 (lot
   « jetons » en cours sur une autre branche).
 

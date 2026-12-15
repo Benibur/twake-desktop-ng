@@ -104,8 +104,13 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
   `<userData>/logs/twake-sync.log`), et le relance au démarrage de l'application. `TDESK_SERVICE_MODE=spawn|systemd`
   force le mode.
 - Le service n'est géré que si aucun autre n'a été choisi (`--service=` / `TDESK_SERVICE` absents).
-- Windows (tâche planifiée à l'ouverture de session, comme `tests/windows`, avec `twake-vfs run`) : **pas encore
-  fait** ; le compte est déjà lu dans le Gestionnaire d'identifiants par `twake-vfs`.
+- **Windows** (`src/main/service-windows.ts`, ADR 018) : `twake-vfs.exe` pris dans `resources\bin\` ; compte écrit par
+  `twake-vfs account save` (Gestionnaire d'identifiants) ; démarrage à l'ouverture de session par la **clé Run** de
+  l'utilisateur (`HKCU\…\Run`, valeur `TwakeDesktopNG.Sync` : `conhost.exe --headless twake-vfs.exe --root … run`,
+  session interactive, sans fenêtre ni élévation) ; l'interface le démarre aussi tout de suite (processus détaché).
+  « Relancer le service » : pid lu dans son `status` (il peut venir de la clé Run), arrêt, redémarrage ; déconnexion :
+  clé supprimée, service arrêté. Journal du service : `<userData>\logs\twake-vfs.log`. Détail :
+  `docs/environnement/paquets-windows.md`.
 
 ## Extension Nautilus (`linux/nautilus/twake_desktop_ng.py`)
 
@@ -127,9 +132,10 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
 ### Transport
 
 - Socket Unix `~/.local/share/twake-desktop/twake-sync.sock` (créé par `twake-sync mount`, **mode 600**) ;
-  sous Windows, un tube nommé (`\\.\pipe\twake-sync`, **proposé**) : `net.connect` de Node gère les deux, rien
-  à changer dans le client. macOS (extension File Provider) : un autre `Transport` (pont XPC) avec la même
-  interface `open() → Channel`.
+  sous Windows, un **tube nommé** réservé à l'utilisateur, dont `twake-vfs` écrit le nom dans
+  `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe` : point d'accès `pipefile:<ce fichier>`, relu à chaque connexion
+  (`resolveEndpoint`, `src/service/transport.ts`) ; `net.connect` de Node gère les deux. macOS (extension File
+  Provider) : un autre `Transport` (pont XPC) avec la même interface `open() → Channel`.
 - JSON-RPC 2.0, **un objet JSON par ligne** dans chaque sens, plusieurs requêtes par connexion.
 - Le client ouvre **deux connexions** : une pour les requêtes, une dédiée à `subscribe` (après `subscribe`, le
   service n'envoie plus que des notifications sur cette connexion). Reconnexion automatique toutes les secondes ;
@@ -196,6 +202,12 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
   `TDESK_UPDATE_TOKEN`, `<userData>/update-token`, sinon `resources/update.json` écrit par `bin/build`. Crochets de
   test : `TDESK_UPDATE_DELAY_S`, `TDESK_UPDATE_INTERVAL_S`, `TDESK_UPDATE_RESTART=1` (installe dès le
   téléchargement). Détail : `docs/environnement/paquets-linux.md`.
+- **Windows** : cible NSIS par utilisateur (`win`, `nsis` dans `electron-builder.config.cjs`, `TDESK_TWAKE_VFS`),
+  `packaging/windows/installer.nsh` (arrêt du service avant de remplacer les fichiers, nettoyage à la
+  désinstallation), `icon.ico` produit par `scripts/make-icons.mjs` ; construit par le job CI `windows-packages` (pas
+  de wine sur le serveur). Mise à jour : `<flux>/<canal>/<canal>.yml`, installation silencieuse à la fermeture ; les
+  builds de la CI n'ont pas de jeton : `%APPDATA%\Twake Desktop NG\update-token`. Détail :
+  `docs/environnement/paquets-windows.md`.
 
 ## Tests
 
