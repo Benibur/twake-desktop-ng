@@ -536,6 +536,7 @@ export class EditorSession {
       if (this.h.online() && !this.stayLocal) {
         if (this.localKey) this.h.engine.dropDocument(this.localKey);
         await this.h.retarget(this, { path: r.copyPath, id: copyId }, 'conflict-copy');
+        this.conflict = { copyName: r.copyName, copyPath: r.copyPath, copyId }; // (cleared by openOnline)
       } else if (this.lock) {
         // Still editing locally (always local, or offline): the lock follows our version.
         await this.releaseLock();

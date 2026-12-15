@@ -23,12 +23,14 @@ l'autre sans perte. Architecture : `docs/architecture/onlyoffice.md` ; décision
 | Retour du réseau → **le service envoie** (une seule version), **retour automatique en collaboratif** | 2 à 2,8 s |
 | **Bascule** en ligne → local : détection (`onInfo`), **délai de grâce 3 s**, extraction de la mémoire de l'éditeur en ligne (cross-origin, texte non acquitté compris), réouverture locale | coupure → local en 4,5 s |
 | Retour **sans divergence** : attente de la sauvegarde finale de notre session (heuristique D2 bis), écriture dans le montage, envoi par le service, nouvelle session collaborative | 8 à 15 s après le rétablissement |
-| Retour **avec divergence** (un autre client a modifié pendant la coupure) : copie « Nom (conflit Claire 2026-12-15).docx » écrite dans le montage et envoyée par le service, original intact, bouton « Ouvrir la version collaborative » | oui |
+| Retour **avec divergence** (un autre client a modifié pendant la coupure) : copie « Nom (conflit Claire 2026-12-15).docx » (date locale) écrite dans le dossier Twake Drive et envoyée par le service, original intact ; la fenêtre reste sur notre version (la copie, rouverte en collaboratif), bandeau « Modifié par … pendant votre absence : ouvrir sa version », qui ouvre l'original dans sa fenêtre (F.2) | copie rouverte 27 s après le rétablissement |
+| **Toujours en local** (préférence) : fichier verrouillé (`edit.begin`), changement d'un autre client **retenu** par le service (fichier non remplacé sous l'éditeur), Ctrl+S suivant → copie de conflit de notre version par le service, original = version du serveur, l'éditeur continue sur la copie ; verrou levé à la fermeture (F.3) | oui |
+| **Garder à jour** : après un Ctrl+S en ligne, la version du Document Server est dans le cache (état `cached` à la nouvelle révision) sans que rien n'ait lu le fichier (B.4) | oui |
 | **Journal anti-plantage** : instantané après chaque rafale de modifications, plantage simulé, récupération au redémarrage, envoi au retour du réseau | oui |
 
 Captures : `app/screenshots/08-*.png` (collaboratif, hors ligne docx/xlsx/pptx, retour, reconnexion, bascule,
 retour sans divergence, divergence, récupération). Rapport : `$OUT/report-office.md`. Dernier passage complet :
-**45/45** (2026-12-15) ; `bin/e2e app` toujours vert (54/54), 37 tests unitaires.
+**55/55** (2026-12-15, soir, avec F.2, F.3 et B.4 ; capture `08-12-toujours-local-conflit.png`) ; 59 tests unitaires.
 
 ## 2. Organisation (`app/src/office/`)
 
@@ -43,14 +45,14 @@ retour sans divergence, divergence, récupération). Rapport : `$OUT/report-offi
 | `stores.ts` | d'où vient le document et où il repart : `MountStore` (service de synchro) ou `ApiStore` (API directe) |
 | `heuristic.ts` | **l'heuristique D2 bis, isolée dans une seule fonction**, en attendant l'API des sessions |
 | `journal.ts` | journal anti-plantage (`<userData>/office/journal/<id>/`, mode 700) |
-| `mount.ts` | attributs étendus du montage (`getfattr`, repli python3), écriture dans le montage |
+| `mount.ts` | service de synchronisation vu par l'éditeur : `item.info` (repli : attributs étendus par `getfattr`), verrou d'édition `EditLock`, `keepFresh`, écriture dans le dossier Twake Drive |
 | `platform.ts` | API de la plateforme (`/files`, `/office/:id/open`, `PUT If-Match`, copies de conflit) |
 | `index.ts` | `OfficeManager` : protocole, IPC, sonde réseau, ouverture, récupération, envois en attente, crochets de test |
 
 Modifications des fichiers partagés, volontairement minimes : `src/main/main.ts` (création du gestionnaire,
 `--open-file=` / fichiers en argument / seconde instance, `open-path` d'un fichier Office, crochets de test),
 `scripts/build-main.mjs` (deux bundles et copie de `web/`), `package.json` (scripts `fetch-x2t`,
-`office-manifest`), `bin/e2e` (sous-commande `office`). Rien dans `core/`.
+`office-manifest`), `bin/e2e` (sous-commande `office`). Dans `core/` (2026-12-15) : `item.info`, verrou d'édition et « garder à jour » de `twake-sync` (§ 6, `core/README.md`).
 
 ## 3. Éditeurs venus de la plateforme (§ 9 ter)
 
@@ -92,8 +94,16 @@ Modifications des fichiers partagés, volontairement minimes : `src/main/main.ts
 ouverture ─┬─> Collaboratif ──(onInfo « disconnected » ou sonde KO)──> Reconnexion… ──(3 s, toujours coupé)──> bascule ──> Local · hors ligne
            │        ^                                                     └──(reconnecté)──> Collaboratif
            │        └────────────(envoyé : retour automatique)──── Envoi… <──(réseau revenu : 2 sondes OK)── Local
-           └─> Local · hors ligne (ouvert sans réseau)                                └──(modifié par d'autres)──> Local · version divergente
+           └─> Local · hors ligne (ouvert sans réseau)                                └──(modifié par d'autres)──> notre copie de conflit, en Collaboratif
 ```
+
+- **Retour avec un vrai conflit** (F.2, Ben 2026-12-15) : notre version devient la copie de conflit « Nom (conflit
+  <Nom> AAAA-MM-JJ).docx » (date locale), l'original garde la version du serveur ; la fenêtre **reste sur notre
+  version** : la copie, rouverte en collaboratif (`continueOnCopy` dans `session.ts`), avec le bandeau « Modifié par
+  <nom> pendant votre absence : ouvrir sa version » ; « ouvrir sa version » ouvre l'original dans sa propre fenêtre.
+  <nom> : auteur de la version du serveur d'après la plateforme (`authorOf`, mêmes règles que le service : client
+  OAuth, application, autre instance), « quelqu'un d'autre » s'il est inconnu (sauvegarde du Document Server). Si la
+  copie ne peut pas être rouverte (réseau retombé), repli sur l'ancien bandeau « version divergente ».
 
 - Sonde : `GET /version` de l'instance toutes les secondes (chute au premier échec, retour après deux succès).
 - Extraction : `asc_nativeGetFile()` dans le cadre de l'éditeur, depuis le processus principal
@@ -110,14 +120,14 @@ Un document n'est jamais envoyé deux fois ni écrasé, parce qu'**il n'a qu'un 
 
 | Situation | Qui écrit sur la plateforme | Ce que fait l'éditeur |
 |---|---|---|
-| Fichier du montage, **en ligne** | le Document Server (rappel `/office/callback`) | n'écrit **rien** dans le montage ; le service rapatrie les versions (md5 : rien ne repart) |
-| Fichier du montage, **ouvert hors ligne** | le **service** (`If-Match` sur la révision de départ ; copie de conflit à lui si le serveur a changé) | chaque Ctrl+S écrit le fichier dans le montage ; avant d'écrire, vérifie que le montage a toujours la révision ouverte (ou celle de son propre envoi) : sinon écrit une **copie de conflit** au lieu d'écraser la version rapatriée |
-| Fichier du montage, **après une bascule** | le **service**, au retour seulement | Ctrl+S → journal privé, **pas** le montage (écrire tôt ferait la course avec la sauvegarde finale de notre session OnlyOffice → fausse divergence, D2 bis). Au retour : heuristique ; pas de divergence → attend que le montage ait la révision courante (rapatriée), puis écrit le fichier ; divergence → crée la copie de conflit comme **nouveau fichier** du montage, l'original n'est pas touché |
-| Sans montage (arbre du Drive sans service, autres OS avant leur VFS) | l'**éditeur** (`PUT If-Match`, `POST` de la copie) | comme le prototype (`ApiStore`) |
+| Fichier du dossier Twake Drive, **en ligne** | le Document Server (rappel `/office/callback`) | n'écrit **rien** dans le dossier Twake Drive ; le service rapatrie les versions (md5 : rien ne repart). Document dont le contenu est en cache : marqué « garder à jour » (`cache.keep_fresh`, 7 jours, à l'ouverture et à la fermeture), le service télécharge aussitôt chaque version du DS dans le cache et ne l'évince pas (B.4) |
+| Fichier du dossier Twake Drive, **édité en local** (ouvert hors ligne, préférence « toujours en local », récupération) | le **service** (`If-Match` sur la révision de départ ; copie de conflit à lui si le serveur a changé) | **verrou d'édition** (`edit.begin`, pris avant la lecture du fichier, bail de 60 s renouvelé, levé par `edit.end` en quittant le mode local, à la fermeture ou si l'application meurt) : le service ne remplace pas le fichier sous l'éditeur, il retient la version du serveur. Chaque Ctrl+S écrit le fichier ; si le serveur avait changé, le service fait la **copie de conflit de notre version** et l'original prend celle du serveur : l'éditeur continue sur la copie (enregistrements suivants dedans, verrou déplacé), bandeau « Modifié par … pendant que vous l'éditiez : ouvrir sa version » (F.3). Filet sans service à jour : avant d'écrire, vérifie que le fichier a toujours la révision ouverte (ou celle de son propre envoi), sinon écrit une copie de conflit |
+| Fichier du dossier Twake Drive, **après une bascule** | le **service**, au retour seulement | pas de verrou (le service doit pouvoir rapatrier la sauvegarde finale de notre session). Ctrl+S → journal privé, **pas** le dossier Twake Drive (écrire tôt ferait la course avec cette sauvegarde finale → fausse divergence, D2 bis). Au retour : heuristique ; pas de divergence → attend que le fichier ait la révision courante (rapatriée), puis l'écrit ; divergence → crée la copie de conflit comme **nouveau fichier**, l'original n'est pas touché, et la fenêtre continue sur la copie en collaboratif (§ 5) |
+| **Sans fichier** dans un dossier Twake Drive du poste (macOS avant son intégration, service arrêté) | l'**éditeur** (`PUT If-Match`, `POST` de la copie), **seulement après une bascule** (F.1) | `ApiStore` : jamais ouvert hors ligne (refus clair : « il ne s'ouvre qu'en ligne ») ; après une bascule, journal privé puis envoi au retour. Un document ouvert par identifiant alors qu'il a un fichier dans le dossier Twake Drive passe par le service (`item.info {id}` → `local_path`) |
 
-Avant d'ouvrir en ligne un fichier du montage qui a des modifications locales pas encore envoyées (`pending`),
-l'éditeur attend 15 s leur envoi ; sinon il l'ouvre en local (sinon l'édition en ligne partirait d'une version
-que le service va remplacer).
+Avant d'ouvrir en ligne un fichier du dossier Twake Drive qui a des modifications locales pas encore envoyées
+(`pending`), l'éditeur attend 15 s leur envoi ; sinon il l'ouvre en local (sinon l'édition en ligne partirait d'une
+version que le service va remplacer).
 
 ## 7. Journal anti-plantage
 
@@ -134,24 +144,30 @@ envoyer) → envoyé en tâche de fond dès que la plateforme répond. Effacé u
   association de fichiers du paquet au lot 9 (`.desktop` avec `%f`, `MimeType=` docx/xlsx/pptx).
 - Depuis l'interface : l'action `open-path` (chemin du Drive, ex. activité récente) ouvre l'éditeur pour un fichier
   Office.
-- Chemin → identifiant : `user.twake.id` / `user.twake.rev` / `user.twake.state` par `getfattr` (paquet `attr`,
-  repli `python3`). **Windows** (pas d'attributs étendus) : le service répond à `item.info {local_path}` →
-  `{id, rev, state}` sur son tube nommé (`setItemResolver` dans `mount.ts`, branché par `main.ts` sous Windows ;
-  `TDESK_ITEM_INFO_RPC=1` le force ailleurs). Encore **proposé à `twake-sync`** : `item.info` (plus de dépendance externe) et
-  `edit.begin/edit.end {id}` (verrou d'édition : ne pas rapatrier de version distante sur un fichier en cours
-  d'édition locale, `onlyoffice.md` § 6).
+- Chemin → identifiant : le service répond à `item.info {local_path}` → `{id, rev, state, held_rev, …}` (`twake-sync`
+  sous Linux depuis le 2026-12-15, `twake-vfs` sous Windows ; `setSyncService` dans `mount.ts`, branché par `main.ts`
+  sur le client JSON-RPC de l'application). Repli si le service ne répond pas (ancien `twake-sync`, pas connecté) :
+  attributs étendus `user.twake.id` / `rev` / `state` par `getfattr` (repli `python3`) ; `TDESK_ITEM_INFO_RPC=0`
+  force ce repli. Par identifiant (`open({id})`) : `item.info {id}` donne le `local_path` s'il y en a un.
+- Verrou d'édition et « garder à jour » : `EditLock` et `keepFresh` dans `mount.ts` (appels `edit.begin`/`edit.end`,
+  `cache.keep_fresh` ; contrat dans `core/README.md`, « API locale du service »).
 - Préférence « Édition collaborative » (`officeCollaborative`) à faux : toujours en local.
 
 ## 9. Tests
 
-- Unitaires (`pnpm test`, 12 nouveaux, 37 au total) : build d'`api.js`, polices, adresses, préchargement et cache
-  hors ligne, heuristique D2 bis (avec horloge simulée), journal (700, atomique), noms de copie de conflit, règle x2t,
-  attributs étendus, format interne.
+- Unitaires (`pnpm test`) : build d'`api.js`, polices, adresses, préchargement et cache hors ligne, heuristique D2 bis
+  (avec horloge simulée), journal (700, atomique), noms de copie de conflit (date locale), auteur (« Modifié par »),
+  règle x2t, attributs étendus, format interne ; avec un faux service : `item.info`, verrou (bail renouvelé, `edit.end`),
+  « garder à jour » seulement pour un contenu en cache, enregistrement qui suit la copie de conflit du service (F.3),
+  refus d'ouvrir hors ligne sans fichier dans le dossier Twake Drive (F.1).
+- Service : `ONLY=editlock tests/core/run.sh` (`tests/core/editlock-in-container.sh`, claire) : `item.info`, verrou
+  (retenue, `edit.end`, connexion fermée, bail expiré, renouvellement), verrou + enregistrement → copie de conflit,
+  `cache.keep_fresh`.
 - Bout en bout : `bin/e2e office` (≈ 12 min), conteneur `tdesk-e2e` avec `/dev/fuse` et `NET_ADMIN`, vrai
   `twake-sync` compilé depuis `core/` qui monte le Drive de **claire** (dossier `/OTL-app-<horodatage>`, rien d'autre
   n'est touché), OnlyOffice 10.0.0 de la stack, coupure réelle (`ip link set eth0 down`). Côté hôte, `helper.mjs`
   garde le réseau (copies de test, vérifications, « autre client »). Jeton de claire dans
-  `~/.config/tdesk/office-e2e/` (700), monté en lecture seule. `ONLY=assets,online,offline,switch,div,crash`.
+  `~/.config/tdesk/office-e2e/` (700), monté en lecture seule. `ONLY=assets,online,offline,switch,div,lock,crash`.
 
 ## 10. Limites, pas fait
 
@@ -161,9 +177,15 @@ envoyer) → envoyé en tâche de fond dès que la plateforme répond. Effacé u
 - **Curseur et historique d'annulation** perdus à chaque bascule. Commentaires, suivi des modifications, impression
   et export PDF en local : non testés (x2t n'a pas encore les polices). Images insérées en ligne pendant la session :
   pas dans le cache local (perdues à la bascule, à prévoir : récupérer les `media/*` du DS).
-- Fichier du montage dont la dernière version n'est **pas en cache** (ex. sauvegarde finale du DS arrivée après la
-  fermeture) : pas d'ouverture hors ligne (message clair). À voir avec le service : garder en cache les fichiers
-  ouverts récemment (préférence `keepOpenedFiles` existante).
+- Fichier du dossier Twake Drive dont la dernière version n'est **pas en cache** : pas d'ouverture hors ligne
+  (message clair). Atténué par « garder à jour » (B.4) pour les documents édités récemment dont le contenu était en
+  cache ; un document jamais lu sur ce poste reste en ligne seulement.
+- Copies de conflit faites par le **service** (édition locale, F.3) : la date du nom est encore en UTC dans
+  `twake-sync` (`today_utc`), celles de l'éditeur (F.2 après une bascule) en date locale ; décision 2.2 (heure
+  locale) à appliquer au service.
+- Verrou d'édition : sur un fichier créé localement pas encore envoyé (identifiant `tmp-`), le verrou suit
+  l'identifiant serveur au renouvellement suivant (≤ 20 s). Pas de verrou sous Windows (`twake-vfs` n'a pas
+  `edit.begin` : l'éditeur garde alors sa vérification de révision avant d'écrire).
 - « Comparer » (maquette, divergence) : pas fait. « Forcer le mode local pour ce document » : pas fait (seulement la
   préférence globale).
 - Windows : ouverture d'un docx du Twake Drive vérifiée dans la VM (`bin/deploy-windows`, identifiant par

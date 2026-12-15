@@ -156,6 +156,17 @@ async function typeMarker(page, ext, text, { first = false, row = 10 } = {}) {
   }
 }
 const M = k => `OTA${k}-${Date.now().toString(36)}`;
+// Local save: Ctrl+S once the typed changes reached the editor's (fake) server; pressed again if the editor ignored it
+// (a Ctrl+S right after typing, before the changes are sent, does not start a save).
+async function ctrlS(page) {
+  for (let i = 0; i < 3; i++) {
+    const n = appLog().filter(e => e.event === 'local-save').length;
+    await sleep(1500);
+    await page.keyboard.press('Control+s');
+    if (await waitFor(() => appLog().filter(e => e.event === 'local-save').length > n, 6000, 250)) return true;
+  }
+  return false;
+}
 
 // ---------------------------------------------------------------- setup
 const FILES = { 'Plan.docx': 'Plan de lancement.docx', 'Local.docx': 'Plan de lancement.docx', 'Budget.xlsx': 'Budget 2027.xlsx', 'Comite.pptx': 'Présentation comité.pptx',
@@ -398,7 +409,7 @@ async function scLock() {
     const mk = { a: M('la'), o: M('lo'), b: M('lb'), c: M('lc') };
     await typeMarker(page, 'docx', `Local 1 ${mk.a}`, { first: true });
     await sleep(800);
-    await page.keyboard.press('Control+s');
+    await ctrlS(page);
     const up = await waitFor(async () => (await rpc('check', { id, markers: [mk.a] })).found[mk.a], 60000, 1000);
     check('Ctrl+S → écrit dans le dossier Twake Drive, envoyé par le service', up);
     await sleep(3000); // our own upload settled (rev seen by the editor)
@@ -409,7 +420,7 @@ async function scLock() {
       `held_rev ${i1.held_rev} (serveur ${o.rev}) ; rév. du fichier ${i1.rev}`);
     await typeMarker(page, 'docx', `Local 2 ${mk.b}`);
     await sleep(800);
-    await page.keyboard.press('Control+s');
+    await ctrlS(page);
     let sc = null;
     const t = Date.now();
     while (Date.now() - t < 120000) { sc = await office('state', win); if (sc && sc.fileId !== id) break; await sleep(500); }
@@ -424,7 +435,7 @@ async function scLock() {
     await shot(s.winId, '08-12-toujours-local-conflit.png');
     await typeMarker(page, 'docx', `Local 3 ${mk.c}`);
     await sleep(800);
-    await page.keyboard.press('Control+s');
+    await ctrlS(page);
     const inCopy = await waitFor(async () => copy && (await rpc('check', { id: copy.id, markers: [mk.c] })).found[mk.c], 60000, 1000);
     const orig2 = await rpc('check', { id, markers: [mk.c] });
     check('l\'enregistrement suivant va dans la copie, l\'original n\'est pas touché', inCopy && !orig2.found[mk.c], `original ${JSON.stringify(orig2.found)}`);

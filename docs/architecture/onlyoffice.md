@@ -232,16 +232,35 @@ ligne (VFS, `architecture.md` § 5.4).
 
 ## 6. Intégration avec le service de synchronisation
 
-- **Verrou d'édition** : à l'ouverture dans l'éditeur local, le service marque l'élément « en
-  édition ». Il **n'écrase plus le contenu local** avec une version distante : un changement distant est
-  noté et traité comme une divergence à la fermeture ou au retour en ligne.
-- **Sauvegardes locales** : l'éditeur écrit par l'API du service (pas directement dans le système de
-  fichiers). L'envoi se fait à la fermeture, sur sauvegarde explicite, ou toutes les ~5 min, pour ne
-  pas multiplier les versions dans l'historique. Il passe toujours par `If-Match` avec la révision de
-  départ, et une réponse 412 mène au chemin « divergence ».
+_Mis à jour le 2026-12-15 (décisions B.3, B.4, F.1 à F.3 de Ben ; réalisé dans `twake-sync` et `app/src/office`)._
+
+- **Identifier un fichier** : l'éditeur demande au service `item.info {local_path}` → `{id, rev, state, …}` (Linux
+  et Windows) ; les attributs étendus `user.twake.*` ne servent plus que de repli (service ancien ou injoignable).
+- **Verrou d'édition** (`edit.begin` / `edit.end`) : pris par l'éditeur **avant de lire** un fichier du dossier
+  Twake Drive qu'il va éditer en local (ouverture hors ligne, préférence « toujours en local », récupération après
+  plantage). Tant qu'il tient, le service **ne remplace pas le contenu local** par une version du serveur : la
+  révision distante est notée (`held_rev`) et appliquée à la fin du verrou. Le verrou ne survit pas à l'éditeur :
+  c'est un bail de 60 s renouvelé toutes les 20 s, lié en plus à la connexion JSON-RPC de l'application (application
+  fermée ou plantée → verrou levé aussitôt). Pas de verrou après une bascule en ligne → local : le document vit
+  alors dans le journal de l'éditeur, et le service doit pouvoir rapatrier la sauvegarde finale de notre session.
+- **Changement du serveur pendant l'édition locale** : à l'enregistrement suivant (écrit dans le dossier Twake
+  Drive), le service applique la version retenue et son planificateur fait la **copie de conflit de notre
+  version** ; l'original garde la version du serveur, rien n'est écrasé. L'éditeur continue alors sur notre version
+  (la copie), avec le bandeau « Modifié par … pendant que vous l'éditiez : ouvrir sa version ».
+- **Sauvegardes locales** : l'éditeur écrit le fichier dans le dossier Twake Drive (chaque Ctrl+S, à la fermeture),
+  le **service** l'envoie avec `If-Match` sur la révision de départ (un seul envoyeur, ADR 016). L'éditeur n'envoie
+  lui-même (`PUT If-Match`) que dans un cas : **après une bascule** en ligne → local d'un document qui n'a pas de
+  fichier synchronisé sur ce poste (F.1) ; un tel document ne s'ouvre jamais hors ligne.
+- **Retour du réseau avec un vrai conflit** (F.2) : notre version devient la copie de conflit « Nom (conflit
+  <Nom> AAAA-MM-JJ).docx » (date locale), l'original garde la version du serveur ; la fenêtre **reste sur notre
+  version** : la copie, rouverte en collaboratif, avec le bandeau « Modifié par <nom> pendant votre absence :
+  ouvrir sa version » (ouvre l'original dans sa propre fenêtre).
 - **Édition en ligne** : les sauvegardes faites par la plateforme (`uploadedBy: onlyoffice-server`)
-  arrivent par le flux de changements. Le service rafraîchit la copie locale si elle est en cache ou
-  épinglée. Le md5 évite toute boucle : on ne renvoie pas ce qu'on vient de recevoir.
+  arrivent par le flux de changements. Un document modifié récemment dans l'éditeur et dont le contenu est dans le
+  cache est marqué **« garder à jour »** (`cache.keep_fresh`, 7 jours) : le service télécharge aussitôt chaque
+  nouvelle version dans le cache (au lieu de garder une copie périmée qui serait évincée) et ne l'évince pas
+  pendant ce temps ; les autres fichiers suivent les règles normales du cache. Le md5 évite toute boucle : on ne
+  renvoie pas ce qu'on vient de recevoir.
 - **Même fichier ouvert ailleurs sur le poste** (par exemple dans Word via le VFS) : le service le
   détecte (descripteurs ouverts sous Linux, verrous Windows) et prévient l'utilisateur. On ne bloque
   rien.
@@ -341,9 +360,11 @@ serveur OnlyOffice de la plateforme** et mis en cache par version (§ 9 ter vér
 2 123 fichiers, 307 Mo dont 243 polices ; aucune police livrée par l'application), x2t-wasm seule ressource livrée
 (règle d'assortiment : mêmes versions de format interne, vérifiées à chaque extraction), x2t dans un
 `utilityProcess`, bascule avec délai de grâce de 3 s, retour automatique, journal anti-plantage. Les fichiers
-s'ouvrent depuis le montage FUSE ; **un seul envoyeur par document** (ADR 016) : le Document Server en ligne, le
-service de synchronisation pour les modifications locales (écrites dans le montage), l'éditeur seulement sans
-montage. Vérifié de bout en bout avec le vrai `twake-sync` et une vraie coupure réseau (`bin/e2e office`).
+s'ouvrent depuis le dossier Twake Drive (FUSE) ; **un seul envoyeur par document** (ADR 016) : le Document Server
+en ligne, le service de synchronisation pour les modifications locales (écrites dans le dossier Twake Drive),
+l'éditeur seulement après une bascule, pour un document sans fichier synchronisé sur le poste. Avec le service :
+`item.info`, verrou d'édition et « garder à jour » (§ 6). Vérifié de bout en bout avec le vrai `twake-sync` et une
+vraie coupure réseau (`bin/e2e office`).
 
 ## 10. Décisions de Ben et questions restantes (2026-12-13)
 

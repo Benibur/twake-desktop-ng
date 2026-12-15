@@ -533,3 +533,19 @@ gardée), paquets Windows, docs (page « Accès et outils » sans mot de passe).
 historique lors d'un déplacement entre instances : contributions à préparer avec Ben, pas de signalement.
 ADR 002, 004, 007-010, 012, 014, 018-024 acceptées, 011 reportée, décisions A1-A8 acceptées.
 Anomalie notée : sans session systemd utilisateur, relancer l'application relance le service.
+
+## 2026-12-15 (soir) — Éditeur Office et service : item.info, verrou d'édition, « garder à jour », F.1-F.3
+
+Décisions B.3, B.4, F.1-F.3 réalisées (branche dédiée, agent). `twake-sync` : `item.info {local_path}` sous Linux
+(l'éditeur n'a plus besoin de `getfattr`, gardé en repli) ; verrou d'édition `edit.begin/end` : un changement du serveur
+sur un fichier ouvert dans l'éditeur local est **retenu** (table `held_changes`) au lieu de remplacer le fichier, appliqué à
+la fin du verrou ; bail de 60 s renouvelé **et** lié à la connexion JSON-RPC (l'application meurt → verrou levé). Si
+l'éditeur enregistre pendant ce temps, la version retenue est appliquée et le planificateur fait la copie de conflit de
+notre version (rien d'écrasé). `cache.keep_fresh` : les versions du Document Server d'un document édité récemment et
+en cache sont téléchargées aussitôt (7 jours). Côté éditeur : verrou pris avant de lire un fichier édité en local (pas
+après une bascule : le service doit rapatrier la sauvegarde finale de notre session) ; retour avec vrai conflit → la
+fenêtre reste sur notre copie, rouverte en collaboratif, bandeau « Modifié par … pendant votre absence : ouvrir sa
+version » ; « toujours en local » → l'éditeur suit la copie de conflit faite par le service ; un document sans fichier
+dans le dossier Twake Drive ne s'ouvre plus hors ligne (F.1). Dates des copies de l'éditeur en heure locale.
+Vérifié : `ONLY=editlock tests/core/run.sh` (28/28), tests unitaires Rust et app, `bin/e2e office` (voir le rapport).
+Ouvert : la date des copies faites par le service est encore UTC (`today_utc`, décision 2.2) ; pas de verrou sous Windows.
