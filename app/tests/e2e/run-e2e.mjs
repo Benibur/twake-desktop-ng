@@ -499,10 +499,12 @@ async function testFlow() {
     check('Relancer le service : l\'interface se reconnecte, à jour', await waitFor(async () => { const x = await hook(app, 'state'); return x.connected && x.status?.state === 'up_to_date'; }, 60000));
     // Quit + relaunch the app (no systemd here: spawn mode): the running service is kept (A.2).
     const kept = pid();
-    await close(app);
+    // (bounded: a service holding the app's inherited descriptors used to keep Playwright waiting forever)
+    check('Quitter : l\'application se ferme', await Promise.race([close(app).then(() => true), sleep(30000).then(() => false)]));
     check('Quitter : le service continue', alive(kept), `pid ${kept}`);
     app = await launch('flow', { TDESK_SERVICE_MODE: 'spawn' }, { keep: true });
-    check('Relance de l\'application : l\'interface se reconnecte au même service', await waitFor(async () => { const x = await hook(app, 'state'); return x.connected && x.status?.state === 'up_to_date'; }, 60000));
+    // (the test hooks exist once the app is ready: evaluate throws before)
+    check('Relance de l\'application : l\'interface se reconnecte au même service', await waitFor(async () => { const x = await hook(app, 'state').catch(() => null); return x?.connected && x.status?.state === 'up_to_date'; }, 60000));
     const log2 = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
     check('Relance de l\'application : service gardé (même pid, non relancé)', pid() === kept && alive(kept) && log2.includes('"service-kept"'), `${kept} → ${pid()}`);
     // Sign-out: service stopped, mount gone, account deleted.
