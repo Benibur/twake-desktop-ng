@@ -16,7 +16,9 @@ export const LABELS = {
   prefs: 'Préférences',
   folders: 'Répertoires synchronisés',
   web: 'Ouvrir Twake web',
-  quit: 'Quitter Twake Desktop NG',
+  // Quit closes the interface only: the sync service keeps running and the Twake Drive folder stays available
+  // (ADR 004, Ben 2026-12-15, A.1). Stopping sync is "Mettre en pause" or signing out.
+  quit: 'Quitter (la synchronisation continue)',
 } as const;
 
 export interface TrayItem {

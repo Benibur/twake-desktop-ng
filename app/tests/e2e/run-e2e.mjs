@@ -220,7 +220,7 @@ async function testTrayMenu() {
     const l = labels(layout).map(s => s.replace(/ /g, ' '));
     fs.writeFileSync(path.join(OUT, 'tray-menu-conflict.json'), JSON.stringify(layout, null, 2));
     check('Menu : ligne d\'état', l[0] === '2 conflits à résoudre', l[0]);
-    for (const want of ['Ouvrir Twake Desktop', 'Préférences', 'Répertoires synchronisés', 'Activité récente', 'Résoudre 2 conflits…', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', 'Quitter Twake Desktop NG'])
+    for (const want of ['Ouvrir Twake Desktop', 'Préférences', 'Répertoires synchronisés', 'Activité récente', 'Résoudre 2 conflits…', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', 'Quitter (la synchronisation continue)'])
       check(`Menu : « ${want} »`, l.includes(want));
     // Priority actions right after the state lines, "Ouvrir Twake web" low in the menu (Ben, 15 December).
     const firstAction = l.indexOf('Ouvrir Twake Desktop');
