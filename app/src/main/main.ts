@@ -30,6 +30,7 @@ import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDI
 import type { OAuthClient } from './oauth';
 import { diskInfo, hasTrayHost, launchRaised, netCheck, setLaunchAtLogin, systemChecks } from './system';
 import { OfficeManager, registerOfficeSchemes } from '../office';
+import { APPS_PARTITION, AppWindows } from '../apps/windows';
 import { startUpdater } from './updater';
 
 // ---------------------------------------------------------------- options
@@ -91,6 +92,7 @@ if (TEST && process.env.TDESK_TEST_ACCOUNT && !config.get().account) config.set(
 
 // ---------------------------------------------------------------- office editor (lot 7, src/office)
 let office: OfficeManager | undefined;
+let appWindows: AppWindows | undefined;
 const OFFICE_EXT = /\.(docx|xlsx|pptx)$/i;
 /** Files to open given on the command line ("Open with Twake Desktop NG", --open-file=…). */
 // The desktop entry passes %U: local files may come as file:// URIs (Nautilus "Ouvrir avec").
@@ -149,6 +151,7 @@ async function refreshFromService() {
   try {
     const [status, activity, conflicts] = await Promise.all([client.call('status'), client.call('activity', { limit: 50 }), client.call('conflicts.list')]);
     hub.status = status; hub.activity = activity; hub.conflicts = conflicts;
+    appWindows?.setServiceOffline(!!status.offline);
     broadcastState();
   } catch (e) { log('service-refresh-failed', { error: String(e) }); }
 }
@@ -164,6 +167,7 @@ client.on('event', (ev: ServiceEvent) => {
   if (ev.type === 'status') {
     const prev = hub.status;
     hub.status = ev.status;
+    appWindows?.setServiceOffline(!!ev.status.offline);
     if (!prev || prev.conflicts !== ev.status.conflicts) void client.call('conflicts.list').then(c => { hub.conflicts = c; broadcastState(); }).catch(() => {});
   } else if (ev.type === 'activity') {
     hub.activity = [ev.entry, ...hub.activity.filter(a => a.id !== ev.entry.id)].slice(0, 50);
@@ -415,7 +419,8 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
     case 'open-conflicts': return void openView('conflict', a.id !== undefined ? { id: String(a.id) } : {});
     case 'open-activity': return void openView('activity');
     case 'open-main': return void openMain();
-    case 'open-app': { const url = appUrl(a.slug); return url ? openUrl(url) : undefined; }
+    // Twake applications in their own windows (lot 8, src/apps).
+    case 'open-app': return void appWindows?.open(a.slug);
     case 'close': return BrowserWindow.fromWebContents(sender!)?.close();
     case 'restart-service': return restartService();
     case 'open-logs': return openFolder(LOG_DIR);
@@ -460,6 +465,10 @@ async function logout() {
     catch (e) { log('oauth-revoke-failed', { error: String(e) }); }
   }
   await secrets.clear().catch(e => log('secrets-error', { error: String(e) }));
+  // Web session of the application windows (kept since the wizard, ADR 018): ended and emptied.
+  await appWindows?.signOut().catch(e => log('apps-signout-error', { error: String(e) }));
+  appsCache = undefined;
+  fs.rmSync(APPS_LIST_FILE, { force: true });
   config.set({ account: null });
   for (const [v, w] of windows) if (v !== 'wizard') w.close();
   updateTray();
@@ -493,8 +502,10 @@ async function startAuth(url: string, bounds: Bounds, sender: Electron.WebConten
   const state = crypto.randomBytes(16).toString('hex');
   authFlow = { url, client: oauthClient, state, verifier: pkce.verifier, sender };
   log('oauth-registered', { url, client_id: oauthClient.client_id });
-  // Separate, in-memory session: the Twake login cookie is not kept by the app.
-  const ses = session.fromPartition('twake-oauth');
+  // The login page runs in the persistent partition of the Twake application windows (ADR 018, S1): the Twake web
+  // session cookie ("remember me") opens the applications without a second login. The OAuth token of the device
+  // obtained here never reaches those pages (OS secret store, ADR 015).
+  const ses = session.fromPartition(APPS_PARTITION);
   ses.webRequest.onBeforeRequest({ urls: [`${new URL(REDIRECT_URI).origin}/*`] }, (details, cb) => {
     cb({ cancel: true });
     if (!authFlow) return;
@@ -599,26 +610,37 @@ function launchCommand(): string[] {
 
 // ---------------------------------------------------------------- Twake apps (launcher of the main window)
 let appsCache: { at: number; url: string; list: TwakeApp[] } | undefined;
-/** Installed web apps of the space (GET /apps/, scope io.cozy.apps:GET), icons inlined as data URLs. */
+/** Last list of applications, kept for the launcher and the window titles while offline. */
+const APPS_LIST_FILE = path.join(USER_DATA, 'apps.json');
+try { const c = JSON.parse(fs.readFileSync(APPS_LIST_FILE, 'utf8')); if (c && Array.isArray(c.list)) appsCache = { ...c, at: 0 }; } catch { /* none yet */ }
+/** French names for the applications whose manifest name is English. */
+const APP_NAMES_FR: Record<string, string> = { home: 'Accueil', settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
+function appName(slug: string): string {
+  if (slug === 'drive') return 'Twake Drive';
+  return appsCache?.list.find(a => a.slug === slug)?.name ?? APP_NAMES_FR[slug] ?? slug.charAt(0).toUpperCase() + slug.slice(1);
+}
+/** Installed web apps of the space (GET /apps/, scope io.cozy.apps:GET), icons inlined as data URLs. All of them
+ *  (Ben, 2026-12-15), except "onboarding" (technical: first-run flow of the space) and apps being installed. */
 async function listApps(): Promise<AppsList> {
   const acc = config.get().account;
   if (!acc) return { apps: [] };
   if (appsCache && appsCache.url === acc.url && Date.now() - appsCache.at < 10 * 60_000) return { apps: appsCache.list };
+  const kept = appsCache && appsCache.url === acc.url ? appsCache.list : [];
   try {
     const get = async (p: string, token: string) => fetch(`${acc.url}${p}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: AbortSignal.timeout(8000) });
-    let sec = await secrets.load();
-    if (!sec) return { apps: [], error: 'compte introuvable dans le coffre' };
+    let sec = await secrets.load().catch(() => null);
+    // Tests without a secret store: the token file of the e2e (same seam as the office account).
+    if (!sec && TEST && process.env.TDESK_TEST_TOKEN_FILE) sec = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8'));
+    if (!sec) return { apps: kept, error: 'compte introuvable dans le coffre' };
     let r = await get('/apps/', sec.access_token);
     if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); sec = (await secrets.load()) ?? sec; r = await get('/apps/', sec.access_token); }
-    if (!r.ok) return { apps: [], error: `HTTP ${r.status}` };
+    if (!r.ok) return { apps: kept, error: `HTTP ${r.status}` };
     const body = await r.json() as { data?: { attributes: { slug: string; name: string; name_prefix?: string; state?: string }; links?: { icon?: string } }[] };
-    // The home app is "Ouvrir Twake web"; French names for the apps whose manifest name is English.
-    const hidden = new Set(['onboarding', 'home']);
-    const FR: Record<string, string> = { settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
+    const hidden = new Set(['onboarding']);
     const items = (body.data ?? []).filter(d => d.attributes.state !== 'installing' && !hidden.has(d.attributes.slug));
     const list = await Promise.all(items.map(async d => {
       const a = d.attributes;
-      const name = FR[a.slug] ?? a.name.replace(/^(Cozy|Twake)\s+/i, '');
+      const name = APP_NAMES_FR[a.slug] ?? a.name.replace(/^(Cozy|Twake)\s+/i, '');
       let icon: string | undefined;
       if (d.links?.icon) {
         try {
@@ -629,13 +651,16 @@ async function listApps(): Promise<AppsList> {
       }
       return { slug: a.slug, name, url: appUrl(a.slug) ?? acc.url, icon };
     }));
-    list.sort((x, y) => (x.slug === 'drive' ? -1 : y.slug === 'drive' ? 1 : x.name.localeCompare(y.name, 'fr')));
+    // Drive first, the home application last ("Accueil" = Twake web), the others by name.
+    const order = (x: TwakeApp) => (x.slug === 'drive' ? 0 : x.slug === 'home' ? 2 : 1);
+    list.sort((x, y) => order(x) - order(y) || x.name.localeCompare(y.name, 'fr'));
     appsCache = { at: Date.now(), url: acc.url, list };
+    try { fs.writeFileSync(APPS_LIST_FILE, JSON.stringify({ url: acc.url, list }), { mode: 0o600 }); } catch { /* read-only disk */ }
     log('apps-listed', { count: list.length });
     return { apps: list };
   } catch (e) {
     log('apps-error', { error: String(e) });
-    return { apps: [], error: (e as Error).message };
+    return { apps: kept, error: (e as Error).message };
   }
 }
 
@@ -668,6 +693,17 @@ app.whenReady().then(async () => {
     log: (event, data) => log(event, { component: 'office', ...data }), test: TEST,
   });
   await office.start().catch(e => log('office-start-failed', { error: String(e) }));
+  appWindows = new AppWindows({
+    accountUrl: () => config.get().account?.url ?? null, userData: USER_DATA, distMain: __dirname,
+    rpc: (method, params) => client.call(method, params as never), serviceConnected: () => client.connected,
+    mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint,
+    openOffice: t => { office?.open(t).catch(e => { log('office-open-failed', { id: t.id, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir le document : ${(e as Error).message}`); }); },
+    openExternal: u => void openUrl(u), openMain: () => void openMain(), appName,
+    icon: nativeImage.createFromBuffer(iconPng(64)), log: (event, data) => log(event, { component: 'apps', ...data }), test: TEST,
+  });
+  // The interception is in place before any page of the partition loads (wizard login page included).
+  appWindows.install();
+  void listApps(); // window titles and the launcher, kept for offline use
   filesToOpen(argv).forEach(openOffice);
   await startMock();
   client.start();
@@ -722,6 +758,9 @@ app.whenReady().then(async () => {
       },
       userData: USER_DATA,
       office: office?.testHooks(),
+      apps: appWindows?.testHooks(),
+      openApp: (slug: string, url?: string) => { appWindows?.open(slug, url); return true; },
+      listApps: () => listApps(),
     };
   }
 });

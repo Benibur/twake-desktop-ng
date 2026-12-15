@@ -13,6 +13,11 @@
 #                                 Drive of instance claire (folder /OTL-app-<stamp>), OnlyOffice 10.0.0 of the stack,
 #                                 real network cut; ONLY=assets,online,offline,switch,div,crash (default: all);
 #                                 screenshots 08-* copied to app/screenshots/ (default out: /tmp/tdesk-e2e-office)
+#        bin/e2e apps [outdir]    Twake applications in windows (lot 8): launcher, shared web session, links, Drive window
+#                                 online then offline (real network cut) answered from the REAL twake-sync mounting the
+#                                 Drive of instance alice (read-only), network return, office documents, error reports
+#                                 blocked; ONLY=launcher,online,offline,back (default: all); screenshots 12-* copied
+#                                 to app/screenshots/ (default out: /tmp/tdesk-e2e-apps)
 #        bin/e2e shell            interactive shell in the container (session started)
 # The repository root is mounted at /repo (pnpm workspace: node_modules symlinks point to /repo/node_modules).
 set -euo pipefail
@@ -42,8 +47,10 @@ case "${1:-help}" in
     OUT="${2:-/tmp/tdesk-e2e-app}"; mkdir -p "$OUT"; chmod 700 "$OUT"; ensure_deps
     build_sync
     ( cd app && pnpm build )
-    # Password of the dedicated test instance "ui" (bin/stack reset ui), passed to the wizard test only.
-    UI_PASSWORD="$(sed -n 's/^PASSWORD_ui=//p' "$HOME/.config/tdesk/stack.env" 2>/dev/null || true)"
+    # Password of the test instance (default: the dedicated instance "ui", bin/stack reset ui), passed to the wizard
+    # test only. TDESK_E2E_INSTANCE=alice.cozy.tdesk.dev.sonadresse.com uses PASSWORD_alice.
+    INST="${TDESK_E2E_INSTANCE:-ui.cozy.tdesk.dev.sonadresse.com}"
+    UI_PASSWORD="$(sed -n "s/^PASSWORD_${INST%%.*}=//p" "$HOME/.config/tdesk/stack.env" 2>/dev/null || true)"
     rc=0
     # Passed by name (-e VAR): the value stays out of the docker command line.
     export TDESK_UI_PASSWORD="$UI_PASSWORD"
@@ -90,6 +97,21 @@ case "${1:-help}" in
     echo "report: $OUT/report-office.md"
     exit "$rc"
     ;;
+  apps)
+    OUT="${2:-/tmp/tdesk-e2e-apps}"; rm -rf "$OUT"; mkdir -p "$OUT"; chmod 700 "$OUT"; ensure_deps   # holds a token
+    build_sync
+    ( cd app && pnpm build )
+    # Full account of alice (twake-sync, launcher) and her password (login page of the Drive window).
+    ( umask 077; bin/stack account alice > "$OUT/token.json" )
+    export TDESK_APPS_PASSWORD="$(sed -n 's/^PASSWORD_alice=//p' "$HOME/.config/tdesk/stack.env")"
+    rc=0
+    run -w /repo/app -e ONLY="${ONLY:-}" -e TDESK_APPS_PASSWORD \
+      -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" node tests/e2e/apps/run-apps-e2e.mjs || rc=$?
+    rm -f "$OUT/token.json"
+    mkdir -p app/screenshots && cp "$OUT"/screenshots/12-*.png app/screenshots/ 2>/dev/null || true
+    echo "report: $OUT/report-apps.md"
+    exit "$rc"
+    ;;
   shell) OUT=/tmp/tdesk-e2e; mkdir -p "$OUT"; ensure_deps; run -it "$IMG" bash ;;
-  *) sed -n '2,17p' "$0" ;;
+  *) sed -n '2,22p' "$0" ;;
 esac

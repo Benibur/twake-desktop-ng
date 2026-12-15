@@ -267,9 +267,12 @@ fn tree_list(store: &Store, params: &Value) -> Result<Value, RpcError> {
             format!("{base}/{}", c.name)
         };
         let pinned = c.pinned || inherited;
+        // dir_id, rev, md5, mime, mtime: what the Drive window needs to build file documents
+        // offline (lot 8, app/src/apps).
         let mut v = json!({"id": c.id, "path": path, "name": c.name,
             "type": if c.is_dir() { "directory" } else { "file" }, "pinned": pinned,
-            "pinned_by_parent": inherited && !c.pinned});
+            "pinned_by_parent": inherited && !c.pinned, "dir_id": dir.id, "rev": c.rev,
+            "md5": c.md5, "mime": c.mime, "mtime": c.mtime});
         if c.is_dir() {
             let s = store.subtree_stats(&c.id)?;
             v["size"] = json!(s.bytes);
@@ -298,6 +301,30 @@ fn tree_list(store: &Store, params: &Value) -> Result<Value, RpcError> {
         out.push(v);
     }
     Ok(json!(out))
+}
+
+/// One visible item by id or Drive path (`item.info`): same fields as a `tree.list` entry, plus
+/// `available` (content readable offline). The Windows service has its own `item.info`.
+fn item_info(store: &Store, params: &Value) -> Result<Value, RpcError> {
+    let n = target(store, params)?;
+    let pinned = store.is_pinned(&n)?;
+    let available = !n.is_dir() && store.is_available(&n)?;
+    let state = if n.local_content || n.is_tmp() {
+        "pending"
+    } else if pinned {
+        "pinned"
+    } else if available {
+        "cached"
+    } else {
+        "online"
+    };
+    let kind = if n.is_dir() { "directory" } else { "file" };
+    let path = store.path_of(&n)?;
+    Ok(
+        json!({"id": n.id, "path": path, "name": n.name, "type": kind,
+        "size": n.size, "dir_id": n.parent_id, "rev": n.rev, "md5": n.md5, "mime": n.mime,
+        "mtime": n.mtime, "pinned": pinned, "available": available, "state": state}),
+    )
 }
 
 /// Frees the space used by an item (`cache.evict {path | id}`, Nautilus « Libérer de
@@ -477,6 +504,7 @@ fn dispatch(
             json!({"paused": pause, "paused_until": until})
         }
         "tree.list" => tree_list(store, params)?,
+        "item.info" => item_info(store, params)?,
         "cache.list" => {
             let limit = params["limit"].as_u64().unwrap_or(20).min(500) as usize;
             json!(store.cache_largest(limit)?)
