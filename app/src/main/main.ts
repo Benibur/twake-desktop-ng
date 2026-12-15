@@ -73,9 +73,18 @@ function officeAccount() {
   if (TEST && process.env.TDESK_TEST_TOKEN_FILE) {
     try { const t = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8')); return { instance: t.instance, accessToken: t.access_token }; } catch { return null; }
   }
-  const acc = config.get().account, sec = secrets?.load();
-  return acc && sec ? { instance: acc.url, accessToken: sec.access_token } : null;
+  return officeAccountCache;
 }
+/** The office module reads the account synchronously: keep an in-memory copy of the stored account,
+ *  refreshed from the OS secret store (where twake-sync also writes refreshed tokens). */
+let officeAccountCache: { instance: string; accessToken: string } | null = null;
+async function refreshOfficeAccount() {
+  try {
+    const acc = config.get().account, sec = await secrets?.load();
+    officeAccountCache = acc && sec ? { instance: acc.url, accessToken: sec.access_token } : null;
+  } catch (e) { log('office-account-refresh-failed', { error: String(e) }); }
+}
+setInterval(() => { void refreshOfficeAccount(); }, 60_000).unref();
 function openOffice(file: string) {
   office?.open({ path: path.resolve(file) }).catch(e => { log('office-open-failed', { file, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir « ${path.basename(file)} » : ${(e as Error).message}`); });
 }
@@ -525,6 +534,7 @@ app.on('window-all-closed', () => { /* keep running in the tray */ });
 app.whenReady().then(async () => {
   log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE, trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED });
   registerIpc();
+  await refreshOfficeAccount();
   office = new OfficeManager({
     userData: USER_DATA, appRoot: path.join(__dirname, '..', '..'), distMain: __dirname, account: officeAccount,
     mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint, collaborative: () => config.get().officeCollaborative !== false,
