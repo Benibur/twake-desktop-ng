@@ -12,6 +12,8 @@ import { RUN_KEY, RUN_VALUE, runCommand, WindowsServiceManager } from '../../src
 import type { Exec } from '../../src/main/service-windows';
 import { packageKind } from '../../src/main/updater';
 import { mountItem, setItemResolver } from '../../src/office/mount';
+import { filesToOpen } from '../../src/main/system';
+import { createRequire } from 'node:module';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-win-')); });
@@ -120,6 +122,40 @@ describe('updater kind', () => {
     fs.writeFileSync(path.join(dir, 'app-update.yml'), 'provider: generic\n');
     expect(packageKind({}, dir, 'win32')).toBe('nsis');
     expect(packageKind({ APPIMAGE: '/x' }, dir, 'linux')).toBe('AppImage');
+  });
+});
+
+describe('Office documents opened with the app (file associations)', () => {
+  it('reads the file from the Windows command line, first launch and second instance', () => {
+    // Association command: twake-desktop-ng.exe "%1" (process.argv.slice(1) at first launch).
+    expect(filesToOpen(['C:\\Users\\Ben\\Twake Drive\\Plan de lancement.docx'])).toEqual(['C:\\Users\\Ben\\Twake Drive\\Plan de lancement.docx']);
+    // second-instance: Chromium switches may be added around the path.
+    expect(filesToOpen(['--allow-file-access-from-files', '--original-process-start-time=13350000000000000', 'D:\\Budget 2027.XLSX']))
+      .toEqual(['D:\\Budget 2027.XLSX']);
+    expect(filesToOpen(['--hidden'])).toEqual([]);
+    expect(filesToOpen(['C:\\notes.txt'])).toEqual([]);
+    // Linux desktop entry (%U) and explicit flag.
+    expect(filesToOpen(['file:///home/ben/Twake%20Drive/Deck.pptx', '--open-file=/tmp/a.docx'])).toEqual(['/home/ben/Twake Drive/Deck.pptx', '/tmp/a.docx']);
+  });
+  it('the NSIS installer associates docx, xlsx and pptx', () => {
+    const cfgPath = path.join(__dirname, '..', '..', 'electron-builder.config.cjs');
+    const vfs = path.join(dir, 'twake-vfs.exe');
+    fs.writeFileSync(vfs, '');
+    const saved = process.env.TDESK_TWAKE_VFS;
+    process.env.TDESK_TWAKE_VFS = vfs;
+    try {
+      const req = createRequire(import.meta.url);
+      delete req.cache[req.resolve(cfgPath)];
+      const cfg = req(cfgPath);
+      const assoc = cfg.win.fileAssociations as { ext: string; name: string; role: string }[];
+      expect(assoc.map(a => a.ext)).toEqual(['docx', 'xlsx', 'pptx']);
+      expect(assoc.every(a => /^TwakeDesktopNG\.\w+$/.test(a.name) && a.role === 'Editor')).toBe(true);
+      const nsh = fs.readFileSync(path.join(__dirname, '..', '..', 'packaging', 'windows', 'installer.nsh'), 'utf8');
+      for (const a of assoc) expect(nsh).toContain(`tdeskVerb ${a.ext}`);
+      expect(cfg.nsis.include).toBe('packaging/windows/installer.nsh');
+    } finally {
+      if (saved === undefined) delete process.env.TDESK_TWAKE_VFS; else process.env.TDESK_TWAKE_VFS = saved;
+    }
   });
 });
 

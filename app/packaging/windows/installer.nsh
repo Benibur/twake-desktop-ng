@@ -27,3 +27,35 @@
     Pop $1
   ${endIf}
 !macroend
+
+; File associations (win.fileAssociations in electron-builder.config.cjs: docx, xlsx, pptx). electron-builder registers
+; them just before customInstall, with an English verb ("Open with …"): translated here.
+!macro tdeskVerb EXT
+  WriteRegStr SHELL_CONTEXT "Software\Classes\TwakeDesktopNG.${EXT}\shell\open" "" "Ouvrir avec Twake Desktop NG"
+!macroend
+
+!macro customInstall
+  !insertmacro tdeskVerb docx
+  !insertmacro tdeskVerb xlsx
+  !insertmacro tdeskVerb pptx
+  ; SHCNE_ASSOCCHANGED: Explorer reloads the associations.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+
+; electron-builder removes our ProgIDs but leaves ".docx" (…) pointing at them: on a real uninstall, give the
+; extension back to the other applications (Office, LibreOffice) when it still names ours.
+!macro tdeskUnassociate EXT
+  ReadRegStr $0 SHELL_CONTEXT "Software\Classes\.${EXT}" ""
+  ${if} $0 == "TwakeDesktopNG.${EXT}"
+    DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}" ""
+  ${endIf}
+!macroend
+
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    !insertmacro tdeskUnassociate docx
+    !insertmacro tdeskUnassociate xlsx
+    !insertmacro tdeskUnassociate pptx
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  ${endIf}
+!macroend
