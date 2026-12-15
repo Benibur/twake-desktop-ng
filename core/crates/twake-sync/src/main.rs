@@ -214,48 +214,20 @@ fn client(cli: &Cli) -> Result<Client> {
 }
 
 fn account_cmd(cli: &Cli, cmd: &AccountCmd) -> Result<()> {
-    let store = secret_store(cli)?;
-    match cmd {
+    use twake_core::secrets::AccountAction;
+    let action = match cmd {
         AccountCmd::Save => {
             let mut json = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut json)?;
-            let mut acc = Account::from_json(&json)?;
-            acc.updated_at.get_or_insert_with(twake_core::util::now_s);
-            store.save(&acc)?;
-            println!(
-                "{}",
-                serde_json::json!({"saved": true, "store": store.describe(), "instance": acc.instance})
-            );
+            AccountAction::Save(json)
         }
-        AccountCmd::Show { secrets } => match store.load()? {
-            Some(a) if *secrets => println!("{}", a.to_json()),
-            Some(a) => {
-                let mut v = a.public_view();
-                v["store"] = serde_json::json!(store.describe());
-                println!("{v}");
-            }
-            None => {
-                println!(
-                    "{}",
-                    serde_json::json!({"account": null, "store": store.describe()})
-                );
-                std::process::exit(3);
-            }
-        },
-        AccountCmd::Delete => {
-            let deleted = store.delete()?;
-            println!(
-                "{}",
-                serde_json::json!({"deleted": deleted, "store": store.describe()})
-            );
-        }
-        AccountCmd::Refresh => {
-            let acc = store.load()?.context("no account")?;
-            let c = client_of(acc, store.clone())?;
-            c.refresh_now()?;
-            let a = store.load()?.context("account vanished")?;
-            println!("{}", a.public_view());
-        }
+        AccountCmd::Show { secrets } => AccountAction::Show { secrets: *secrets },
+        AccountCmd::Delete => AccountAction::Delete,
+        AccountCmd::Refresh => AccountAction::Refresh,
+    };
+    let code = twake_core::secrets::account_command(secret_store(cli)?, action)?;
+    if code != 0 {
+        std::process::exit(code);
     }
     Ok(())
 }

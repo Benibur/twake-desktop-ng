@@ -2,7 +2,8 @@
 name: CI
 on:
   push:
-    branches: [main]
+    # ci/**: work branches pushed only to run the CI (e.g. ci/windows-<topic>: Windows installer artifacts).
+    branches: [main, 'ci/**']
   pull_request:
 permissions:
   contents: read
@@ -12,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows bin/build bin/publish bin/deploy-vms infra/datasets/small/load.sh infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows bin/build bin/publish bin/deploy-vms bin/deploy-windows infra/datasets/small/load.sh infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh
       - name: JSON and YAML are valid
         run: |
           python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('**/*.json', recursive=True) if 'node_modules' not in f]"
@@ -98,4 +99,82 @@ jobs:
         with:
           name: linux-packages
           path: ${{ runner.temp }}/packages
+          retention-days: 14
+
+  windows-packages:
+    # Windows installer (NSIS, per-user) of twake-vfs.exe (Cloud Files service) + the Electron app, built on a
+    # Windows runner: no wine on the server (ADR 012). Not signed (signing postponed). No update feed token (public
+    # repository, ADR 017): an installed build updates itself once %APPDATA%\Twake Desktop NG\update-token exists.
+    # Published with `bin/publish windows --run <run id>` (docs/environnement/paquets-windows.md).
+    runs-on: windows-2025
+    env:
+      # Static CRT: twake-vfs.exe needs no Visual C++ redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TERM_COLOR: never
+    steps:
+      # The test datasets hold names Windows refuses on purpose ("a:b interdit sous Windows.txt"): git refuses the
+      # whole tree on NTFS (core.protectNTFS) even with actions/checkout's sparse checkout. Manual checkout: NTFS
+      # protection off, the datasets left out of the working tree (public repository: no credentials needed).
+      - name: Checkout (without infra/datasets)
+        shell: bash
+        run: |
+          git init -q .
+          git config core.protectNTFS false
+          git config core.longpaths true
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git sparse-checkout set --no-cone '/*' '!/infra/datasets/'
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          git log --oneline -1
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Version (0.1.<UTC yymmddHHMM>, like bin/build)
+        shell: bash
+        run: echo "TDESK_VERSION=0.1.$(date -u +%y%m%d%H%M)" >> "$GITHUB_ENV"
+      - name: Clippy (twake-core, twake-vfs-windows; MSVC)
+        working-directory: core
+        run: cargo clippy --release --locked -p twake-core -p twake-vfs-windows -- -D warnings
+      - name: twake-vfs.exe
+        working-directory: core
+        run: cargo build --release --locked -p twake-vfs-windows
+      - run: pnpm install --frozen-lockfile
+      - name: Electron binary (win32-x64)
+        working-directory: app
+        run: node node_modules/electron/install.js
+      - name: Build the app
+        working-directory: app
+        run: |
+          pnpm build
+          node scripts/make-icons.mjs
+      - name: NSIS installer
+        working-directory: app
+        shell: bash
+        run: |
+          # Feed URL embedded (resources/update.json), never the token (like `bin/build linux --no-token`).
+          echo '{"feed":"https://updates.tdesk.dev.sonadresse.com"}' > "$RUNNER_TEMP/update.json"
+          TDESK_TWAKE_VFS="$GITHUB_WORKSPACE/core/target/release/twake-vfs.exe" TDESK_UPDATE_CONFIG="$RUNNER_TEMP/update.json" \
+            pnpm exec electron-builder --win --x64 --config electron-builder.config.cjs --publish never \
+            -c.extraMetadata.version="$TDESK_VERSION"
+      - name: Collect (installer, blockmap, test.yml, SHA256SUMS, build-info.json)
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/windows-packages"; mkdir -p "$out"
+          cp app/release/*-setup-x64.exe app/release/*-setup-x64.exe.blockmap app/release/test.yml "$out/"
+          cd "$out" && sha256sum ./*.exe ./*.blockmap ./test.yml | sed -E 's#^([0-9a-f]{64}) [ *]?\./#\1  #' > SHA256SUMS
+          node -e '
+            const fs = require("fs");
+            const files = fs.readdirSync(".").filter(f => f.endsWith(".exe")).map(f => ({ name: f, size: fs.statSync(f).size }));
+            fs.writeFileSync("build-info.json", JSON.stringify({ version: process.env.TDESK_VERSION, commit: process.env.GITHUB_SHA,
+              dirty: false, feedToken: false, date: new Date().toISOString(), os: "windows", arch: "x64",
+              electron: require(process.env.GITHUB_WORKSPACE + "/app/node_modules/electron/package.json").version,
+              files, ci: process.env.GITHUB_SERVER_URL + "/" + process.env.GITHUB_REPOSITORY + "/actions/runs/" + process.env.GITHUB_RUN_ID }, null, 2) + "\n");'
+          cat SHA256SUMS build-info.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-packages
+          path: ${{ runner.temp }}/windows-packages
           retention-days: 14

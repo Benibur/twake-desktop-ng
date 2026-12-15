@@ -1,8 +1,8 @@
 // Drive mount (Linux FUSE, twake-sync): a path in the mount → server id, revision and sync state, read from the
 // extended attributes the sync service exposes (core/crates/twake-sync/src/fs.rs):
 //   user.twake.id, user.twake.rev, user.twake.state = online | cached | pinned | pending | syncing | conflict
-// Node has no xattr API: `getfattr` (package attr) is used, with a python3 fallback. A service method
-// (`item.info {path}` → {id, rev, state}, proposed in app/README-office.md) would remove this dependency.
+// Node has no xattr API: `getfattr` (package attr) is used, with a python3 fallback. Windows (Cloud Files, no
+// xattr): the service's `item.info {local_path}` → {id, rev, state} (setItemResolver).
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,8 +23,15 @@ export function parseGetfattr(out: string): Partial<MountItem> {
   return r;
 }
 
+/** Asks the sync service instead of reading extended attributes (Windows: no xattr; the Windows service answers
+ *  `item.info {local_path}` on its named pipe). Set by the main process. */
+type ItemResolver = (p: string) => Promise<MountItem | null>;
+let resolver: ItemResolver | null = null;
+export function setItemResolver(fn: ItemResolver | null) { resolver = fn; }
+
 let getfattrMissing = false;
 export async function mountItem(p: string): Promise<MountItem | null> {
+  if (resolver) return resolver(p).catch(() => null);
   let attrs: Partial<MountItem> = {};
   if (!getfattrMissing) {
     try { attrs = parseGetfattr(await run('getfattr', ['-d', '-m', '^user\\.twake\\.', '--absolute-names', p])); }

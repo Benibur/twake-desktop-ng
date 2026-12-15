@@ -3,7 +3,9 @@
 mod cf;
 mod engine;
 mod local;
+mod pipe;
 mod provider;
+mod rpc;
 mod watcher;
 
 use anyhow::{Context, Result, bail};
@@ -21,7 +23,7 @@ use twake_core::{PERSONAL_FEED, sync};
 #[derive(Parser)]
 #[command(
     version,
-    about = "Twake Desktop NG sync service for Windows (Cloud Files, prototype)"
+    about = "Twake Desktop NG sync service for Windows (Cloud Files)"
 )]
 struct Cli {
     /// Sync root folder (default: %USERPROFILE%\Twake Drive).
@@ -69,6 +71,27 @@ enum Cmd {
         /// Do not set custom states (StorageProviderItemProperty).
         #[arg(long)]
         no_custom_states: bool,
+        /// Seconds to wait for the account to appear in the Credential Manager (the app starts
+        /// the service right after its wizard saved it).
+        #[arg(long, default_value_t = 60)]
+        wait_account: u64,
+    },
+    /// The OAuth account in the Windows Credential Manager (written by the app's wizard;
+    /// schema: core/README.md « Compte et jetons »). Same commands as `twake-sync account`.
+    Account {
+        #[command(subcommand)]
+        cmd: AccountCmd,
+    },
+    /// Call the running service's JSON-RPC API (named pipe): `rpc status`,
+    /// `rpc item.info '{"path":"/Docs/a.docx"}'`, `rpc subscribe --follow`.
+    Rpc {
+        method: String,
+        /// JSON parameters; `-` reads them from stdin.
+        #[arg(default_value = "{}")]
+        params: String,
+        /// Keep printing notifications (for `subscribe`).
+        #[arg(long)]
+        follow: bool,
     },
     /// Pull the remote tree into the local database only (no placeholders).
     Sync,
@@ -89,6 +112,21 @@ enum Cmd {
         /// Text to show; omitted = clear.
         value: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum AccountCmd {
+    /// Store the account read as JSON on stdin.
+    Save,
+    /// Print the account without its secrets (with --secrets: the full JSON, for the app).
+    Show {
+        #[arg(long)]
+        secrets: bool,
+    },
+    /// Delete the account from the store.
+    Delete,
+    /// Renew the access token now (refresh_token grant) and store it.
+    Refresh,
 }
 
 fn env_dir(var: &str, fallback: &str) -> PathBuf {
@@ -167,7 +205,7 @@ pub fn main() -> Result<()> {
             let c = creds()?;
             let id = cf::sync_root_id(&account(&c))?;
             cf::ensure_dir(&root)?;
-            cf::register(&root, &id, "Twake Drive", ICON, trash_url(&c).as_deref())?;
+            cf::register(&root, &id, "Twake Drive", &icon(), trash_url(&c).as_deref())?;
             println!("{}", serde_json::json!({"registered": id, "root": root}));
         }
         Cmd::Unregister { id } => {
@@ -187,14 +225,81 @@ pub fn main() -> Result<()> {
             poll,
             no_realtime,
             no_custom_states,
-        } => run(
-            &root,
-            &data_dir,
-            load().ok(),
-            poll,
-            !no_realtime,
-            !no_custom_states,
-        )?,
+            wait_account,
+        } => {
+            if !pipe::single_instance()? {
+                bail!("twake-vfs run is already running in this session");
+            }
+            // The Credential Manager may not hold the account yet (wizard still running).
+            let t0 = std::time::Instant::now();
+            let account = loop {
+                match load() {
+                    Ok(a) => break Some(a),
+                    Err(e) if t0.elapsed() < Duration::from_secs(wait_account) => {
+                        tracing::warn!("no account yet, retrying: {e:#}");
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                    Err(e) => {
+                        tracing::error!("{e:#}");
+                        break None;
+                    }
+                }
+            };
+            run(
+                &root,
+                &data_dir,
+                account,
+                poll,
+                !no_realtime,
+                !no_custom_states,
+            )?
+        }
+        Cmd::Account { cmd } => {
+            use twake_core::secrets::AccountAction;
+            let store: Arc<dyn SecretStore> = if explicit || token_file.exists() {
+                Arc::new(FileStore::new(&token_file))
+            } else {
+                Arc::from(twake_core::secrets::os_store()?)
+            };
+            let action = match cmd {
+                AccountCmd::Save => {
+                    let mut json = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut json)?;
+                    AccountAction::Save(json)
+                }
+                AccountCmd::Show { secrets } => AccountAction::Show { secrets },
+                AccountCmd::Delete => AccountAction::Delete,
+                AccountCmd::Refresh => AccountAction::Refresh,
+            };
+            let code = twake_core::secrets::account_command(store, action)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Cmd::Rpc {
+            method,
+            params,
+            follow,
+        } => {
+            // "-": JSON read from stdin (PowerShell 5.1 mangles quotes in native arguments).
+            let params = if params == "-" {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+                // PowerShell 5.1 pipes UTF-8 with a byte order mark.
+                s.trim_start_matches('\u{feff}').to_owned()
+            } else {
+                params
+            };
+            let params: serde_json::Value =
+                serde_json::from_str(&params).context("params: JSON expected")?;
+            let resp = rpc::call(&data_dir, &method, params, follow)?;
+            if !follow {
+                println!("{resp}");
+            }
+            if resp.get("error").is_some() {
+                std::process::exit(1);
+            }
+        }
         Cmd::Sync => {
             let (a, st) = load()?;
             let c = Client::with_account(a, st)?;
@@ -248,8 +353,17 @@ fn trash_url(c: &Credentials) -> Option<String> {
     Some(format!("https://{user}-drive.{domain}/#/trash"))
 }
 
-/// Icon of the navigation pane entry (a cloud icon of Windows until the app has its own).
-const ICON: &str = "%SystemRoot%\\System32\\imageres.dll,-1043";
+/// Icon of the navigation pane entry: the app's icon when twake-vfs.exe runs from the installed app
+/// (`<install>\resources\bin\twake-vfs.exe`, next to `<install>\twake-desktop-ng.exe`), else a cloud icon of
+/// Windows (development, tests).
+fn icon() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| Some(p.parent()?.parent()?.parent()?.join("twake-desktop-ng.exe")))
+        .filter(|p| p.is_file())
+        .map(|p| format!("{},0", p.display()))
+        .unwrap_or_else(|| "%SystemRoot%\\System32\\imageres.dll,-1043".into())
+}
 
 fn dump(
     store: &Store,
@@ -304,6 +418,44 @@ fn state(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// First start with this data dir (empty local base) on a folder that already has content:
+/// files of another sign-in, of an uninstalled version, or the user's own. The scan would take
+/// them all for new local files and upload them (as conflict copies next to the server's).
+/// The folder is renamed `<root> (ancien <date>)` instead: nothing is sent, nothing is lost.
+fn set_aside_foreign_root(root: &Path, local_db: &Path) -> Result<()> {
+    let fresh = !local_db.exists() || local::LocalDb::open(local_db)?.all()?.is_empty();
+    let has_content = std::fs::read_dir(root)
+        .map(|mut rd| {
+            rd.any(|e| e.is_ok_and(|e| !engine::ignored(&e.file_name().to_string_lossy())))
+        })
+        .unwrap_or(false);
+    if !fresh || !has_content {
+        return Ok(());
+    }
+    let stamp = format!(
+        "{} {}",
+        twake_core::util::today_utc(),
+        engine::now() % 86400
+    );
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Twake Drive".into());
+    let aside = root.with_file_name(format!("{name} (ancien {stamp})"));
+    std::fs::rename(root, &aside).with_context(|| {
+        format!(
+            "{} is not empty and is not known to this service: move its content away first",
+            root.display()
+        )
+    })?;
+    tracing::warn!(
+        from = %root.display(),
+        to = %aside.display(),
+        "folder not empty at first start: set aside (nothing uploaded)"
+    );
+    Ok(())
+}
+
 fn run(
     root: &Path,
     data_dir: &Path,
@@ -315,6 +467,7 @@ fn run(
     let started = std::time::Instant::now();
     cf::ensure_dir(data_dir)?;
     let work_dir = cf::ensure_dir(&data_dir.join("work"))?;
+    set_aside_foreign_root(root, &data_dir.join("vfs.db"))?;
     cf::ensure_dir(root)?;
     let db_path = data_dir.join("twake.db");
     let creds = account.as_ref().map(|(a, _)| Credentials {
@@ -333,10 +486,20 @@ fn run(
             .trim_start_matches("https://")
             .trim_end_matches('/'),
     )?;
-    cf::register(root, &id, "Twake Drive", ICON, trash_url(c).as_deref())?;
+    cf::register(root, &id, "Twake Drive", &icon(), trash_url(c).as_deref())?;
     tracing::info!(id, root = %root.display(), "sync root registered");
 
     let mut store = Store::open(&db_path)?;
+    // Never mix two Twake spaces in one database (like `twake-sync mount`).
+    match store.meta_get("instance")? {
+        Some(i) if i != c.instance => bail!(
+            "{} holds the data of {i}, not {}: move it away to sign in to another space",
+            data_dir.display(),
+            c.instance
+        ),
+        Some(_) => {}
+        None => store.meta_set("instance", &c.instance)?,
+    }
     if store.last_seq(PERSONAL_FEED)?.is_none()
         && let Some(cl) = &client
     {
@@ -360,6 +523,17 @@ fn run(
     );
 
     let (tx, rx) = std::sync::mpsc::channel::<engine::Wake>();
+    let shared = Arc::new(engine::Shared::new(
+        root.to_owned(),
+        db_path.clone(),
+        data_dir.join("vfs.db"),
+        offline_since.clone(),
+    ));
+    shared.set_sender(tx.clone());
+    let pipe_name = {
+        let s = shared.clone();
+        pipe::serve(data_dir, move |conn| rpc::handle(conn, &s))?
+    };
     {
         let tx = tx.clone();
         let r = root.to_owned();
@@ -395,8 +569,10 @@ fn run(
         offline_since,
         Duration::from_secs(poll),
         custom_states,
+        shared,
     );
     // The engine runs on this thread until the process is killed.
+    tracing::debug!(pipe = pipe_name, "engine starting");
     eng.run(rx);
     provider::disconnect(key);
     Ok(())

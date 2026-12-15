@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Twake Desktop NG — publish test builds (docs/decisions/015). Served by dev-hub's Caddy:
+# Twake Desktop NG — publish test builds (docs/decisions/017). Served by dev-hub's Caddy:
 #   ~/tdesk-builds/site     -> https://builds.tdesk.dev.sonadresse.com  (download page, behind the SSO)
 #   ~/tdesk-builds/updates  -> https://updates.tdesk.dev.sonadresse.com (electron-updater feed, bearer token)
 # Usage: bin/publish <command>
@@ -7,33 +7,60 @@
 #                     copy .tdesk-out/packages/<version> to the download page; unless --no-channel, also put
 #                     it on the update channel (installers hard-linked, then <channel>-linux.yml replaced
 #                     atomically: apps see the new version only once every file is in place)
-#   report <version>  attach the VM test report (.tdesk-out/deploy/<version>/report: report.md + screenshots)
+#   windows [<version>] [--run RUN_ID] [--channel test] [--notes TEXT] [--no-channel] [--force]
+#                     same for the Windows installer (NSIS) built by the CI job "windows-packages"
+#                     (docs/environnement/paquets-windows.md): with --run, its artifact is first downloaded from
+#                     that GitHub Actions run (gh, repository $TDESK_GH_REPO) into .tdesk-out/packages/windows/<version>,
+#                     checksums verified. Channel file: <channel>.yml
+#   report <version> [--os linux|windows]
+#                     attach the VM test report (.tdesk-out/deploy/<version>/report, Windows: deploy/windows-<version>/report)
 #   index             regenerate the download page
 #   list              published versions and the version of each channel
-# Keeps the newest $TDESK_KEEP_VERSIONS (default 8) versions on the page, the 2 newest in each channel.
+# Keeps the newest $TDESK_KEEP_VERSIONS (default 8) versions per OS on the page, the 2 newest per OS in each channel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="${TDESK_BUILDS_DIR:-$HOME/tdesk-builds}"
 SITE="$ROOT/site"; FEED="$ROOT/updates"
 KEEP="${TDESK_KEEP_VERSIONS:-8}"
-mkdir -p "$SITE/linux" "$FEED"
+GH_REPO="${TDESK_GH_REPO:-Benibur/twake-desktop-ng}"
+mkdir -p "$SITE/linux" "$SITE/windows" "$FEED"
 
-channel_version() { sed -n 's/^version: //p' "$FEED/${1:-test}/${1:-test}-linux.yml" 2>/dev/null || true; }
-index() { python3 -I infra/build/builds-site.py "$SITE" "$(channel_version test)"; }
-sorted_versions() { find "$1" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -t. -k1,1n -k2,2n -k3,3n; }
+# Version on a channel: <channel>-linux.yml (Linux) or <channel>.yml (Windows).
+channel_version() { sed -n 's/^version: //p' "$FEED/${1:-test}/${1:-test}${2--linux}.yml" 2>/dev/null || true; }
+index() { python3 -I infra/build/builds-site.py "$SITE" "$(channel_version test -linux)" "$(channel_version test '')"; }
+sorted_versions() { find "$1" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | grep -v '\.tmp$' | sort -t. -k1,1n -k2,2n -k3,3n; }
 
-publish_linux() {
-  local v="${1:?version}"; shift
-  local channel=test notes="" to_channel=1 force=0
+# Keeps, in channel dir $1, the installers of the 2 newest versions among the files matching the extended regex $2
+# (a download may be in flight during a publish). Per OS: a Windows publish never prunes Linux installers.
+prune_channel() {
+  local ch="$1" re="$2" keep
+  keep="$(find "$ch" -maxdepth 1 -type f -printf '%f\n' | grep -E "$re" \
+    | sed -E 's/^twake-desktop-ng-([0-9.]+)-.*/\1/' | sort -u -t. -k1,1n -k2,2n -k3,3n | tail -2)"
+  find "$ch" -maxdepth 1 -type f -printf '%f\n' | grep -E "$re" | while read -r f; do
+    fv="$(sed -E 's/^twake-desktop-ng-([0-9.]+)-.*/\1/' <<<"$f")"
+    grep -qxF "$fv" <<<"$keep" || rm -f "$ch/$f"
+  done
+}
+LINUX_RE='^twake-desktop-ng-[0-9.]+-.*\.(deb|rpm|AppImage)$'
+WINDOWS_RE='^twake-desktop-ng-[0-9.]+-setup-.*\.exe(\.blockmap)?$'
+
+parse_opts() {
+  channel="test"; notes=""; to_channel=1; force=0; run_id=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --channel) channel="$2"; shift 2 ;;
       --notes) notes="$2"; shift 2 ;;
       --no-channel) to_channel=0; shift ;;
       --force) force=1; shift ;;
+      --run) run_id="$2"; shift 2 ;;
       *) echo "unknown option $1" >&2; exit 2 ;;
     esac
   done
+}
+
+publish_linux() {
+  local v="${1:?version}"; shift
+  parse_opts "$@"
   local src=".tdesk-out/packages/$v" dst="$SITE/linux/$v"
   [ -f "$src/build-info.json" ] || { echo "no build in $src (bin/build linux --version $v)" >&2; exit 1; }
   if [ -e "$dst" ] && [ "$force" = 0 ]; then echo "$v is already published (--force to replace)" >&2; exit 1; fi
@@ -44,41 +71,93 @@ publish_linux() {
   cp --reflink=auto "$src"/*.deb "$src"/*.rpm "$src"/*.AppImage "$src/SHA256SUMS" "$src/build-info.json" "$dst.tmp/"
   [ -z "$notes" ] || printf '%s\n' "$notes" > "$dst.tmp/notes.md"
   rm -rf "$dst"; mv "$dst.tmp" "$dst"
-  echo "page: $v"
+  echo "page: linux $v"
   if [ "$to_channel" = 1 ]; then
     local ch="$FEED/$channel"; mkdir -p "$ch"
     ln -f "$dst"/*.deb "$dst"/*.rpm "$dst"/*.AppImage "$ch/"
     cp "$src/test-linux.yml" "$ch/.$channel-linux.yml.tmp"
     mv "$ch/.$channel-linux.yml.tmp" "$ch/$channel-linux.yml"
-    # Keep the Linux installers of the 2 newest Linux versions (a download may be in flight during a publish).
-    # Only deb/rpm/AppImage: the Windows installers of the same channel (test.yml) are not ours to prune.
-    local linux_files=(-name 'twake-desktop-ng-*.deb' -o -name 'twake-desktop-ng-*.rpm' -o -name 'twake-desktop-ng-*.AppImage')
-    local keep; keep="$(find "$ch" -maxdepth 1 -type f \( "${linux_files[@]}" \) -printf '%f\n' \
-      | sed -E 's/^twake-desktop-ng-([0-9.]+)-.*/\1/' | sort -u -t. -k1,1n -k2,2n -k3,3n | tail -2)"
-    find "$ch" -maxdepth 1 -type f \( "${linux_files[@]}" \) -printf '%f\n' | while read -r f; do
-      fv="$(sed -E 's/^twake-desktop-ng-([0-9.]+)-.*/\1/' <<<"$f")"
-      grep -qxF "$fv" <<<"$keep" || rm -f "$ch/$f"
-    done
-    echo "channel $channel: $v"
+    prune_channel "$ch" "$LINUX_RE"
+    echo "channel $channel (linux): $v"
   fi
-  sorted_versions "$SITE/linux" | head -n -"$KEEP" | while read -r old; do rm -rf "${SITE:?}/linux/$old"; echo "pruned $old"; done
+  sorted_versions "$SITE/linux" | head -n -"$KEEP" | while read -r old; do rm -rf "${SITE:?}/linux/$old"; echo "pruned linux $old"; done
+  index
+}
+
+# Downloads the "windows-packages" artifact of a CI run into .tdesk-out/packages/windows/<version>; prints the version.
+fetch_windows() {
+  local run="$1" base=".tdesk-out/packages/windows" dl v
+  command -v gh >/dev/null || { echo "gh (GitHub CLI) is required to download CI artifacts" >&2; exit 1; }
+  mkdir -p "$base"; dl="$(mktemp -d "$base/.run-$run.XXXXXX")"
+  # Artifact = untrusted data: own empty directory, never executed here, checksums verified below.
+  gh run download "$run" -R "$GH_REPO" -n windows-packages -D "$dl" >&2
+  v="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$dl/build-info.json")"
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version in the artifact: $v" >&2; rm -rf "$dl"; exit 1; }
+  # Canonical "<sha256>  <name>" lines (sha256sum of Git for Windows writes " *name" or " ./name").
+  sed -i -E 's#^([0-9a-f]{64}) [ *]?(\./)?#\1  #' "$dl/SHA256SUMS"
+  (cd "$dl" && sha256sum -c --quiet SHA256SUMS) >&2 || { echo "checksums do not match" >&2; rm -rf "$dl"; exit 1; }
+  grep -q "^version: $v\$" "$dl/test.yml" || { echo "test.yml is not for $v" >&2; rm -rf "$dl"; exit 1; }
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["ci_run"]=sys.argv[2]; json.dump(d, open(sys.argv[1], "w"), indent=2)' \
+    "$dl/build-info.json" "https://github.com/$GH_REPO/actions/runs/$run"
+  rm -rf "${base:?}/$v"; mv "$dl" "$base/$v"
+  echo "$v"
+}
+
+publish_windows() {
+  local v=""
+  if [ $# -gt 0 ] && [[ "$1" != --* ]]; then v="$1"; shift; fi
+  parse_opts "$@"
+  if [ -n "$run_id" ]; then
+    local got; got="$(fetch_windows "$run_id")"
+    [ -z "$v" ] || [ "$v" = "$got" ] || { echo "run $run_id built $got, not $v" >&2; exit 1; }
+    v="$got"; echo "downloaded: windows $v (run $run_id)"
+  fi
+  [ -n "$v" ] || { echo "version or --run RUN_ID required" >&2; exit 2; }
+  local src=".tdesk-out/packages/windows/$v" dst="$SITE/windows/$v"
+  [ -f "$src/build-info.json" ] || { echo "no Windows build in $src (bin/publish windows --run RUN_ID)" >&2; exit 1; }
+  if [ -e "$dst" ] && [ "$force" = 0 ]; then echo "windows $v is already published (--force to replace)" >&2; exit 1; fi
+  rm -rf "$dst.tmp"; mkdir -p "$dst.tmp"
+  cp --reflink=auto "$src"/*.exe "$src"/*.exe.blockmap "$src/SHA256SUMS" "$src/build-info.json" "$dst.tmp/"
+  [ -z "$notes" ] || printf '%s\n' "$notes" > "$dst.tmp/notes.md"
+  rm -rf "$dst"; mv "$dst.tmp" "$dst"
+  echo "page: windows $v"
+  if [ "$to_channel" = 1 ]; then
+    # CI builds never embed the feed token (public repository): installed apps need the update-token file.
+    local ch="$FEED/$channel"; mkdir -p "$ch"
+    ln -f "$dst"/*.exe "$dst"/*.exe.blockmap "$ch/"
+    # Built with the "test" channel (test.yml); the same metadata serves the channel chosen here.
+    cp "$src/test.yml" "$ch/.$channel.yml.tmp"
+    mv "$ch/.$channel.yml.tmp" "$ch/$channel.yml"
+    prune_channel "$ch" "$WINDOWS_RE"
+    echo "channel $channel (windows): $v"
+  fi
+  sorted_versions "$SITE/windows" | head -n -"$KEEP" | while read -r old; do rm -rf "${SITE:?}/windows/$old"; echo "pruned windows $old"; done
   index
 }
 
 report() {
-  local v="${1:?version}" src=".tdesk-out/deploy/${1:-}/report"
-  [ -d "$SITE/linux/$v" ] || { echo "$v is not published" >&2; exit 1; }
-  [ -d "$src" ] || { echo "no report in $src (bin/deploy-vms)" >&2; exit 1; }
-  rm -rf "$SITE/linux/$v/report"; mkdir -p "$SITE/linux/$v/report"
-  cp "$src"/report.md "$src"/*.png "$SITE/linux/$v/report/" 2>/dev/null || true
+  local v="${1:?version}" os=linux src=".tdesk-out/deploy/${1:-}/report"
+  shift
+  if [ "${1:-}" = --os ]; then os="$2"; fi
+  [ "$os" != windows ] || src=".tdesk-out/deploy/windows-$v/report"   # bin/deploy-windows
+  [ -d "$SITE/$os/$v" ] || { echo "$os $v is not published" >&2; exit 1; }
+  [ -d "$src" ] || { echo "no report in $src (bin/deploy-vms, bin/deploy-windows)" >&2; exit 1; }
+  rm -rf "$SITE/$os/$v/report"; mkdir -p "$SITE/$os/$v/report"
+  cp "$src"/report.md "$src"/*.png "$SITE/$os/$v/report/" 2>/dev/null || true
   index
 }
 
 cmd="${1:-help}"; shift || true
 case "$cmd" in
   linux) publish_linux "$@" ;;
+  windows) publish_windows "$@" ;;
   report) report "$@" ;;
   index) index ;;
-  list) sorted_versions "$SITE/linux"; for c in "$FEED"/*/; do [ -d "$c" ] && echo "channel $(basename "$c"): $(channel_version "$(basename "$c")")"; done ;;
+  list)
+    for os in linux windows; do sorted_versions "$SITE/$os" | sed "s/^/$os /"; done
+    for c in "$FEED"/*/; do
+      [ -d "$c" ] || continue
+      n="$(basename "$c")"; echo "channel $n: linux $(channel_version "$n" -linux), windows $(channel_version "$n" '')"
+    done ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac

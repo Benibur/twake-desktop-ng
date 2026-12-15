@@ -6,6 +6,7 @@
 //   feed URL : TDESK_UPDATE_FEED, then "feed" of <resources>/update.json (written by bin/build)
 //   token    : TDESK_UPDATE_TOKEN, then <userData>/update-token (one line, mode 600), then "token" of update.json
 //   channel  : the app setting updateChannel ("test" | "stable") -> <feed>/<channel>/<channel>-linux.yml
+//              (Windows: <channel>.yml, NSIS installer)
 // Linux: the AppImage replaces itself (downloaded in the background, installed when the app quits, or
 // right away on a click on the notification). deb/rpm: electron-updater downloads the package and installs
 // it with pkexec when the user clicks the notification (administrator password asked by the system).
@@ -36,16 +37,18 @@ export function updateSettings(userData: string, channel: string, env = process.
   return { feed: feed.replace(/\/+$/, ''), token, channel: channel === 'stable' ? 'stable' : 'test' };
 }
 
-/** Kind of installation: "AppImage", "deb", "rpm" or null (unpacked / dev). */
-export function packageKind(env = process.env, resources = process.resourcesPath): string | null {
+/** Kind of installation: "AppImage", "deb", "rpm", "nsis" or null (unpacked / dev). */
+export function packageKind(env = process.env, resources = process.resourcesPath, platform = process.platform): string | null {
   if (env.APPIMAGE) return 'AppImage';
+  // Windows: the NSIS installer writes app-update.yml next to the resources (electron-builder, publish config).
+  if (platform === 'win32') return fs.existsSync(path.join(resources, 'app-update.yml')) ? 'nsis' : null;
   try { return fs.readFileSync(path.join(resources, 'package-type'), 'utf8').trim() || null; } catch { return null; }
 }
 
 export function startUpdater(opts: { userData: string; channel: string; log: Log; enabled: boolean }): void {
   const { log } = opts;
   if (!opts.enabled || !app.isPackaged) { log('update-disabled', { reason: app.isPackaged ? 'test mode' : 'not packaged' }); return; }
-  if (process.platform !== 'linux') { log('update-disabled', { reason: 'linux only for now' }); return; }
+  if (process.platform !== 'linux' && process.platform !== 'win32') { log('update-disabled', { reason: 'linux and windows only for now' }); return; }
   const settings = updateSettings(opts.userData, opts.channel);
   const kind = packageKind();
   if (!settings) { log('update-disabled', { reason: 'no feed configured' }); return; }
@@ -63,8 +66,10 @@ export function startUpdater(opts: { userData: string; channel: string; log: Log
   autoUpdater.allowDowngrade = false; // setting the channel turns it on
   autoUpdater.requestHeaders = { Authorization: `Bearer ${settings.token}` };
   autoUpdater.autoDownload = true;
-  // AppImage: silent replacement at quit. deb/rpm: the install asks for the admin password: only on a click.
-  autoUpdater.autoInstallOnAppQuit = kind === 'AppImage';
+  // AppImage, NSIS (per-user, no admin): silent replacement at quit. deb/rpm: the install asks for the admin
+  // password: only on a click. NSIS builds are not signed yet (ADR 012): electron-updater only checks the
+  // signature when the build declares a publisherName, which ours does not; the SHA-512 of test.yml is checked.
+  autoUpdater.autoInstallOnAppQuit = kind === 'AppImage' || kind === 'nsis';
   log('update-enabled', { feed: settings.feed, channel: settings.channel, kind, version: app.getVersion() });
 
   autoUpdater.on('update-available', info => log('update-available', { version: info.version }));
@@ -77,7 +82,7 @@ export function startUpdater(opts: { userData: string; channel: string; log: Log
     if (!Notification.isSupported()) return;
     const n = new Notification({
       title: `Twake Desktop NG ${info.version} est prête`,
-      body: kind === 'AppImage' ? 'Elle sera installée à la fermeture. Cliquez pour redémarrer maintenant.'
+      body: kind === 'AppImage' || kind === 'nsis' ? 'Elle sera installée à la fermeture. Cliquez pour redémarrer maintenant.'
         : 'Cliquez pour l’installer (mot de passe administrateur demandé).',
       icon: nativeImage.createFromBuffer(iconPng(64)),
     });

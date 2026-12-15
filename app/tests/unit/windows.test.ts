@@ -1,0 +1,135 @@
+// Windows integration of the app, testable on Linux: service endpoint (pipe name read from the service's data dir),
+// service manager (Run key, start, restart of a service the app did not start), updater kind, office item resolver.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ServiceClient } from '../../src/service/client';
+import { defaultSocketPath } from '../../src/service/contract';
+import { resolveEndpoint, SocketTransport } from '../../src/service/transport';
+import { MockService, serveMock } from '../../src/service/mock/server';
+import { RUN_KEY, RUN_VALUE, runCommand, WindowsServiceManager } from '../../src/main/service-windows';
+import type { Exec } from '../../src/main/service-windows';
+import { packageKind } from '../../src/main/updater';
+import { mountItem, setItemResolver } from '../../src/office/mount';
+
+let dir: string;
+beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-win-')); });
+afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); setItemResolver(null); });
+
+describe('service endpoint', () => {
+  it('Windows: the pipe name is read from the service data dir, Linux: the socket', () => {
+    expect(defaultSocketPath('C:\\Users\\u', 'win32', 'C:\\Users\\u\\AppData\\Local')).toBe('pipefile:C:\\Users\\u\\AppData\\Local\\TwakeDesktop\\twake-sync.pipe');
+    expect(defaultSocketPath('C:\\Users\\u', 'win32', '')).toBe('pipefile:C:\\Users\\u\\AppData\\Local\\TwakeDesktop\\twake-sync.pipe');
+    expect(defaultSocketPath('/home/u', 'linux')).toBe('/home/u/.local/share/twake-desktop/twake-sync.sock');
+  });
+
+  it('pipefile: is re-read at each connection, missing file = service not started', async () => {
+    const file = path.join(dir, 'twake-sync.pipe');
+    expect(() => resolveEndpoint(`pipefile:${file}`)).toThrow(/service not started/);
+    expect(resolveEndpoint('/run/x.sock')).toBe('/run/x.sock');
+    // A real connection through the file (the "pipe" is a Unix socket here: net.connect handles both).
+    const sock = path.join(dir, 'svc.sock');
+    const mock = new MockService({ scenario: 'up_to_date' });
+    const srv = await serveMock(sock, mock);
+    fs.writeFileSync(file, `${sock}\n`);
+    const client = new ServiceClient(new SocketTransport(`pipefile:${file}`), { reconnectMs: 50 });
+    try {
+      expect((await client.call('status')).state).toBe('up_to_date');
+    } finally { client.stop(); mock.dispose(); await srv.close(); }
+  });
+});
+
+describe('Windows service manager', () => {
+  const bin = 'C:\\Users\\u\\AppData\\Local\\Programs\\twake-desktop-ng\\resources\\bin\\twake-vfs.exe';
+  const mp = 'C:\\Users\\u\\Twake Drive';
+
+  function fake(running: { pid: number; exe: string; root: string } | null) {
+    const calls: string[][] = [];
+    const killed: number[] = [];
+    const launched: string[][] = [];
+    const alive = new Set<number>(running ? [running.pid] : []);
+    const exec: Exec = async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (cmd === 'tasklist.exe') return { code: 0, out: alive.has(Number(args[1].split(' ').pop())) ? '"twake-vfs.exe","4242","Console","1","20 000 Ko"' : 'INFO: No tasks' };
+      return { code: 0, out: '' };
+    };
+    let state = running;
+    const m = new WindowsServiceManager({
+      bin, userData: dir, exec, systemRoot: 'C:\\Windows',
+      probe: async () => state,
+      launch: (b, a) => { launched.push([b, ...a]); alive.add(4242); return 4242; },
+      isAlive: pid => alive.has(pid),
+      kill: pid => { killed.push(pid); alive.delete(pid); if (state?.pid === pid) state = null; },
+    });
+    return { m, calls, killed, launched, setRunning: (r: typeof running) => { state = r; } };
+  }
+
+  it('Run key: conhost --headless, quoted paths', () => {
+    expect(runCommand(bin, ['--root', mp, 'run'], 'C:\\Windows')).toBe(
+      `"C:\\Windows\\System32\\conhost.exe" --headless "${bin}" --root "${mp}" run`);
+  });
+
+  it('install writes the Run key and starts the service when none runs', async () => {
+    const f = fake(null);
+    const r = await f.m.install(path.join(dir, 'Twake Drive'));
+    expect(r.mode).toBe('windows');
+    const reg = f.calls.find(c => c[0] === 'reg.exe')!;
+    expect(reg.slice(0, 6)).toEqual(['reg.exe', 'add', RUN_KEY, '/v', RUN_VALUE, '/t']);
+    expect(reg[8]).toContain('--headless');
+    expect(reg[8]).toContain(' run');
+    expect(f.launched).toHaveLength(1);
+    expect(f.launched[0]).toEqual([bin, '--root', path.join(dir, 'Twake Drive'), '--log-file', path.join(dir, 'logs', 'twake-vfs.log'), 'run']);
+    expect(fs.readFileSync(f.m.pidFile, 'utf8')).toBe('4242');
+  });
+
+  it('install keeps a service already running with the same exe and folder (started by the Run key)', async () => {
+    const root = path.join(dir, 'Twake Drive');
+    const f = fake({ pid: 77, exe: bin.toUpperCase(), root });
+    await f.m.install(root);
+    expect(f.launched).toHaveLength(0);
+    expect(f.killed).toHaveLength(0);
+  });
+
+  it('restart stops the service it did not start (pid from its API), then starts it', async () => {
+    const root = path.join(dir, 'Twake Drive');
+    const f = fake({ pid: 77, exe: bin, root });
+    await f.m.restart(root);
+    expect(f.killed).toEqual([77]);
+    expect(f.launched).toHaveLength(1);
+    // A second restart: the service does not answer yet, the pid file is used (checked with tasklist).
+    f.setRunning(null);
+    await f.m.restart(root);
+    expect(f.killed).toEqual([77, 4242]);
+  });
+
+  it('a stale pid file of another program is never killed', async () => {
+    const f = fake(null);
+    fs.mkdirSync(path.dirname(f.m.pidFile), { recursive: true });
+    fs.writeFileSync(f.m.pidFile, '999');
+    await f.m.uninstall();
+    expect(f.killed).toEqual([]);
+    expect(f.calls.find(c => c[0] === 'reg.exe')).toEqual(['reg.exe', 'delete', RUN_KEY, '/v', RUN_VALUE, '/f']);
+    expect(fs.existsSync(f.m.pidFile)).toBe(false);
+  });
+});
+
+describe('updater kind', () => {
+  it('nsis when the installer wrote app-update.yml', () => {
+    expect(packageKind({}, dir, 'win32')).toBeNull();
+    fs.writeFileSync(path.join(dir, 'app-update.yml'), 'provider: generic\n');
+    expect(packageKind({}, dir, 'win32')).toBe('nsis');
+    expect(packageKind({ APPIMAGE: '/x' }, dir, 'linux')).toBe('AppImage');
+  });
+});
+
+describe('office: item of the Drive folder through the service', () => {
+  it('uses the resolver (item.info) instead of extended attributes', async () => {
+    const asked: string[] = [];
+    setItemResolver(async p => { asked.push(p); return { id: 'abc', rev: '2-x', state: 'cached' }; });
+    expect(await mountItem('C:\\Users\\u\\Twake Drive\\a.docx')).toEqual({ id: 'abc', rev: '2-x', state: 'cached' });
+    setItemResolver(async () => { throw new Error('service down'); });
+    expect(await mountItem('C:\\x.docx')).toBeNull();
+    expect(asked).toEqual(['C:\\Users\\u\\Twake Drive\\a.docx']);
+  });
+});

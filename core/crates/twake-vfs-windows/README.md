@@ -40,6 +40,24 @@ python3 -I tests/windows/run_tests.py                # scénarios (environ 5 min
 - CLI : `twake-vfs run | register | unregister | roots | sync | dump | ops [--all] | state <chemin> |
   status | set-custom-state <chemin> [texte]` (options `--root`, `--data-dir`, `--token-file`, `--log-file`).
 
+## Dans le produit (lot 9, ADR 024)
+
+Installé par l'installateur Windows (`resources\bin\twake-vfs.exe`, voir `docs/environnement/paquets-windows.md`) :
+- lancé par l'application puis, à chaque ouverture de session, par la clé Run de l'utilisateur :
+  `conhost.exe --headless twake-vfs.exe --root "<Twake Drive>" --log-file <journal> run` ; une seule instance par
+  session (mutex nommé) ; compte lu dans le Gestionnaire d'identifiants (attendu 60 s au plus : `--wait-account`),
+  jamais de `token.json` ;
+- **API locale** : le contrat JSON-RPC de `twake-sync` (`core/README.md`) sur un tube nommé réservé à l'utilisateur
+  (`src/win/pipe.rs`, `src/win/rpc.rs`), plus `item.info` ; `twake-vfs rpc status`,
+  `twake-vfs rpc item.info "{\"local_path\":\"C:\\Users\\tdesk\\Twake Drive\\a.docx\"}"` ;
+- `twake-vfs account save | show [--secrets] | delete | refresh` : ce que lance l'application ;
+- pause (`pause`, `resume`) : les modifications locales restent en file, rien ne part ni n'arrive ;
+- la base refuse un autre espace Twake que le sien (`meta.instance`, comme `twake-sync`) ;
+- icône du volet de navigation : celle de l'application installée.
+
+Le prototype du lot 4 (tâche planifiée `TwakeVfs`, `token.json`, instance `win`, `tests/windows/deploy.sh`) reste
+utilisable pour `run_tests.py` ; `bin/deploy-windows` le retire avant d'installer le produit.
+
 ## Conception
 
 - **Racine de synchronisation** : `C:\Users\tdesk\Twake Drive`, enregistrée par

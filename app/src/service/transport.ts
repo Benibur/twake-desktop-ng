@@ -2,6 +2,7 @@
 // messages; the default one is a line-delimited JSON stream over a local socket (Unix socket on
 // Linux/macOS, named pipe on Windows: node's net.connect handles both). Another transport (XPC
 // bridge for the macOS File Provider extension, in-memory for tests) only has to implement it.
+import fs from 'node:fs';
 import net from 'node:net';
 
 export interface Channel {
@@ -50,12 +51,22 @@ export function socketChannel(sock: net.Socket): Channel {
   };
 }
 
+/** Endpoint to connect to: a socket path / pipe name, or `pipefile:<file>` = the pipe name written in that file by
+ *  the Windows service (re-read at each connection: the name changes when the service restarts). */
+export function resolveEndpoint(endpoint: string): string {
+  if (!endpoint.startsWith('pipefile:')) return endpoint;
+  const file = endpoint.slice('pipefile:'.length);
+  try { return fs.readFileSync(file, 'utf8').trim(); } catch { throw Object.assign(new Error(`service not started (no ${file})`), { code: 'ENOENT' }); }
+}
+
 export class SocketTransport implements Transport {
   constructor(readonly path: string, private readonly connectTimeoutMs = 3000) {}
   describe() { return `socket:${this.path}`; }
   open(): Promise<Channel> {
     return new Promise((resolve, reject) => {
-      const sock = net.connect(this.path);
+      let target: string;
+      try { target = resolveEndpoint(this.path); } catch (e) { reject(e); return; }
+      const sock = net.connect(target);
       const timer = setTimeout(() => { sock.destroy(); reject(new Error(`connect timeout: ${this.path}`)); }, this.connectTimeoutMs);
       sock.once('connect', () => { clearTimeout(timer); resolve(socketChannel(sock)); });
       sock.once('error', e => { clearTimeout(timer); reject(e); });

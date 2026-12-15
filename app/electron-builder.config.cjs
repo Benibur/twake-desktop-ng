@@ -1,7 +1,11 @@
-// electron-builder configuration of Twake Desktop NG (Linux: deb, rpm, AppImage). Run by `bin/build linux`
-// inside the tdesk-build:22.04 container (see infra/build/Dockerfile), after `pnpm build` and `cargo build`.
+// electron-builder configuration of Twake Desktop NG.
+// - Linux (deb, rpm, AppImage): run by `bin/build linux` inside the tdesk-build:22.04 container (see
+//   infra/build/Dockerfile), after `pnpm build` and `cargo build`.
+// - Windows (NSIS, per-user): run by the CI job `windows-packages` (windows runner, .github/workflows/ci.yml),
+//   after `pnpm build` and `cargo build -p twake-vfs-windows`. See docs/environnement/paquets-windows.md.
 // Inputs (environment):
-//   TDESK_TWAKE_SYNC     path of the twake-sync binary to ship (required)
+//   TDESK_TWAKE_SYNC     path of the twake-sync binary to ship (Linux builds)
+//   TDESK_TWAKE_VFS      path of twake-vfs.exe to ship (Windows builds)
 //   TDESK_UPDATE_CONFIG  optional JSON file {feed, token?} copied to resources/update.json (src/main/updater.ts)
 // The version comes from the command line (-c.extraMetadata.version=…), not from package.json.
 const fs = require('node:fs');
@@ -9,7 +13,10 @@ const path = require('node:path');
 
 const here = (...p) => path.join(__dirname, ...p);
 const twakeSync = process.env.TDESK_TWAKE_SYNC;
-if (!twakeSync || !fs.existsSync(twakeSync)) throw new Error('TDESK_TWAKE_SYNC must point to the twake-sync binary');
+const twakeVfs = process.env.TDESK_TWAKE_VFS;
+if (twakeVfs ? !fs.existsSync(twakeVfs) : (!twakeSync || !fs.existsSync(twakeSync))) {
+  throw new Error('TDESK_TWAKE_SYNC (Linux) or TDESK_TWAKE_VFS (Windows) must point to the service binary');
+}
 const updateConfig = process.env.TDESK_UPDATE_CONFIG;
 const unit = here('packaging/linux/twake-sync.service');
 const electronVersion = require(here('node_modules/electron/package.json')).version;
@@ -34,7 +41,9 @@ module.exports = {
   executableName: 'twake-desktop-ng',
   copyright: 'Copyright © 2026 Linagora',
   directories: { output: 'release', buildResources: 'packaging' },
-  // The Electron binary already fetched by `node node_modules/electron/install.js`: no second download.
+  // The Electron binary already fetched by `node node_modules/electron/install.js` (for the platform the build runs
+  // on, which is always the target platform: Windows installers are built on a Windows runner, since building NSIS on
+  // Linux needs wine — electron-builder runs the generated uninstaller to extract it).
   electronDist: here('node_modules/electron/dist'),
   electronVersion,
   // Main, preload and renderer are bundled (esbuild, vite): no node_modules in the package.
@@ -45,13 +54,16 @@ module.exports = {
     author: { name: 'Linagora', email: 'twake-desktop@linagora.com' },
     // Wayland app_id / X11 WM_CLASS = name of the .desktop file: windows are grouped under its icon.
     desktopName: 'twake-desktop-ng.desktop',
+    // Windows: the per-user install directory is named after the package (%LOCALAPPDATA%\Programs\twake-desktop-ng),
+    // and so is the updater's cache. Linux packages keep their explicit names (deb/rpm packageName, executableName).
+    ...(twakeVfs ? { name: 'twake-desktop-ng' } : {}),
   },
   npmRebuild: false,
   nodeGypRebuild: false,
   asar: true,
   extraResources: [
-    { from: twakeSync, to: 'bin/twake-sync' },
-    { from: unit, to: 'systemd/twake-sync.service' },
+    ...(twakeVfs ? [{ from: twakeVfs, to: 'bin/twake-vfs.exe' }]
+      : [{ from: twakeSync, to: 'bin/twake-sync' }, { from: unit, to: 'systemd/twake-sync.service' }]),
     ...(updateConfig ? [{ from: updateConfig, to: 'update.json' }] : []),
     ...(fs.existsSync(path.join(x2t, 'x2t.wasm')) ? [{ from: x2t, to: 'x2t' }] : []),
   ],
@@ -103,4 +115,23 @@ module.exports = {
   },
   // AppImage: static type-2 runtime (mounts with fusermount3, no libfuse2, absent from Ubuntu 24.04+).
   toolsets: { appimage: '1.0.3' },
+  // Windows: per-user NSIS installer (no administrator right, %LOCALAPPDATA%\Programs\twake-desktop-ng), silent
+  // with /S. Not signed yet (ADR 012): SmartScreen warns when the installer is downloaded by a browser.
+  // Update metadata: test.yml (channel "test", same feed as Linux, docs/decisions/017).
+  win: {
+    target: [{ target: 'nsis', arch: ['x64'] }],
+    icon: 'dist/icons/icon.ico',
+  },
+  nsis: {
+    oneClick: true,
+    perMachine: false,
+    allowElevation: false,
+    runAfterFinish: true,
+    deleteAppDataOnUninstall: false,
+    shortcutName: 'Twake Desktop NG',
+    uninstallDisplayName: 'Twake Desktop NG',
+    artifactName: 'twake-desktop-ng-${version}-setup-${arch}.${ext}',
+    // Stops twake-vfs.exe before files are replaced; removes the Run key and the sync root on a real uninstall.
+    include: 'packaging/windows/installer.nsh',
+  },
 };

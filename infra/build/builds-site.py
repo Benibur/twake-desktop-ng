@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generates the download page of the Twake Desktop NG test builds (builds.tdesk.dev.sonadresse.com, behind
-the SSO) from the published versions: <site>/linux/<version>/build-info.json (+ notes.md, report/).
-Usage: python3 -I infra/build/builds-site.py <site dir> [channel version]
+the SSO) from the published versions: <site>/<os>/<version>/build-info.json (+ notes.md, report/), <os> = linux
+or windows.
+Usage: python3 -I infra/build/builds-site.py <site dir> [linux channel version] [windows channel version]
 Text in French (user-facing page)."""
 import html
 import json
@@ -10,7 +11,9 @@ import sys
 from datetime import datetime
 
 site = sys.argv[1]
-channel_version = sys.argv[2] if len(sys.argv) > 2 else None
+channel_versions = {'linux': sys.argv[2] if len(sys.argv) > 2 else None,
+                    'windows': sys.argv[3] if len(sys.argv) > 3 else None}
+OS_LABEL = {'linux': 'Linux x64', 'windows': 'Windows x64'}
 
 
 def vkey(v):
@@ -22,6 +25,9 @@ def size(n):
 
 
 def kind(name):
+    if name.endswith('.exe'):
+        return ('Installateur Windows', 'Windows 11 (x64), pour l\'utilisateur, sans droits administrateur ; non signé',
+                f'{name} /S  (installation silencieuse)')
     if name.endswith('.deb'):
         return 'deb', 'Ubuntu 22.04 / 24.04 / 26.04, Debian 12 / 13', f'sudo apt install ./{name}'
     if name.endswith('.rpm'):
@@ -29,12 +35,14 @@ def kind(name):
     return 'AppImage', 'toute distribution (FUSE 3), mise à jour automatique', f'chmod +x {name} && ./{name}'
 
 
-root = os.path.join(site, 'linux')
 versions = []
-for v in os.listdir(root) if os.path.isdir(root) else []:
+for os_name, v in [(o, v) for o in ('linux', 'windows') if os.path.isdir(os.path.join(site, o))
+                   for v in os.listdir(os.path.join(site, o))]:
+    root = os.path.join(site, os_name)
     info_file = os.path.join(root, v, 'build-info.json')
     if os.path.isfile(info_file):
         info = json.load(open(info_file))
+        info['os_dir'] = os_name
         d = os.path.join(root, v)
         info['notes'] = open(os.path.join(d, 'notes.md')).read().strip() if os.path.isfile(os.path.join(d, 'notes.md')) else ''
         rep = os.path.join(d, 'report')
@@ -46,29 +54,31 @@ for v in os.listdir(root) if os.path.isdir(root) else []:
                 sums[n.strip()] = h
         info['sums'] = sums
         versions.append(info)
-versions.sort(key=lambda i: vkey(i['version']), reverse=True)
+versions.sort(key=lambda i: (vkey(i['version']), i['os_dir']), reverse=True)
 
 e = html.escape
 rows = []
 for i in versions:
     v = i['version']
+    od = i['os_dir']
     date = datetime.fromisoformat(i['date'].replace('Z', '+00:00')).strftime('%d/%m/%Y %H:%M UTC')
-    badge = ' <span class="badge">canal test</span>' if v == channel_version else ''
+    badge = ' <span class="badge">canal test</span>' if v == channel_versions[od] else ''
     files = []
     for f in sorted(i['files'], key=lambda f: f['name']):
         k, target, cmd = kind(f['name'])
-        files.append(f'<tr><td><a href="linux/{e(v)}/{e(f["name"])}">{e(k)}</a></td><td>{e(target)}</td>'
+        files.append(f'<tr><td><a href="{od}/{e(v)}/{e(f["name"])}">{e(k)}</a></td><td>{e(target)}</td>'
                      f'<td>{size(f["size"])}</td><td><code>{e(cmd)}</code></td>'
                      f'<td class="sha" title="SHA-256">{e(i["sums"].get(f["name"], "")[:16])}…</td></tr>')
     commit = i.get('commit', '')[:10] + (' (modifications locales)' if i.get('dirty') else '')
     notes = f'<pre class="notes">{e(i["notes"])}</pre>' if i['notes'] else ''
     report = ''
     if i['report']:
-        links = ' · '.join(f'<a href="linux/{e(v)}/report/{e(n)}">{e(n)}</a>' for n in i['report'])
+        links = ' · '.join(f'<a href="{od}/{e(v)}/report/{e(n)}">{e(n)}</a>' for n in i['report'])
         report = f'<p class="report">Rapport des tests dans les VM : {links}</p>'
-    rows.append(f'''<section><h2>{e(v)}{badge}</h2>
-<p class="meta">{e(date)} · commit <code>{e(commit)}</code> · Electron {e(i.get("electron", "?"))} · Linux x64 ·
-<a href="linux/{e(v)}/SHA256SUMS">SHA256SUMS</a></p>{notes}
+    built = ' · construit par la CI GitHub' if i.get('ci_run') else ''
+    rows.append(f'''<section><h2>{e(v)} — {e(OS_LABEL[od])}{badge}</h2>
+<p class="meta">{e(date)} · commit <code>{e(commit)}</code> · Electron {e(i.get("electron", "?"))}{e(built)} ·
+<a href="{od}/{e(v)}/SHA256SUMS">SHA256SUMS</a></p>{notes}
 <table><tr><th>Paquet</th><th>Pour</th><th>Taille</th><th>Installation</th><th>Empreinte</th></tr>{"".join(files)}</table>{report}</section>''')
 
 page = f'''<!doctype html>
@@ -91,7 +101,13 @@ code{{font-size:13px;background:#eef1f6;padding:1px 4px;border-radius:3px}} .sha
 (unité <code>systemd --user</code> <code>twake-sync.service</code>, activée par l'application).</p>
 <p><b>Mises à jour automatiques (canal « test »)</b> : l'AppImage se remplace d'elle-même (téléchargement en arrière-plan,
 installation à la fermeture). Les paquets deb et rpm téléchargent la nouvelle version et l'installent au clic sur la
-notification (mot de passe administrateur), ou s'installent à la main depuis cette page.</p></div>
+notification (mot de passe administrateur), ou s'installent à la main depuis cette page.</p>
+<p><b>Windows</b> : installateur construit par la CI GitHub (exécuteur Windows), installé pour l'utilisateur seul
+(<code>%LOCALAPPDATA%\\Programs\\twake-desktop-ng</code>), avec le service <code>twake-vfs.exe</code> (Twake Drive dans
+l'Explorateur). <b>Non signé</b> : téléchargé par un navigateur, il déclenche l'avertissement SmartScreen
+(« Informations complémentaires » → « Exécuter quand même »). Mise à jour automatique silencieuse à la fermeture de
+l'application, une fois le jeton du flux déposé dans <code>%APPDATA%\\Twake Desktop NG\\update-token</code> (jamais dans
+un build de la CI publique).</p></div>
 {"".join(rows) or "<p>Aucune version publiée.</p>"}
 </main></body></html>
 '''

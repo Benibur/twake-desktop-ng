@@ -2,8 +2,7 @@
 // installed as a systemd --user unit (twake-sync.service: `twake-sync mount "<point de montage>"`,
 // tokens read from the secret store) and started after the wizard; "Relancer le service" restarts
 // it. Without a systemd user manager (containers, some distros), the app starts it itself as a
-// detached process (pid file in <userData>/run). Windows (scheduled task, like tests/windows):
-// not implemented yet, see app/README.md.
+// detached process (pid file in <userData>/run). Windows: service-windows.ts (Run key + detached process).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,6 +23,8 @@ export function findSyncBinary(explicit?: string, resourcesPath?: string, home =
   const candidates = [
     explicit,
     resourcesPath && path.join(resourcesPath, name),
+    // Windows installer (NSIS): resources\bin\twake-vfs.exe, next to the app.
+    process.platform === 'win32' && resourcesPath && path.join(resourcesPath, 'bin', name),
     path.join(home, '.local', 'bin', name),
     `/usr/lib/twake-desktop-ng/${name}`,
     `/opt/twake-desktop-ng/${name}`,
@@ -72,6 +73,15 @@ WantedBy=default.target
 }
 
 export type ServiceMode = 'systemd' | 'spawn';
+
+/** What the app needs from a service manager (Linux: ServiceManager; Windows: WindowsServiceManager). */
+export interface ManagedService {
+  readonly bin: string;
+  install(mountPoint: string): Promise<{ mode: string; detail: string }>;
+  restart(mountPoint: string): Promise<void>;
+  uninstall(): Promise<void>;
+  state(): Promise<string>;
+}
 
 export interface ServiceManagerOptions {
   bin: string;
