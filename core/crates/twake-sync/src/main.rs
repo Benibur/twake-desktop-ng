@@ -351,7 +351,13 @@ fn main() -> Result<()> {
                 netwatch: !*no_netwatch,
                 wait_account: *wait_account,
             },
-        )?,
+        )
+        .map(|()| {
+            // Unmounted: exit now. Helper threads (network watcher blocked on a `gdbus monitor`
+            // pipe, realtime socket) must not keep the process alive, or systemd waits for its
+            // stop timeout before killing it.
+            std::process::exit(0)
+        })?,
         Cmd::Dump => {
             let store = Store::open(&db_path)?;
             let mut entries = serde_json::Map::new();
