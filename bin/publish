@@ -13,7 +13,7 @@
 #                     that GitHub Actions run (gh, repository $TDESK_GH_REPO) into .tdesk-out/packages/windows/<version>,
 #                     checksums verified. Channel file: <channel>.yml
 #   report <version> [--os linux|windows]
-#                     attach the VM test report (.tdesk-out/deploy/<version>/report: report.md + screenshots)
+#                     attach the VM test report (.tdesk-out/deploy/<version>/report, Windows: deploy/windows-<version>/report)
 #   index             regenerate the download page
 #   list              published versions and the version of each channel
 # Keeps the newest $TDESK_KEEP_VERSIONS (default 8) versions per OS on the page, the 2 newest per OS in each channel.
@@ -139,6 +139,7 @@ report() {
   local v="${1:?version}" os=linux src=".tdesk-out/deploy/${1:-}/report"
   shift
   if [ "${1:-}" = --os ]; then os="$2"; fi
+  [ "$os" != windows ] || src=".tdesk-out/deploy/windows-$v/report"   # bin/deploy-windows
   [ -d "$SITE/$os/$v" ] || { echo "$os $v is not published" >&2; exit 1; }
   [ -d "$src" ] || { echo "no report in $src (bin/deploy-vms, bin/deploy-windows)" >&2; exit 1; }
   rm -rf "$SITE/$os/$v/report"; mkdir -p "$SITE/$os/$v/report"

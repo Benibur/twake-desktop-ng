@@ -403,3 +403,31 @@
 - ADR 015, 016 et 017 acceptés. Visionneuse Ubuntu : 404 du VNC de QEMU sur `/websockify` (il
   n'accepte que `/`) ; réécriture dans Caddy. Trousseau verrouillé de la VM mis de côté à la demande de Ben
   (refusé à l'agent par le contrôle de permissions) ; parcours complet dans la VM : 9/9.
+
+## 2026-12-15 — Lot 9, partie Windows : le produit dans la VM Windows 11 (branche `lot9-windows`)
+- Service `twake-vfs.exe` : l'API JSON-RPC de `twake-sync` sur un **tube nommé** (DACL utilisateur + SYSTEM, clients
+  distants refusés, `FILE_FLAG_FIRST_PIPE_INSTANCE`, nom publié dans `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe`
+  que l'appli relit à chaque connexion) ; `item.info` pour l'éditeur (pas d'attributs étendus sous Windows) ;
+  pause ; `account save|show|delete|refresh` (code déplacé dans `twake-core`, partagé avec `twake-sync`) ; mutex
+  par session ; compte attendu 60 s ; base liée à une seule instance.
+- Démarrage : **clé Run** de l'utilisateur plutôt que la tâche planifiée du lot 4 (aucun droit administrateur ;
+  ADR 018). L'appli relance un service qu'elle n'a pas démarré grâce au `pid` de son `status`.
+- Installateur NSIS par utilisateur, construit par la CI (exécuteur Windows). Pièges : git refuse tout l'arbre sur
+  NTFS à cause du nom `a:b interdit sous Windows.txt` du jeu de test, même en extraction partielle par
+  `actions/checkout` (extraction manuelle avec `core.protectNTFS=false`) ; NSIS sur Linux exige wine (le
+  désinstallateur généré est exécuté) ; le dossier d'installation prend le nom du paquet (`twake-desktop-ng-app`,
+  corrigé par `extraMetadata.name` pour Windows) ; la version de fichier d'un exe Windows a des champs de 16 bits
+  (`0.1.2612150906` devient `0.1.65535.0`, la version de l'entrée de désinstallation reste juste) ; `sha256sum`
+  de Git pour Windows écrit `*nom` ; PowerShell 5.1 abîme les guillemets des arguments de programmes natifs et
+  ajoute un BOM UTF-8 dans les tubes (`twake-vfs rpc <méthode> -` lit les paramètres sur l'entrée standard).
+- Trouvé : au premier démarrage sur un dossier non vide (restes de la racine du lot 4 que `Remove-Item` n'avait pas
+  pu supprimer), le moteur envoyait tout comme de nouveaux fichiers (copies « (conflit local …) » sur `winui`) :
+  le service met désormais le dossier de côté (« Twake Drive (ancien …) ») ; instance `winui` remise à zéro ;
+  `bin/deploy-windows` renomme ce qui résiste à la suppression.
+- Vérifié dans la VM (`bin/deploy-windows --version 0.1.2612150906 --update-to 0.1.2612150907`) : installation
+  silencieuse (16 s), assistant OAuth réel, compte dans le Gestionnaire d'identifiants (lu dans la session : le coffre
+  n'est pas lisible depuis SSH avec une clé), service dans la session 1, API « à jour », Explorateur, panneau ancré,
+  docx ouvert dans l'éditeur (collaboratif), mise à jour N → N+1 en 20 à 32 s, 19/19 (installation silencieuse, appli et service
+  relancés). CI : `windows-packages` vert.
+- Ouvert : signature, jeton du flux pour les builds de la CI (fichier `update-token` pour l'instant), format de
+  version, superviseur du service, conflits Windows (copie de conflit), x2t dans l'installateur.

@@ -13,6 +13,9 @@
   (emblèmes affichés dans Nautilus 46). → E4
 - **Lot 7, OnlyOffice intégré** dans l'application, éditeurs récupérés depuis la plateforme, bascule et
   reprise après plantage. → E5
+- **Lot 9 (Windows), le produit dans la VM Windows 11** (branche `lot9-windows`, **pas fusionnée**) : installateur
+  construit par la CI, assistant OAuth réel, service sur tube nommé, Explorateur, panneau, éditeur Office, mise à
+  jour automatique N → N+1. → E7
 - **Lot 9 (Linux), paquets et mise à jour automatique** : deb, rpm, AppImage, page
   https://builds.tdesk.dev.sonadresse.com, mise à jour automatique vérifiée dans les VM Ubuntu et
   Fedora. → E6
@@ -33,8 +36,8 @@
    `app/screenshots/`.
 
 **État des VM** : Ubuntu et Fedora ont la version 0.1.2612150113 du paquet installée (mise à jour
-automatique testée) ; dans Ubuntu, l'ancienne démo du lot 2 a été remplacée par l'application. Windows a
-le fournisseur Cloud Files en marche sur l'instance `win`.
+automatique testée) ; dans Ubuntu, l'ancienne démo du lot 2 a été remplacée par l'application. Windows : le prototype du
+lot 4 (tâche `TwakeVfs`, instance `win`) est remplacé par le produit installé, version 0.1.2612150907, connecté à `winui` (E7).
 
 ## Réponses de Ben (14 décembre, matin)
 
@@ -244,6 +247,55 @@ Détail : `docs/environnement/paquets-linux.md`.
 - Découvert : `twake-sync` démonte bien sur SIGTERM, mais son processus ne se termine pas (fil D-Bus de
   netwatch) : l'arrêt du service attend le délai puis tue. Délai ramené à 10 s dans l'unité ; à corriger dans
   `core/` (hors périmètre du lot 9).
+
+### E7. Lot 9 (partie Windows) : produit complet dans la VM Windows 11 — branche `lot9-windows`, pas fusionnée
+
+Le produit Windows tourne de bout en bout dans la VM : **installateur NSIS construit par la CI GitHub** (exécuteur
+Windows), installation silencieuse pour l'utilisateur (sans droits administrateur), **assistant avec la vraie
+connexion OAuth** (instance `winui`), compte dans le **Gestionnaire d'identifiants**, service `twake-vfs.exe` démarré
+par l'application puis à chaque ouverture de session (clé Run), **même API que `twake-sync` sur un tube nommé**,
+panneau ancré à l'icône de la barre système, Twake Drive dans l'Explorateur, docx ouvert dans l'éditeur intégré,
+**mise à jour automatique N → N+1 par le canal `test`** (20 à 32 s après la publication, installation silencieuse, appli et
+service relancés). Décisions : ADR 018 ; détail : `docs/environnement/paquets-windows.md`.
+
+- Service : API JSON-RPC sur un tube nommé réservé à l'utilisateur, nom publié dans un fichier de son profil (pas
+  d'usurpation possible) ; `item.info` (chemin → identifiant) remplace les attributs étendus pour l'éditeur ; pause,
+  quota, dernière synchro ; `twake-vfs account …` partagé avec `twake-sync` ; une instance par session.
+- Application : gestionnaire de service Windows (clé Run + processus détaché, relance d'un service qu'elle n'a pas
+  lancé), mise à jour NSIS activée.
+- CI : job `windows-packages` (MSVC, CRT statique ; extraction du dépôt sans les jeux de test, dont un nom est
+  interdit sous Windows). `bin/publish windows --run <id>` télécharge l'artefact, vérifie les empreintes, publie ;
+  le nettoyage du canal se fait maintenant par système (une publication Windows ne retire plus d'installateur Linux).
+- **Pas de build local** : NSIS exige wine (electron-builder exécute le désinstallateur généré) ; essayé, échoue.
+- `bin/deploy-windows` : état propre (le prototype du lot 4, tâche `TwakeVfs` sur `win`, a été **retiré** avec sa
+  racine), installation, assistant piloté par le protocole DevTools, vérifications, captures, test de mise à jour.
+
+**Vérifié** (par l'agent) : **19/19** dans la VM (`bin/deploy-windows --version 0.1.2612150906 --update-to 0.1.2612150907`), rapport et captures joints à la page
+`builds.tdesk…` ; tests unitaires de l'appli 51/51 (dont 9 pour Windows), typecheck, `cargo test` 45/45 et clippy
+Linux, clippy Windows (GNU depuis Linux et MSVC dans la CI) ; CI verte sur la branche `ci/windows-packaging`.
+
+**Trouvé et corrigé en route** : au premier démarrage sur un dossier « Twake Drive » non vide (restes de l'ancienne
+racine du lot 4), le moteur envoyait tout comme nouveaux fichiers (copies « (conflit local …) » sur `winui`, instance
+remise à zéro depuis) : le service **met maintenant le dossier de côté** (« Twake Drive (ancien …) ») au lieu d'envoyer.
+
+**Limites** : builds non signés (SmartScreen si l'installateur est téléchargé par un navigateur ; pas pour les mises à
+jour) ; les builds de la CI n'embarquent pas le jeton du flux (dépôt public) : il faut déposer
+`%APPDATA%\Twake Desktop NG\update-token` ; numéro de version `0.1.<aaMMjjHHmm>` trop grand pour la version de
+fichier de l'exe (16 bits : affiché 0.1.65535.0 dans les propriétés, sans effet sur la mise à jour) ; pas de
+superviseur du service (relancé par l'appli à son démarrage) ; conflits Windows encore « mis de côté » sans copie
+(`parked_ops`), donc rien dans le dialogue des conflits ; x2t non livré (pas d'édition hors ligne sous Windows) ;
+« conservés sur cet appareil » (octets épinglés) pas encore calculé sous Windows.
+
+**Questions** (ma recommandation entre parenthèses) :
+- Clé Run plutôt que tâche planifiée pour démarrer le service (oui : aucun droit administrateur, comme OneDrive ; la
+  tâche planifiée reviendra peut-être avec un installateur signé pour la relance après plantage).
+- Jeton du flux pour Windows : fichier `update-token` déposé à la main tant que les builds viennent de la CI publique
+  (oui) ; ou un build Windows sur un exécuteur auto-hébergé qui l'embarque (plus tard, avec la signature).
+- Signature Windows (ADR 012) : certificat de test approuvé dans la VM pour l'essayer, ou attendre le vrai certificat ?
+  (attendre : rien ne l'exige pour les tests).
+- Numéro de version : passer à `<aa>.<MMjj>.<HHmm>` (ex. `26.1215.906` : chaque champ tient dans les 16 bits de
+  Windows, toujours croissant, plus grand que les `0.1.…` actuels) pour Linux et Windows ? (oui, à décider avant une
+  diffusion plus large)
 
 ## A. Décisions prises seul (à valider ou corriger)
 
