@@ -165,10 +165,20 @@ export interface ServiceMethods {
   'cache.list': [{ limit?: number } | undefined, CachedFile[]];
   'cache.evict': [{ path?: string; id?: string; all?: boolean }, { evicted_files: number; evicted_bytes: number }];
   'resync': [Record<string, never> | undefined, { started: boolean }];
-  // Windows service (twake-vfs): server id, revision and state of an item of the Drive folder (the Linux
-  // mount gives them as extended attributes, Windows has none). Used by the office editor.
-  'item.info': [{ path?: string; local_path?: string; id?: string }, ItemInfo];
+  // Office editor (ADR 016): server id, revision and state of an item of the Drive folder (twake-sync on Linux,
+  // twake-vfs on Windows), without reading extended attributes.
+  'item.info': [ItemRef, ItemInfo];
+  // twake-sync only (office editor, ADR 016): edit lock of a file open in the local editor. While locked, a server
+  // change to the file is held back (not written over the local content); applied at edit.end, when the
+  // connection closes, or when the lease (renewed by calling edit.begin again) expires.
+  'edit.begin': [ItemRef & { lease_s?: number }, { id: string; rev: string; locked: boolean; since: number; until: number; lease_s: number }];
+  'edit.end': [ItemRef, { id: string; released: boolean; held_rev: string | null }];
+  // twake-sync only: new server versions of a recently edited document are downloaded into the cache at once
+  // (Document Server saves), until the mark expires (duration_s, default 7 days; 0 removes it).
+  'cache.keep_fresh': [ItemRef & { duration_s?: number }, { id: string; until: number | null }];
 }
+
+export interface ItemRef { path?: string; local_path?: string; id?: string }
 
 /** `item.info`: `state` takes the values of the Linux mount's user.twake.state attribute. */
 export interface ItemInfo {
@@ -182,6 +192,11 @@ export interface ItemInfo {
   md5?: string | null;
   /** online | cached | pinned | pending | syncing | conflict */
   state: string;
+  /** twake-sync: edit lock held on the file (Unix seconds). */
+  edit_lock?: { since: number; until: number } | null;
+  /** twake-sync: revision of a server change held back by the edit lock. */
+  held_rev?: string | null;
+  keep_fresh_until?: number | null;
 }
 
 export type MethodName = keyof ServiceMethods;

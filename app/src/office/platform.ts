@@ -10,7 +10,9 @@ export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface FileMeta {
   id: string; rev: string; md5: string; name: string; dirId: string; mime: string; size: number;
-  uploadedBy: { slug?: string } | null; updatedAt: string;
+  uploadedBy: { slug?: string; oauthClient?: { id?: string; name?: string } } | null; updatedAt: string;
+  /** Instance the content was uploaded on (cozyMetadata.uploadedOn). */
+  uploadedOn?: string | null;
 }
 
 export class HttpError extends Error {
@@ -81,17 +83,34 @@ export class PlatformApi {
 }
 
 function toMeta(d: { id: string; meta?: { rev: string }; _rev?: string; attributes: Record<string, unknown> }): FileMeta {
-  const a = d.attributes as { md5sum: string; name: string; dir_id: string; mime: string; size: string | number; updated_at: string; cozyMetadata?: { uploadedBy?: { slug?: string } } };
+  const a = d.attributes as { md5sum: string; name: string; dir_id: string; mime: string; size: string | number; updated_at: string;
+    cozyMetadata?: { uploadedBy?: FileMeta['uploadedBy']; uploadedOn?: string } };
   return { id: d.id, rev: d.meta?.rev ?? d._rev ?? '', md5: a.md5sum, name: a.name, dirId: a.dir_id, mime: a.mime, size: Number(a.size),
-    uploadedBy: a.cozyMetadata?.uploadedBy ?? null, updatedAt: a.updated_at };
+    uploadedBy: a.cozyMetadata?.uploadedBy ?? null, uploadedOn: a.cozyMetadata?.uploadedOn ?? null, updatedAt: a.updated_at };
 }
 
 export const md5b64 = (b: Uint8Array) => crypto.createHash('md5').update(b).digest('base64');
 
-/** "Nom (conflit Prénom AAAA-MM-JJ).ext", like the sync engine (core/crates/twake-core/src/planner.rs). */
+/** "Nom (conflit Prénom AAAA-MM-JJ).ext", like the sync engine (core/crates/twake-core/src/planner.rs), with the
+ *  LOCAL date (Ben, 2026-12-15). */
 export function conflictName(name: string, who: string, date = new Date(), n = 1): string {
   const dot = name.lastIndexOf('.');
   const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
-  const day = date.toISOString().slice(0, 10);
+  const pad = (x: number) => String(x).padStart(2, '0');
+  const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   return `${stem} (conflit ${who || 'moi'} ${day}${n > 1 ? ` ${n}` : ''})${ext}`;
+}
+
+/** Best-effort author of the current server version of a file, for « Modifié par <nom> » (same rules as the sync
+ *  engine's `author_of`, core/crates/twake-core/src/model.rs): the OAuth client name of the device that uploaded it,
+ *  else the application, else the other instance it was uploaded on. null: unknown (e.g. a Document Server save,
+ *  which does not tell who typed). */
+export function authorOf(meta: Pick<FileMeta, 'uploadedBy' | 'uploadedOn'>, myInstance: string | null): string | null {
+  const by = meta.uploadedBy;
+  if (by?.oauthClient?.name) return by.oauthClient.name;
+  const apps: Record<string, string> = { drive: 'Twake Drive', onlyoffice: 'OnlyOffice', notes: 'Twake Notes', desktop: 'Twake Desktop' };
+  if (by?.slug && by.slug !== OO_SERVER_SLUG) return apps[by.slug] ?? by.slug;
+  const on = meta.uploadedOn?.replace(/\/$/, '');
+  if (on && on !== myInstance?.replace(/\/$/, '')) return on.split('//')[1] ?? on;
+  return null;
 }

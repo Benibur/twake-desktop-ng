@@ -3,7 +3,7 @@
 // files from the mount, the editors come from the stack's OnlyOffice 10.0.0, the container's network is really cut
 // (ip link set eth0 down). Platform-side actions that must work while the container is offline go through the
 // host-side helper (helper.mjs) via files in $OUT/rpc.
-// Scenarios (ONLY=a,b): assets online offline switch div crash        Screenshots: $OUT/screenshots/08-*.png
+// Scenarios (ONLY=a,b): assets online offline switch div lock crash        Screenshots: $OUT/screenshots/08-*.png
 import { _electron as electron } from '@playwright/test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,7 +13,7 @@ const OUT = process.env.OUT || '/out';
 const SHOTS = path.join(OUT, 'screenshots');
 const LOGS = path.join(OUT, 'logs');
 for (const d of [SHOTS, LOGS]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); }
-const ONLY = (process.env.ONLY || 'assets,online,offline,switch,div,crash').split(',').filter(Boolean);
+const ONLY = (process.env.ONLY || 'assets,online,offline,switch,div,lock,crash').split(',').filter(Boolean);
 const TOKEN = '/secrets/token.json';
 const tok = JSON.parse(fs.readFileSync(TOKEN, 'utf8'));
 const DATA = '/tmp/office-sync', CACHE = '/tmp/office-cache', MNT = '/mnt/twake-claire';
@@ -68,6 +68,8 @@ function startMount() {
   mount = spawn('twake-sync', [...D, 'mount', MNT, '--poll', '30'], { env, stdio: ['ignore', fs.openSync(path.join(LOGS, 'mount.log'), 'a'), fs.openSync(path.join(LOGS, 'mount.err.log'), 'a')] });
 }
 const xattr = p => { try { return Object.fromEntries(sh('getfattr', ['-d', '-m', '^user\\.twake\\.', '--absolute-names', p]).split('\n').map(l => /^user\.twake\.(\w+)="(.*)"$/.exec(l)).filter(Boolean).map(m => [m[1], m[2]])); } catch { return {}; } };
+/** JSON-RPC call to the sync service (twake-sync rpc: its own connection). */
+const svc = (method, params) => { try { return JSON.parse(sh('twake-sync', [...D, 'rpc', method, JSON.stringify(params)])).result; } catch (e) { return { error: String(e.stdout || e) }; } };
 const textOf = f => execFileSync('python3', ['-I', 'tests/e2e/office/ooxml-text.py', f], { encoding: 'utf8', maxBuffer: 256 << 20 });
 const waitFor = async (pred, ms = 10000, every = 250) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch { /* retry */ } await sleep(every); } return false; };
 
@@ -157,7 +159,7 @@ const M = k => `OTA${k}-${Date.now().toString(36)}`;
 
 // ---------------------------------------------------------------- setup
 const FILES = { 'Plan.docx': 'Plan de lancement.docx', 'Local.docx': 'Plan de lancement.docx', 'Budget.xlsx': 'Budget 2027.xlsx', 'Comite.pptx': 'Présentation comité.pptx',
-  'Bascule.docx': 'Plan de lancement.docx', 'Divergence.docx': 'Plan de lancement.docx', 'Crash.docx': 'Plan de lancement.docx' };
+  'Bascule.docx': 'Plan de lancement.docx', 'Divergence.docx': 'Plan de lancement.docx', 'Crash.docx': 'Plan de lancement.docx', 'Verrou.docx': 'Plan de lancement.docx' };
 let setup;
 try {
   setup = await rpc('setup', { folder: FOLDER, files: FILES });
@@ -238,6 +240,12 @@ async function scOnline() {
     await sleep(1000);
   }
   check('Ctrl+S en ligne → nouvelle version écrite par OnlyOffice sur la plateforme', !!saved, saved ? `${saved.ms} ms, rév. ${saved.rev}, ${JSON.stringify(saved.uploadedBy)}` : 'non vue');
+  // B.4: document edited here, content in the cache → marked "keep fresh": the service downloads the Document
+  // Server's version into the cache by itself (state "cached" at the new revision, before anything reads the file).
+  const info = svc('item.info', { local_path: mp('Plan.docx') });
+  const fresh = await waitFor(() => { const x = xattr(mp('Plan.docx')); return x.rev === saved?.rev && x.state === 'cached'; }, 60000, 500);
+  check('B.4 : version du Document Server téléchargée dans le cache sans lecture (document marqué « garder à jour »)', fresh && info.keep_fresh_until > Date.now() / 1000,
+    `xattr ${JSON.stringify(xattr(mp('Plan.docx')))} ; keep_fresh_until ${info.keep_fresh_until && new Date(info.keep_fresh_until * 1000).toISOString()}`);
   const pulled = await waitFor(() => textOf(mp('Plan.docx')).includes(m2), 60000, 1000);
   const xa = xattr(mp('Plan.docx'));
   check('le service de synchro rapatrie la version dans le montage (l\'éditeur n\'écrit rien en ligne)', pulled && xa.rev === saved?.rev, `xattr ${JSON.stringify(xa)}`);
@@ -322,19 +330,35 @@ async function scSwitch(div) {
   while (Date.now() - cutAt < 30000) await sleep(250);
   const back = restoreNetwork();
   if (div) {
-    const sd = await waitMode(id, 'diverged', 180000);
-    metrics.div_backToDiverged = Date.now() - back;
-    await sleep(1500);
+    // F.2 (Ben, 2026-12-15): our version becomes the conflict copy, the window stays on it, reopened in collaborative
+    // mode, with « Modifié par <nom> pendant votre absence : ouvrir sa version ».
+    const win = String(s.winId);
+    let sd = null;
+    const t = Date.now();
+    while (Date.now() - t < 240000) {
+      sd = await office('state', win);
+      if (sd && sd.mode === 'online' && sd.fileId !== id && sd.conflict) break;
+      if (sd && ['diverged', 'error'].includes(sd.mode)) break;
+      await sleep(500);
+    }
+    metrics.div_backToCopyOnline = Date.now() - back;
+    await sleep(2000);
     await shot(sd.winId, '08-09-divergence.png');
     const files = await rpc('list', { dirId: setup.dirId });
-    const copy = files.find(f => f.name === sd.conflict.copyName);
+    const copy = files.find(f => f.name === sd.conflict?.copyName);
     const cc = copy && await rpc('check', { id: copy.id, markers: [mk.a, mk.b, mk.c] });
     const orig = await rpc('check', { id, markers: [mk.o, mk.c] });
-    check('divergence : copie de conflit « Nom (conflit Claire AAAA-MM-JJ).docx » créée dans le montage et envoyée par le service', !!copy && /\(conflit Claire \d{4}-\d{2}-\d{2}\)\.docx$/.test(copy.name), `${sd.conflict.copyName} (${metrics.div_backToDiverged} ms)`);
+    const today = (d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)(new Date());
+    check('divergence : copie de conflit « Nom (conflit Claire AAAA-MM-JJ).docx » (date locale) créée dans le dossier Twake Drive et envoyée par le service', !!copy && copy.name.endsWith(`(conflit Claire ${today}).docx`), `${sd.conflict?.copyName} (${metrics.div_backToCopyOnline} ms)`);
     check('rien de perdu : la copie a toutes nos saisies, l\'original garde celle de l\'autre', cc && Object.values(cc.found).every(Boolean) && orig.found[mk.o] && !orig.found[mk.c], `copie ${JSON.stringify(cc && cc.found)} ; original ${JSON.stringify(orig.found)}`);
-    await page.click('#action-open-online');
-    const so = await waitMode(id, 'online', 90000);
-    check('« Ouvrir la version collaborative » → éditeur en ligne', so.mode === 'online');
+    check('la fenêtre reste sur notre version : la copie, rouverte en collaboratif', sd.mode === 'online' && copy && sd.fileId === copy.id && sd.ui.pill.text === 'Collaboratif', `mode ${sd.mode}, fichier ${sd.name}`);
+    const bt = sd.ui.banner?.title || '';
+    check('bandeau « Modifié par <nom> pendant votre absence : ouvrir sa version »', /^Modifié par .+ pendant votre absence :$/.test(bt) && (sd.ui.banner?.actions || []).some(a => a.id === 'open-theirs' && a.label === 'ouvrir sa version'),
+      `${bt} [${(sd.ui.banner?.actions || []).map(a => a.label).join(', ')}] ${sd.ui.banner?.small || ''}`);
+    const page2 = await pageOf(sd.winId);
+    await page2.click('#action-open-theirs');
+    const st = await waitMode(id, 'online', 90000);
+    check('« ouvrir sa version » → la version du serveur (l\'original) dans sa propre fenêtre, en collaboratif', st.winId !== sd.winId && st.fileId === id, `fenêtre ${st.winId} : ${st.name}`);
   } else {
     const so = await waitMode(id, 'online', 180000);
     metrics.switch_backToOnline = Date.now() - back;
@@ -348,6 +372,68 @@ async function scSwitch(div) {
     await shot(so.winId, '08-08-retour-sans-divergence.png');
   }
   await closeApp();
+}
+
+// F.3 (Ben, 2026-12-15): preference « Édition collaborative » off = always local, online too. The edit lock keeps
+// the service from replacing the file under the editor; a server change meanwhile → at our next save, our version
+// goes into the conflict copy (made by the service), the original keeps the server version, and the window goes on
+// with our version.
+async function scLock() {
+  const name = 'Verrou.docx', id = fid(name);
+  const cfgFile = '/tmp/office-ud/config.json';
+  const cfg = (() => { try { return JSON.parse(fs.readFileSync(cfgFile, 'utf8')); } catch { return {}; } })();
+  fs.mkdirSync('/tmp/office-ud', { recursive: true });
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, officeCollaborative: false }));
+  try {
+    await launch('lock');
+    await waitFor(() => office('online'), 15000);
+    fs.readFileSync(mp(name));
+    await office('open', { path: mp(name) });
+    const s = await waitMode(id, 'local', 60000);
+    const win = String(s.winId);
+    const i0 = svc('item.info', { local_path: mp(name) });
+    check('préférence « toujours en local » : ouvert en local alors que le réseau est là, fichier verrouillé (edit.begin)', s.origin === 'cold' && await office('online') && !!i0.edit_lock, `item.info ${JSON.stringify({ state: i0.state, edit_lock: i0.edit_lock })}`);
+    const page = await pageOf(s.winId);
+    await sleep(2000);
+    const mk = { a: M('la'), o: M('lo'), b: M('lb'), c: M('lc') };
+    await typeMarker(page, 'docx', `Local 1 ${mk.a}`, { first: true });
+    await sleep(800);
+    await page.keyboard.press('Control+s');
+    const up = await waitFor(async () => (await rpc('check', { id, markers: [mk.a] })).found[mk.a], 60000, 1000);
+    check('Ctrl+S → écrit dans le dossier Twake Drive, envoyé par le service', up);
+    await sleep(3000); // our own upload settled (rev seen by the editor)
+    const o = await rpc('other', { id, marker: mk.o });
+    const held = await waitFor(() => !!svc('item.info', { local_path: mp(name) }).held_rev, 60000, 1000);
+    const i1 = svc('item.info', { local_path: mp(name) });
+    check('un autre client modifie le document : version retenue par le service, le fichier n\'est pas remplacé sous l\'éditeur', o.status === 200 && held && !textOf(mp(name)).includes(mk.o),
+      `held_rev ${i1.held_rev} (serveur ${o.rev}) ; rév. du fichier ${i1.rev}`);
+    await typeMarker(page, 'docx', `Local 2 ${mk.b}`);
+    await sleep(800);
+    await page.keyboard.press('Control+s');
+    let sc = null;
+    const t = Date.now();
+    while (Date.now() - t < 120000) { sc = await office('state', win); if (sc && sc.fileId !== id) break; await sleep(500); }
+    const files = await rpc('list', { dirId: setup.dirId });
+    const copy = files.find(f => /^Verrou \(conflit Claire \d{4}-\d{2}-\d{2}\)\.docx$/.test(f.name));
+    const cc = copy && await rpc('check', { id: copy.id, markers: [mk.a, mk.b] });
+    const orig = await rpc('check', { id, markers: [mk.o, mk.b] });
+    check('enregistrement après le changement distant → copie de conflit = notre version, l\'original garde la version du serveur (rien d\'écrasé)',
+      cc && cc.found[mk.a] && cc.found[mk.b] && orig.found[mk.o] && !orig.found[mk.b], `${copy && copy.name} ${JSON.stringify(cc && cc.found)} ; original ${JSON.stringify(orig.found)}`);
+    check('la fenêtre continue en local sur notre version (la copie), bandeau « Modifié par … : ouvrir sa version »',
+      sc && copy && sc.fileId === copy.id && sc.mode === 'local' && /^Modifié par .+ pendant que vous l'éditiez :$/.test(sc.ui.banner?.title || ''), `${sc && sc.name} (${sc && sc.mode}) — ${sc && sc.ui.banner?.title}`);
+    await shot(s.winId, '08-12-toujours-local-conflit.png');
+    await typeMarker(page, 'docx', `Local 3 ${mk.c}`);
+    await sleep(800);
+    await page.keyboard.press('Control+s');
+    const inCopy = await waitFor(async () => copy && (await rpc('check', { id: copy.id, markers: [mk.c] })).found[mk.c], 60000, 1000);
+    const orig2 = await rpc('check', { id, markers: [mk.c] });
+    check('l\'enregistrement suivant va dans la copie, l\'original n\'est pas touché', inCopy && !orig2.found[mk.c], `original ${JSON.stringify(orig2.found)}`);
+    await closeApp();
+    const i2 = copy ? svc('item.info', { id: copy.id }) : {};
+    check('application fermée → plus de verrou (lié à la connexion)', !i2.edit_lock && !svc('item.info', { id }).edit_lock, JSON.stringify({ copy: i2.edit_lock }));
+  } finally {
+    fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, officeCollaborative: true }));
+  }
 }
 
 async function scCrash() {
@@ -382,7 +468,7 @@ async function scCrash() {
   await closeApp();
 }
 
-const SC = { assets: scAssets, online: scOnline, offline: scOffline, switch: () => scSwitch(false), div: () => scSwitch(true), crash: scCrash };
+const SC = { assets: scAssets, online: scOnline, offline: scOffline, switch: () => scSwitch(false), div: () => scSwitch(true), lock: scLock, crash: scCrash };
 if (setup) {
   for (const name of ONLY) {
     cur = name;

@@ -11,7 +11,7 @@
 #                                 in tdesk-rust:22.04), mounting the Drive of instance ui (default out: /tmp/tdesk-e2e-real)
 #        bin/e2e office [outdir]  embedded office editor (lot 7) against the test stack: real twake-sync mounting the
 #                                 Drive of instance claire (folder /OTL-app-<stamp>), OnlyOffice 10.0.0 of the stack,
-#                                 real network cut; ONLY=assets,online,offline,switch,div,crash (default: all);
+#                                 real network cut; ONLY=assets,online,offline,switch,div,lock,crash (default: all);
 #                                 screenshots 08-* copied to app/screenshots/ (default out: /tmp/tdesk-e2e-office)
 #        bin/e2e shell            interactive shell in the container (session started)
 # The repository root is mounted at /repo (pnpm workspace: node_modules symlinks point to /repo/node_modules).
