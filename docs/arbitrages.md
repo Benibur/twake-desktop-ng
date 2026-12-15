@@ -36,6 +36,19 @@
 automatique testée) ; dans Ubuntu, l'ancienne démo du lot 2 a été remplacée par l'application. Windows a
 le fournisseur Cloud Files en marche sur l'instance `win`.
 
+## H. Retours de Ben sur l'application Linux (15 décembre) — ✅ fusionné
+
+Marque Twake (logo officiel Twake, thème Twake, plus de logo Cozy), menu réordonné (Ouvrir Twake Desktop,
+Préférences, Répertoires synchronisés ; plus bas Ouvrir Twake web), **fenêtre principale** toujours
+réouvrable (état, raccourcis, lanceur d'applications, activité), « Afficher toute l'activité » réparé
+(sous GNOME Wayland, les fenêtres s'ouvraient **derrière** la fenêtre active : l'application passe par
+XWayland, ADR 023 proposé), une seule version dans la VM Ubuntu (paquet 0.1.2612150926 installé par le
+canal de mise à jour), **12 parcours utilisateurs** dans `docs/parcours-utilisateurs.md`.
+**Vérifié** : contrôle du paquet dans la VM 17/17 relancé par moi, 44 tests et `bin/e2e app` verts après fusion.
+
+**Question** : valider l'ADR 023 (l'application tourne sous XWayland dans une session Wayland, pour que
+ses fenêtres passent au premier plan) ? (oui, en attendant une meilleure prise en charge par Electron)
+
 ## G. Moteur de synchro : manques comblés (15 décembre) — ✅ fusionné
 
 Déplacements entre le Drive et les drives partagés (ADR 019), noms entre systèmes (ADR 020), dossier
