@@ -162,7 +162,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/windows-packages"; mkdir -p "$out"
           cp app/release/*-setup-x64.exe app/release/*-setup-x64.exe.blockmap app/release/test.yml "$out/"
-          cd "$out" && sha256sum ./*.exe ./*.blockmap test.yml | sed "s# \./# #; s# \*\./# #" > SHA256SUMS
+          cd "$out" && sha256sum ./*.exe ./*.blockmap ./test.yml | sed -E 's#^([0-9a-f]{64}) [ *]?\./#\1  #' > SHA256SUMS
           node -e '
             const fs = require("fs");
             const files = fs.readdirSync(".").filter(f => f.endsWith(".exe")).map(f => ({ name: f, size: fs.statSync(f).size }));

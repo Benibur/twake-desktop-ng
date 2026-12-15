@@ -43,6 +43,9 @@ module.exports = {
     author: { name: 'Linagora', email: 'twake-desktop@linagora.com' },
     // Wayland app_id / X11 WM_CLASS = name of the .desktop file: windows are grouped under its icon.
     desktopName: 'twake-desktop-ng.desktop',
+    // Windows: the per-user install directory is named after the package (%LOCALAPPDATA%\Programs\twake-desktop-ng),
+    // and so is the updater's cache. Linux packages keep their explicit names (deb/rpm packageName, executableName).
+    ...(twakeVfs ? { name: 'twake-desktop-ng' } : {}),
   },
   npmRebuild: false,
   nodeGypRebuild: false,

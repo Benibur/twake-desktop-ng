@@ -93,6 +93,8 @@ fetch_windows() {
   gh run download "$run" -R "$GH_REPO" -n windows-packages -D "$dl" >&2
   v="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$dl/build-info.json")"
   [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version in the artifact: $v" >&2; rm -rf "$dl"; exit 1; }
+  # Canonical "<sha256>  <name>" lines (sha256sum of Git for Windows writes " *name" or " ./name").
+  sed -i -E 's#^([0-9a-f]{64}) [ *]?(\./)?#\1  #' "$dl/SHA256SUMS"
   (cd "$dl" && sha256sum -c --quiet SHA256SUMS) >&2 || { echo "checksums do not match" >&2; rm -rf "$dl"; exit 1; }
   grep -q "^version: $v\$" "$dl/test.yml" || { echo "test.yml is not for $v" >&2; rm -rf "$dl"; exit 1; }
   python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["ci_run"]=sys.argv[2]; json.dump(d, open(sys.argv[1], "w"), indent=2)' \

@@ -34,8 +34,15 @@ RESULTS="$OUT/logs/results.txt"; : > "$RESULTS"
 CONF="$HOME/.config/tdesk"; KEY="$CONF/vm_ed25519"; CDP_PORT=8248
 INSTANCE=winui.cozy.tdesk.dev.sonadresse.com
 PS=tests/windows/winps
+# Install directory, read from the uninstall entry after the install (per-user NSIS: %LOCALAPPDATA%\Programs\<name>).
+UNINSTALL_ENTRY='(Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall | Get-ItemProperty | Where-Object DisplayName -like "Twake Desktop NG*" | Select -First 1)'
 APPDIR='$env:LOCALAPPDATA\Programs\twake-desktop-ng'
 VFS="$APPDIR\\resources\\bin\\twake-vfs.exe"
+set_appdir() {
+  local d
+  d="$($PS "\$e = $UNINSTALL_ENTRY; if (\$e) { Split-Path ((\$e.UninstallString -split '\"')[1]) }" 2>/dev/null | tr -d '\r' | head -1)"
+  [ -z "$d" ] || { APPDIR="$d"; VFS="$APPDIR\\resources\\bin\\twake-vfs.exe"; }
+}
 APPLOG='$env:APPDATA\Twake Desktop NG\logs\app.jsonl'
 pass=0; fail=0
 
@@ -91,6 +98,7 @@ bin/vm-windows ssh 'echo ok' >/dev/null 2>&1 || { echo "Windows VM unreachable: 
 say "publish windows $VERSION on the test channel"
 bin/publish windows "$VERSION" --force --notes "Version de test $VERSION (bin/deploy-windows)." | tee -a "$RESULTS"
 
+set_appdir
 if [ "$WIZARD" = 1 ]; then
   say "clean state (lot 4 prototype, previous installs, account)"
   $PS <<'EOF' | tee -a "$RESULTS"
@@ -104,7 +112,9 @@ if (Get-ScheduledTask TwakeVfs -ErrorAction SilentlyContinue) {
 }
 Get-Process twake-desktop-ng, twake-vfs -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 1
-foreach ($exe in @("$env:LOCALAPPDATA\Programs\twake-desktop-ng\resources\bin\twake-vfs.exe", "$d\bin\twake-vfs.exe")) {
+$entry = (Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall | Get-ItemProperty | Where-Object DisplayName -like "Twake Desktop NG*" | Select -First 1)
+$inst = if ($entry) { Split-Path (($entry.UninstallString -split '"')[1]) } else { "" }
+foreach ($exe in @("$inst\resources\bin\twake-vfs.exe", "$d\bin\twake-vfs.exe")) {
   if (Test-Path $exe) {
     foreach ($r in (& $exe roots 2>$null | ConvertFrom-Json)) {
       if ($r.id -like 'TwakeDesktopNG!*') { & $exe unregister --id $r.id 2>$null | Out-Null; Write-Output "sync root $($r.id) unregistered" }
@@ -112,8 +122,10 @@ foreach ($exe in @("$env:LOCALAPPDATA\Programs\twake-desktop-ng\resources\bin\tw
     break
   }
 }
-$u = "$env:LOCALAPPDATA\Programs\twake-desktop-ng\Uninstall twake-desktop-ng.exe"
-if (Test-Path $u) { Start-Process -Wait $u -ArgumentList '/S'; Start-Sleep 2; Write-Output "previous install removed" }
+if ($entry) {
+  Start-Process -Wait (($entry.UninstallString -split '"')[1]) -ArgumentList '/S', '/currentuser'
+  Start-Sleep 2; Write-Output "previous install removed ($inst)"
+}
 Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TwakeDesktopNG.Sync' -ErrorAction SilentlyContinue
 foreach ($p in @($d, "$env:APPDATA\Twake Desktop NG", "$env:USERPROFILE\Twake Drive")) {
   if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue; Write-Output "removed $p" }
@@ -132,6 +144,8 @@ scp_to "$setup" "AppData/Local/Temp/tdesk-setup/$(basename "$setup")"
 t0=$(date +%s)
 $PS "\$p = Start-Process -Wait -PassThru \"\$env:TEMP\\tdesk-setup\\$(basename "$setup")\" -ArgumentList '/S'; \"installer exit code \$(\$p.ExitCode)\"" | tee -a "$RESULTS"
 echo "  install: $(( $(date +%s) - t0 )) s" | tee -a "$RESULTS"
+set_appdir
+echo "  installed in $APPDIR" | tee -a "$RESULTS"
 v="$(app_version)"
 check "application installée pour l'utilisateur (version $VERSION)" "[ '$v' = '$VERSION' ]" "($v)"
 check "service inclus (resources\\bin\\twake-vfs.exe)" "$PS 'Test-Path \"$VFS\"' | grep -q True"
@@ -180,7 +194,7 @@ check "démarrage à l'ouverture de session : clé Run (HKCU), sans fenêtre" "g
 wait_for 180 up_to_date || true
 st="$(rpc status)"; echo "$st" > "$OUT/logs/status.json"
 check "API du service sur le tube nommé : « à jour »" "grep -q '\"state\":\"up_to_date\"' <<<'$st'" "$st"
-echo 'Write-Output (& "$env:LOCALAPPDATA\Programs\twake-desktop-ng\resources\bin\twake-vfs.exe" account show)' > "$OUT/logs/acc.ps1"
+echo "Write-Output (& \"$VFS\" account show)" > "$OUT/logs/acc.ps1"
 acc="$(tests/windows/insession.sh "$OUT/logs/acc.ps1" 30 | tr -d '\r' || true)"
 echo "$acc" > "$OUT/logs/account.json"
 check "compte dans le Gestionnaire d'identifiants, rafraîchissable" "grep -q '\"store\":\"credential-manager\"' <<<'$acc' && grep -q '\"can_refresh\":true' <<<'$acc'" "$acc"
