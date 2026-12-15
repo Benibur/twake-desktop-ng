@@ -26,7 +26,7 @@ import type { ServiceMode } from './service';
 import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
-import { diskInfo, hasTrayHost, netCheck, setLaunchAtLogin, systemChecks } from './system';
+import { diskInfo, hasTrayHost, launchRaised, netCheck, setLaunchAtLogin, systemChecks } from './system';
 import { OfficeManager, registerOfficeSchemes } from '../office';
 import { startUpdater } from './updater';
 
@@ -263,7 +263,7 @@ function openView(view: ViewName, args: Record<string, string> = {}): BrowserWin
   if (target.url) void w.loadURL(target.url); else void w.loadFile(target.file!, { query: target.query });
   w.once('ready-to-show', () => { if (panel) positionPanel(w); w.show(); if (!panel) present(w); });
   if (panel && !TEST) w.on('blur', () => w.hide());
-  w.webContents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' }; });
+  w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) void openUrl(url); return { action: 'deny' }; });
   w.on('closed', () => { windows.delete(view); if (view === 'wizard') closeAuthView(); });
   log('window-open', { view, args });
   return w;
@@ -383,20 +383,20 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
   switch (a.type) {
     case 'open-drive': {
       const mp = config.get().mountPoint;
-      if (fs.existsSync(mp)) return shell.openPath(mp);
+      if (fs.existsSync(mp)) return openFolder(mp);
       const url = appUrl('drive');
-      return url ? shell.openExternal(url) : undefined;
+      return url ? openUrl(url) : undefined;
     }
-    case 'apps': { const url = appUrl('home'); return url ? shell.openExternal(url) : undefined; }
-    case 'open-twake': { const acc = config.get().account; return acc ? shell.openExternal(acc.url) : undefined; }
+    case 'apps': { const url = appUrl('home'); return url ? openUrl(url) : undefined; }
+    case 'open-twake': { const acc = config.get().account; return acc ? openUrl(acc.url) : undefined; }
     case 'open-prefs': return void openView('preferences', a.tab ? { tab: a.tab } : {});
     case 'open-conflicts': return void openView('conflict', a.id !== undefined ? { id: String(a.id) } : {});
     case 'open-activity': return void openView('activity');
     case 'open-main': return void openMain();
-    case 'open-app': { const url = appUrl(a.slug); return url ? shell.openExternal(url) : undefined; }
+    case 'open-app': { const url = appUrl(a.slug); return url ? openUrl(url) : undefined; }
     case 'close': return BrowserWindow.fromWebContents(sender!)?.close();
     case 'restart-service': return restartService();
-    case 'open-logs': return shell.openPath(LOG_DIR);
+    case 'open-logs': return openFolder(LOG_DIR);
     case 'diagnostic': {
       const file = path.join(LOG_DIR, `diagnostic-${Date.now()}.json`);
       const s = uiState();
@@ -410,10 +410,20 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
       if (OFFICE_EXT.test(p) && office) return openOffice(p);
       return fs.existsSync(p) ? shell.openPath(p) : undefined;
     }
-    case 'open-url': return /^https:\/\//.test(a.url) ? shell.openExternal(a.url) : undefined;
+    case 'open-url': return /^https:\/\//.test(a.url) ? openUrl(a.url) : undefined;
     case 'logout': return logout();
     case 'quit': return app.quit();
   }
+}
+
+/** Folder in the file manager / URL in the browser, brought to the front (system.ts, launchRaised). */
+async function openFolder(p: string) {
+  if (!TEST && await launchRaised(p, 'folder')) return '';
+  return shell.openPath(p);
+}
+async function openUrl(u: string) {
+  if (!TEST && await launchRaised(u, 'url')) return;
+  return shell.openExternal(u);
 }
 
 async function logout() {

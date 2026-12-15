@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { DiskInfo, NetCheck, SystemChecks } from '../shared/ipc';
 
 const run = (cmd: string, args: string[]) => new Promise<string | null>(resolve => {
@@ -61,6 +62,21 @@ export function setLaunchAtLogin(enabled: boolean, command: string[], setLoginIt
   const entry = autostartEntry(command);
   if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === entry) return;
   fs.writeFileSync(file, entry);
+}
+
+/** Linux: opens a folder or a URL with its default application through `gtk-launch` under X11, so the launch
+ *  carries a startup-notification id with a timestamp and GNOME raises the new window. Through xdg-open / gio
+ *  (Electron's shell.openPath / openExternal) GNOME refuses it the focus and only shows a "« … » est prêt"
+ *  notification: "Répertoires synchronisés" and "Ouvrir Twake web" seemed to do nothing (VM Ubuntu 24.04).
+ *  Returns false when this is not possible (other OS, no X display, no gtk-launch): use Electron's shell then. */
+export async function launchRaised(target: string, kind: 'folder' | 'url'): Promise<boolean> {
+  if (process.platform !== 'linux' || !process.env.DISPLAY) return false;
+  const mime = kind === 'folder' ? 'inode/directory' : `x-scheme-handler/${new URL(target).protocol.replace(/:$/, '')}`;
+  const desktop = (await run('xdg-mime', ['query', 'default', mime]))?.trim().split(';')[0];
+  if (!desktop) return false;
+  const uri = kind === 'folder' ? pathToFileURL(target).href : target;
+  return new Promise(resolve => execFile('gtk-launch', [desktop.replace(/\.desktop$/, ''), uri],
+    { timeout: 10000, env: { ...process.env, GDK_BACKEND: 'x11' } }, err => resolve(!err)));
 }
 
 /** Reachability of the Twake space (public /version route), with latency. */
