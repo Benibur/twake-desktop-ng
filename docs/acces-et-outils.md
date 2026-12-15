@@ -1,0 +1,65 @@
+# Accès et outils (aide-mémoire)
+
+_Mise à jour : 2026-12-15. Le dépôt est public : **aucun mot de passe ici**, seulement la commande qui
+l'affiche, à lancer sur le serveur dans `~/dev/twake-desktop` (ou à demander à Claude). Les secrets sont
+dans `~/.config/tdesk/` (hors dépôt)._
+
+## Sites web (derrière Authelia, TOTP, sauf mention)
+
+| Adresse | Contenu |
+|---|---|
+| https://dev.sonadresse.com | Page d'accueil de tous les services |
+| https://docs.tdesk.dev.sonadresse.com | Cette documentation |
+| https://maquette.tdesk.dev.sonadresse.com | Maquette (`?os=win\|mac\|linux`) |
+| https://builds.tdesk.dev.sonadresse.com | Paquets de test (deb, rpm, AppImage, installateur Windows) |
+| https://mail.tdesk.dev.sonadresse.com | Mailpit : courriels envoyés par la stack de test (invitations, codes) |
+| https://ubuntu.tdesk.dev.sonadresse.com | Écran de la VM Ubuntu 24.04 dans le navigateur |
+| https://fedora.tdesk.dev.sonadresse.com | Écran de la VM Fedora |
+| https://windows.tdesk.dev.sonadresse.com | Écran de la VM Windows 11 |
+| https://`<instance>`.cozy.tdesk.dev.sonadresse.com | Espaces Twake de test, **hors SSO** (mot de passe de l'instance) |
+| https://updates.tdesk.dev.sonadresse.com | Flux de mise à jour, lu par l'application seulement (jeton) |
+
+## Espaces Twake de test (stack `bin/stack`)
+
+| Instance | Usage |
+|---|---|
+| `alice`, `bob`, `claire` | Synchro, partages et drives partagés (jeux `small`, `sharing`) ; `claire` : tests Office |
+| `ui` | Application dans la VM Ubuntu (parcours utilisateurs) et tests de l'interface |
+| `winui` | Application installée dans la VM Windows |
+| `win` | Tests du VFS Windows |
+| `large` | Mesures, 100 000 éléments |
+
+- Adresses et mots de passe : `bin/stack passwords`.
+- État, journaux : `bin/stack ps`, `bin/stack logs [stack|couchdb|onlyoffice|mailpit]`.
+- Remise à zéro : `bin/stack reset [small|sharing|large|ui|win|winui]` (détruit les données de ces instances).
+
+## Machines virtuelles
+
+| VM | Écran web | SSH (serveur) | RDP (serveur) | Identifiant |
+|---|---|---|---|---|
+| Ubuntu 24.04 | ubuntu.tdesk… | `bin/vm ssh ubuntu` (port 8230) | 8231 | `tdesk` |
+| Fedora 45 | fedora.tdesk… | `bin/vm ssh fedora` (8232) | 8233 | `tdesk` |
+| Windows 11 (évaluation) | windows.tdesk… | `bin/vm-windows ssh` (8236) | 8234 | `tdesk` |
+
+- Mot de passe de session des VM : `bin/vm user-password` ; mot de passe RDP des VM Linux :
+  `bin/vm rdp-password`.
+- RDP depuis ton PC : tunnel SSH, par exemple `ssh -N -L 3391:127.0.0.1:8231 ben@<serveur>` puis client RDP
+  sur `localhost:3391`. Sous Linux, deux connexions successives : identifiant RDP, puis l'écran de connexion
+  GNOME (`bin/vm rdp` affiche le mode d'emploi). Windows : `bin/vm-windows rdp`.
+- Démarrer / arrêter : `bin/vm resume <vm>` (garde l'état), `bin/vm start <vm>` (état neuf), `bin/vm stop <vm>`,
+  `bin/vm status` ; Windows : `bin/vm-windows up|stop|status`.
+- Couper le réseau d'une VM : `bin/vm net <vm> down|up`.
+- Installer la dernière version de l'application : `bin/deploy-vms` (Linux), `bin/deploy-windows`.
+
+## Construire, tester, publier
+
+- Paquets Linux : `bin/build linux` ; publication sur le canal de test : `bin/publish linux` (Windows : construit
+  par la CI GitHub, publié par `bin/publish windows`).
+- Tests : `pnpm --filter twake-desktop-ng-app test` (interface), `bin/e2e app | app-real | office | temoin`,
+  `tests/core/run.sh` (moteur de synchro, `ONLY=<groupe>`).
+- CI : https://github.com/Benibur/twake-desktop-ng/actions (6 tâches).
+
+## Comptes du hub (Authelia)
+
+Dans `~/dev/dev-hub` : `bin/dh user-add …`, `bin/dh users`, `bin/dh notifications` (dernier message : lien de
+réinitialisation, code TOTP). Voir le README de dev-hub.
