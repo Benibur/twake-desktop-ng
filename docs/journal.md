@@ -583,3 +583,27 @@ Ouvert : la date des copies faites par le service est encore UTC (`today_utc`, d
   `ONLY=sharing` du cœur (il écrit dans le jeu « sharing » partagé), la VM Windows.
 - Limite : avec la seule commande `twake-sync sync --all-feeds`, les racines des drives n'apparaissent pas sous
   « Drives partagés » (déjà le cas avant ces changements ; le montage les montre).
+
+## 2026-12-15 (soir) — Lot 8, première étape : applications en fenêtres, Drive hors ligne en lecture seule
+- Fait (`app/src/apps/`, détail dans `architecture/applications-pwa.md` § 9 ter) : page de connexion de l'assistant
+  dans la partition persistante des fenêtres d'applications (session web gardée, jeton de l'appareil jamais dans une
+  page) ; lanceur avec toutes les applications installées ; une fenêtre par application, liens entre applications,
+  liens externes vers le navigateur ; interception `https` de la partition : en ligne passage au réseau et copies,
+  hors ligne Drive servi par `twake-sync` (`tree.list`, nouvel `item.info` Linux, contenus du montage) ; écritures
+  refusées avec bandeau « disponible au retour du réseau » ; rechargement automatique au retour du réseau ;
+  rapports d'erreurs vers `errors.cozycloud.cc` bloqués ; documents Office de Drive vers notre éditeur.
+- Impasse : `ses.fetch` pour le passage au réseau (suit les redirections lui-même : la page de connexion s'affichait
+  sous l'adresse de Drive ; `redirect: 'manual'` échoue en Electron 45) → `net.request`, redirections rendues à
+  Chromium.
+- Impasse : l'aperçu PDF hors ligne restait vide (le « worker » du lecteur n'est chargé qu'au premier aperçu, jamais
+  vu en ligne) → les fichiers nommés par les scripts de Drive sont préchargés en arrière-plan.
+- Constat : sur la stack de test, le drapeau Office de Drive est inactif pour `alice` : un docx s'ouvre dans la
+  visionneuse (`#/…/file/<id>`), pas sur `#/onlyoffice/<id>` ; les deux routes mènent à notre éditeur.
+- Vérifié : `bin/e2e apps` 34/34 (instance `alice`, vrai `twake-sync`, vraie coupure réseau : racine hors ligne à
+  froid en 0,4 s, aperçu PDF depuis le cache, création refusée avec bandeau, retour du réseau et rechargement) ;
+  suite `wizard` de `bin/e2e app` sur `alice` (Drive sans seconde connexion, session effacée à la déconnexion) ;
+  `pnpm test` (66 tests dont 13 nouveaux). Non vérifié : Windows, macOS, OIDC, *intents*, Office hors ligne depuis Drive.
+- Ouvert (questions pour Ben, § 9 ter) : bannière « Installez Twake Drive pour ordinateur » dans notre fenêtre,
+  « Créer » actif hors ligne, Matomo.
+- File d'attente des e2e : un `bin/e2e app` d'un autre agent a gardé `/tmp/tdesk-e2e.lock` environ une heure
+  (suite `flow` bloquée) ; mes essais ont attendu.

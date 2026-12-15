@@ -1,5 +1,5 @@
 // Launcher of the Twake applications of the connected space (main window): one tile per installed web app
-// (GET /apps/ in the main process), opened in the browser for now (PWA windows: ADR 018).
+// (GET /apps/ in the main process), each opened in its own window (lot 8, ADR 018, src/apps).
 import React, { useEffect, useState } from 'react';
 import Spinner from 'cozy-ui/transpiled/react/Spinner';
 import type { AppsList } from '../shared/ipc';

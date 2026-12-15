@@ -10,6 +10,7 @@ await Promise.all([
   build({ ...common, entryPoints: ['src/service/mock/cli.ts'], outfile: 'dist/main/mock-service.cjs' }),
   build({ ...common, entryPoints: ['src/service/index.ts'], outfile: 'dist/main/service-client.cjs' }),
   build({ ...common, entryPoints: ['src/office/preload.ts'], outfile: 'dist/main/office-preload.cjs' }),
+  build({ ...common, entryPoints: ['src/apps/preload.ts'], outfile: 'dist/main/apps-preload.cjs' }),
   build({ ...common, entryPoints: ['src/office/x2t-worker.ts'], outfile: 'dist/main/x2t-worker.cjs' }),
 ]);
 fs.rmSync('dist/office/web', { recursive: true, force: true });

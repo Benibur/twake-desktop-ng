@@ -174,6 +174,20 @@ async function testWizard() {
     if (!PASSWORD) { check('OAuth : mot de passe de l\'instance ui fourni', false, 'TDESK_UI_PASSWORD vide (bin/stack reset ui)'); return; }
     await authorize(app, wiz, '01-assistant-2');
     await checkStoredAccount(app);
+    // Lot 8 (ADR 018, S1): the wizard's login page ran in the partition of the application windows: Drive opens
+    // in its window without a second login.
+    await hook(app, 'openApp', ['drive']);
+    const driveUrl = `https://${INSTANCE.replace(/^([^.]+)\./, '$1-drive.')}/`;
+    // Drive itself is shown (its "Mon Drive" entry), not the login page of the space.
+    let w = null, shown = false;
+    for (let i = 0; i < 120 && !shown; i++) {
+      w = (await app.evaluate(() => globalThis.__tdesk.apps.state())).windows.find(x => x.slug === 'drive');
+      const text = w ? await app.evaluate(() => globalThis.__tdesk.apps.exec('drive', 'document.body ? document.body.innerText : ""')).catch(() => '') : '';
+      shown = !!w && w.url.startsWith(driveUrl) && text.includes('Mon Drive');
+      if (!shown) await sleep(250);
+    }
+    check('Session web de l\'assistant gardée : fenêtre Drive ouverte sans seconde connexion', shown && !w.url.includes('/auth/login'), w?.url.split('?')[0]);
+    await app.evaluate(() => globalThis.__tdesk.apps.close('drive'));
     await wiz.getByTestId('system-checks').getByText('FUSE 3 disponible').waitFor({ timeout: 5000 }).catch(() => {});
     check('Vérifications système (FUSE, barre système)', await wiz.getByText('FUSE 3 disponible').isVisible() && await wiz.getByText('Indicateur de barre système disponible').isVisible());
     await shot(app, 'wizard', '01-assistant-3-emplacement.png');
@@ -200,6 +214,8 @@ async function testWizard() {
     await sleep(2000);
     const log = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
     check('Déconnexion : client OAuth révoqué, compte effacé du coffre', log.includes('"oauth-revoked"') && (await hook(app, 'storedAccount')) === null);
+    const cookies = await app.evaluate(() => globalThis.__tdesk.apps.cookies());
+    check('Déconnexion : session web des fenêtres d\'applications effacée', cookies.length === 0, `${cookies.length} cookie(s)`);
   } catch (e) {
     check('Assistant : déroulé complet', false, String(e.message || e).split('\n')[0]);
     await shot(app, '*', '01-assistant-erreur.png');

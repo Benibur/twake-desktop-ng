@@ -1,6 +1,6 @@
 # Twake Desktop NG — applications Twake en mode PWA, dont Drive hors ligne
 
-_Version 0.1, 2026-12-15. Statut : **proposé** (agent, à relire par Ben). Complète le dossier
+_Version 0.2, 2026-12-15. Statut : **accepté** (ADR 018) ; première étape du lot 8 réalisée (§ 9 ter). Complète le dossier
 d'architecture (`architecture.md` § 8 et § 9.1) pour le § 5 du cahier des charges. ADR associé : 018._
 
 **Exigence** : toutes les applications Twake s'ouvrent dans des fenêtres de type « PWA » (une fenêtre par
@@ -509,6 +509,82 @@ automatique de la fenêtre Drive, avec une information visible. **Rapports d'err
 **Documents Office** ouverts depuis Drive : toujours dans l'éditeur de Twake Desktop NG, avec association
 des extensions docx, xlsx et pptx. Restent ouvertes : session web partagée, écritures hors ligne dans
 la fenêtre Drive (voir `docs/questions-en-attente.md`).
+
+## 9 ter. Lot 8, première étape : ce qui est fait (2026-12-15)
+
+Code : `app/src/apps/` (`hosts.ts` adresses et règles de navigation, `mango.ts` sous-ensemble de Mango,
+`cache.ts` copies des réponses, `drive-offline.ts` réponses hors ligne, `windows.ts` fenêtres et interception,
+`preload.ts`), branché dans `app/src/main/main.ts`. Service : `tree.list` donne aussi `dir_id, rev, md5, mime,
+mtime`, et `twake-sync` répond à `item.info {id | path}` (`core/crates/twake-sync/src/rpc.rs`). Vérification :
+`bin/e2e apps` (instance `alice`, vrai `twake-sync`, vraie coupure du réseau), `pnpm --filter twake-desktop-ng-app
+test` (tests `tests/unit/apps.test.ts`), suite `wizard` de `bin/e2e app`. Captures : `app/screenshots/12-apps-*`.
+
+| Point | Réalisation |
+|---|---|
+| Session web partagée (1.1) | La page de connexion de l'assistant est chargée dans `persist:twake-apps`, la partition des fenêtres d'applications : le cookie `sess-…` (persistant, domaine parent, `HttpOnly`) ouvre Drive, Paramètres… sans seconde connexion, aussi après redémarrage. Le jeton OAuth de l'appareil reste dans le coffre (ADR 015), jamais dans une page. Session expirée ou absente : la page de connexion de l'espace s'affiche dans la fenêtre de l'application, et la connexion faite là sert à toutes. « Déconnecter cet appareil » : `DELETE /auth/login`, partition vidée (`clearStorageData`), copies effacées. |
+| Lanceur | Toutes les applications installées (`GET /apps/`, sauf `onboarding`, application technique de premier lancement), Drive en premier, « Accueil » (application `home`) en dernier ; liste gardée dans `<userData>/apps.json` pour l'affichage hors ligne. |
+| Fenêtres | Une `BaseWindow` par application, page web dans une `WebContentsView` (bac à sable, isolation, aucun pont, aucune IPC) ; titre « Twake Drive — alice-drive.… » (domaine toujours visible) ; menu natif Navigation (Précédent, Suivant, Recharger, Accueil) et Fenêtre (Ouvrir dans le navigateur, Copier l'adresse, Twake Desktop NG). Windows : `AppUserModelID` par application (non essayé). |
+| Liens | Même application → même fenêtre ; autre application de l'espace (navigation ou `window.open`) → sa fenêtre, ouverte ou mise au premier plan ; pages de l'espace (connexion, consentement) → même fenêtre ; page étrangère atteinte par une redirection de l'espace (OIDC) → ses propres navigations restent dans la fenêtre ; tout le reste (`http`, `https`, `mailto:`, `tel:`) → `shell.openExternal`. |
+| Interception | `protocol.handle('https')` sur la partition, dans le processus principal, sans port ni certificat. En ligne, chaque requête part au réseau par la pile de la partition (`net.request`, cookies de la session) ; **`ses.fetch` ne convient pas** : il suit lui-même les redirections (la page garde la première adresse : la page de connexion s'affichait sous l'adresse de Drive) et, avec `redirect: 'manual'`, échoue (« Redirect was cancelled », Electron 45). Les redirections sont rendues à Chromium (statut 3xx + `Location`). Réponses locales et copies : seulement pour la fenêtre Drive (hôte de Drive, ou requêtes vers l'espace dont `initiatorOrigin` est Drive). WebSocket `/realtime/` non interceptée. |
+| Copies gardées en ligne | Coquille de Drive (page sans le jeton de l'application, remplacé par `offline`), scripts et styles (et, en arrière-plan, les fichiers que ces scripts nomment : lecteur PDF), `/settings`, `/apps`, `/sharings`, `/permissions`, `/data`, vignettes, réponses de `_find` ; documents `io.cozy.files` vus (`docs.json`). Dans `<userData>/apps-cache/drive/` (700, fichiers 600), une seule instance à la fois. |
+| Hors ligne (lecture seule) | État donné par le service (`status.offline`, détection rapide du lot 5), ou une requête vers l'espace qui échoue avant qu'il ne le voie. `navigator.onLine` forcé à vrai dans Drive (script préchargé, rien d'exposé). `POST /files/_find` avec `dir_id` : enfants du dossier par `tree.list`, filtrés et triés par le sous-ensemble de Mango (égalité, `$gt`, `$nin`, `$in`, `$exists`, `$or`, `$and`, `$not`, `$regex`, `$elemMatch`…), documents complétés par la dernière version vue en ligne quand la révision est la même ; autres `_find` (favoris, récents) : dernière réponse en ligne, sinon liste vide. `GET /files/:id`, `/files/metadata`, `/data/io.cozy.files/_all_docs?keys` : `item.info`. Téléchargement et aperçu : `POST /files/downloads` → lien local → contenu lu dans le montage si `available` (sinon 503 et bandeau « … n'est pas disponible hors ligne »). Le reste : copie gardée, sinon 503 (ou liste CouchDB vide pour `/data`). Préflights CORS répondus localement. |
+| Écritures hors ligne | Refusées : toute requête qui écrit (`POST /files/:dir`, `PATCH`, `PUT`, `DELETE`, corbeille, partages…) reçoit un 503 JSON:API « Hors ligne : action disponible au retour du réseau. », et le **bandeau de Twake Desktop NG** passe en rouge 8 s : « Hors ligne : créer, renommer, déplacer, supprimer et envoyer seront disponibles au retour du réseau. » Drive web est inchangé (« Créer » reste actif puisque `navigator.onLine` est vrai). |
+| Bandeau | Vue de Twake Desktop NG au-dessus de la page (40 px, la page est décalée, jamais d'injection) : hors ligne (orange), action refusée ou fichier absent (rouge, 8 s), « Connexion rétablie : Twake Drive se met à jour… » puis « … est à jour » (vert, 5 s). |
+| Retour du réseau | Les fenêtres qui ont montré du contenu local (Drive) ou la page « a besoin du réseau » sont **rechargées automatiquement** 1,5 s après l'information. |
+| Autres applications hors ligne | Page locale « <Application> a besoin du réseau » (Réessayer, « Ouvrir Twake Drive (disponible hors ligne) », simples liens : aucune IPC), rechargement au retour. |
+| Rapports d'erreurs | Toute requête vers `errors.cozycloud.cc` reçoit 204 sans quitter le poste, en ligne comme hors ligne (décision de Ben). |
+| Documents Office | Les routes de Drive qui ouvrent un docx, xlsx ou pptx sont arrêtées (retour arrière) : `#/onlyoffice/<id>` (éditeur web, drapeau Office de l'espace actif) et `#/…/file/<id>` (visionneuse, drapeau inactif, cas de la stack de test) ; le document s'ouvre dans l'éditeur de Twake Desktop NG (lot 7), par le montage si le service le connaît (`item.info` → chemin), sinon par son identifiant. Les autres formats (odt…) et les autres fichiers restent dans Drive. |
+
+### Mesures (`bin/e2e apps`, conteneur `tdesk-e2e`, instance `alice`, jeu `small` + partages, 2026-12-15)
+
+| Mesure | Valeur |
+|---|---|
+| Vérifications | 34/34 (lanceur, en ligne, hors ligne, retour du réseau) ; tests unitaires `apps.test.ts` : 13 |
+| Connexion dans la fenêtre (page de l'espace → Drive) | 1,9 s |
+| Racine de Drive affichée en ligne, à travers l'interception | 0,5 s |
+| Coupure réelle → état hors ligne (service) | 0,2 s |
+| Rechargement à froid hors ligne → racine affichée depuis le service | 0,4 s (8 dossiers) |
+| Retour du réseau → bandeau « Connexion rétablie » | 0,2 à 0,3 s, rechargement 1,5 s après |
+| Copies gardées après une courte session en ligne | 53 réponses, 6,9 Mo (dont 1,3 Mo pour le lecteur PDF, préchargé) ; 11 documents |
+| Réponses locales d'une session hors ligne (rechargement, dossier, aperçu PDF, création refusée) | 45, dont 2 en 503 voulus (écriture refusée) et 1 avatar absent |
+
+### Limites constatées dans Drive web hors ligne
+
+- **« Créer », « Importer », renommer… restent actifs** (`navigator.onLine` forcé) : l'action part, reçoit le 503 ;
+  Drive garde par exemple le champ du nouveau dossier en rouge (sans texte lisible) et c'est le bandeau de Twake
+  Desktop NG qui explique. Le message de Drive lui-même n'est pas maîtrisé (Drive web inchangé).
+- **Fichiers chargés à la première utilisation d'une fonction** : le lecteur PDF de Drive charge son « worker »
+  (`static/resource/….mjs`) au premier aperçu ; jamais utilisé en ligne, il manquait hors ligne (aperçu vide).
+  Corrigé en préchargeant les fichiers que les scripts de Drive nomment explicitement ; une fonction dont les
+  fichiers sont nommés autrement (table de morceaux du bundler) peut encore manquer hors ligne.
+- **Récents, Partages, favoris, recherche** : dernière réponse vue en ligne (état ancien), sinon liste vide ; seule
+  la navigation par dossiers vient du service. Les drives partagés (`/sharings/drives/:id/…`) : copies seulement.
+- **Vignettes** : seulement celles déjà vues en ligne ; sinon l'icône du type.
+- **Bannière « Installez Twake Drive pour ordinateur »** affichée par Drive dans notre fenêtre (question ci-dessous).
+- Contenus servis entiers (pas de requêtes partielles `Range`) : un gros fichier vidéo est lu en mémoire.
+- Fichier non disponible sur l'appareil : 503 et bandeau « … n'est pas disponible hors ligne » ; l'aperçu de Drive
+  montre son erreur.
+- Premier démarrage hors ligne sans avoir jamais ouvert Drive en ligne : page « Twake Drive a besoin du réseau ».
+- Le passage par l'interception concerne toute la partition (toutes les applications) : coût en ligne non mesuré
+  sur de gros téléchargements (risque déjà noté au § 8).
+
+### Non vérifié
+
+Connexion OIDC (pages étrangères atteintes par redirection) ; *intents* entre applications ; Windows (identité
+`AppUserModelID`, `item.info` de `twake-vfs` sans `dir_id`/`mtime` : dates et dossiers parents pris dans la dernière
+version vue en ligne) et macOS ; épinglage des applications dans l'OS ; ouverture d'un document Office **hors
+ligne** depuis Drive (vérifiée en ligne : éditeur de Twake Desktop NG, magasin « montage ») ; jeu `large`.
+
+### Questions pour Ben (nouvelles)
+
+1. La bannière de Drive « Installez Twake Drive pour ordinateur » apparaît dans la fenêtre Drive de Twake Desktop
+   NG : la masquer (feuille de style ajoutée par nous, donc une petite modification de l'affichage de Drive) ou la
+   laisser ?
+2. Hors ligne, faut-il **cacher** « Créer » et « Importer » plutôt que laisser Drive les proposer puis refuser
+   (cela demande une injection de style dans la page) ? Proposé : laisser jusqu'aux écritures hors ligne (étape
+   suivante), le bandeau explique.
+3. Les analyses d'audience (`matomo.cozycloud.cc`, si le suivi est activé sur l'espace) : laissées passer ; les bloquer
+   comme les rapports d'erreurs ?
 
 ## 10. Questions pour Ben
 

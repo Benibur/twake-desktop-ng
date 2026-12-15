@@ -282,9 +282,12 @@ fn tree_list(store: &Store, params: &Value) -> Result<Value, RpcError> {
             format!("{base}/{}", c.name)
         };
         let pinned = c.pinned || inherited;
+        // dir_id, rev, md5, mime, mtime: what the Drive window needs to build file documents
+        // offline (lot 8, app/src/apps).
         let mut v = json!({"id": c.id, "path": path, "name": c.name,
             "type": if c.is_dir() { "directory" } else { "file" }, "pinned": pinned,
-            "pinned_by_parent": inherited && !c.pinned});
+            "pinned_by_parent": inherited && !c.pinned, "dir_id": dir.id, "rev": c.rev,
+            "md5": c.md5, "mime": c.mime, "mtime": c.mtime});
         if c.is_dir() {
             let s = store.subtree_stats(&c.id)?;
             v["size"] = json!(s.bytes);
@@ -446,7 +449,7 @@ fn target_any(store: &Store, shared: &Shared, params: &Value) -> Result<Node, Rp
     Ok(cur)
 }
 
-/// `item.info`: what the office editor needs to know about a file of the mount.
+/// `item.info`: what the office editor (and the Drive window offline, lot 8) needs to know about an item.
 fn item_info(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
     let n = target_any(store, shared, params)?;
     let path = store.path_of(&n)?;
@@ -459,10 +462,14 @@ fn item_info(store: &Store, shared: &Shared, params: &Value) -> Result<Value, Rp
     });
     let state = crate::fs::item_state(store, shared, &n)?;
     let lock = shared.edit_lock(&n.id);
+    // Lot 8 (Drive window offline): same fields as a `tree.list` entry, plus `available`.
+    let pinned = store.is_pinned(&n)?;
+    let available = !n.is_dir() && store.is_available(&n)?;
     Ok(
         json!({"id": n.id, "rev": n.rev, "path": path, "local_path": local_path,
         "name": n.name, "type": if n.is_dir() { "directory" } else { "file" },
         "size": n.size, "md5": n.md5, "state": state,
+        "dir_id": n.parent_id, "mime": n.mime, "mtime": n.mtime, "pinned": pinned, "available": available,
         "edit_lock": lock.map(|l| json!({"since": l.since, "until": l.until})),
         "held_rev": store.held_rev(&n.id)?,
         "keep_fresh_until": store.keep_fresh_until(&n.id)?}),
