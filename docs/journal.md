@@ -607,3 +607,13 @@ Ouvert : la date des copies faites par le service est encore UTC (`today_utc`, d
   « Créer » actif hors ligne, Matomo.
 - File d'attente des e2e : un `bin/e2e app` d'un autre agent a gardé `/tmp/tdesk-e2e.lock` environ une heure
   (suite `flow` bloquée) ; mes essais ont attendu.
+
+## 2026-12-15 (soir) — Fusion des trois chantiers, VM à jour
+
+Fusionnés dans main : petits points décidés, éditeur Office ↔ service (verrou, cache tenu à jour, F.1-F.3), lot 8
+première étape (applications dans leurs fenêtres, Drive hors ligne en lecture seule). Conflits : un seul
+`item.info` dans twake-sync (champs Office + champs de `tree.list` et `available`), repli des partages reçus
+aussi après application des changements retenus. Vérifié sur main fusionnée : cargo test (65), clippy, tests de
+l'app (77), `bin/e2e app-real`, `apps`, `office`, `app` : tout vert. CI verte après deux corrections (SC2155 dans
+`bin/e2e`, attente dans le test A.2). VM Ubuntu : paquet 0.1.2612151817 (17/17) ; VM Windows : 0.1.2612151811
+(13/13). Nouvelles questions G.1 à G.7 dans `questions-en-attente.md`.
