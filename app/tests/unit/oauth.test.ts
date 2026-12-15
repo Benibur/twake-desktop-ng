@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, normalizeAddress, parseCallback, REDIRECT_URI, registerClient, revokeClient } from '../../src/main/oauth';
-import { SecretStore } from '../../src/main/config';
+import { AccountStore } from '../../src/main/account';
+import type { Runner } from '../../src/main/account';
+import { findSyncBinary, ServiceManager, systemdQuote, unitFile } from '../../src/main/service';
 import { iconPng } from '../../src/main/icons';
 
 describe('addresses', () => {
@@ -60,20 +62,80 @@ describe('OAuth flow', () => {
   });
 });
 
-describe('secret store', () => {
-  it('stores encrypted secrets in a 700 directory, file 600', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-sec-'));
-    const fake = { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(s).reverse(), decryptString: (b: Buffer) => Buffer.from(b).reverse().toString() };
-    const st = new SecretStore(dir, fake);
-    st.save({ client_id: 'c', client_secret: 's', registration_access_token: 'r', access_token: 'a' });
-    expect(fs.statSync(path.dirname(st.file)).mode & 0o777).toBe(0o700);
-    expect(fs.statSync(st.file).mode & 0o777).toBe(0o600);
-    expect(fs.readFileSync(st.file, 'utf8')).not.toContain('"access_token"');
-    expect(st.load()?.access_token).toBe('a');
-    st.clear();
-    expect(st.load()).toBeNull();
-    const none = new SecretStore(dir, { ...fake, isEncryptionAvailable: () => false });
-    expect(() => none.save({ client_id: 'c', client_secret: 's', registration_access_token: 'r', access_token: 'a' })).toThrow();
+describe('account store (through twake-sync account …)', () => {
+  // Fake twake-sync: keeps the JSON in memory, answers like the real CLI (exit 3 = no account).
+  const fakeBinary = () => {
+    let stored: string | null = null;
+    const calls: string[][] = [];
+    const run: Runner = async (args, stdin) => {
+      calls.push(args);
+      const store = 'secret-service';
+      if (args[1] === 'save') { stored = stdin ?? null; return { code: 0, stdout: JSON.stringify({ saved: true, store }), stderr: '' }; }
+      if (args[1] === 'delete') { const d = stored !== null; stored = null; return { code: 0, stdout: JSON.stringify({ deleted: d, store }), stderr: '' }; }
+      if (!stored) return { code: 3, stdout: JSON.stringify({ account: null, store }), stderr: '' };
+      const a = JSON.parse(stored);
+      return { code: 0, stdout: args[2] === '--secrets' ? stored : JSON.stringify({ instance: a.instance, client_id: a.client_id, can_refresh: !!a.refresh_token, store }), stderr: '' };
+    };
+    return { run, calls };
+  };
+  it('saves the documented schema, loads it back, clears it', async () => {
+    const f = fakeBinary();
+    const st = new AccountStore(f.run);
+    expect(await st.load()).toBeNull();
+    await st.save({ instance: 'https://ui.example', client_id: 'c', client_secret: 's', registration_access_token: 'r', access_token: 'a', refresh_token: 'rt', scope: 'io.cozy.files' });
+    expect(f.calls[1]).toEqual(['account', 'save']);
+    expect(st.backend()).toBe('secret-service');
+    const a = await st.load();
+    expect(a).toMatchObject({ version: 1, instance: 'https://ui.example', access_token: 'a', refresh_token: 'rt' });
+    expect(typeof a?.updated_at).toBe('number');
+    const pub = await st.describe();
+    expect(JSON.stringify(pub)).not.toContain('"a"');
+    expect(pub?.can_refresh).toBe(true);
+    await st.clear();
+    expect(await st.load()).toBeNull();
+  });
+  it('reports a missing secret store', async () => {
+    const st = new AccountStore(async () => ({ code: 1, stdout: '', stderr: 'Error: secret service: no secret service found' }));
+    await expect(st.save({ instance: 'x', client_id: 'c', client_secret: 's', registration_access_token: 'r', access_token: 'a' })).rejects.toThrow(/coffre de secrets/i);
+    await expect(st.load()).rejects.toThrow(/no secret service/);
+  });
+});
+
+describe('service lifecycle', () => {
+  it('writes a systemd unit with quoted paths', () => {
+    const u = unitFile('/opt/t d/twake-sync', '/home/b/Twake Drive', ['--data-dir', '/x']);
+    expect(u).toContain('ExecStart="/opt/t d/twake-sync" "--data-dir" "/x" mount "/home/b/Twake Drive"');
+    expect(u).toContain('ExecStopPost=-fusermount3 -u -z "/home/b/Twake Drive"');
+    expect(u).toContain('WantedBy=default.target');
+    expect(systemdQuote('50% "a"')).toBe('"50%% \\"a\\""');
+  });
+  it('finds the binary (explicit, then ~/.local/bin)', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-home-'));
+    fs.mkdirSync(path.join(home, '.local', 'bin'), { recursive: true });
+    const b = path.join(home, '.local', 'bin', 'twake-sync');
+    fs.writeFileSync(b, '#!/bin/sh\n', { mode: 0o755 });
+    expect(findSyncBinary(undefined, undefined, home)).toBe(b);
+    expect(findSyncBinary('/nonexistent/twake-sync', undefined, home)).toBe(b);
+    fs.rmSync(home, { recursive: true });
+  });
+  it('spawn mode: starts, restarts and stops a detached service', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-svc-'));
+    const bin = path.join(dir, 'twake-sync');
+    // Stand-in service: records its arguments, then waits for SIGTERM.
+    fs.writeFileSync(bin, `#!/bin/sh\necho "$@" >> "${dir}/args"\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
+    const m = new ServiceManager({ bin, userData: path.join(dir, 'ud'), mode: 'spawn', home: dir });
+    await m.install(path.join(dir, 'Twake Drive'));
+    expect(fs.existsSync(path.join(dir, 'Twake Drive'))).toBe(true);
+    expect(await m.state()).toMatch(/^running/);
+    const pid1 = Number(fs.readFileSync(m.pidFile, 'utf8'));
+    await m.restart(path.join(dir, 'Twake Drive'));
+    const pid2 = Number(fs.readFileSync(m.pidFile, 'utf8'));
+    expect(pid2).not.toBe(pid1);
+    expect(() => process.kill(pid1, 0)).toThrow();
+    await m.uninstall();
+    expect(await m.state()).toBe('inactive');
+    await new Promise(r => setTimeout(r, 200));
+    expect(fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n')[0]).toBe(`mount ${dir}/Twake Drive`);
     fs.rmSync(dir, { recursive: true });
   });
 });

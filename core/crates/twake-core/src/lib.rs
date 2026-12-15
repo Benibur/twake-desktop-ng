@@ -10,6 +10,7 @@
 //! - [`ops`]: executor of the offline queue (uploads in parallel, mkdir, rename/move, trash,
 //!   restore; If-Match).
 //! - [`netwatch`]: fast offline detection (rtnetlink; NetworkManager over D-Bus when present).
+//! - [`secrets`]: OAuth account in the OS secret store (Secret Service, Credential Manager).
 //! - [`realtime`]: WebSocket `/realtime/` subscription to `io.cozy.files`, used as a signal.
 //!
 //! Identity of an item is always its server id, never its path (ADR 003).
@@ -22,6 +23,7 @@ pub mod netwatch;
 pub mod ops;
 pub mod planner;
 pub mod realtime;
+pub mod secrets;
 pub mod store;
 pub mod sync;
 pub mod util;

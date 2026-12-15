@@ -82,7 +82,9 @@ export interface TwakeBridge {
     cancelAuth(): Promise<void>;
     systemChecks(): Promise<SystemChecks>;
     chooseFolder(current: string): Promise<string | null>;
-    finish(choices: { mountPoint: string; offlineMode: UiConfig['offlineMode']; pinned: string[]; launchAtLogin: boolean }): Promise<void>;
+    /** Installs and starts the sync service on this mount point (before the offline step). */
+    startService(mountPoint: string): Promise<{ ok: boolean; mode?: string; error?: string }>;
+    finish(choices:{ mountPoint: string; offlineMode: UiConfig['offlineMode']; pinned: string[]; launchAtLogin: boolean }): Promise<void>;
     onEvent(cb: (e: WizardEvent) => void): () => void;
   };
 }
@@ -102,6 +104,7 @@ export const IPC = {
   wizCancel: 'tdesk:wiz-cancel',
   wizChecks: 'tdesk:wiz-checks',
   wizFolder: 'tdesk:wiz-folder',
+  wizStartService: 'tdesk:wiz-start-service',
   wizFinish: 'tdesk:wiz-finish',
   wizEvent: 'tdesk:wiz-event',
 } as const;

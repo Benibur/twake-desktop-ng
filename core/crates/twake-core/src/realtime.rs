@@ -71,11 +71,12 @@ fn is_timeout(e: &tungstenite::Error) -> bool {
 }
 
 /// Connects, subscribes and forwards signals to `notify` forever.
-/// `notify` returning false stops the thread (consumer gone).
-pub fn run(instance: &str, token: &str, notify: impl Fn(Signal) -> bool) {
+/// `notify` returning false stops the thread (consumer gone). `token` gives the current
+/// access token at each (re)connection (it changes when the HTTP client refreshes it).
+pub fn run(instance: &str, token: impl Fn() -> String, notify: impl Fn(Signal) -> bool) {
     let mut backoff = Duration::from_secs(1);
     loop {
-        match connect(instance, token) {
+        match connect(instance, &token()) {
             Ok(mut ws) => {
                 tracing::info!("realtime: connected, subscribed to io.cozy.files");
                 backoff = Duration::from_secs(1);
@@ -106,7 +107,10 @@ pub fn run(instance: &str, token: &str, notify: impl Fn(Signal) -> bool) {
                                     }
                                 }
                                 Some("error") => {
+                                    // e.g. an expired token: reconnect later with the
+                                    // current one (the HTTP client refreshes it).
                                     tracing::error!("realtime: server error: {t}");
+                                    break "server error".into();
                                 }
                                 _ => {}
                             }

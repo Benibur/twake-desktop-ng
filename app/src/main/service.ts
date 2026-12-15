@@ -1,0 +1,191 @@
+// Lifecycle of the sync service (twake-sync) on Linux: found next to the app (or configured),
+// installed as a systemd --user unit (twake-sync.service: `twake-sync mount "<point de montage>"`,
+// tokens read from the secret store) and started after the wizard; "Relancer le service" restarts
+// it. Without a systemd user manager (containers, some distros), the app starts it itself as a
+// detached process (pid file in <userData>/run). Windows (scheduled task, like tests/windows):
+// not implemented yet, see app/README.md.
+import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export const UNIT_NAME = 'twake-sync.service';
+
+const run = (cmd: string, args: string[], timeout = 15000) => new Promise<{ code: number; out: string }>(resolve => {
+  execFile(cmd, args, { timeout }, (err, stdout, stderr) => {
+    const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
+    resolve({ code, out: `${stdout}${stderr}`.trim() });
+  });
+});
+
+/** Path of twake-sync: explicit, next to the packaged app, ~/.local/bin, system dirs, PATH. */
+export function findSyncBinary(explicit?: string, resourcesPath?: string, home = os.homedir()): string | null {
+  const name = process.platform === 'win32' ? 'twake-vfs.exe' : 'twake-sync';
+  const candidates = [
+    explicit,
+    resourcesPath && path.join(resourcesPath, name),
+    path.join(home, '.local', 'bin', name),
+    `/usr/lib/twake-desktop-ng/${name}`,
+    `/opt/twake-desktop-ng/${name}`,
+    ...(process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map(d => path.join(d, name)),
+  ];
+  for (const c of candidates) {
+    if (!c) continue;
+    try { fs.accessSync(c, fs.constants.X_OK); return c; } catch { /* next */ }
+  }
+  return null;
+}
+
+/** Quotes one argument for a systemd unit Exec line (`%` and `\` and `"` escaped). */
+export function systemdQuote(arg: string): string {
+  return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
+}
+
+/** Content of ~/.config/systemd/user/twake-sync.service. */
+export function unitFile(bin: string, mountPoint: string, extraArgs: string[] = []): string {
+  const q = systemdQuote;
+  return `# Installed by Twake Desktop NG (rewritten at each sign-in or change of the mount point).
+[Unit]
+Description=Twake Desktop NG : synchronisation de Twake Drive (${mountPoint.replace(/%/g, '%%')})
+After=network-online.target dbus.socket
+
+[Service]
+Type=simple
+ExecStartPre=/bin/mkdir -p ${q(mountPoint)}
+ExecStartPre=-fusermount3 -u -z ${q(mountPoint)}
+ExecStart=${q(bin)} ${extraArgs.map(q).join(' ')}${extraArgs.length ? ' ' : ''}mount ${q(mountPoint)}
+ExecStopPost=-fusermount3 -u -z ${q(mountPoint)}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+export type ServiceMode = 'systemd' | 'spawn';
+
+export interface ServiceManagerOptions {
+  bin: string;
+  userData: string;
+  /** Forced mode (TDESK_SERVICE_MODE); default: systemd when a user manager answers. */
+  mode?: ServiceMode;
+  /** Extra arguments of twake-sync before `mount` (tests: --data-dir…). */
+  extraArgs?: string[];
+  home?: string;
+  log?: (event: string, data?: Record<string, unknown>) => void;
+}
+
+export class ServiceManager {
+  private modeCache?: ServiceMode;
+  readonly unitPath: string;
+  readonly pidFile: string;
+  readonly logFile: string;
+
+  constructor(private readonly o: ServiceManagerOptions) {
+    const home = o.home ?? os.homedir();
+    const cfg = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+    this.unitPath = path.join(cfg, 'systemd', 'user', UNIT_NAME);
+    this.pidFile = path.join(o.userData, 'run', 'twake-sync.pid');
+    this.logFile = path.join(o.userData, 'logs', 'twake-sync.log');
+  }
+
+  get bin() { return this.o.bin; }
+
+  async mode(): Promise<ServiceMode> {
+    if (this.o.mode) return this.o.mode;
+    if (!this.modeCache) {
+      const r = await run('systemctl', ['--user', 'show-environment'], 5000);
+      this.modeCache = r.code === 0 ? 'systemd' : 'spawn';
+    }
+    return this.modeCache;
+  }
+
+  private log(event: string, data: Record<string, unknown> = {}) { this.o.log?.(event, data); }
+
+  /** Installs (or updates) the service for `mountPoint` and (re)starts it. */
+  async install(mountPoint: string): Promise<{ mode: ServiceMode; detail: string }> {
+    fs.mkdirSync(mountPoint, { recursive: true });
+    const mode = await this.mode();
+    if (mode === 'systemd') {
+      const content = unitFile(this.o.bin, mountPoint, this.o.extraArgs);
+      const changed = (() => { try { return fs.readFileSync(this.unitPath, 'utf8') !== content; } catch { return true; } })();
+      fs.mkdirSync(path.dirname(this.unitPath), { recursive: true });
+      if (changed) fs.writeFileSync(this.unitPath, content);
+      await run('systemctl', ['--user', 'daemon-reload']);
+      const en = await run('systemctl', ['--user', 'enable', UNIT_NAME]);
+      const st = await run('systemctl', ['--user', changed ? 'restart' : 'start', UNIT_NAME]);
+      this.log('service-install', { mode, unit: this.unitPath, changed, enable: en.code, start: st.code, out: st.out.slice(0, 300) });
+      if (st.code !== 0) throw new Error(`systemctl --user start ${UNIT_NAME} : ${st.out}`);
+      return { mode, detail: this.unitPath };
+    }
+    await this.stopSpawned();
+    this.spawnService(mountPoint);
+    return { mode, detail: this.pidFile };
+  }
+
+  /** "Relancer le service". */
+  async restart(mountPoint: string): Promise<void> {
+    const mode = await this.mode();
+    if (mode === 'systemd') {
+      if (!fs.existsSync(this.unitPath)) { await this.install(mountPoint); return; }
+      const r = await run('systemctl', ['--user', 'restart', UNIT_NAME]);
+      this.log('service-restart', { mode, code: r.code, out: r.out.slice(0, 300) });
+      return;
+    }
+    await this.stopSpawned();
+    this.spawnService(mountPoint);
+  }
+
+  /** Stops and disables the service (sign-out). */
+  async uninstall(): Promise<void> {
+    if ((await this.mode()) === 'systemd') {
+      await run('systemctl', ['--user', 'disable', '--now', UNIT_NAME]);
+      fs.rmSync(this.unitPath, { force: true });
+      await run('systemctl', ['--user', 'daemon-reload']);
+    } else {
+      await this.stopSpawned();
+    }
+    this.log('service-uninstall');
+  }
+
+  /** systemd: ActiveState; spawn: running pid or "inactive". */
+  async state(): Promise<string> {
+    if ((await this.mode()) === 'systemd') return (await run('systemctl', ['--user', 'is-active', UNIT_NAME])).out || 'unknown';
+    const pid = this.spawnedPid();
+    return pid ? `running (pid ${pid})` : 'inactive';
+  }
+
+  private spawnedPid(): number | null {
+    try {
+      const pid = Number(fs.readFileSync(this.pidFile, 'utf8'));
+      if (pid > 0) { process.kill(pid, 0); return pid; }
+    } catch { /* not running */ }
+    return null;
+  }
+
+  private spawnService(mountPoint: string) {
+    fs.mkdirSync(path.dirname(this.pidFile), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.dirname(this.logFile), { recursive: true });
+    // A previous crash may have left a dead FUSE mount ("Transport endpoint is not connected").
+    try { fs.statSync(mountPoint); } catch { void run('fusermount3', ['-u', '-z', mountPoint]); }
+    const out = fs.openSync(this.logFile, 'a', 0o600);
+    const child = spawn(this.o.bin, [...(this.o.extraArgs ?? []), 'mount', mountPoint], { detached: true, stdio: ['ignore', out, out] });
+    fs.closeSync(out);
+    child.unref();
+    fs.writeFileSync(this.pidFile, String(child.pid), { mode: 0o600 });
+    this.log('service-spawn', { pid: child.pid, mountPoint, log: this.logFile });
+  }
+
+  private async stopSpawned() {
+    const pid = this.spawnedPid();
+    if (!pid) return;
+    try { process.kill(pid, 'SIGTERM'); } catch { return; }
+    for (let i = 0; i < 100; i++) {
+      try { process.kill(pid, 0); } catch { break; }
+      await new Promise(r => setTimeout(r, 100));
+    }
+    fs.rmSync(this.pidFile, { force: true });
+    this.log('service-stopped', { pid });
+  }
+}

@@ -1,6 +1,5 @@
-// App configuration (no secrets) and OAuth secrets (encrypted with Electron safeStorage, i.e. the
-// OS keyring: libsecret / gnome-keyring on Linux, Keychain on macOS, DPAPI on Windows).
-// Both live in the userData directory, forced to mode 700.
+// App configuration (no secrets), in the userData directory forced to mode 700. The OAuth secrets
+// live in the OS secret store, shared with the sync service (account.ts).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,48 +43,4 @@ export class ConfigStore {
     fs.writeFileSync(this.file, JSON.stringify(this.data, null, 2), { mode: 0o600 });
     return this.get();
   }
-}
-
-/** Minimal interface of Electron's safeStorage (injected so it can be faked in unit tests). */
-export interface SafeStorageLike {
-  isEncryptionAvailable(): boolean;
-  encryptString(s: string): Buffer;
-  decryptString(b: Buffer): string;
-  getSelectedStorageBackend?(): string;
-}
-
-export interface Secrets {
-  client_id: string;
-  client_secret: string;
-  registration_access_token: string;
-  access_token: string;
-  refresh_token?: string;
-  scope?: string;
-}
-
-export class SecretStore {
-  readonly file: string;
-  constructor(dir: string, private readonly safe: SafeStorageLike) {
-    const d = path.join(dir, 'secrets');
-    fs.mkdirSync(d, { recursive: true, mode: 0o700 });
-    fs.chmodSync(d, 0o700);
-    this.file = path.join(d, 'account.bin');
-  }
-
-  /** Storage backend reported by Electron (e.g. gnome_libsecret, kwallet5, basic_text on Linux). */
-  backend(): string {
-    if (process.platform !== 'linux') return process.platform === 'darwin' ? 'keychain' : 'dpapi';
-    return this.safe.getSelectedStorageBackend?.() ?? 'unknown';
-  }
-
-  save(s: Secrets) {
-    if (!this.safe.isEncryptionAvailable()) throw new Error('Le coffre de secrets du système n\'est pas disponible.');
-    fs.writeFileSync(this.file, this.safe.encryptString(JSON.stringify(s)), { mode: 0o600 });
-  }
-
-  load(): Secrets | null {
-    try { return JSON.parse(this.safe.decryptString(fs.readFileSync(this.file))); } catch { return null; }
-  }
-
-  clear() { fs.rmSync(this.file, { force: true }); }
 }

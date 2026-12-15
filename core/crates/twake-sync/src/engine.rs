@@ -319,10 +319,16 @@ impl Engine {
                     }
                     Err(e) => {
                         tracing::error!("sync cycle failed: {e}");
+                        // auth_expired: the app shows "reconnect your account".
+                        let kind = if e.is_auth() {
+                            "auth_expired"
+                        } else {
+                            "service"
+                        };
                         self.write_status(
                             &store,
                             "error",
-                            serde_json::json!({"error": e.to_string()}),
+                            serde_json::json!({"error": e.to_string(), "error_kind": kind}),
                         );
                     }
                 }

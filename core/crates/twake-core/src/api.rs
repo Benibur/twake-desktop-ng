@@ -4,11 +4,12 @@
 //! The realtime WebSocket (signal only) will need an async runtime later.
 
 use crate::model::{ChangesPage, JsonApiFile};
+use crate::secrets::{Account, SecretStore};
 use crate::util::Md5Writer;
 use crate::{Error, Result};
 use std::io::Write;
 use std::net::ToSocketAddrs;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 /// DNS resolution has its own timeout: `connect_timeout` does not cover it, and with the
@@ -69,8 +70,16 @@ impl Credentials {
 
 pub struct Client {
     base: String,
-    token: String,
+    token: RwLock<String>,
+    /// Account + its store, when the token can be refreshed (refresh_token grant) and the
+    /// new tokens persisted. The mutex also serializes refreshes.
+    auth: Option<Auth>,
     http: reqwest::blocking::Client,
+}
+
+struct Auth {
+    store: Arc<dyn SecretStore>,
+    account: Mutex<Account>,
 }
 
 /// Result of a download: bytes written and their base64 md5.
@@ -81,6 +90,25 @@ pub struct Downloaded {
 
 impl Client {
     pub fn new(creds: &Credentials) -> Result<Self> {
+        Self::build(&creds.instance, &creds.access_token, None)
+    }
+
+    /// Client for a stored account: on a 401, the access token is renewed with the refresh
+    /// token (or re-read from the store, if the UI re-authorized meanwhile) and the new
+    /// tokens are written back to `store`.
+    pub fn with_account(account: Account, store: Arc<dyn SecretStore>) -> Result<Self> {
+        let (instance, token) = (account.instance.clone(), account.access_token.clone());
+        Self::build(
+            &instance,
+            &token,
+            Some(Auth {
+                store,
+                account: Mutex::new(account),
+            }),
+        )
+    }
+
+    fn build(instance: &str, token: &str, auth: Option<Auth>) -> Result<Self> {
         let builder = reqwest::blocking::Client::builder()
             .user_agent(concat!("twake-desktop-ng/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(CONNECT_TIMEOUT)
@@ -97,8 +125,9 @@ impl Client {
             .timeout(Duration::from_secs(600))
             .build()?;
         Ok(Self {
-            base: creds.instance.trim_end_matches('/').to_owned(),
-            token: creds.access_token.clone(),
+            base: instance.trim_end_matches('/').to_owned(),
+            token: RwLock::new(token.to_owned()),
+            auth,
             http,
         })
     }
@@ -123,8 +152,130 @@ impl Client {
         })
     }
 
-    pub fn access_token(&self) -> &str {
-        &self.token
+    /// Current access token (changes after a refresh).
+    pub fn access_token(&self) -> String {
+        self.token.read().unwrap().clone()
+    }
+
+    /// Sends `rb` with the current token; on a 401, refreshes the token once and retries.
+    fn send(&self, rb: reqwest::blocking::RequestBuilder) -> Result<reqwest::blocking::Response> {
+        let tok = self.access_token();
+        let retry = if self.auth.is_some() {
+            rb.try_clone()
+        } else {
+            None
+        };
+        let resp = rb.bearer_auth(&tok).send()?;
+        let Some(r) = retry else { return Ok(resp) };
+        match resp.status().as_u16() {
+            401 => {}
+            // cozy-stack answers 400 "Expired token" / "Invalid JWT token" for a bad token.
+            400 => {
+                let body = resp.text().unwrap_or_default();
+                if !(body.contains("Expired token") || body.contains("Invalid JWT token")) {
+                    return Err(Error::Http {
+                        status: 400,
+                        body: body.chars().take(500).collect(),
+                    });
+                }
+            }
+            _ => return Ok(resp),
+        }
+        let new = self.refresh(&tok)?;
+        Ok(r.bearer_auth(new).send()?)
+    }
+
+    /// Forces a refresh of the access token (`twake-sync account refresh`).
+    pub fn refresh_now(&self) -> Result<String> {
+        let tok = self.access_token();
+        self.refresh(&tok)
+    }
+
+    /// Renews the access token that was rejected (`failed`). Another thread may have done
+    /// it already, or the UI may have stored a new account (re-authorization): then that
+    /// token is used. Otherwise `POST /auth/access_token` (refresh_token grant), and the
+    /// new tokens are persisted in the secret store.
+    fn refresh(&self, failed: &str) -> Result<String> {
+        let auth = self
+            .auth
+            .as_ref()
+            .ok_or_else(|| Error::Auth("access token rejected (HTTP 401)".into()))?;
+        let mut acc = auth.account.lock().unwrap();
+        if acc.access_token != failed {
+            return Ok(acc.access_token.clone());
+        }
+        match auth.store.load() {
+            Ok(Some(stored))
+                if stored.instance == acc.instance && stored.access_token != failed =>
+            {
+                tracing::info!("auth: using the token stored by the app");
+                *acc = stored;
+                *self.token.write().unwrap() = acc.access_token.clone();
+                return Ok(acc.access_token.clone());
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("auth: cannot re-read the account: {e}"),
+        }
+        let (Some(refresh), Some(cid), Some(secret)) = (
+            acc.refresh_token.clone(),
+            acc.client_id.clone(),
+            acc.client_secret.clone(),
+        ) else {
+            return Err(Error::Auth(
+                "access token rejected and no refresh token: sign in again".into(),
+            ));
+        };
+        let resp = self
+            .http
+            .post(format!("{}/auth/access_token", self.base))
+            .header("Accept", "application/json")
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh.as_str()),
+                ("client_id", cid.as_str()),
+                ("client_secret", secret.as_str()),
+            ])
+            .send()?;
+        let status = resp.status().as_u16();
+        if !resp.status().is_success() {
+            let body: String = resp.text().unwrap_or_default().chars().take(200).collect();
+            return Err(Error::Auth(format!(
+                "token refresh refused (HTTP {status}): {body}"
+            )));
+        }
+        let v: serde_json::Value = resp.json()?;
+        let new = v["access_token"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| Error::Auth("token refresh: no access_token in the answer".into()))?
+            .to_owned();
+        acc.access_token = new.clone();
+        if let Some(r) = v["refresh_token"].as_str().filter(|r| !r.is_empty()) {
+            acc.refresh_token = Some(r.to_owned());
+        }
+        if let Some(sc) = v["scope"].as_str() {
+            acc.scope = Some(sc.to_owned());
+        }
+        acc.updated_at = Some(crate::util::now_s());
+        *self.token.write().unwrap() = new.clone();
+        tracing::info!(store = %auth.store.describe(), "auth: access token refreshed");
+        if let Err(e) = auth.store.save(&acc) {
+            tracing::warn!("auth: refreshed token not persisted: {e}");
+        }
+        Ok(new)
+    }
+
+    /// Used and total bytes of the account (`GET /settings/disk-usage`; needs the
+    /// `io.cozy.settings` scope). `total` is None without quota.
+    pub fn disk_usage(&self) -> Result<(u64, Option<u64>)> {
+        let v = self.get_json("/settings/disk-usage")?;
+        let a = &v["data"]["attributes"];
+        let num = |x: &serde_json::Value| {
+            x.as_u64()
+                .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
+        };
+        let used = num(&a["used"]).unwrap_or(0);
+        Ok((used, num(&a["quota"]).filter(|q| *q > 0)))
     }
 
     /// Base of the files routes: `/files` for the personal drive, `/sharings/drives/:id`
@@ -139,12 +290,11 @@ impl Client {
 
     /// GET returning JSON.
     pub fn get_json(&self, path: &str) -> Result<serde_json::Value> {
-        let resp = self
-            .http
-            .get(format!("{}{}", self.base, path))
-            .bearer_auth(&self.token)
-            .header("Accept", "application/vnd.api+json")
-            .send()?;
+        let resp = self.send(
+            self.http
+                .get(format!("{}{}", self.base, path))
+                .header("Accept", "application/vnd.api+json"),
+        )?;
         Ok(Self::check(resp)?.json()?)
     }
 
@@ -160,7 +310,7 @@ impl Client {
     /// Restores `id` from the Twake trash (`POST /files/trash/:id`). Returns the restored doc.
     pub fn restore(&self, drive: Option<&str>, id: &str) -> Result<JsonApiFile> {
         let url = format!("{}/trash/{}", self.files_base(drive), id);
-        let resp = self.http.post(url).bearer_auth(&self.token).send()?;
+        let resp = self.send(self.http.post(url))?;
         Ok(Self::check(resp)?.json()?)
     }
 
@@ -176,17 +326,12 @@ impl Client {
     pub fn changes(&self, drive: Option<&str>, since: &str, limit: u32) -> Result<ChangesPage> {
         let url = format!("{}/_changes", self.files_base(drive));
         let limit = limit.to_string();
-        let resp = self
-            .http
-            .get(url)
-            .bearer_auth(&self.token)
-            .query(&[
-                ("since", since),
-                ("limit", limit.as_str()),
-                ("include_docs", "true"),
-                ("fields", CHANGES_FIELDS),
-            ])
-            .send()?;
+        let resp = self.send(self.http.get(url).query(&[
+            ("since", since),
+            ("limit", limit.as_str()),
+            ("include_docs", "true"),
+            ("fields", CHANGES_FIELDS),
+        ]))?;
         let body = Self::check(resp)?.bytes()?;
         let mut page: ChangesPage = serde_json::from_slice(&body)?;
         page.fill_ids();
@@ -196,7 +341,7 @@ impl Client {
     /// Streams the content of file `id` into `out`, computing its md5 on the fly.
     pub fn download<W: Write>(&self, drive: Option<&str>, id: &str, out: W) -> Result<Downloaded> {
         let url = format!("{}/download/{}", self.files_base(drive), id);
-        let mut resp = Self::check(self.http.get(url).bearer_auth(&self.token).send()?)?;
+        let mut resp = Self::check(self.send(self.http.get(url))?)?;
         let mut w = Md5Writer::new(out);
         resp.copy_to(&mut w)?;
         let size = w.written;
@@ -215,15 +360,14 @@ impl Client {
         md5: &str,
     ) -> Result<JsonApiFile> {
         let url = format!("{}/{}", self.files_base(drive), dir_id);
-        let resp = self
-            .http
-            .post(url)
-            .bearer_auth(&self.token)
-            .query(&[("Type", "file"), ("Name", name)])
-            .header("Content-MD5", md5)
-            .header("Content-Type", "application/octet-stream")
-            .body(data)
-            .send()?;
+        let resp = self.send(
+            self.http
+                .post(url)
+                .query(&[("Type", "file"), ("Name", name)])
+                .header("Content-MD5", md5)
+                .header("Content-Type", "application/octet-stream")
+                .body(data),
+        )?;
         Ok(Self::check(resp)?.json()?)
     }
 
@@ -238,27 +382,25 @@ impl Client {
         md5: &str,
     ) -> Result<JsonApiFile> {
         let url = format!("{}/{}", self.files_base(drive), id);
-        let resp = self
-            .http
-            .put(url)
-            .bearer_auth(&self.token)
-            .header("Content-MD5", md5)
-            .header("If-Match", if_match)
-            .header("Content-Type", "application/octet-stream")
-            .body(data)
-            .send()?;
+        let resp = self.send(
+            self.http
+                .put(url)
+                .header("Content-MD5", md5)
+                .header("If-Match", if_match)
+                .header("Content-Type", "application/octet-stream")
+                .body(data),
+        )?;
         Ok(Self::check(resp)?.json()?)
     }
 
     /// Creates directory `name` in `dir_id` (`POST /files/:dir-id?Type=directory&Name=…`).
     pub fn mkdir(&self, drive: Option<&str>, dir_id: &str, name: &str) -> Result<JsonApiFile> {
         let url = format!("{}/{}", self.files_base(drive), dir_id);
-        let resp = self
-            .http
-            .post(url)
-            .bearer_auth(&self.token)
-            .query(&[("Type", "directory"), ("Name", name)])
-            .send()?;
+        let resp = self.send(
+            self.http
+                .post(url)
+                .query(&[("Type", "directory"), ("Name", name)]),
+        )?;
         Ok(Self::check(resp)?.json()?)
     }
 
@@ -274,14 +416,13 @@ impl Client {
         let url = format!("{}/{}", self.files_base(drive), id);
         let body = serde_json::json!({"data": {"type": "io.cozy.files", "id": id,
             "attributes": {"name": name, "dir_id": dir_id}}});
-        let resp = self
-            .http
-            .patch(url)
-            .bearer_auth(&self.token)
-            .header("If-Match", if_match)
-            .header("Content-Type", "application/vnd.api+json")
-            .body(serde_json::to_vec(&body)?)
-            .send()?;
+        let resp = self.send(
+            self.http
+                .patch(url)
+                .header("If-Match", if_match)
+                .header("Content-Type", "application/vnd.api+json")
+                .body(serde_json::to_vec(&body)?),
+        )?;
         Ok(Self::check(resp)?.json()?)
     }
 
@@ -289,12 +430,114 @@ impl Client {
     /// `if_match`. Returns the trashed document.
     pub fn trash(&self, drive: Option<&str>, id: &str, if_match: &str) -> Result<JsonApiFile> {
         let url = format!("{}/{}", self.files_base(drive), id);
-        let resp = self
-            .http
-            .delete(url)
-            .bearer_auth(&self.token)
-            .header("If-Match", if_match)
-            .send()?;
+        let resp = self.send(self.http.delete(url).header("If-Match", if_match))?;
         Ok(Self::check(resp)?.json()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::FileStore;
+    use crate::sync::testserver;
+
+    fn account(base: &str, refresh: Option<&str>) -> Account {
+        Account {
+            version: 1,
+            instance: base.to_owned(),
+            client_id: Some("cid".into()),
+            client_secret: Some("csecret".into()),
+            access_token: "old".into(),
+            refresh_token: refresh.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    fn tmp_store(name: &str) -> Arc<FileStore> {
+        let dir = std::env::temp_dir().join(format!("tdesk-api-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Arc::new(FileStore::new(dir.join("tok.json")))
+    }
+
+    const NAME: &[u8] = br#"{"data":{"attributes":{"public_name":"Ui"}}}"#;
+
+    #[test]
+    fn expired_token_is_refreshed_once_and_persisted() {
+        let (base, log) = testserver::start(Arc::new(|req| {
+            if req.target == "/auth/access_token" {
+                let body = String::from_utf8_lossy(&req.body).to_string();
+                assert!(body.contains("grant_type=refresh_token"), "{body}");
+                assert!(body.contains("refresh_token=r1"), "{body}");
+                assert!(body.contains("client_secret=csecret"), "{body}");
+                return (
+                    200,
+                    br#"{"access_token":"new","token_type":"bearer","refresh_token":"r2","scope":"io.cozy.files"}"#.to_vec(),
+                );
+            }
+            match req.header("authorization") {
+                Some("Bearer new") => (200, NAME.to_vec()),
+                _ => (401, br#"{"error":"Invalid JWT token"}"#.to_vec()),
+            }
+        }));
+        let store = tmp_store("refresh");
+        let acc = account(&base, Some("r1"));
+        store.save(&acc).unwrap();
+        let c = Client::with_account(acc, store.clone()).unwrap();
+        assert_eq!(c.public_name().unwrap().as_deref(), Some("Ui"));
+        assert_eq!(c.access_token(), "new");
+        // Second call: no new refresh.
+        assert_eq!(c.public_name().unwrap().as_deref(), Some("Ui"));
+        let targets = log.lock().unwrap().clone();
+        assert_eq!(
+            targets
+                .iter()
+                .filter(|t| t.contains("/auth/access_token"))
+                .count(),
+            1,
+            "{targets:?}"
+        );
+        let saved = store.load().unwrap().unwrap();
+        assert_eq!(saved.access_token, "new");
+        assert_eq!(saved.refresh_token.as_deref(), Some("r2"));
+        assert!(saved.updated_at.is_some());
+        store.delete().unwrap();
+    }
+
+    #[test]
+    fn token_stored_by_the_app_is_adopted_without_refresh() {
+        let (base, log) = testserver::start(Arc::new(|req| match req.header("authorization") {
+            Some("Bearer fromapp") => (200, NAME.to_vec()),
+            // What cozy-stack answers for an expired token.
+            _ => (
+                400,
+                br#"{"errors":[{"status":"400","detail":"Expired token"}]}"#.to_vec(),
+            ),
+        }));
+        let store = tmp_store("adopt");
+        let c = Client::with_account(account(&base, Some("r1")), store.clone()).unwrap();
+        let mut newer = account(&base, Some("r9"));
+        newer.access_token = "fromapp".into();
+        store.save(&newer).unwrap();
+        assert_eq!(c.public_name().unwrap().as_deref(), Some("Ui"));
+        assert!(!log.lock().unwrap().iter().any(|t| t.contains("/auth/")));
+        store.delete().unwrap();
+    }
+
+    #[test]
+    fn refused_refresh_is_an_auth_error() {
+        let (base, _) = testserver::start(Arc::new(|req| {
+            if req.target == "/auth/access_token" {
+                (400, br#"{"error":"invalid_grant"}"#.to_vec())
+            } else {
+                (401, b"{}".to_vec())
+            }
+        }));
+        let store = tmp_store("refused");
+        let c = Client::with_account(account(&base, Some("r1")), store.clone()).unwrap();
+        let e = c.public_name().unwrap_err();
+        assert!(e.is_auth(), "{e}");
+        // Without a refresh token (bin/stack token): auth error, no refresh request.
+        let c = Client::with_account(account(&base, None), store.clone()).unwrap();
+        assert!(c.public_name().unwrap_err().is_auth());
     }
 }
