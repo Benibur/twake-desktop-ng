@@ -58,7 +58,9 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 | `--tray-mode=panel\|menu` | `TDESK_TRAY_MODE` | force le panneau ancré (Windows/macOS) ou le menu natif (Linux) ; sert à tester le panneau sous Linux |
 | `--open=wizard\|activity\|preferences\|conflict\|panel` | `TDESK_OPEN` | ouvre une fenêtre au démarrage |
 | — | `TDESK_USER_DATA` | dossier des données (réglages, secrets, journaux) ; forcé en 700 |
-| — | `TDESK_PASSWORD_STORE` | `--password-store` de Chromium (`gnome-libsecret` dans les tests) |
+| — | `TDESK_PASSWORD_STORE` | `--password-store` de Chromium (plus utilisé pour le compte) |
+| `--sync-bin=` | `TDESK_SYNC_BIN` | chemin de `twake-sync` (compte dans le coffre, service) |
+| — | `TDESK_SERVICE_MODE` | `systemd` ou `spawn` (processus détaché) ; défaut : systemd si `systemctl --user` répond |
 | — | `TDESK_MOCK_ANIMATE=1` | le scénario `syncing` progresse puis se termine |
 | — | `TDESK_TEST=1` | crochets de test (`globalThis.__tdesk`), panneau qui ne se ferme pas à la perte du focus |
 
@@ -73,20 +75,51 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
    dans une session mémoire séparée (le cookie de connexion Twake n'est pas gardé). La redirection vers l'adresse
    de rappel est interceptée (`webRequest.onBeforeRequest`), jamais chargée : pas de serveur local.
 4. `POST /auth/access_token` (code + `code_verifier`). Portée : `io.cozy.files io.cozy.settings:GET io.cozy.apps:GET`.
-5. Secrets (`client_id`, `client_secret`, `registration_access_token`, jetons) chiffrés par `safeStorage`
-   d'Electron, donc par le coffre du système (libsecret / gnome-keyring sous Linux, Trousseau, DPAPI), dans
-   `<userData>/secrets/account.bin` (fichier 600, dossier 700). Refus d'enregistrer si aucun coffre n'est disponible.
-6. « Déconnecter cet appareil » : `DELETE /auth/register/:client_id` (l'appareil disparaît de la liste des appareils
-   connectés), puis effacement des secrets et retour à l'assistant.
+5. Le compte (`instance`, `client_id`, `client_secret`, `registration_access_token`, jetons d'accès et de
+   rafraîchissement) est enregistré **dans le coffre du système**, là où le service le lit (ADR 015, schéma dans
+   `core/README.md` § « Compte et jetons ») : l'interface lance `twake-sync account save` (JSON sur l'entrée
+   standard ; `src/main/account.ts`). Plus aucun secret dans `<userData>`. Refus si aucun coffre n'est disponible.
+6. Étape 3 → 4 : l'interface **installe et démarre le service** sur le point de montage choisi
+   (`src/main/service.ts`) ; l'étape 4 affiche l'arborescence réelle (`tree.list`, réessayée tant que le service
+   démarre). « Terminer » attend le service (synchro initiale) puis épingle les dossiers choisis.
+7. « Déconnecter cet appareil » : arrêt et désactivation du service, `DELETE /auth/register/:client_id` (l'appareil
+   disparaît de la liste des appareils connectés), `twake-sync account delete`, retour à l'assistant.
+8. Autorisation refusée par le serveur (`status.error_kind = auth_expired`, le service n'a pas pu rafraîchir) :
+   bandeau « Reconnexion nécessaire » → « Reconnecter… » (déconnexion puis assistant).
 
-**À brancher** : la transmission des jetons au service (voir « Questions ouvertes »).
+## Service de synchronisation (`src/main/service.ts`)
+
+- Binaire `twake-sync` cherché dans cet ordre : `--sync-bin=` / `TDESK_SYNC_BIN`, `resources/` de l'application
+  empaquetée, `~/.local/bin`, `/usr/lib/twake-desktop-ng`, `/opt/twake-desktop-ng`, `PATH`.
+- Linux avec `systemd --user` : si un paquet a installé `/usr/lib/systemd/user/twake-sync.service` (lot 9),
+  l'interface écrit seulement `~/.config/twake-desktop-ng/twake-sync.env` (`TWAKE_MOUNT="…"`) ; sinon elle écrit sa
+  propre unité `~/.config/systemd/user/twake-sync.service` (`twake-sync mount "<point de montage>"`, sans
+  `--token-file`). Puis `systemctl --user daemon-reload`, `enable`, `start` (ou `restart` si la configuration a
+  changé). « Relancer le service » = `systemctl --user restart`.
+- Sans gestionnaire `systemd --user` (conteneurs, certaines distributions) : l'interface lance elle-même
+  `twake-sync mount` en processus détaché (pid dans `<userData>/run/twake-sync.pid`, journal
+  `<userData>/logs/twake-sync.log`), et le relance au démarrage de l'application. `TDESK_SERVICE_MODE=spawn|systemd`
+  force le mode.
+- Le service n'est géré que si aucun autre n'a été choisi (`--service=` / `TDESK_SERVICE` absents).
+- Windows (tâche planifiée à l'ouverture de session, comme `tests/windows`, avec `twake-vfs run`) : **pas encore
+  fait** ; le compte est déjà lu dans le Gestionnaire d'identifiants par `twake-vfs`.
+
+## Extension Nautilus (`linux/nautilus/twake_desktop_ng.py`)
+
+Extension `python3-nautilus` (API 4.0, Nautilus 43+, repli 3.0) : emblèmes d'après l'attribut étendu
+`user.twake.state` (icônes propres `linux/icons/emblems/twake-*.svg` : en ligne, sur cet appareil, toujours conservé,
+en attente, envoi, conflit), colonne « Twake » (état en mots), menu contextuel « Toujours conserver sur cet appareil »
+(`pin`) et « Libérer de l'espace » (`cache.evict`) sur le socket du service ; l'emblème est relu pendant 20 s après
+l'action (téléchargement en arrière-plan). Installation : `~/.local/share/nautilus-python/extensions/` et
+`~/.local/share/icons/hicolor/scalable/emblems/` (paquet : `/usr/share/…`), puis `nautilus -q`.
+**Vérifié dans Nautilus 46** (Ubuntu 24.04, conteneur `tdesk-nautilus`, `tests/nautilus/run.sh`) : les emblèmes
+s'affichent en grille et en liste, les deux entrées du menu changent l'état (captures `screenshots/09-*`).
 
 ## Contrat avec le service de synchronisation
 
-Le contrat est celui de `twake-sync` (lot 5, `core/README.md` § « API locale du service »), typé dans
-`src/service/contract.ts`. Le service simulé parle exactement le même protocole. Les ajouts marqués
-**proposé** ne sont pas (encore) dans `twake-sync` : l'interface les utilise s'ils répondent et se dégrade
-proprement sinon (erreur `-32601`).
+Le contrat est celui de `twake-sync` (`core/README.md` § « API locale du service »), typé dans
+`src/service/contract.ts`. Le service simulé parle exactement le même protocole. Les ajouts proposés par le lot 6
+sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (tableau ci-dessous).
 
 ### Transport
 
@@ -98,8 +131,8 @@ proprement sinon (erreur `-32601`).
 - Le client ouvre **deux connexions** : une pour les requêtes, une dédiée à `subscribe` (après `subscribe`, le
   service n'envoie plus que des notifications sur cette connexion). Reconnexion automatique toutes les secondes ;
   à la reconnexion, `subscribe {after_id: <dernière activité reçue>}` : aucune entrée n'est perdue.
-- Si le service ne répond pas : état « Service arrêté » et bouton « Relancer le service »
-  (`systemctl --user start twake-sync.service` sous Linux).
+- Si le service ne répond pas : état « Service arrêté » et bouton « Relancer le service » (voir « Service de
+  synchronisation »).
 
 ### Méthodes
 
@@ -123,20 +156,22 @@ changement distant), `files`.
 
 Erreurs : `-32700`, `-32600`, `-32601`, `-32602`, `-32000` (service), `-32003` (hors ligne), `-32004` (introuvable).
 
-### Ajouts proposés (implémentés par le service simulé)
+### Ajouts du lot 6
+
+État : ✅ dans `twake-sync` (intégration du 15 décembre), ⏳ service simulé seulement.
 
 | Ajout | Pourquoi |
 |---|---|
-| `tree.list {path}` → `[{id, path, name, type, size, pinned, partially_pinned, offline_state: none\|downloading\|up_to_date, progress?, has_children}]` | arbre des dossiers à précharger (assistant, Préférences › Hors ligne) ; sans lui, message « utilisez le clic droit… » |
-| `cache.list {limit}` → `[{id, path, size, last_open_at, pinned}]`, `cache.evict {path} \| {all: true}` | « Les plus gros fichiers en cache », « Libérer », « Vider tout le cache automatique » ; section masquée sinon |
-| `resync` | « Revérifier tous les fichiers » |
-| `pause {duration_s}` + `status.paused_until` | pause temporaire, « Reprise automatique dans 1 h 52 » |
-| champs de `status` : `transfer {items, done_bytes, total_bytes, eta_s}`, `last_sync_at`, `offline_since`, `quota {used_bytes, total_bytes}`, `pinned_bytes`, `items`, `db_bytes`, `error_kind` (`disk_full`…) | textes de la maquette (« Envoi de 7,9 Mo · environ 20 s », « Depuis 10:12 », quota, bandeau « Libérer de l'espace… ») |
-| `ops.list` : `size`, `progress_bytes` pour l'envoi en cours | barre de progression d'un fichier |
-| `conflicts.list` : `local {modified_at, size}`, `remote {modified_at, size, modified_by, trashed}`, `kind: deleted_remote` | dialogue de conflit complet (auteur, heures, tailles ; cas « supprimé sur le serveur ») |
-| événement `{type: "conflicts", conflicts}` | facultatif : l'interface relit `conflicts.list` quand `status.conflicts` change |
-| activité : `uploaded`, `downloaded` (`by`), `created`, `renamed` (`from`), `moved`, `trashed`, `prefetch_suspended` | activité récente lisible (« Envoyé », « Modifié par Alice · téléchargé ») |
-| réglages : `min_free_bytes`, `evict_after_days`, `upload_limit_bps`, `download_limit_bps` | Préférences (aujourd'hui gardés dans la configuration de l'interface) |
+| ✅ `tree.list {path, files?}` → `[{id, path, name, type, size, pinned, partially_pinned, offline_state: none\|downloading\|up_to_date, progress?, has_children}]` | arbre des dossiers à précharger (assistant, Préférences › Hors ligne) ; sans lui, message « utilisez le clic droit… » |
+| ✅ `cache.list {limit}` → `[{id, path, size, last_open_at, pinned}]`, `cache.evict {path} \| {all: true}` | « Les plus gros fichiers en cache », « Libérer », « Vider tout le cache automatique » ; section masquée sinon |
+| ✅ `resync` | « Revérifier tous les fichiers » |
+| ✅ `pause {duration_s}` + `status.paused_until` | pause temporaire, « Reprise automatique dans 1 h 52 » |
+| ✅ champs de `status` (`error_kind` : `auth_expired`, `service` ; pas encore `disk_full`) : `transfer {items, done_bytes, total_bytes, eta_s}`, `last_sync_at`, `offline_since`, `quota {used_bytes, total_bytes}`, `pinned_bytes`, `items`, `db_bytes`, `error_kind` (`disk_full`…) | textes de la maquette (« Envoi de 7,9 Mo · environ 20 s », « Depuis 10:12 », quota, bandeau « Libérer de l'espace… ») |
+| ⏳ `ops.list` : `size`, `progress_bytes` pour l'envoi en cours | barre de progression d'un fichier |
+| ✅ (sauf `modified_by` et `deleted_remote`) `conflicts.list` : `local {modified_at, size}`, `remote {modified_at, size, modified_by, trashed}`, `kind: deleted_remote` | dialogue de conflit complet (auteur, heures, tailles ; cas « supprimé sur le serveur ») |
+| ⏳ événement `{type: "conflicts", conflicts}` | facultatif : l'interface relit `conflicts.list` quand `status.conflicts` change |
+| ✅ (sauf `by`, `from`, `moved`, `prefetch_suspended` ; en plus `evicted`) activité : `uploaded`, `downloaded` (`by`), `created`, `renamed` (`from`), `moved`, `trashed`, `prefetch_suspended` | activité récente lisible (« Envoyé », « Modifié par Alice · téléchargé ») |
+| ⏳ réglages : `min_free_bytes`, `evict_after_days`, `upload_limit_bps`, `download_limit_bps` | Préférences (aujourd'hui gardés dans la configuration de l'interface) |
 
 ### Service simulé
 
@@ -148,28 +183,38 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
 
 ## Tests
 
-- **Unitaires** (`pnpm test`, 25 tests, aussi en CI) : client ↔ service simulé sur un vrai socket (mode 600,
+- **Unitaires** (`pnpm test`, 30 tests, aussi en CI) : client ↔ service simulé sur un vrai socket (mode 600,
   ordre de l'activité, codes d'erreur, événements, reconnexion avec `after_id`, épinglage, cache), textes de
   la maquette par scénario, menu de la barre système, OAuth (adresse, PKCE, rappel, enregistrement, révocation),
-  coffre de secrets (600/700, refus sans coffre).
+  compte dans le coffre (par un `twake-sync` simulé), unité systemd, fichier d'environnement du paquet, service
+  lancé / relancé / arrêté en mode détaché.
 - **Bout en bout** (`bin/e2e app`, 54 vérifications) : assistant avec **OAuth réel** contre l'instance `ui`
-  (connexion, consentement, jeton vérifié sur `/files`, secrets dans gnome-keyring, épinglage, déconnexion avec
-  révocation) ; menu natif **lu et cliqué par D-Bus** (dbusmenu) : libellés, sous-menu, pause/reprise,
+  (connexion, consentement, jeton vérifié sur `/files`, compte dans gnome-keyring par le Secret Service, aucun jeton
+  dans les données de l'application, épinglage, déconnexion avec révocation) ; menu natif **lu et cliqué par D-Bus** (dbusmenu) : libellés, sous-menu, pause/reprise,
   « Afficher toute l'activité… », « Préférences… », « Relancer le service » ; fenêtre Activité dans les 7 états ;
   panneau ancré (mode forcé) ; préférences (épinglage, curseur du cache, libérer, réseau) ; conflits (les deux
-  types, choix envoyés au service) ; nouveau conflit poussé → menu et notification. `ONLY=wizard,tray,panel,prefs,conflicts`
-  pour un sous-ensemble ; la CI lance tout sauf `wizard` (mot de passe de `ui` absent).
-- **Avec le vrai service** (`bin/e2e app-real`, 21 vérifications) : `twake-sync` compilé depuis `core/`, montage
-  du Drive de `ui` dans le conteneur, toutes les méthodes du contrat par le client TypeScript, puis l'interface
-  sur le vrai socket (menu D-Bus « ✓ Votre Drive est à jour », pause depuis le menu, curseur du cache).
+  types, choix envoyés au service) ; nouveau conflit poussé → menu et notification. `ONLY=wizard,tray,panel,prefs,conflicts,flow`
+  pour un sous-ensemble ; la CI lance tout sauf `wizard` et `flow` (mot de passe de `ui` absent).
+  Suite **`flow`** (premier lancement réel, 25 vérifications) : assistant + OAuth réel → compte dans le coffre →
+  `twake-sync` lancé par l'application (mode détaché : pas de systemd dans le conteneur) → arborescence réelle à
+  l'étape 4 → « à jour » (fenêtre Activité, menu D-Bus) → fichiers dans `~/Twake Drive`, dossier épinglé préchargé
+  → « Relancer le service » (nouveau processus, reconnexion) → déconnexion (service arrêté, montage retiré, compte effacé).
+- **Avec le vrai service** (`bin/e2e app-real`, 34 vérifications) : `twake-sync` compilé depuis `core/`, montage
+  du Drive de `ui` dans le conteneur (compte complet de `bin/stack account ui`), toutes les méthodes du contrat et
+  les ajouts (`tree.list`, `cache.list`, `cache.evict`, champs de `status`, pause temporaire) par le client
+  TypeScript, puis l'interface sur le vrai socket (menu D-Bus « ✓ Votre Drive est à jour », pause depuis le menu,
+  arborescence des Préférences, curseur du cache).
+- **VM Ubuntu** : `tests/demo/install-ubuntu-app.sh` (application, `twake-sync`, extension Nautilus) puis
+  `tests/demo/vm-flow.sh` (assistant piloté par le protocole DevTools, `tests/e2e/vm-wizard.mjs`).
 
 ## Questions ouvertes
 
-1. **Jetons vers le service** : l'interface obtient les jetons OAuth ; `twake-sync` lit aujourd'hui un fichier
-   (`--token-file`). Proposition : le service lit le même secret dans le coffre (libsecret, attribut
-   `application=twake-desktop-ng`) ; ou méthode `account.set` sur le socket (600). À trancher avec le lot 5.
-2. **Démarrage du service** : qui lance `twake-sync mount` après l'assistant (service `systemd --user` installé par
-   le paquet, lot 9) ? L'interface ne fait que `systemctl --user start twake-sync.service` pour le relancer.
-3. Ajouts proposés ci-dessus : à intégrer dans `twake-sync` (surtout `tree.list`, `transfer`, `quota`, détails de conflit).
+1. Jetons vers le service : **tranché, option A** (ADR 015, à valider par Ben).
+2. Démarrage du service : l'interface active l'unité (la sienne, ou celle du paquet du lot 9 avec
+   `twake-sync.env`). Windows : tâche planifiée à faire.
+3. Ajouts restants : `progress_bytes` d'un envoi (corps envoyé en une fois), `modified_by` des conflits, réglages
+   (`min_free_bytes`…), événement `conflicts`.
 4. Choix de l'interface gardés côté interface pour l'instant (limites de débit, connexion limitée, proxy, canal de
    mise à jour) : à transmettre au service quand il saura les appliquer.
+5. Un seul compte par session ; se connecter à un autre espace exige de déplacer l'ancienne base (le service refuse
+   une base d'une autre instance) : effacer ou archiver les données locales à la déconnexion ?

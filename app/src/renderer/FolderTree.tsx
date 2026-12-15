@@ -21,18 +21,24 @@ interface Props {
 
 export function FolderTree(props: Props) {
   const [roots, setRoots] = useState<TreeNode[] | null>(null);
-  const [error, setError] = useState<{ code?: number; message: string } | null>(null);
+  const [failures, setFailures] = useState(0);
   useEffect(() => {
-    twake().rpc('tree.list', { path: '/' }).then(r => { setRoots(r); setError(null); props.onLoaded?.(r); })
-      .catch(e => setError({ code: (e as { code?: number }).code, message: (e as Error).message }));
+    // The service may still be starting (first start: initial sync of the tree before its
+    // socket opens): retry every 1.5 s.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let alive = true;
+    const load = (n: number) => {
+      twake().rpc('tree.list', { path: '/' }).then(r => { if (!alive) return; setRoots(r); setFailures(0); props.onLoaded?.(r); })
+        .catch(() => { if (!alive) return; setFailures(n + 1); timer = setTimeout(() => load(n + 1), 1500); });
+    };
+    load(0);
+    return () => { alive = false; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.version]);
-  if (error) {
-    return <div className="notice" data-testid="tree-unavailable">{error.code === -32601
-      ? 'Cette version du service de synchronisation ne fournit pas encore l\'arborescence. Utilisez le clic droit › « Toujours conserver sur cet appareil » dans le gestionnaire de fichiers.'
-      : 'Le service de synchronisation n\'est pas joignable : vous pourrez choisir les dossiers plus tard dans les Préférences.'}</div>;
+  if (!roots && failures > 40) {
+    return <div className="notice" data-testid="tree-unavailable">Le service de synchronisation n'est pas joignable : vous pourrez choisir les dossiers plus tard dans les Préférences, ou par le clic droit › « Toujours conserver sur cet appareil » dans le gestionnaire de fichiers.</div>;
   }
-  if (!roots) return <div className="notice">Chargement de l'arborescence…</div>;
+  if (!roots) return <div className="notice" data-testid="tree-loading">{failures ? 'Le service de synchronisation démarre : synchronisation de l\'arborescence…' : 'Chargement de l\'arborescence…'}</div>;
   return <div className="tree sect" data-testid="folder-tree">{roots.map(n => <TreeRow key={n.id} node={n} depth={0} {...props} />)}</div>;
 }
 

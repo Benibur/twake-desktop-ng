@@ -32,6 +32,7 @@ const bridge: TwakeBridge = {
     cancelAuth: () => ipcRenderer.invoke(IPC.wizCancel),
     systemChecks: () => ipcRenderer.invoke(IPC.wizChecks),
     chooseFolder: c => ipcRenderer.invoke(IPC.wizFolder, c),
+    startService: mp => ipcRenderer.invoke(IPC.wizStartService, mp),
     finish: c => ipcRenderer.invoke(IPC.wizFinish, c),
     onEvent: cb => listen(IPC.wizEvent, cb),
   },

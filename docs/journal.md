@@ -323,3 +323,32 @@
   netlink propre à Linux dans twake-core) : module réservé à Linux, signatures adaptées, suite Windows
   9/9 après correction. Lot 6 (interface) fusionné ; témoin vert. Détails : `docs/arbitrages.md` § E.
 - Incident : `pnpm store prune` lancé par un agent sur le magasin partagé `/opt/pnpm-store`.
+
+## 2026-12-15 — Intégration du lot 6 : jetons, service lancé par l'application, API, Nautilus (branche de travail)
+- **Jetons (option A, ADR 015)** : un seul compte JSON dans le coffre du système (Secret Service sous Linux,
+  Gestionnaire d'identifiants sous Windows), écrit par l'interface via `twake-sync account save` (une seule
+  implémentation du schéma, en Rust) et lu par le service. Plus de blob `safeStorage`. Rafraîchissement dans
+  `twake-core` : sur 401, et sur les 400 « Expired token » / « Invalid JWT token » de cozy-stack (découverte : un
+  jeton expiré ne donne pas 401), relecture du coffre puis `refresh_token`, réécriture. Refus → `auth_expired`,
+  bandeau « Reconnecter… ». `bin/stack account <instance>` fabrique un compte complet sans navigateur
+  (`cozy-stack instances refresh-token-oauth`).
+- **Service** : à l'étape 3 → 4 de l'assistant, l'interface installe l'unité `systemd --user` (ou, sans gestionnaire
+  systemd comme dans le conteneur de test, lance `twake-sync` détaché) ; l'étape 4 montre l'arborescence réelle ;
+  « Relancer le service » et la déconnexion pilotent le service. Si le paquet du lot 9 a installé
+  `/usr/lib/systemd/user/twake-sync.service`, l'interface n'écrit que `~/.config/twake-desktop-ng/twake-sync.env`
+  (constaté en croisant l'agent du lot 9 dans la VM : sans cela, notre unité masquait la sienne).
+- **API** : `tree.list`, `cache.list`, `cache.evict` (« Libérer de l'espace »), `resync`, `pause {duration_s}`,
+  `status.transfer/last_sync_at/offline_since/quota/items/pinned_bytes/db_bytes/error_kind`, détails des conflits,
+  activité `uploaded/downloaded/created/renamed/trashed/evicted`. Repli `-32601` de l'arbre retiré de l'interface.
+- **Nautilus** : extension `python3-nautilus` (emblèmes propres, colonne, menu). Vérifiée dans **Nautilus 46**
+  (Ubuntu 24.04) en conteneur : les emblèmes s'affichent en grille et en liste, les deux actions marchent.
+- **VM Ubuntu** : application et extension installées (`tests/demo/install-ubuntu-app.sh`), assistant piloté par
+  DevTools jusqu'à l'OAuth réel ; **bloqué à l'enregistrement du compte** : la session de la VM s'ouvre sans
+  trousseau « login » (pas de collection par défaut), et le trousseau que j'ai créé pour y remédier est verrouillé
+  (mot de passe passé avec un saut de ligne). La suppression de ce fichier m'a été refusée : à faire par Ben. Un
+  autre agent (paquets, lot 9) utilisait la VM en même temps : j'ai arrêté mes essais de service pour ne pas le gêner.
+- Vérifié : cargo test (45) et clippy propres (Linux et cible Windows GNU), 30 tests unitaires de l'interface,
+  `bin/e2e app` 75/75 (dont la suite `flow` : assistant → coffre → service → « à jour » → montage), `app-real` 31/31,
+  `temoin` vert, `tests/core` keyring 15/15, conflits, cache et lecture (alice) sans échec, Nautilus 5/5.
+- Ouvert : Windows (tâche planifiée, Gestionnaire d'identifiants non essayé dans la VM), progression d'un envoi,
+  auteur des modifications distantes, un seul compte par session.

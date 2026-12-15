@@ -1,6 +1,6 @@
 // Twake Desktop NG — Electron main process: tray, windows, service client, OAuth wizard.
 // The UI computes nothing about the sync: it subscribes to the service and forwards its events.
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, screen, session, shell, Tray, WebContentsView } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, screen, session, shell, Tray, WebContentsView } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -18,7 +18,10 @@ import type { Bounds, PrefsTab, RpcReply, UiAction, UiConfig, UiState, ViewName,
 import { statusView } from '../shared/present';
 import { buildLinuxMenu, buildPanelContextMenu, tooltip } from '../shared/trayMenu';
 import type { TrayAction, TrayItem } from '../shared/trayMenu';
-import { ConfigStore, SecretStore } from './config';
+import { AccountStore, binaryRunner } from './account';
+import { ConfigStore } from './config';
+import { findSyncBinary, ServiceManager } from './service';
+import type { ServiceMode } from './service';
 import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
@@ -46,7 +49,17 @@ function log(event: string, data: Record<string, unknown> = {}) {
 }
 
 const config = new ConfigStore(USER_DATA);
-let secrets: SecretStore;
+// The sync service binary: it also stores the OAuth account in the OS secret store
+// (`twake-sync account save`), where the service reads it (one schema, core/README.md).
+const SYNC_BIN = findSyncBinary(flag('sync-bin') ?? process.env.TDESK_SYNC_BIN, process.resourcesPath);
+const secrets = new AccountStore(SYNC_BIN ? binaryRunner(SYNC_BIN) : async () => ({ code: 127, stdout: '', stderr: 'twake-sync introuvable (paquet incomplet ?)' }));
+// The app installs and starts the real service, unless another service was chosen explicitly
+// (mock, or a socket started by a test).
+const MANAGED = !flag('service') && !process.env.TDESK_SERVICE && process.platform === 'linux' && !!SYNC_BIN;
+const serviceManager = SYNC_BIN ? new ServiceManager({
+  bin: SYNC_BIN, userData: USER_DATA, log,
+  mode: (process.env.TDESK_SERVICE_MODE as ServiceMode | undefined) || undefined,
+}) : undefined;
 if (TEST && process.env.TDESK_TEST_ACCOUNT && !config.get().account) config.set({ account: JSON.parse(process.env.TDESK_TEST_ACCOUNT) });
 
 // ---------------------------------------------------------------- service
@@ -118,10 +131,35 @@ async function restartService() {
   if (mock) {
     await mockServer?.close().catch(() => {});
     await startMock();
+  } else if (MANAGED && serviceManager) {
+    await serviceManager.restart(config.get().mountPoint).catch(e => log('service-error', { error: String(e) }));
   } else if (process.platform === 'linux') {
     execFile('systemctl', ['--user', 'start', 'twake-sync.service'], () => {});
   }
   log('restart-service');
+}
+
+/** Installs / starts the real service for the configured mount point (after the wizard's
+ *  authorization, at app start when an account exists). */
+let installedMountPoint: string | undefined;
+async function ensureService(): Promise<{ ok: boolean; mode?: string; error?: string }> {
+  if (!MANAGED || !serviceManager || !config.get().account) return { ok: true };
+  const mp = config.get().mountPoint;
+  try {
+    const r = await serviceManager.install(mp);
+    installedMountPoint = mp;
+    log('service-ready', { mode: r.mode, detail: r.detail, mountPoint: mp });
+    return { ok: true, mode: r.mode };
+  } catch (e) {
+    log('service-error', { error: String(e) });
+    return { ok: false, error: (e as Error).message };
+  }
+}
+
+async function waitConnected(ms: number): Promise<boolean> {
+  const t0 = Date.now();
+  while (!client.connected && Date.now() - t0 < ms) await new Promise(r => setTimeout(r, 200));
+  return client.connected;
 }
 
 // ---------------------------------------------------------------- state broadcast
@@ -138,7 +176,7 @@ function broadcastState() {
   clearTimeout(stateTimer);
   stateTimer = setTimeout(() => {
     const s = uiState();
-    const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config };
+    const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config, keyringBackend: s.keyringBackend };
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.state, partial);
     updateTray();
   }, 50);
@@ -319,12 +357,14 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
 
 async function logout() {
   const acc = config.get().account;
-  const sec = secrets.load();
+  // The service stops first: it must not refresh the token being revoked.
+  if (MANAGED && serviceManager) await serviceManager.uninstall().catch(e => log('service-error', { error: String(e) }));
+  const sec = await secrets.load().catch(e => { log('secrets-error', { error: String(e) }); return null; });
   if (acc && sec) {
     try { await revokeClient(acc.url, sec.client_id, sec.registration_access_token); log('oauth-revoked', { url: acc.url }); }
     catch (e) { log('oauth-revoke-failed', { error: String(e) }); }
   }
-  secrets.clear();
+  await secrets.clear().catch(e => log('secrets-error', { error: String(e) }));
   config.set({ account: null });
   for (const [v, w] of windows) if (v !== 'wizard') w.close();
   updateTray();
@@ -382,7 +422,8 @@ async function finishAuth(res: { code: string } | { error: string }) {
   if ('error' in res) { sendWizard({ type: 'auth-error', message: res.error }); log('oauth-error', { error: res.error }); return; }
   try {
     const tokens = await exchangeCode(flow.url, flow.client, res.code, flow.verifier);
-    secrets.save({
+    await secrets.save({
+      instance: flow.url,
       client_id: flow.client.client_id, client_secret: flow.client.client_secret,
       registration_access_token: flow.client.registration_access_token,
       access_token: tokens.access_token, refresh_token: tokens.refresh_token, scope: tokens.scope,
@@ -429,9 +470,17 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(w, { defaultPath: current, properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : r.filePaths[0];
   });
+  // Step 3 -> 4: the service starts on the chosen mount point (step 4 lists its tree).
+  ipcMain.handle(IPC.wizStartService, async (_e, mountPoint: string) => {
+    config.set({ mountPoint });
+    return ensureService();
+  });
   ipcMain.handle(IPC.wizFinish, async (_e, c: { mountPoint: string; offlineMode: UiConfig['offlineMode']; pinned: string[]; launchAtLogin: boolean }) => {
     config.set({ mountPoint: c.mountPoint, offlineMode: c.offlineMode, launchAtLogin: c.launchAtLogin });
     applyLaunchAtLogin(c.launchAtLogin);
+    if (MANAGED && installedMountPoint !== c.mountPoint) await ensureService();
+    // The first start does the initial sync of the tree before opening its socket.
+    if (MANAGED && !(await waitConnected(180000))) log('service-not-connected');
     // "Tout garder hors ligne" = pin the Drive root; otherwise pin the chosen folders.
     const targets = c.offlineMode === 'keep_all' ? ['/'] : c.pinned;
     for (const p of targets) await client.call('pin', { path: p }).catch(e => log('rpc-error', { method: 'pin', path: p, error: String(e) }));
@@ -451,13 +500,14 @@ app.on('second-instance', () => openView(config.get().account ? (TRAY_MODE === '
 app.on('window-all-closed', () => { /* keep running in the tray */ });
 
 app.whenReady().then(async () => {
-  secrets = new SecretStore(USER_DATA, safeStorage);
-  log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE, trayMode: TRAY_MODE, keyring: secrets.backend() });
+  log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE, trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED });
   registerIpc();
   await startMock();
   client.start();
   createTray();
   const acc = config.get().account;
+  void secrets.describe().then(() => broadcastState()).catch(() => {});
+  if (acc && MANAGED) void ensureService();
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
   else if (!acc) openView('wizard');
   else if (process.platform === 'linux' && !argv.includes('--hidden') && !(await hasTrayHost())) {
@@ -471,14 +521,34 @@ app.whenReady().then(async () => {
       trayAction: (a: TrayAction) => trayAction(a),
       mock: (method: string, params?: Record<string, unknown>) => mock?.handle(method, params),
       state: () => uiState(),
-      secretsFile: () => secrets.file,
+      // Public view of the stored account (no secret) and where it is stored.
+      storedAccount: () => secrets.describe(),
+      serviceState: () => serviceManager?.state() ?? 'no binary',
       stopMock: () => mockServer?.close(),
       // Proves the stored token works: lists the Drive root with it (status code only).
       verifyAccount: async () => {
-        const acc = config.get().account, sec = secrets.load();
+        const acc = config.get().account, sec = await secrets.load();
         if (!acc || !sec) return { ok: false, reason: 'no account' };
         const r = await fetch(`${acc.url}/files/io.cozy.files.root-dir`, { headers: { Authorization: `Bearer ${sec.access_token}`, Accept: 'application/vnd.api+json' } });
         return { ok: r.ok, status: r.status, scope: sec.scope, backend: secrets.backend() };
+      },
+      // Files of userData containing the access or refresh token (must be none).
+      filesWithToken: async () => {
+        const sec = await secrets.load();
+        if (!sec) return null;
+        const found: string[] = [];
+        const walk = (d: string) => {
+          for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+            const p = path.join(d, e.name);
+            if (e.isDirectory()) walk(p);
+            else if (e.isFile()) {
+              const s = fs.readFileSync(p, 'latin1');
+              if (s.includes(sec.access_token) || (sec.refresh_token && s.includes(sec.refresh_token))) found.push(p);
+            }
+          }
+        };
+        walk(USER_DATA);
+        return found;
       },
       userData: USER_DATA,
     };

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
 use std::time::Duration;
 use twake_core::api::{Client, Credentials};
+use twake_core::secrets::{Account, FileStore, SecretStore};
 use twake_core::store::Store;
 use twake_core::{PERSONAL_FEED, sync};
 
@@ -30,7 +31,9 @@ struct Cli {
     /// (default: %LOCALAPPDATA%\TwakeDesktop).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
-    /// JSON file with "instance" and "access_token" (default: <data-dir>\token.json).
+    /// JSON file with the account ("instance", "access_token"…; default: <data-dir>\token.json).
+    /// When it does not exist, the account is read from the Windows Credential Manager
+    /// (generic credential `twake-desktop-ng/account`, written by the app's wizard).
     #[arg(long, global = true)]
     token_file: Option<PathBuf>,
     /// Also write logs to this file.
@@ -131,10 +134,24 @@ pub fn main() -> Result<()> {
         .token_file
         .clone()
         .unwrap_or_else(|| data_dir.join("token.json"));
+    let explicit = cli.token_file.is_some();
+    let load = || -> Result<(Account, Arc<dyn SecretStore>)> {
+        let store: Arc<dyn SecretStore> = if explicit || token_file.exists() {
+            Arc::new(FileStore::new(&token_file))
+        } else {
+            Arc::from(twake_core::secrets::os_store()?)
+        };
+        let acc = store
+            .load()?
+            .with_context(|| format!("no account ({})", store.describe()))?;
+        Ok((acc, store))
+    };
     let creds = || -> Result<Credentials> {
-        let json = std::fs::read_to_string(&token_file)
-            .with_context(|| format!("reading {}", token_file.display()))?;
-        Ok(Credentials::from_json(&json)?)
+        let (a, _) = load()?;
+        Ok(Credentials {
+            instance: a.instance,
+            access_token: a.access_token,
+        })
     };
     let db_path = data_dir.join("twake.db");
     let account = |c: &Credentials| -> String {
@@ -173,13 +190,14 @@ pub fn main() -> Result<()> {
         } => run(
             &root,
             &data_dir,
-            creds().ok(),
+            load().ok(),
             poll,
             !no_realtime,
             !no_custom_states,
         )?,
         Cmd::Sync => {
-            let c = Client::new(&creds()?)?;
+            let (a, st) = load()?;
+            let c = Client::with_account(a, st)?;
             let mut store = Store::open(&db_path)?;
             let st = sync::pull(&c, &mut store, 2000)?;
             println!(
@@ -289,7 +307,7 @@ fn state(root: &Path, path: &Path) -> Result<()> {
 fn run(
     root: &Path,
     data_dir: &Path,
-    creds: Option<Credentials>,
+    account: Option<(Account, Arc<dyn SecretStore>)>,
     poll: u64,
     realtime: bool,
     custom_states: bool,
@@ -299,9 +317,16 @@ fn run(
     let work_dir = cf::ensure_dir(&data_dir.join("work"))?;
     cf::ensure_dir(root)?;
     let db_path = data_dir.join("twake.db");
-    let client = creds.as_ref().map(Client::new).transpose()?.map(Arc::new);
+    let creds = account.as_ref().map(|(a, _)| Credentials {
+        instance: a.instance.clone(),
+        access_token: a.access_token.clone(),
+    });
+    let client = account
+        .map(|(a, st)| Client::with_account(a, st))
+        .transpose()?
+        .map(Arc::new);
     let Some(c) = &creds else {
-        bail!("no credentials (token file)");
+        bail!("no credentials (token file or Credential Manager)");
     };
     let id = cf::sync_root_id(
         c.instance
@@ -352,11 +377,12 @@ fn run(
     if realtime && let Some(cl) = client.clone() {
         let tx = tx.clone();
         let instance = cl.base_url().to_owned();
-        let token = cl.access_token().to_owned();
         std::thread::spawn(move || {
-            twake_core::realtime::run(&instance, &token, |sig| {
-                tx.send(engine::Wake::Realtime(sig)).is_ok()
-            })
+            twake_core::realtime::run(
+                &instance,
+                || cl.access_token(),
+                |sig| tx.send(engine::Wake::Realtime(sig)).is_ok(),
+            )
         });
     }
     let eng = engine::Engine::new(

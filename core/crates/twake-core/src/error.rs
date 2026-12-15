@@ -18,6 +18,9 @@ pub enum Error {
     Io(#[from] io::Error),
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+    /// The server refused the credentials and they could not be renewed (sign in again).
+    #[error("authentication: {0}")]
+    Auth(String),
     #[error("{0}")]
     Other(String),
 }
@@ -26,6 +29,11 @@ impl Error {
     /// True when the error means the server could not be reached (offline mode).
     pub fn is_network(&self) -> bool {
         matches!(self, Error::Network(_))
+    }
+
+    /// True when the account must be authorized again (token rejected, refresh refused).
+    pub fn is_auth(&self) -> bool {
+        matches!(self, Error::Auth(_) | Error::Http { status: 401, .. })
     }
 }
 

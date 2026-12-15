@@ -15,6 +15,8 @@
 #   instances               list instances
 #   passwords               print the instances' URLs and passwords
 #   token <instance> [scope]  create an OAuth client + access token for automated tests (JSON)
+#   account <instance> [scope…]  same + client secret and refresh token, in the schema of the secret
+#                           store (what the app's wizard stores; for `twake-sync account save`)
 #   cli <args…>             run `cozy-stack <args…>` inside the stack container
 # Instances: alice, bob, claire -> https://<name>.cozy.tdesk.dev.sonadresse.com (outside the SSO).
 # Extra instances: large (performance tests, dataset "large"), win (Windows VM, dataset "small"),
@@ -125,5 +127,22 @@ case "$cmd" in
     tok="$(cli instances token-oauth "$d" "$cid" "$scope")"
     python3 -c 'import json,sys; print(json.dumps({"instance": sys.argv[1], "client_id": sys.argv[2], "access_token": sys.argv[3]}))' "https://$d" "$cid" "$tok"
     ;;
-  *) sed -n '2,21p' "$0" ;;
+  account)
+    # Full OAuth account (client secret + access AND refresh tokens), in the schema of the secret
+    # store (core/README.md « Compte et jetons »): what the app's wizard stores, without a browser.
+    need_env
+    [ $# -ge 1 ] || { echo "usage: bin/stack account <instance> [scope…]" >&2; exit 2; }
+    d="$1.$DOMAIN_SUFFIX"; shift
+    [ $# -ge 1 ] || set -- io.cozy.files io.cozy.settings:GET io.cozy.apps:GET
+    client="$(cli instances client-oauth --json "$d" http://localhost/twake-desktop-ng/oauth/callback "tdesk-tests (account)" "github.com/Benibur/twake-desktop-ng")"
+    cid="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["client_id"])' <<<"$client")"
+    tok="$(cli instances token-oauth "$d" "$cid" "$@")"
+    ref="$(cli instances refresh-token-oauth "$d" "$cid" "$@")"
+    python3 -c 'import json,sys,time
+c = json.loads(sys.argv[2])
+print(json.dumps({"version": 1, "instance": sys.argv[1], "client_id": c["client_id"], "client_secret": c["client_secret"],
+  "registration_access_token": c.get("registration_access_token", ""), "access_token": sys.argv[3], "refresh_token": sys.argv[4],
+  "scope": sys.argv[5], "updated_at": time.time()}))' "https://$d" "$client" "$tok" "$ref" "$*"
+    ;;
+  *) sed -n '2,23p' "$0" ;;
 esac

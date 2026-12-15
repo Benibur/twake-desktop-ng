@@ -5,6 +5,14 @@ use md5::{Digest, Md5};
 use std::io::{self, Write};
 
 /// md5 of `data`, base64-encoded like the `md5sum` field of `io.cozy.files`.
+/// Unix time in seconds (float).
+pub fn now_s() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
 pub fn md5_base64(data: &[u8]) -> String {
     let mut h = Md5::new();
     h.update(data);

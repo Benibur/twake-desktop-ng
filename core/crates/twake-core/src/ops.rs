@@ -114,6 +114,14 @@ enum Req {
 
 impl Req {
     fn execute(&self, c: &Client) -> Result<FileDoc> {
+        // Uploads are listed in the status "transfer" (the body is sent in one piece: the
+        // progress jumps to 100 % when the server answers).
+        let size = match self {
+            Req::UploadNew { data, .. } | Req::UploadUpdate { data, .. } => Some(data.len() as u64),
+            _ => None,
+        };
+        let transfer =
+            size.map(|s| crate::transfer::transfers().start(crate::transfer::Direction::Upload, s));
         let r: Result<JsonApiFile> = match self {
             Req::UploadNew {
                 drive,
@@ -144,6 +152,9 @@ impl Req {
             Req::Trash { drive, id, base } => c.trash(drive.as_deref(), id, base),
             Req::Restore { drive, id } => c.restore(drive.as_deref(), id),
         };
+        if let (Some(t), Some(s), Ok(_)) = (&transfer, size, &r) {
+            t.advance(s);
+        }
         r?.into_doc()
     }
 }
@@ -550,6 +561,20 @@ fn on_forbidden(store: &Store, op: &Op, status: u16, body: &str) -> Result<Outco
     Ok(Outcome::Failed)
 }
 
+/// Activity entry for a local change sent to the server (`uploaded`, `created`, `renamed`,
+/// `trashed`), with the item's path.
+fn log_done(store: &Store, kind: &str, ino: u64, mut data: serde_json::Value) {
+    let path = store
+        .node_by_ino(ino)
+        .ok()
+        .flatten()
+        .and_then(|n| store.path_of(&n).ok());
+    data["path"] = serde_json::json!(path);
+    if let Err(e) = store.log_activity(kind, data) {
+        tracing::warn!("activity: {e}");
+    }
+}
+
 fn apply(
     store: &mut Store,
     ctx: &Ctx<'_>,
@@ -591,6 +616,14 @@ fn apply(
             }
             let name = doc.name.clone().unwrap_or_default();
             tracing::info!(id = %doc.id, rev = %doc.rev, name = %name, bytes = doc.size.unwrap_or(0), "uploaded");
+            let new = matches!(req, Req::UploadNew { .. });
+            let size = doc.size.unwrap_or(0);
+            log_done(
+                store,
+                "uploaded",
+                op.ino,
+                serde_json::json!({"size": size, "new": new}),
+            );
             Ok(Outcome::Done)
         }
         (Req::UploadNew { .. } | Req::UploadUpdate { .. }, Err(e)) => match e {
@@ -617,6 +650,7 @@ fn apply(
             store.adopt_remote(op.ino, &doc)?;
             store.op_done(op.id)?;
             tracing::info!(id = %doc.id, name = %name, "directory created");
+            log_done(store, "created", op.ino, serde_json::json!({}));
             Ok(Outcome::Done)
         }
         (Req::Mkdir { .. }, Err(e)) => match e {
@@ -632,6 +666,7 @@ fn apply(
             store.op_done(op.id)?;
             store.adopt_remote(op.ino, &doc)?;
             tracing::info!(id = %doc.id, name = %name, "renamed/moved");
+            log_done(store, "renamed", op.ino, serde_json::json!({}));
             Ok(Outcome::Done)
         }
         (Req::Move { name, .. }, Err(e)) => match e {
@@ -655,6 +690,9 @@ fn apply(
                 store.adopt_trashed(op.ino, &doc)?;
             }
             tracing::info!(id = %id, "moved to the Twake trash");
+            if op.remote_id.is_none() {
+                log_done(store, "trashed", op.ino, serde_json::json!({}));
+            }
             Ok(Outcome::Done)
         }
         (Req::Trash { id, .. }, Err(e)) => match e {

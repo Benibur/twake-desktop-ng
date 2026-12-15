@@ -32,6 +32,7 @@ export function Wizard({ state }: { state: UiState }) {
   const [sizes, setSizes] = useState<Record<string, number>>({});
   const [launch, setLaunch] = useState(state.config.launchAtLogin);
   const [finishing, setFinishing] = useState(false);
+  const [serviceError, setServiceError] = useState<string | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') setShowTestAccounts(v => !v); };
@@ -101,11 +102,17 @@ export function Wizard({ state }: { state: UiState }) {
 
       {step === 2 && instance && <AuthStep instance={instance} hostname={state.hostname} onBack={() => { void twake().wizard.cancelAuth(); setStep(1); }} onDone={a => { setAccount(a); setStep(3); }} />}
 
-      {step === 3 && <LocationStep platform={state.platform} mountPoint={mountPoint} setMountPoint={setMountPoint} onBack={() => setStep(account ? 1 : 2)} onNext={() => setStep(4)} />}
+      {step === 3 && <LocationStep platform={state.platform} mountPoint={mountPoint} setMountPoint={setMountPoint} onBack={() => setStep(account ? 1 : 2)} onNext={async () => {
+        // The sync service starts now on this mount point: the next step lists its tree.
+        const r = await twake().wizard.startService(mountPoint);
+        setServiceError(r.ok ? null : r.error ?? 'erreur inconnue');
+        setStep(4);
+      }} />}
 
       {step === 4 && (
         <section className="wiz-main">
           <h2>Que garder sur cet ordinateur ?</h2>
+          {serviceError && <div className="small row" style={{ color: 'var(--err)' }} data-testid="service-error"><Icon icon={WarningCircle} size={14} />Le service de synchronisation n'a pas démarré : {serviceError}</div>}
           <div className={`choice${mode === 'on_demand' ? ' sel' : ''}`} onClick={() => setMode('on_demand')} data-testid="mode-on-demand">
             <input type="radio" readOnly checked={mode === 'on_demand'} />
             <div><b>Fichiers à la demande (recommandé)</b><span className="small muted">Tout le Drive est visible. Un fichier est téléchargé quand vous l'ouvrez puis reste disponible hors ligne tant qu'il y a de la place.</span></div>

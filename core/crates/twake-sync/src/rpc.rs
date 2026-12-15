@@ -149,7 +149,9 @@ fn stream_events(
             st["pending_ops"],
             st["conflicts"],
             st["offline"],
-            st["paused"]
+            st["paused"],
+            st["transfer"],
+            st["error_kind"]
         ])
         .to_string();
         if key != last_status {
@@ -181,14 +183,144 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
         o.insert("offline".into(), json!(shared.net.recently_offline()));
         if paused {
             o.insert("state".into(), json!("paused"));
+            if let Some(u) = shared.figures.lock().unwrap().get("paused_until") {
+                o.insert("paused_until".into(), u.clone());
+            }
         } else if shared.net.os_down() {
             o.insert("state".into(), json!("offline"));
         }
         let (pinned_roots, pinned_files) = store.pinned_counts().unwrap_or((0, 0));
         o.insert("pinned_roots".into(), json!(pinned_roots));
         o.insert("pinned_files".into(), json!(pinned_files));
+        if let Some(t) = twake_core::transfer::transfers().snapshot() {
+            o.insert("transfer".into(), t);
+        } else {
+            o.remove("transfer");
+        }
+        let db = &shared.db_path;
+        let wal = db.with_file_name("twake.db-wal");
+        let db_bytes = [db.as_path(), wal.as_path()]
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .sum::<u64>();
+        o.insert("db_bytes".into(), json!(db_bytes));
     }
     st
+}
+
+/// Visible children of a folder with their size and offline state (`tree.list`): folders
+/// only, unless `files` is true.
+fn tree_list(store: &Store, params: &Value) -> Result<Value, RpcError> {
+    let dir = target(
+        store,
+        &json!({"path": params["path"].as_str().unwrap_or("/"), "id": params["id"]}),
+    )?;
+    if !dir.is_dir() {
+        return Err(err(-32602, "not a folder"));
+    }
+    let with_files = params["files"].as_bool().unwrap_or(false);
+    let inherited = store.is_pinned(&dir)?;
+    let base = store.path_of(&dir)?;
+    let mut out = Vec::new();
+    for c in store.children(&dir.id)? {
+        if !c.is_dir() && !with_files {
+            continue;
+        }
+        let path = if base == "/" {
+            format!("/{}", c.name)
+        } else {
+            format!("{base}/{}", c.name)
+        };
+        let pinned = c.pinned || inherited;
+        let mut v = json!({"id": c.id, "path": path, "name": c.name,
+            "type": if c.is_dir() { "directory" } else { "file" }, "pinned": pinned,
+            "pinned_by_parent": inherited && !c.pinned});
+        if c.is_dir() {
+            let s = store.subtree_stats(&c.id)?;
+            v["size"] = json!(s.bytes);
+            v["files"] = json!(s.files);
+            v["has_children"] = json!(s.has_dirs || (with_files && s.files > 0));
+            v["partially_pinned"] = json!(!pinned && s.pinned_below > 0);
+            if pinned {
+                let done = s.available >= s.files;
+                v["offline_state"] = json!(if done { "up_to_date" } else { "downloading" });
+                if !done {
+                    v["progress"] = json!((s.available * 100).checked_div(s.files).unwrap_or(100));
+                }
+            } else {
+                v["offline_state"] = json!("none");
+            }
+        } else {
+            let avail = store.is_available(&c)?;
+            v["size"] = json!(c.size);
+            v["has_children"] = json!(false);
+            v["offline_state"] = json!(match (pinned, avail) {
+                (_, true) => "up_to_date",
+                (true, false) => "downloading",
+                (false, false) => "none",
+            });
+        }
+        out.push(v);
+    }
+    Ok(json!(out))
+}
+
+/// Frees the space used by an item (`cache.evict {path | id}`, Nautilus « Libérer de
+/// l'espace »): removes its "always available" flag, then its cached contents (files below a
+/// folder). `{all: true}`: every cached content that is not pinned. Contents waiting to be
+/// sent are never in the cache (pending folder).
+fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
+    let entries = if params["all"].as_bool() == Some(true) {
+        store
+            .cache_eviction_candidates(usize::MAX >> 1)?
+            .into_iter()
+            .map(|e| (e.id, e.path, e.size))
+            .collect::<Vec<_>>()
+    } else {
+        let n = target(store, params)?;
+        if n.pinned {
+            store.set_pinned(n.ino, false)?;
+            store.log_activity("unpin", json!({"path": store.path_of(&n)?, "id": n.id}))?;
+        }
+        if let Some(a) = store.ancestors(&n)?.into_iter().find(|a| a.pinned) {
+            return Err(err(
+                -32000,
+                format!("kept on this device by the folder {}", store.path_of(&a)?),
+            ));
+        }
+        store.cache_entries_under(&n.id)?
+    };
+    let (mut files, mut bytes) = (0u64, 0u64);
+    for (id, path, size) in entries {
+        if let Some(p) = store.cache_remove(&id)? {
+            let _ = std::fs::remove_file(p);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+        files += 1;
+        bytes += size;
+    }
+    if files > 0 {
+        store.log_activity(
+            "evicted",
+            json!({"files": files, "bytes": bytes, "path": params["path"]}),
+        )?;
+    }
+    shared.wake(Wake::Api);
+    Ok(json!({"evicted_files": files, "evicted_bytes": bytes}))
+}
+
+/// Details of a conflict for the dialog: the local version (the conflict copy, made from
+/// this device's content) and the server version (the original item).
+fn conflict_details(o: &mut Value, orig: Option<&Node>, copy: Option<&Node>) {
+    if let Some(c) = copy {
+        o["local"] = json!({"modified_at": c.mtime, "size": c.size});
+    }
+    if let Some(n) = orig {
+        o["remote"] =
+            json!({"modified_at": n.mtime, "size": n.remote.size, "trashed": n.remote.trashed});
+    }
 }
 
 /// Node designated by `{"id": …}` or `{"path": "/Docs/x"}` (drive path).
@@ -205,7 +337,7 @@ fn target(store: &Store, params: &Value) -> Result<Node, RpcError> {
 
 fn dispatch(
     store: &mut Store,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     method: &str,
     params: &Value,
 ) -> Result<Value, RpcError> {
@@ -243,6 +375,7 @@ fn dispatch(
                 o["orig_path"] = json!(orig.as_ref().map(|n| store.path_of(n)).transpose()?);
                 o["copy_path"] = json!(copy.as_ref().map(|n| store.path_of(n)).transpose()?);
                 o["copy_uploaded"] = json!(copy.as_ref().map(|n| !n.is_tmp()));
+                conflict_details(&mut o, orig.as_ref(), copy.as_ref());
                 v.push(o);
             }
             json!(v)
@@ -271,10 +404,44 @@ fn dispatch(
             json!({"id": n.id, "path": store.path_of(&n)?, "pinned": method == "pin"})
         }
         "pause" | "resume" => {
-            shared.paused.store(method == "pause", Ordering::Relaxed);
-            store.log_activity(method, json!({}))?;
+            let pause = method == "pause";
+            shared.paused.store(pause, Ordering::Relaxed);
+            let generation = shared.pause_gen.fetch_add(1, Ordering::Relaxed) + 1;
+            let duration = params["duration_s"].as_f64().filter(|d| pause && *d > 0.0);
+            let until = duration.map(|d| twake_core::util::now_s() + d);
+            shared.set_figure("paused_until", json!(until));
+            store.log_activity(method, json!({"duration_s": duration}))?;
+            if let Some(d) = duration {
+                // Timed pause: resumes by itself, unless paused/resumed again meanwhile.
+                let shared = Arc::clone(shared);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs_f64(d));
+                    if shared.pause_gen.load(Ordering::Relaxed) == generation {
+                        shared.paused.store(false, Ordering::Relaxed);
+                        shared.set_figure("paused_until", Value::Null);
+                        if let Ok(s) = Store::open(&shared.db_path) {
+                            let _ = s.log_activity("resume", json!({"auto": true}));
+                        }
+                        shared.wake(Wake::Api);
+                    }
+                });
+            }
             shared.wake(Wake::Api);
-            json!({"paused": method == "pause"})
+            json!({"paused": pause, "paused_until": until})
+        }
+        "tree.list" => tree_list(store, params)?,
+        "cache.list" => {
+            let limit = params["limit"].as_u64().unwrap_or(20).min(500) as usize;
+            json!(store.cache_largest(limit)?)
+        }
+        "cache.evict" => cache_evict(store, shared, params)?,
+        "resync" => {
+            // Full re-check: the next cycle replays every feed from the start (`_changes`
+            // since 0) and the planner compares everything again.
+            store.log_activity("resync", json!({}))?;
+            store.reset_feeds()?;
+            shared.wake(Wake::Api);
+            json!({"started": true})
         }
         "settings.get" => json!({"cache_limit_bytes": store.cache_limit()?}),
         "settings.set" => {

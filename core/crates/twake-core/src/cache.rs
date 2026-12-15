@@ -64,9 +64,15 @@ impl ContentCache {
             .dir
             .join("tmp")
             .join(format!("{}.{}.{}", node.id, std::process::id(), n));
+        let transfer =
+            crate::transfer::transfers().start(crate::transfer::Direction::Download, node.size);
         let result = (|| {
             let f = File::create(&tmp)?;
-            let d = client.download(crate::drive_of(&node.feed), &node.id, BufWriter::new(f))?;
+            let out = crate::transfer::Counting {
+                inner: BufWriter::new(f),
+                transfer: &transfer,
+            };
+            let d = client.download(crate::drive_of(&node.feed), &node.id, out)?;
             if let Some(expected) = &node.remote.md5
                 && &d.md5 != expected
             {

@@ -18,6 +18,7 @@ bin/stack reset win         # instance dédiée win (VM Windows, lot 4) avec le 
 bin/stack reset ui          # instance dédiée ui (tests de l'interface, lot 6 : assistant OAuth) avec le jeu small
 bin/stack passwords         # adresses et mots de passe des instances
 bin/stack token alice       # client OAuth + jeton pour les tests automatiques (JSON)
+bin/stack account ui        # compte complet (secret du client, jeton de rafraîchissement) au format du coffre
 bin/stack cli <args…>       # cozy-stack <args…> dans le conteneur (le port admin 6060 n'est jamais publié)
 node tests/stack/smoke.mjs <file-id> <dossier>   # connexion, Drive, ouverture d'un docx dans OnlyOffice
 ```
@@ -48,6 +49,13 @@ bin/e2e shell               # shell dans le conteneur, session graphique démarr
 Dépendances : espace de travail pnpm à la racine (`app/`, `tests/e2e/`), monté entier dans `/repo`. Electron 45
 n'a plus de script d'installation : `bin/e2e` lance `node_modules/electron/install.js` si le binaire manque.
 Instance dédiée aux tests de l'interface : `bin/stack reset ui` (jeu `small`, ne touche pas les autres).
+
+## Nautilus 46 en conteneur (`infra/nautilus/`, `tests/nautilus/`)
+Image `tdesk-nautilus:24.04` (Ubuntu 24.04 : Nautilus 46, `python3-nautilus`, Xvfb, xdotool) : l'extension
+Nautilus de l'application contre un vrai montage `twake-sync` de l'instance `ui`, sans toucher la VM partagée.
+`tests/nautilus/run.sh` (emblèmes en grille et en liste, menu « Toujours conserver » / « Libérer de l'espace »,
+captures dans `/tmp/tdesk-nautilus`). Nautilus tourne en X11 (`GDK_BACKEND=x11`) avec `GSK_RENDERER=cairo`
+(sans GL, la fenêtre reste noire).
 
 ## VM de test (`infra/vm/`, `bin/vm`, `bin/vm-windows`)
 QEMU/KVM dans des conteneurs Docker rootless (`--runtime crun --annotation run.oci.keep_original_groups=1
@@ -85,3 +93,10 @@ d'alice dans `~/Twake Drive` (signet dans Fichiers), et l'éditeur OnlyOffice lo
 application par défaut des docx, xlsx et pptx. Ctrl+S écrit `<nom>-saved.<ext>` à côté du document,
 donc envoyé sur Twake. Ne pas faire `bin/vm start ubuntu` ensuite (repart d'un disque neuf) :
 utiliser `bin/vm resume ubuntu`.
+
+Lot 6 (intégration) : `tests/demo/install-ubuntu-app.sh` installe l'application Electron (« Twake Desktop NG »
+dans les applications), `twake-sync` dans `~/.local/bin` et l'extension Nautilus, et retire le service de démo à
+fichier de jeton ; l'assistant de l'application configure ensuite le compte et le service. `tests/demo/vm-flow.sh`
+remet à zéro, lance l'application avec un port DevTools et pilote l'assistant depuis l'hôte
+(`app/tests/e2e/vm-wizard.mjs`, tunnel SSH sur 127.0.0.1:8245, OAuth réel contre `ui`), puis vérifie coffre,
+service, montage et état « à jour ».

@@ -59,8 +59,34 @@ try {
   check('conflicts.list / ops.list', Array.isArray(await client.call('conflicts.list')) && Array.isArray(await client.call('ops.list')));
   const e404 = await client.call('conflicts.resolve', { id: 999999, choice: 'keep_both' }).catch(e => e);
   check('conflicts.resolve inconnu → -32004', e404.code === -32004, e404.message);
-  const e601 = await client.call('tree.list', { path: '/' }).catch(e => e);
-  check('Méthode proposée absente (tree.list) → -32601, gérée par l\'interface', e601.code === -32601, e601.message);
+  // ---- additions of the lot 6 integration ----
+  const st2 = await client.call('status');
+  check('status : last_sync_at, items, db_bytes, quota (scope io.cozy.settings)', st2.last_sync_at > 0 && st2.items > 0 && st2.db_bytes > 0 && st2.quota?.used_bytes > 0,
+    JSON.stringify({ last_sync_at: st2.last_sync_at, items: st2.items, db_bytes: st2.db_bytes, quota: st2.quota }));
+  const tree = await client.call('tree.list', { path: '/' });
+  const proj = tree.find(n => n.path === '/Projets');
+  check('tree.list / : dossiers avec taille, has_children, offline_state', !!proj && proj.type === 'directory' && proj.size > 0 && proj.has_children === true && proj.offline_state === 'none',
+    JSON.stringify(proj));
+  check('tree.list : dossiers seulement par défaut', tree.every(n => n.type === 'directory'), tree.map(n => n.name).join(', '));
+  await client.call('pin', { path: '/Projets/Lancement 2027' });
+  await waitFor(async () => (await client.call('tree.list', { path: '/Projets' })).find(n => n.name === 'Lancement 2027')?.offline_state === 'up_to_date', 20000);
+  const sub = await client.call('tree.list', { path: '/Projets' });
+  const l27 = sub.find(n => n.name === 'Lancement 2027');
+  check('tree.list après pin : pinned, préchargé (up_to_date)', l27?.pinned === true && l27?.offline_state === 'up_to_date', JSON.stringify(l27));
+  const top = (await client.call('tree.list', { path: '/' })).find(n => n.path === '/Projets');
+  check('tree.list : parent « en partie » (partially_pinned)', top?.partially_pinned === true, JSON.stringify(top));
+  const files = await client.call('tree.list', { path: '/Projets/Lancement 2027', files: true });
+  check('tree.list {files: true} : fichiers avec état hors ligne', files.some(n => n.type === 'file' && n.pinned && n.offline_state === 'up_to_date'), files.map(n => `${n.name}:${n.offline_state}`).join(', '));
+  const cached = await client.call('cache.list', { limit: 5 });
+  check('cache.list : plus gros fichiers en cache (chemin, taille, épinglé)', cached.length > 0 && cached[0].path.startsWith('/Projets/') && typeof cached[0].pinned === 'boolean' && cached[0].size >= (cached[1]?.size ?? 0),
+    cached.map(c => `${c.path} ${c.size} ${c.pinned ? 'épinglé' : ''}`).join(' | '));
+  const ev = await client.call('cache.evict', { path: '/Projets/Lancement 2027' });
+  const after = (await client.call('tree.list', { path: '/Projets' })).find(n => n.name === 'Lancement 2027');
+  check('cache.evict {path} (« Libérer de l\'espace ») : désépinglé, contenus supprimés', ev.evicted_files > 0 && after?.pinned === false && after?.offline_state === 'none', `${JSON.stringify(ev)} ${JSON.stringify(after)}`);
+  check('activité : evicted', (await client.call('activity', { limit: 3 })).some(a => a.kind === 'evicted'));
+  const pz = await client.call('pause', { duration_s: 2 });
+  check('pause {duration_s} : paused_until', pz.paused === true && pz.paused_until > Date.now() / 1000, JSON.stringify(pz));
+  check('pause temporaire : reprise automatique', await waitFor(async () => (await client.call('status')).paused === false, 6000));
 } catch (e) {
   check('API réelle : déroulé', false, String(e.message || e));
 } finally { client.stop(); }
@@ -94,8 +120,8 @@ try {
   await a.getByTestId('status-title').filter({ hasText: 'Votre Drive est à jour' }).waitFor({ timeout: 8000 });
   await app.evaluate(() => globalThis.__tdesk.openView('preferences', { tab: 'offline' }));
   const p = await pageOf('preferences');
-  await p.getByTestId('tree-unavailable').waitFor({ timeout: 8000 });
-  check('Préférences › Hors ligne : arborescence non fournie par twake-sync → message explicite', true);
+  await p.getByTestId('folder-tree').waitFor({ timeout: 8000 });
+  check('Préférences › Hors ligne : arborescence fournie par twake-sync (tree.list)', await p.locator('[data-path="/Projets"]').isVisible());
   await shot('preferences', '07-service-reel-preferences-hors-ligne.png');
   await p.getByTestId('tab-cache').click();
   const thumb = p.locator('[role="slider"]').first();

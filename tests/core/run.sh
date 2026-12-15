@@ -13,6 +13,7 @@
 #        SKIP_WRITE=1              skip write-in-container.sh (still runs the tree tests unless READ_ONLY=1)
 #        SKIP_TREE=1 / SKIP_LOT5=1 skip the tree tests / the lot 5 tests (conflicts, cache + API)
 #        ONLY=<name>               run only tests/core/<name>-in-container.sh (against claire)
+#        ONLY=keyring              account in the Secret Service + token refresh (instance ui, bin/stack account)
 # Lot 5: conflicts-in-container.sh (planner rules, pending folder, rm -r, resolution via the API),
 #        cache-in-container.sh (pinning, LRU eviction, xattr states, JSON-RPC API, pause, offline event).
 set -euo pipefail
@@ -37,6 +38,13 @@ run() {
 }
 rc=0
 sharing_ready() { python3 -I tests/core/srvapi.py "$OUT/token.json" exists "/Drive Équipe" 2>/dev/null; }
+if [ "${ONLY:-}" = keyring ]; then   # token handoff through the Secret Service (instance ui)
+  bin/stack account ui > "$OUT/account-ui.json"
+  docker run --rm --name tdesk-core-test --init --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+    -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" -v "$PWD/tests/core:/tests:ro" -v "$OUT:/out" \
+    tdesk-e2e:22.04 /tests/keyring-in-container.sh   # default entrypoint: D-Bus session + unlocked keyring
+  exit $?
+fi
 if [ -n "${ONLY:-}" ]; then   # ONLY=conflicts -> tests/core/conflicts-in-container.sh (claire token)
   if [ -n "${TOKEN_FILE_CLAIRE:-}" ]; then cp "$TOKEN_FILE_CLAIRE" "$OUT/token-claire.json"
   else bin/stack token claire io.cozy.files > "$OUT/token-claire.json"; fi

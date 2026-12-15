@@ -24,6 +24,7 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
     else if (id === 'conflicts') void twake().action({ type: 'open-conflicts' });
     else if (id === 'free-space') void twake().action({ type: 'open-prefs', tab: 'cache' });
     else if (id === 'restart-service') void twake().action({ type: 'restart-service' });
+    else if (id === 'reconnect') void twake().action({ type: 'logout' });
   };
   const running = (ops.data ?? []).filter(o => o.state === 'running').map(o => describeOp(o));
   const acts = (activity.data ?? []).map(e => describeActivity(e, now));

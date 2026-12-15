@@ -62,6 +62,10 @@ l'image `tdesk-e2e:22.04` (`/dev/fuse`, `SYS_ADMIN`, `NET_ADMIN`) :
   d'alice vu par bob, dossier partagé répliqué, déplacement Drive personnel → drive partagé (31) ;
 - Lot 5, `nm-in-container.sh` (lancé à part : `ONLY=nm`) : NetworkManager simulé sur un bus D-Bus privé, lien
   réseau resté actif : hors ligne détecté par D-Bus seul.
+- Lot 6, `keyring-in-container.sh` (`ONLY=keyring`, instance **ui**, compte de `bin/stack account ui`) : compte
+  enregistré dans gnome-keyring (relu par un client D-Bus indépendant : attributs du schéma), montage sans
+  `--token-file`, jeton d'accès corrompu → rafraîchi et réécrit dans le coffre, effacement, refus de démarrer
+  sans compte (15 vérifications).
 
 Variables : `TOKEN_FILE` / `TOKEN_FILE_CLAIRE` (réutiliser un jeton au lieu d'en créer un), `READ_ONLY=1`, `SKIP_READ=1`,
 `SKIP_WRITE=1` (ne lance que les tests d'arborescence côté écriture), `SKIP_TREE=1`, `SKIP_LOT5=1`, `ONLY=<nom>`
@@ -87,7 +91,8 @@ twake-sync --data-dir D conflicts [--resolve ID mine|server|keep_both]
 twake-sync --data-dir D rpc status | rpc activity '{"limit":5}' | rpc subscribe --follow
 getfattr -n user.twake.state /mnt/twake/Documents/x.docx             # online | cached | pinned | pending | syncing | conflict
 ```
-`tok.json` est la sortie de `bin/stack token <instance>` (`instance`, `access_token`). Par défaut, la base est
+`tok.json` est la sortie de `bin/stack token <instance>` (`instance`, `access_token`) ou de `bin/stack account <instance>` ;
+sans `--token-file`, le compte est lu dans le coffre du système (voir « Compte et jetons »). Par défaut, la base est
 dans `~/.local/share/twake-desktop/twake.db` et le cache dans `~/.cache/twake-desktop/`.
 
 ## Choix de conception
@@ -284,15 +289,19 @@ JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. C
 
 | Méthode | Paramètres | Résultat |
 |---|---|---|
-| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error` (et `starting`) |
+| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error` (et `starting`). Depuis l'intégration du lot 6 : `transfer {items, uploads, downloads, done_bytes, total_bytes, eta_s?}` (absent au repos ; un envoi passe à 100 % d'un coup, le corps part en une fois), `last_sync_at`, `offline_since` (hors ligne seulement), `quota {used_bytes, total_bytes}` (portée `io.cozy.settings`, `GET /settings/disk-usage`, relu toutes les 60 s), `items`, `pinned_bytes`, `db_bytes`, `paused_until`, `error_kind` (`auth_expired`, `service`) |
 | `activity` | `{limit?: 50 (≤ 500), after_id?}` | entrées `{id, at, kind, data}`, les plus récentes d'abord (ou à partir de `after_id`, dans l'ordre) |
 | `ops.list` | `{all?: false}` | opérations en attente (avec `all` : aussi mises de côté) `{id, kind, ino, base_rev, state, attempts, last_error, not_before, item_path, …}` |
-| `conflicts.list` | `{all?: false}` | `{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution}` |
+| `conflicts.list` | `{all?: false}` | `{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution, local: {modified_at, size}, remote: {modified_at, size, trashed}}` (`local` = la copie de conflit, faite du contenu de cet appareil ; `remote` = la version du serveur ; pas encore d'auteur `modified_by`) |
 | `conflicts.resolve` | `{id, choice: "keep_both" \| "mine" \| "server"}` | `{resolved: id}` |
 | `pin`, `unpin` | `{id}` ou `{path}` (chemin dans le Drive) | `{id, path, pinned}` |
-| `pause`, `resume` | — | `{paused}` (en pause : ni `pull` ni envoi ; le montage reste utilisable) |
+| `pause`, `resume` | `pause {duration_s?}` | `{paused, paused_until}` (en pause : ni `pull` ni envoi ; le montage reste utilisable ; avec `duration_s`, reprise automatique) |
 | `settings.get` | — | `{cache_limit_bytes}` |
 | `settings.set` | `{cache_limit_bytes}` | `{cache_limit_bytes, evicted_files, evicted_bytes}` (éviction immédiate) |
+| `tree.list` | `{path \| id, files?: false}` | enfants d'un dossier (dossiers seulement, sauf `files`) : `{id, path, name, type, size, files, pinned, pinned_by_parent, partially_pinned, offline_state: none \| downloading \| up_to_date, progress?, has_children}` ; `size` = total des fichiers du sous-arbre |
+| `cache.list` | `{limit?: 20}` | plus gros fichiers en cache : `{id, path, size, last_open_at, pinned}` |
+| `cache.evict` | `{path \| id}` ou `{all: true}` | `{evicted_files, evicted_bytes}` : « Libérer de l'espace » (retire l'épinglage de l'élément puis ses contenus en cache ; refusé, `-32000`, si un dossier parent est épinglé) ; `all` : tout le cache non épinglé. Les contenus en attente d'envoi ne sont jamais dans le cache |
+| `resync` | — | `{started: true}` : tous les flux sont relus depuis le début au cycle suivant |
 | `subscribe` | `{after_id?}` | `{subscribed: true}`, puis des notifications `{"method": "event", "params": …}` jusqu'à la déconnexion |
 
 Événements de `subscribe` : `{"type": "activity", "entry": {id, at, kind, data}}` pour chaque nouvelle entrée du
@@ -300,7 +309,36 @@ journal, et `{"type": "status", "status": {…}}` à chaque changement d'état, 
 réseau. Le journal d'activité (table `activity`, 500 dernières entrées) est la source : rien n'est perdu entre
 deux lectures. Types d'entrées : `offline_read`, `offline`, `online`, `conflict`, `conflict_resolved`,
 `rename_conflict`, `name_clash`, `restore`, `redownload`, `forbidden` (403, lecture seule), `quota_exceeded` (413),
-`pin`, `unpin`, `pause`, `resume`, `pinned_downloaded`.
+`pin`, `unpin`, `pause`, `resume`, `pinned_downloaded` ; depuis l'intégration du lot 6 : `uploaded` (`size`, `new`),
+`created` (dossier), `renamed`, `trashed` (modification locale arrivée sur le serveur), `downloaded` (nouvelle version
+d'un fichier épinglé, donc modifié sur le serveur), `evicted` (`files`, `bytes`), `resync`. Un changement de `transfer`
+ou d'`error_kind` déclenche aussi un événement `status`.
+
+## Compte et jetons (coffre du système, ADR 015)
+
+Le compte OAuth de l'appareil est **un seul élément du coffre du système**, écrit par l'assistant de l'interface et
+lu par le service (qui y réécrit les jetons rafraîchis). Schéma (JSON, UTF-8) :
+`{version: 1, instance, client_id, client_secret, registration_access_token, access_token, refresh_token, scope, updated_at}`.
+
+| Plateforme | Emplacement |
+|---|---|
+| Linux | Secret Service (gnome-keyring, KWallet, KeePassXC), collection par défaut ; attributs `application=twake-desktop-ng`, `kind=oauth-account`, `xdg:schema=org.twake.DesktopNG.Account`, `instance` ; libellé « Twake Desktop NG — <instance> » ; secret `text/plain` = le JSON. Lisible avec `secret-tool lookup application twake-desktop-ng kind oauth-account`. Jamais la collection « session » (en mémoire) : sans collection par défaut, `save` demande sa création (fenêtre de gnome-keyring) |
+| Windows | Gestionnaire d'identifiants, identifiant générique `twake-desktop-ng/account` (`UserName` = instance, blob = le JSON, 2 560 octets au plus ; un compte réel fait environ 1,6 ko). `twake-vfs` le lit quand `<data-dir>\token.json` n'existe pas. Compilé pour `x86_64-pc-windows-gnu`, **pas encore essayé dans la VM** |
+| Tests | fichier JSON (`--token-file`, `TWAKE_TOKEN_FILE`) ; la sortie de `bin/stack token` (`instance`, `access_token`) est acceptée, `bin/stack account <instance>` donne un compte complet (secret du client, jeton de rafraîchissement) |
+
+```
+twake-sync account save < compte.json      # ce que fait l'interface après son assistant
+twake-sync account show [--secrets]        # sans secret par défaut ; code 3 s'il n'y a pas de compte
+twake-sync account refresh                 # renouvelle le jeton d'accès maintenant
+twake-sync account delete
+twake-sync mount ~/Twake\ Drive            # sans --token-file : compte lu dans le coffre (attendu 60 s au plus, --wait-account)
+```
+
+Rafraîchissement (`twake-core::api`) : sur un 401, ou un 400 « Expired token » / « Invalid JWT token » (réponses de
+cozy-stack), le client relit d'abord le coffre (l'interface a pu enregistrer une nouvelle autorisation), sinon
+`POST /auth/access_token` (`grant_type=refresh_token`), réécrit le compte et rejoue la requête une fois. Un seul
+rafraîchissement à la fois ; le WebSocket se reconnecte avec le jeton courant. Refus : erreur `Auth`, état `error`,
+`error_kind: auth_expired`. Le montage refuse une base d'une autre instance (`meta.instance`).
 
 Erreurs : codes JSON-RPC standard (`-32700` analyse, `-32600` requête invalide, `-32601` méthode inconnue,
 `-32602` paramètres), `-32000` erreur du service, `-32003` hors ligne, `-32004` élément ou conflit introuvable.
@@ -428,4 +466,6 @@ client à 50 ms profite de l'ajustement automatique des fenêtres TCP du noyau. 
   demande le réseau (téléchargement).
 - Connexion limitée (NetworkManager `Metered`) non exploitée ; règles réservées aux clients `desktop` (antivirus) :
   le client n'est pas encore enregistré comme tel.
-- Jeton fourni par fichier (pas encore d'OAuth `desktop` ni de rafraîchissement).
+- Compte dans le coffre du système et rafraîchissement : faits (voir « Compte et jetons ») ; Windows non essayé dans
+  la VM ; un seul compte par session.
+- Progression d'un envoi : 0 puis 100 % (corps envoyé en une fois) ; `ops.list` n'a pas encore `progress_bytes`.

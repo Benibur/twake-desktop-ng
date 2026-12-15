@@ -13,8 +13,9 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use twake_core::api::{Client, Credentials};
+use twake_core::api::Client;
 use twake_core::cache::ContentCache;
+use twake_core::secrets::{Account, FileStore, SecretStore};
 use twake_core::store::Store;
 use twake_core::{PERSONAL_FEED, sync};
 
@@ -28,8 +29,10 @@ struct Cli {
     /// Content cache directory (default: ~/.cache/twake-desktop).
     #[arg(long, global = true)]
     cache_dir: Option<PathBuf>,
-    /// JSON file with "instance" and "access_token" (output of `bin/stack token`).
-    /// Defaults to $TWAKE_TOKEN_FILE.
+    /// JSON file with the account ("instance", "access_token", optionally the OAuth client
+    /// and "refresh_token"; the output of `bin/stack token` works). Defaults to
+    /// $TWAKE_TOKEN_FILE; without it, the account is read from the OS secret store
+    /// (Secret Service), where the app's wizard stores it.
     #[arg(long, global = true)]
     token_file: Option<PathBuf>,
     /// Verbose logs (-v: debug, -vv: trace).
@@ -90,6 +93,9 @@ enum Cmd {
         /// Do not watch the network state (rtnetlink / NetworkManager).
         #[arg(long)]
         no_netwatch: bool,
+        /// Seconds to wait for the secret store (session bus, keyring) at start.
+        #[arg(long, default_value_t = 60)]
+        wait_account: u64,
     },
     /// Visible tree of the local database as JSON (same shape as tests/core/walk_server.py).
     Dump,
@@ -111,6 +117,11 @@ enum Cmd {
         #[arg(long, num_args = 2, value_names = ["ID", "CHOICE"])]
         resolve: Option<Vec<String>>,
     },
+    /// The OAuth account in the secret store (written by the app's wizard).
+    Account {
+        #[command(subcommand)]
+        cmd: AccountCmd,
+    },
     /// Call the running service's JSON-RPC API: `rpc status`, `rpc activity '{"limit":5}'`,
     /// `rpc subscribe --follow`.
     Rpc {
@@ -123,26 +134,122 @@ enum Cmd {
     },
 }
 
+#[derive(Subcommand)]
+enum AccountCmd {
+    /// Store the account read as JSON on stdin (schema: core/README.md « Compte et jetons »).
+    Save,
+    /// Print the account without its secrets (with --secrets: the full JSON, for the app).
+    Show {
+        #[arg(long)]
+        secrets: bool,
+    },
+    /// Delete the account from the store.
+    Delete,
+    /// Renew the access token now (refresh_token grant) and store it.
+    Refresh,
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
-fn credentials(cli: &Cli) -> Result<Option<Credentials>> {
+/// Store of the account: the token file if one is given, else the OS secret store.
+fn secret_store(cli: &Cli) -> Result<Arc<dyn SecretStore>> {
     let path = cli
         .token_file
         .clone()
         .or_else(|| std::env::var_os("TWAKE_TOKEN_FILE").map(PathBuf::from));
-    let Some(path) = path else { return Ok(None) };
-    let json =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    Ok(Some(Credentials::from_json(&json)?))
+    Ok(match path {
+        Some(p) => Arc::new(FileStore::new(p)),
+        None => Arc::from(twake_core::secrets::os_store()?),
+    })
+}
+
+/// The account, or None when the store has none. A token file must exist.
+fn credentials(cli: &Cli) -> Result<Option<(Account, Arc<dyn SecretStore>)>> {
+    let store = secret_store(cli)?;
+    let acc = store
+        .load()
+        .with_context(|| format!("reading the account ({})", store.describe()))?;
+    if acc.is_none() && cli.token_file.is_some() {
+        bail!("{}: no such token file", store.describe());
+    }
+    Ok(acc.map(|a| (a, store)))
+}
+
+/// Like [`credentials`], for the service: the secret store may not be reachable yet (session
+/// bus or keyring not ready when a user service starts): retried for `wait`.
+fn credentials_wait(cli: &Cli, wait: Duration) -> Result<Option<(Account, Arc<dyn SecretStore>)>> {
+    let t0 = std::time::Instant::now();
+    loop {
+        match credentials(cli) {
+            Ok(c) => return Ok(c),
+            Err(e) if t0.elapsed() < wait => {
+                tracing::warn!("secret store not ready, retrying: {e:#}");
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn client_of(acc: Account, store: Arc<dyn SecretStore>) -> Result<Client> {
+    Ok(Client::with_account(acc, store)?)
 }
 
 fn client(cli: &Cli) -> Result<Client> {
-    let creds = credentials(cli)?.context("--token-file (or TWAKE_TOKEN_FILE) is required")?;
-    Ok(Client::new(&creds)?)
+    let (acc, store) = credentials(cli)?
+        .context("no account: run the Twake Desktop NG wizard, or pass --token-file")?;
+    client_of(acc, store)
+}
+
+fn account_cmd(cli: &Cli, cmd: &AccountCmd) -> Result<()> {
+    let store = secret_store(cli)?;
+    match cmd {
+        AccountCmd::Save => {
+            let mut json = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut json)?;
+            let mut acc = Account::from_json(&json)?;
+            acc.updated_at.get_or_insert_with(twake_core::util::now_s);
+            store.save(&acc)?;
+            println!(
+                "{}",
+                serde_json::json!({"saved": true, "store": store.describe(), "instance": acc.instance})
+            );
+        }
+        AccountCmd::Show { secrets } => match store.load()? {
+            Some(a) if *secrets => println!("{}", a.to_json()),
+            Some(a) => {
+                let mut v = a.public_view();
+                v["store"] = serde_json::json!(store.describe());
+                println!("{v}");
+            }
+            None => {
+                println!(
+                    "{}",
+                    serde_json::json!({"account": null, "store": store.describe()})
+                );
+                std::process::exit(3);
+            }
+        },
+        AccountCmd::Delete => {
+            let deleted = store.delete()?;
+            println!(
+                "{}",
+                serde_json::json!({"deleted": deleted, "store": store.describe()})
+            );
+        }
+        AccountCmd::Refresh => {
+            let acc = store.load()?.context("no account")?;
+            let c = client_of(acc, store.clone())?;
+            c.refresh_now()?;
+            let a = store.load()?.context("account vanished")?;
+            println!("{}", a.public_view());
+        }
+    }
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -229,6 +336,7 @@ fn main() -> Result<()> {
             read_only,
             no_realtime,
             no_netwatch,
+            wait_account,
         } => mount(
             &cli,
             &data_dir,
@@ -241,6 +349,7 @@ fn main() -> Result<()> {
                 read_only: *read_only,
                 realtime: !*no_realtime,
                 netwatch: !*no_netwatch,
+                wait_account: *wait_account,
             },
         )?,
         Cmd::Dump => {
@@ -319,6 +428,7 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Cmd::Account { cmd } => account_cmd(&cli, cmd)?,
         Cmd::Rpc {
             method,
             params,
@@ -492,6 +602,7 @@ struct MountOpts {
     read_only: bool,
     realtime: bool,
     netwatch: bool,
+    wait_account: u64,
 }
 
 fn mount(
@@ -514,9 +625,30 @@ fn mount(
     };
     let started = std::time::Instant::now();
     let db_path = data_dir.join("twake.db");
-    let creds = credentials(cli)?;
-    let client = creds.as_ref().map(Client::new).transpose()?.map(Arc::new);
+    let creds = credentials_wait(cli, Duration::from_secs(o.wait_account))?;
+    if creds.is_none() {
+        bail!(
+            "no account in the secret store: run the Twake Desktop NG wizard, or pass --token-file"
+        );
+    }
     let mut store = Store::open(&db_path)?;
+    if let Some((acc, st)) = &creds {
+        tracing::info!(instance = %acc.instance, store = %st.describe(), refresh = acc.can_refresh(), "account");
+        // The database belongs to one Twake space: never mix two accounts.
+        match store.meta_get("instance")? {
+            Some(i) if i != acc.instance => bail!(
+                "{} holds the data of {i}, not {}: move it away (sign-in with another account)",
+                data_dir.display(),
+                acc.instance
+            ),
+            Some(_) => {}
+            None => store.meta_set("instance", &acc.instance)?,
+        }
+    }
+    let client = creds
+        .map(|(a, st)| client_of(a, st))
+        .transpose()?
+        .map(Arc::new);
 
     // First launch: the tree must be known before mounting.
     if store.last_seq(PERSONAL_FEED)?.is_none() {
@@ -553,11 +685,12 @@ fn mount(
         if o.realtime {
             let tx = tx.clone();
             let instance = c.base_url().to_owned();
-            let token = c.access_token().to_owned();
             std::thread::spawn(move || {
-                twake_core::realtime::run(&instance, &token, |sig| {
-                    tx.send(engine::Wake::Realtime(sig)).is_ok()
-                })
+                twake_core::realtime::run(
+                    &instance,
+                    || c.access_token(),
+                    |sig| tx.send(engine::Wake::Realtime(sig)).is_ok(),
+                )
             });
         }
         let engine = engine::Engine {

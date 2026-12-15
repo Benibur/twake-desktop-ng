@@ -38,6 +38,11 @@ pub struct Shared {
     pub pending_dir: PathBuf,
     pub cache: Arc<ContentCache>,
     pub client: Option<Arc<Client>>,
+    /// Figures for the UI merged into the status: `last_sync_at`, `offline_since`, `quota`,
+    /// `items`, `pinned_bytes` (JSON object, updated by the engine).
+    pub figures: Mutex<serde_json::Value>,
+    /// Incremented at each pause/resume: a timed pause only resumes its own pause.
+    pub pause_gen: std::sync::atomic::AtomicU64,
     tx: Mutex<Option<Sender<Wake>>>,
 }
 
@@ -57,7 +62,21 @@ impl Shared {
             pending_dir,
             cache,
             client,
+            figures: Mutex::new(serde_json::json!({})),
+            pause_gen: Default::default(),
             tx: Mutex::new(None),
+        }
+    }
+
+    /// Sets (or removes, with `Value::Null`) one of the UI figures.
+    pub fn set_figure(&self, key: &str, v: serde_json::Value) {
+        let mut f = self.figures.lock().unwrap();
+        if let Some(o) = f.as_object_mut() {
+            if v.is_null() {
+                o.remove(key);
+            } else {
+                o.insert(key.into(), v);
+            }
         }
     }
 
@@ -119,10 +138,21 @@ impl Engine {
     fn cycle(&self, store: &mut Store, refresh_shares: bool) -> twake_core::Result<CycleStats> {
         let mut st = CycleStats::default();
         if refresh_shares && let Err(e) = discover_shares(self.client(), store) {
-            if e.is_network() {
+            if e.is_network() || e.is_auth() {
                 return Err(e);
             }
             tracing::warn!("sharings: discovery failed: {e}");
+        }
+        if refresh_shares {
+            // Account quota (needs the io.cozy.settings scope of the app's OAuth client).
+            match self.client().disk_usage() {
+                Ok((used, total)) => self.shared.set_figure(
+                    "quota",
+                    serde_json::json!({"used_bytes": used, "total_bytes": total}),
+                ),
+                Err(e) if e.is_network() => return Err(e),
+                Err(e) => tracing::debug!("quota not available: {e}"),
+            }
         }
         let who = self.who(store);
         let ctx = ops::Ctx {
@@ -190,8 +220,16 @@ impl Engine {
                 for (n, r) in chunk.iter().zip(results) {
                     match r {
                         Ok(Ok(e)) => {
+                            // An outdated copy was there: a change made on the server.
+                            let updated = store.cache_get(&n.id)?.is_some();
                             if let Some(old) = store.cache_put(&e)? {
                                 let _ = std::fs::remove_file(old);
+                            }
+                            if updated {
+                                store.log_activity(
+                                    "downloaded",
+                                    serde_json::json!({"path": store.path_of(n)?, "size": e.size}),
+                                )?;
                             }
                             total += 1;
                         }
@@ -233,6 +271,16 @@ impl Engine {
         if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
             o.extend(e.clone());
         }
+        if let (Some(o), Some(f)) = (
+            v.as_object_mut(),
+            self.shared.figures.lock().unwrap().as_object(),
+        ) {
+            for (k, x) in f {
+                if k != "offline_since" || state == "offline" {
+                    o.insert(k.clone(), x.clone());
+                }
+            }
+        }
         *self.shared.status.lock().unwrap() = v.clone();
         let tmp = self.status_path.with_extension("json.tmp");
         if std::fs::write(&tmp, v.to_string()).is_ok() {
@@ -259,6 +307,8 @@ impl Engine {
                 if !offline {
                     tracing::warn!("offline (network down), local changes stay queued");
                     offline = true;
+                    self.shared
+                        .set_figure("offline_since", serde_json::json!(twake_core_now()));
                 }
                 self.write_status(&store, "offline", serde_json::json!({}));
             } else {
@@ -279,6 +329,22 @@ impl Engine {
                             tracing::info!("back online");
                             store.log_activity("online", serde_json::json!({})).ok();
                             offline = false;
+                        }
+                        self.shared
+                            .set_figure("offline_since", serde_json::Value::Null);
+                        self.shared
+                            .set_figure("last_sync_at", serde_json::json!(twake_core_now()));
+                        if st.pulled + st.pushed + st.fetched > 0 || first {
+                            // Tree size and pinned bytes: full scans, only when something changed.
+                            if let Ok(t) = store.tree_stats() {
+                                self.shared.set_figure(
+                                    "items",
+                                    serde_json::json!(t.visible_files + t.visible_dirs),
+                                );
+                            }
+                            if let Ok(b) = store.pinned_bytes() {
+                                self.shared.set_figure("pinned_bytes", serde_json::json!(b));
+                            }
                         }
                         let pending = store.pending_ops().unwrap_or(0);
                         if st.pulled + st.pushed + st.fetched > 0 || first {
@@ -306,6 +372,8 @@ impl Engine {
                     Err(e) if e.is_network() => {
                         self.shared.net.set_offline();
                         if !offline {
+                            self.shared
+                                .set_figure("offline_since", serde_json::json!(twake_core_now()));
                             tracing::warn!("offline, local changes stay queued: {e}");
                             store
                                 .log_activity(
@@ -319,10 +387,16 @@ impl Engine {
                     }
                     Err(e) => {
                         tracing::error!("sync cycle failed: {e}");
+                        // auth_expired: the app shows "reconnect your account".
+                        let kind = if e.is_auth() {
+                            "auth_expired"
+                        } else {
+                            "service"
+                        };
                         self.write_status(
                             &store,
                             "error",
-                            serde_json::json!({"error": e.to_string()}),
+                            serde_json::json!({"error": e.to_string(), "error_kind": kind}),
                         );
                     }
                 }
