@@ -1,0 +1,480 @@
+// Twake Desktop NG — Electron main process: tray, windows, service client, OAuth wizard.
+// The UI computes nothing about the sync: it subscribes to the service and forwards its events.
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, safeStorage, screen, session, shell, Tray, WebContentsView } from 'electron';
+import type { MenuItemConstructorOptions } from 'electron';
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ServiceClient, RpcError } from '../service/client';
+import { SocketTransport } from '../service/transport';
+import { defaultSocketPath, METHODS } from '../service/contract';
+import type { ActivityEntry, Conflict, MethodName, ServiceEvent, SyncStatus } from '../service/contract';
+import { MockService, serveMock } from '../service/mock/server';
+import type { ScenarioName } from '../service/mock/scenarios';
+import { IPC } from '../shared/ipc';
+import type { Bounds, PrefsTab, RpcReply, UiAction, UiConfig, UiState, ViewName, WizardEvent } from '../shared/ipc';
+import { statusView } from '../shared/present';
+import { buildLinuxMenu, buildPanelContextMenu, tooltip } from '../shared/trayMenu';
+import type { TrayAction, TrayItem } from '../shared/trayMenu';
+import { ConfigStore, SecretStore } from './config';
+import { iconPng } from './icons';
+import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
+import type { OAuthClient } from './oauth';
+import { diskInfo, hasTrayHost, netCheck, setLaunchAtLogin, systemChecks } from './system';
+
+// ---------------------------------------------------------------- options
+const argv = process.argv.slice(1);
+const flag = (name: string) => argv.find(a => a.startsWith(`--${name}=`))?.split('=').slice(1).join('=');
+const TEST = process.env.TDESK_TEST === '1';
+const SERVICE = flag('service') ?? process.env.TDESK_SERVICE ?? `socket:${defaultSocketPath(os.homedir())}`;
+const TRAY_MODE: 'menu' | 'panel' = (flag('tray-mode') ?? process.env.TDESK_TRAY_MODE ?? (process.platform === 'linux' ? 'menu' : 'panel')) === 'panel' ? 'panel' : 'menu';
+const OPEN = flag('open') ?? process.env.TDESK_OPEN;
+if (process.env.TDESK_USER_DATA) app.setPath('userData', process.env.TDESK_USER_DATA);
+if (process.env.TDESK_PASSWORD_STORE) app.commandLine.appendSwitch('password-store', process.env.TDESK_PASSWORD_STORE);
+app.setName('Twake Desktop NG');
+
+const USER_DATA = app.getPath('userData');
+fs.mkdirSync(USER_DATA, { recursive: true, mode: 0o700 });
+fs.chmodSync(USER_DATA, 0o700);
+const LOG_DIR = path.join(USER_DATA, 'logs');
+fs.mkdirSync(LOG_DIR, { recursive: true });
+const LOG = path.join(LOG_DIR, 'app.jsonl');
+function log(event: string, data: Record<string, unknown> = {}) {
+  fs.appendFileSync(LOG, JSON.stringify({ ts: new Date().toISOString(), component: 'ui', event, ...data }) + '\n');
+}
+
+const config = new ConfigStore(USER_DATA);
+let secrets: SecretStore;
+if (TEST && process.env.TDESK_TEST_ACCOUNT && !config.get().account) config.set({ account: JSON.parse(process.env.TDESK_TEST_ACCOUNT) });
+
+// ---------------------------------------------------------------- service
+let mock: MockService | undefined;
+let mockServer: { close: () => Promise<void> } | undefined;
+const MOCK_SOCKET = path.join(USER_DATA, 'run', 'mock-service.sock');
+const socketPath = SERVICE.startsWith('mock') ? MOCK_SOCKET : SERVICE.replace(/^socket:/, '');
+const client = new ServiceClient(new SocketTransport(socketPath));
+
+async function startMock() {
+  if (!SERVICE.startsWith('mock')) return;
+  const scenario = (SERVICE.split(':')[1] || 'up_to_date') as ScenarioName;
+  mock ??= new MockService({ scenario, animate: process.env.TDESK_MOCK_ANIMATE === '1' });
+  mockServer = await serveMock(MOCK_SOCKET, mock);
+  log('mock-service', { socket: MOCK_SOCKET, scenario });
+}
+
+const hub = {
+  status: null as SyncStatus | null,
+  connected: false,
+  conflicts: [] as Conflict[],
+  activity: [] as ActivityEntry[],
+};
+
+async function refreshFromService() {
+  try {
+    const [status, activity, conflicts] = await Promise.all([client.call('status'), client.call('activity', { limit: 50 }), client.call('conflicts.list')]);
+    hub.status = status; hub.activity = activity; hub.conflicts = conflicts;
+    broadcastState();
+  } catch (e) { log('service-refresh-failed', { error: String(e) }); }
+}
+
+client.on('connection', connected => {
+  hub.connected = connected;
+  log('service-connection', { connected, transport: client.transport.describe() });
+  if (connected) void refreshFromService(); else broadcastState();
+});
+
+let lastConflictCount = -1;
+client.on('event', (ev: ServiceEvent) => {
+  if (ev.type === 'status') {
+    const prev = hub.status;
+    hub.status = ev.status;
+    if (!prev || prev.conflicts !== ev.status.conflicts) void client.call('conflicts.list').then(c => { hub.conflicts = c; broadcastState(); }).catch(() => {});
+  } else if (ev.type === 'activity') {
+    hub.activity = [ev.entry, ...hub.activity.filter(a => a.id !== ev.entry.id)].slice(0, 50);
+    if (ev.entry.kind === 'conflict') notifyConflict(ev.entry);
+  } else if (ev.type === 'conflicts') {
+    hub.conflicts = ev.conflicts;
+  }
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.event, ev);
+  broadcastState();
+});
+
+function notifyConflict(entry: ActivityEntry) {
+  if (!Notification.isSupported()) return;
+  const name = (entry.data.path ?? '').split('/').pop();
+  const n = new Notification({
+    title: `Conflit sur « ${name} »`,
+    body: `${entry.data.by ? `${entry.data.by} l'a modifié en même temps que vous.` : 'Modifié à deux endroits.'} Vos deux versions sont conservées.`,
+    icon: nativeImage.createFromBuffer(iconPng(64, 'conflict')),
+  });
+  n.on('click', () => openView('conflict'));
+  n.show();
+  log('notification', { kind: 'conflict', path: entry.data.path });
+}
+
+async function restartService() {
+  if (mock) {
+    await mockServer?.close().catch(() => {});
+    await startMock();
+  } else if (process.platform === 'linux') {
+    execFile('systemctl', ['--user', 'start', 'twake-sync.service'], () => {});
+  }
+  log('restart-service');
+}
+
+// ---------------------------------------------------------------- state broadcast
+function uiState(args: Record<string, string> = {}): UiState {
+  return {
+    status: hub.status, connected: hub.connected, conflicts: hub.conflicts, config: config.get(), platform: process.platform,
+    trayMode: TRAY_MODE, appVersion: app.getVersion(), serviceDescription: client.transport.describe(),
+    keyringBackend: secrets.backend(), hostname: os.hostname(), args,
+  };
+}
+
+let stateTimer: NodeJS.Timeout | undefined;
+function broadcastState() {
+  clearTimeout(stateTimer);
+  stateTimer = setTimeout(() => {
+    const s = uiState();
+    const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config };
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.state, partial);
+    updateTray();
+  }, 50);
+}
+
+// ---------------------------------------------------------------- windows
+const windows = new Map<ViewName, BrowserWindow>();
+const windowArgs = new Map<number, Record<string, string>>();
+const SIZES: Record<ViewName, { width: number; height: number; title: string }> = {
+  wizard: { width: 800, height: 580, title: 'Bienvenue dans Twake Desktop NG' },
+  panel: { width: 380, height: 600, title: 'Twake Desktop NG' },
+  activity: { width: 440, height: 620, title: 'Activité — Twake Desktop NG' },
+  preferences: { width: 900, height: 660, title: 'Préférences — Twake Desktop NG' },
+  conflict: { width: 800, height: 700, title: 'Résoudre un conflit — Twake Desktop NG' },
+};
+
+function rendererUrl(view: ViewName): { url?: string; file?: string; query: Record<string, string> } {
+  const query = { view };
+  if (process.env.VITE_DEV_SERVER_URL) return { url: `${process.env.VITE_DEV_SERVER_URL}?view=${view}`, query };
+  return { file: path.join(__dirname, '..', 'renderer', 'index.html'), query };
+}
+
+function openView(view: ViewName, args: Record<string, string> = {}): BrowserWindow {
+  const existing = windows.get(view);
+  if (existing && !existing.isDestroyed()) {
+    windowArgs.set(existing.webContents.id, args);
+    existing.webContents.send(IPC.state, { args });
+    if (view === 'panel') positionPanel(existing);
+    existing.show(); existing.focus();
+    return existing;
+  }
+  const size = SIZES[view];
+  const panel = view === 'panel';
+  const w = new BrowserWindow({
+    width: size.width, height: size.height, title: size.title, show: false,
+    resizable: !panel && view !== 'wizard', frame: !panel, skipTaskbar: panel, alwaysOnTop: panel,
+    icon: nativeImage.createFromBuffer(iconPng(64)), autoHideMenuBar: true, backgroundColor: '#ffffff',
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  w.setMenu(null);
+  windows.set(view, w);
+  windowArgs.set(w.webContents.id, args);
+  const target = rendererUrl(view);
+  if (target.url) void w.loadURL(target.url); else void w.loadFile(target.file!, { query: target.query });
+  w.once('ready-to-show', () => { if (panel) positionPanel(w); w.show(); });
+  if (panel && !TEST) w.on('blur', () => w.hide());
+  w.webContents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' }; });
+  w.on('closed', () => { windows.delete(view); if (view === 'wizard') closeAuthView(); });
+  log('window-open', { view, args });
+  return w;
+}
+
+function positionPanel(w: BrowserWindow) {
+  const b = tray?.getBounds();
+  const [pw, ph] = w.getSize();
+  const display = b && b.width ? screen.getDisplayNearestPoint({ x: b.x, y: b.y }) : screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  let x: number, y: number;
+  if (b && b.width) {
+    x = Math.round(b.x + b.width / 2 - pw / 2);
+    // Taskbar at the bottom (Windows): above the icon; menu bar at the top (macOS): below it.
+    y = b.y > wa.y + wa.height / 2 ? b.y - ph - 4 : b.y + b.height + 4;
+  } else {
+    // Linux (no tray geometry over StatusNotifierItem): top-right corner of the work area.
+    x = wa.x + wa.width - pw - 8; y = wa.y + 8;
+  }
+  x = Math.min(Math.max(x, wa.x + 4), wa.x + wa.width - pw - 4);
+  y = Math.min(Math.max(y, wa.y + 4), wa.y + wa.height - ph - 4);
+  w.setPosition(x, y);
+}
+
+// ---------------------------------------------------------------- tray
+let tray: Tray | undefined;
+let lastMenu: TrayItem[] = [];
+
+function trayInput() {
+  return { status: hub.status, connected: hub.connected, activity: hub.activity, onboarding: !config.get().account };
+}
+
+function toElectronMenu(items: TrayItem[]): MenuItemConstructorOptions[] {
+  return items.map(i => i.separator ? { type: 'separator' as const } : {
+    label: i.label, enabled: i.enabled ?? true,
+    submenu: i.submenu ? toElectronMenu(i.submenu) : undefined,
+    click: i.action ? () => void trayAction(i.action!) : undefined,
+  });
+}
+
+function updateTray() {
+  if (!tray) return;
+  const input = trayInput();
+  const kind = input.onboarding ? 'ok' : statusView(hub.status, hub.connected, hub.conflicts).kind;
+  tray.setImage(nativeImage.createFromBuffer(iconPng(process.platform === 'darwin' ? 18 : 22, kind)));
+  tray.setToolTip(tooltip(input));
+  lastMenu = TRAY_MODE === 'menu' ? buildLinuxMenu(input) : buildPanelContextMenu(input);
+  const menu = Menu.buildFromTemplate(toElectronMenu(lastMenu));
+  if (TRAY_MODE === 'menu') tray.setContextMenu(menu);
+  else if (process.platform === 'linux') tray.setContextMenu(menu); // SNI needs a menu to show the icon
+  else trayContextMenu = menu;
+}
+let trayContextMenu: Menu | undefined;
+
+function createTray() {
+  tray = new Tray(nativeImage.createFromBuffer(iconPng(22)));
+  if (TRAY_MODE === 'panel') {
+    tray.on('click', () => togglePanel());
+    tray.on('right-click', () => { if (trayContextMenu) tray!.popUpContextMenu(trayContextMenu); });
+  }
+  updateTray();
+  log('tray-created', { mode: TRAY_MODE });
+}
+
+function togglePanel() {
+  const w = windows.get('panel');
+  if (w && !w.isDestroyed() && w.isVisible()) { w.hide(); return; }
+  openView('panel');
+}
+
+async function trayAction(a: TrayAction) {
+  log('tray-action', { action: a });
+  switch (a) {
+    case 'open-drive': return uiAction({ type: 'open-drive' });
+    case 'apps': return uiAction({ type: 'apps' });
+    case 'activity': return openView('activity');
+    case 'conflicts': return openView('conflict');
+    case 'pause': return client.call('pause').catch(e => log('rpc-error', { method: 'pause', error: String(e) }));
+    case 'resume': return client.call('resume').catch(e => log('rpc-error', { method: 'resume', error: String(e) }));
+    case 'prefs': return openView('preferences');
+    case 'panel': return openView('panel');
+    case 'wizard': return openView('wizard');
+    case 'restart-service': return restartService();
+    case 'quit': return app.quit();
+  }
+}
+
+// ---------------------------------------------------------------- actions
+function appUrl(slug: string): string | undefined {
+  const acc = config.get().account;
+  if (!acc) return undefined;
+  const u = new URL(acc.url);
+  const [first, ...rest] = u.hostname.split('.');
+  return `${u.protocol}//${first}-${slug}.${rest.join('.')}${u.port ? `:${u.port}` : ''}/`;
+}
+
+async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unknown> {
+  log('ui-action', { type: a.type });
+  switch (a.type) {
+    case 'open-drive': {
+      const mp = config.get().mountPoint;
+      if (fs.existsSync(mp)) return shell.openPath(mp);
+      const url = appUrl('drive');
+      return url ? shell.openExternal(url) : undefined;
+    }
+    case 'apps': { const url = appUrl('home'); return url ? shell.openExternal(url) : undefined; }
+    case 'open-twake': { const acc = config.get().account; return acc ? shell.openExternal(acc.url) : undefined; }
+    case 'open-prefs': return void openView('preferences', a.tab ? { tab: a.tab } : {});
+    case 'open-conflicts': return void openView('conflict', a.id !== undefined ? { id: String(a.id) } : {});
+    case 'open-activity': return void openView('activity');
+    case 'close': return BrowserWindow.fromWebContents(sender!)?.close();
+    case 'restart-service': return restartService();
+    case 'open-logs': return shell.openPath(LOG_DIR);
+    case 'diagnostic': {
+      const file = path.join(LOG_DIR, `diagnostic-${Date.now()}.json`);
+      const s = uiState();
+      fs.writeFileSync(file, JSON.stringify({ app: s.appVersion, electron: process.versions.electron, platform: process.platform, release: os.release(),
+        service: s.serviceDescription, connected: s.connected, status: s.status, keyring: s.keyringBackend, config: { ...s.config, account: s.config.account ? { url: s.config.account.url } : null } }, null, 2), { mode: 0o600 });
+      shell.showItemInFolder(file);
+      return file;
+    }
+    case 'open-path': {
+      const p = path.join(config.get().mountPoint, a.path);
+      return fs.existsSync(p) ? shell.openPath(p) : undefined;
+    }
+    case 'open-url': return /^https:\/\//.test(a.url) ? shell.openExternal(a.url) : undefined;
+    case 'logout': return logout();
+    case 'quit': return app.quit();
+  }
+}
+
+async function logout() {
+  const acc = config.get().account;
+  const sec = secrets.load();
+  if (acc && sec) {
+    try { await revokeClient(acc.url, sec.client_id, sec.registration_access_token); log('oauth-revoked', { url: acc.url }); }
+    catch (e) { log('oauth-revoke-failed', { error: String(e) }); }
+  }
+  secrets.clear();
+  config.set({ account: null });
+  for (const [v, w] of windows) if (v !== 'wizard') w.close();
+  updateTray();
+  openView('wizard');
+}
+
+// ---------------------------------------------------------------- OAuth (wizard step 2)
+let authView: WebContentsView | undefined;
+let authFlow: { url: string; client: OAuthClient; state: string; verifier: string; sender: Electron.WebContents } | undefined;
+
+function sendWizard(ev: WizardEvent) {
+  const w = windows.get('wizard');
+  if (w && !w.isDestroyed()) w.webContents.send(IPC.wizEvent, ev);
+}
+
+function closeAuthView() {
+  const w = windows.get('wizard');
+  if (authView) {
+    if (w && !w.isDestroyed()) w.contentView.removeChildView(authView);
+    authView.webContents.close();
+    authView = undefined;
+  }
+  authFlow = undefined;
+}
+
+async function startAuth(url: string, bounds: Bounds, sender: Electron.WebContents) {
+  closeAuthView();
+  const deviceName = `Twake Desktop NG (${os.hostname()})`;
+  const oauthClient = await registerClient(url, deviceName, app.getVersion());
+  const pkce = makePkce();
+  const state = crypto.randomBytes(16).toString('hex');
+  authFlow = { url, client: oauthClient, state, verifier: pkce.verifier, sender };
+  log('oauth-registered', { url, client_id: oauthClient.client_id });
+  // Separate, in-memory session: the Twake login cookie is not kept by the app.
+  const ses = session.fromPartition('twake-oauth');
+  ses.webRequest.onBeforeRequest({ urls: [`${new URL(REDIRECT_URI).origin}/*`] }, (details, cb) => {
+    cb({ cancel: true });
+    if (!authFlow) return;
+    const res = parseCallback(details.url, authFlow.state);
+    if (res) void finishAuth(res);
+  });
+  authView = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true } });
+  const w = windows.get('wizard')!;
+  w.contentView.addChildView(authView);
+  authView.setBounds(bounds);
+  authView.webContents.on('did-navigate', (_e, u) => sendWizard({ type: 'auth-url', url: u }));
+  const target = authorizeUrl(url, oauthClient.client_id, state, pkce.challenge);
+  sendWizard({ type: 'auth-url', url: target });
+  await authView.webContents.loadURL(target);
+}
+
+async function finishAuth(res: { code: string } | { error: string }) {
+  const flow = authFlow!;
+  closeAuthView();
+  if ('error' in res) { sendWizard({ type: 'auth-error', message: res.error }); log('oauth-error', { error: res.error }); return; }
+  try {
+    const tokens = await exchangeCode(flow.url, flow.client, res.code, flow.verifier);
+    secrets.save({
+      client_id: flow.client.client_id, client_secret: flow.client.client_secret,
+      registration_access_token: flow.client.registration_access_token,
+      access_token: tokens.access_token, refresh_token: tokens.refresh_token, scope: tokens.scope,
+    });
+    const check = await checkAddress(flow.url);
+    const account = { url: flow.url, name: check.name, clientId: flow.client.client_id, deviceName: flow.client.client_name };
+    config.set({ account });
+    log('oauth-done', { url: flow.url, client_id: flow.client.client_id, scope: tokens.scope, keyring: secrets.backend() });
+    sendWizard({ type: 'auth-done', account });
+    updateTray();
+  } catch (e) {
+    log('oauth-error', { error: String(e) });
+    sendWizard({ type: 'auth-error', message: (e as Error).message });
+  }
+}
+
+// ---------------------------------------------------------------- IPC
+function registerIpc() {
+  ipcMain.handle(IPC.rpc, async (_e, method: MethodName, params: unknown): Promise<RpcReply<unknown>> => {
+    if (!METHODS.includes(method)) return { ok: false, error: { code: -32601, message: `method not allowed: ${method}` } };
+    try { return { ok: true, result: await client.call(method, params as never) }; }
+    catch (e) { return { ok: false, error: { code: e instanceof RpcError ? e.code : undefined, message: (e as Error).message } }; }
+  });
+  ipcMain.handle(IPC.getState, e => uiState(windowArgs.get(e.sender.id)));
+  ipcMain.handle(IPC.setConfig, (_e, patch: Partial<UiConfig>) => {
+    const c = config.set(patch);
+    if ('launchAtLogin' in patch) applyLaunchAtLogin(c.launchAtLogin);
+    broadcastState();
+    return c;
+  });
+  ipcMain.handle(IPC.action, (e, a: UiAction) => uiAction(a, e.sender));
+  ipcMain.handle(IPC.disk, () => diskInfo(config.get().mountPoint));
+  ipcMain.handle(IPC.net, () => netCheck(config.get().account?.url));
+  ipcMain.handle(IPC.wizCheck, (_e, addr: string) => checkAddress(addr));
+  ipcMain.handle(IPC.wizStartAuth, async (e, url: string, bounds: Bounds) => {
+    try { await startAuth(url, bounds, e.sender); }
+    catch (err) { log('oauth-error', { error: String(err) }); sendWizard({ type: 'auth-error', message: (err as Error).message }); }
+  });
+  ipcMain.handle(IPC.wizBounds, (_e, b: Bounds) => authView?.setBounds(b));
+  ipcMain.handle(IPC.wizCancel, () => closeAuthView());
+  ipcMain.handle(IPC.wizChecks, () => systemChecks());
+  ipcMain.handle(IPC.wizFolder, async (e, current: string) => {
+    const w = BrowserWindow.fromWebContents(e.sender)!;
+    const r = await dialog.showOpenDialog(w, { defaultPath: current, properties: ['openDirectory', 'createDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  ipcMain.handle(IPC.wizFinish, async (_e, c: { mountPoint: string; offlineMode: UiConfig['offlineMode']; pinned: string[]; launchAtLogin: boolean }) => {
+    config.set({ mountPoint: c.mountPoint, offlineMode: c.offlineMode, launchAtLogin: c.launchAtLogin });
+    applyLaunchAtLogin(c.launchAtLogin);
+    // "Tout garder hors ligne" = pin the Drive root; otherwise pin the chosen folders.
+    const targets = c.offlineMode === 'keep_all' ? ['/'] : c.pinned;
+    for (const p of targets) await client.call('pin', { path: p }).catch(e => log('rpc-error', { method: 'pin', path: p, error: String(e) }));
+    log('wizard-finished', { offlineMode: c.offlineMode, pinned: targets });
+    updateTray();
+  });
+}
+
+function applyLaunchAtLogin(enabled: boolean) {
+  if (TEST) return; // never touch the session of the machine running the tests
+  try { setLaunchAtLogin(enabled, process.execPath, o => app.setLoginItemSettings(o)); } catch (e) { log('autostart-failed', { error: String(e) }); }
+}
+
+// ---------------------------------------------------------------- lifecycle
+if (!TEST && !app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', () => openView(config.get().account ? (TRAY_MODE === 'panel' ? 'panel' : 'activity') : 'wizard'));
+app.on('window-all-closed', () => { /* keep running in the tray */ });
+
+app.whenReady().then(async () => {
+  secrets = new SecretStore(USER_DATA, safeStorage);
+  log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE, trayMode: TRAY_MODE, keyring: secrets.backend() });
+  registerIpc();
+  await startMock();
+  client.start();
+  createTray();
+  const acc = config.get().account;
+  if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
+  else if (!acc) openView('wizard');
+  else if (process.platform === 'linux' && !argv.includes('--hidden') && !(await hasTrayHost())) {
+    // Pure GNOME without the AppIndicator extension: no tray icon, show the Activity window.
+    openView('activity');
+  }
+  if (TEST) {
+    (globalThis as Record<string, unknown>).__tdesk = {
+      openView: (v: ViewName, args?: Record<string, string>) => { openView(v, args); return true; },
+      trayMenu: () => lastMenu,
+      trayAction: (a: TrayAction) => trayAction(a),
+      mock: (method: string, params?: Record<string, unknown>) => mock?.handle(method, params),
+      state: () => uiState(),
+      secretsFile: () => secrets.file,
+      userData: USER_DATA,
+    };
+  }
+});
+
+app.on('before-quit', () => { client.stop(); void mockServer?.close(); mock?.dispose(); log('quit'); });

@@ -125,5 +125,5 @@ case "$cmd" in
     tok="$(cli instances token-oauth "$d" "$cid" "$scope")"
     python3 -c 'import json,sys; print(json.dumps({"instance": sys.argv[1], "client_id": sys.argv[2], "access_token": sys.argv[3]}))' "https://$d" "$cid" "$tok"
     ;;
-  *) sed -n '2,17p' "$0" ;;
+  *) sed -n '2,21p' "$0" ;;
 esac

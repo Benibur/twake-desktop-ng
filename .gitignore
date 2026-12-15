@@ -5,3 +5,5 @@ core/target/
 infra/datasets/large/tree/
 .claude/
 .tdesk-out/
+app/dist/
+app/test-results/

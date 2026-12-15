@@ -11,6 +11,7 @@ allowBuilds:
   esbuild: true
   highlight.js: false
 # cozy-ui depends on a git fork of mui-bottom-sheet; pnpm 12 refuses git sub-dependencies
-# (blockExoticSubdeps). The app never uses BottomSheet: take the registry release instead.
+# (blockExoticSubdeps) and the registry release pulls react-spring, react-native and three.js.
+# The app never renders a BottomSheet: replace it with a local stub.
 overrides:
-  mui-bottom-sheet: 1.0.3
+  mui-bottom-sheet: link:./app/stubs/mui-bottom-sheet

@@ -8,6 +8,15 @@
   "main": "dist/main/main.cjs",
   "type": "module",
   "packageManager": "pnpm@12.4.2",
+  "scripts": {
+    "setup": "node node_modules/electron/install.js",
+    "build": "node scripts/build-main.mjs && vite build",
+    "typecheck": "tsc -p .",
+    "test": "vitest run",
+    "start": "electron . --no-sandbox",
+    "mock": "node dist/main/mock-service.cjs",
+    "e2e": "node tests/e2e/run-e2e.mjs"
+  },
   "devDependencies": {
     "@linagora/twake-css": "^1.4.0",
     "@linagora/twake-icons": "^3.4.0",
@@ -18,9 +27,12 @@
     "@vitejs/plugin-react": "^6.3.1",
     "cozy-device-helper": "^4.0.6",
     "cozy-intent": "^2.31.4",
+    "cozy-logger": "^1.18.3",
     "cozy-ui": "^148.0.0",
     "electron": "^45.7.0",
     "esbuild": "^0.28.2",
+    "lodash": "^4.18.1",
+    "prop-types": "^15.8.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "twake-i18n": "^0.8.1",

@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest';
+import { describeActivity, describeOp, formatBytes, formatDuration, formatRelative, statusView } from '../../src/shared/present';
+import { buildLinuxMenu, buildPanelContextMenu } from '../../src/shared/trayMenu';
+import { buildScenario, SCENARIOS } from '../../src/service/mock/scenarios';
+
+const NOW = new Date(2026, 11, 15, 14, 0, 0).getTime() / 1000;
+const nb = (s: string) => s.replace(/ /g, ' ');
+
+describe('formatting', () => {
+  it('formats sizes in French binary units', () => {
+    expect(nb(formatBytes(48.2 * 1024 ** 3))).toBe('48,2 Go');
+    expect(nb(formatBytes(620 * 1024 ** 2))).toBe('620 Mo');
+    expect(nb(formatBytes(51 * 1024))).toBe('51 Ko');
+    expect(nb(formatBytes(1))).toBe('1 octet');
+    expect(formatBytes(undefined)).toBe('—');
+  });
+  it('formats relative times and durations', () => {
+    expect(formatRelative(NOW - 10, NOW)).toBe('à l\'instant');
+    expect(nb(formatRelative(NOW - 25 * 60, NOW))).toBe('il y a 25 min');
+    expect(formatRelative(NOW - 4 * 3600, NOW)).toBe('10:00');
+    expect(formatRelative(NOW - 24 * 3600, NOW)).toBe('hier');
+    expect(nb(formatDuration(112 * 60))).toBe('1 h 52');
+    expect(nb(formatDuration(20))).toBe('20 s');
+  });
+});
+
+describe('status header per scenario (mockup texts)', () => {
+  const view = (name: (typeof SCENARIOS)[number]) => {
+    const d = buildScenario(name, NOW);
+    return statusView(d.status, true, d.conflicts, NOW);
+  };
+  it('matches the mockup', () => {
+    expect(view('up_to_date')).toMatchObject({ kind: 'ok', title: 'Votre Drive est à jour' });
+    expect(nb(view('up_to_date').sub)).toBe('Dernière synchronisation il y a 2 min');
+    expect(view('syncing')).toMatchObject({ kind: 'sync', title: 'Synchronisation… 3 éléments' });
+    expect(nb(view('syncing').sub)).toBe('Envoi de 7,9 Mo · environ 20 s');
+    expect(view('offline')).toMatchObject({ kind: 'offline', title: 'Hors ligne', sub: 'Depuis 12:12 · 3 modifications en attente' });
+    expect(view('conflict')).toMatchObject({ kind: 'conflict', title: '2 conflits à résoudre', sub: 'Le reste est à jour' });
+    expect(view('error')).toMatchObject({ kind: 'error', title: 'Synchronisation bloquée' });
+    expect(view('error').banner?.action?.id).toBe('free-space');
+    expect(view('paused')).toMatchObject({ kind: 'paused', title: 'Synchronisation en pause' });
+    expect(nb(view('paused').sub)).toBe('Reprise automatique dans 1 h 52');
+  });
+  it('shows "Service arrêté" when the service is unreachable', () => {
+    expect(statusView(null, false)).toMatchObject({ kind: 'stopped', title: 'Service arrêté' });
+  });
+});
+
+describe('rows', () => {
+  it('describes activity entries of twake-sync and proposed kinds', () => {
+    expect(describeActivity({ id: 1, at: NOW - 120, kind: 'uploaded', data: { path: '/Projets/Lancement 2027/Plan de lancement.docx' } }, NOW))
+      .toMatchObject({ name: 'Plan de lancement.docx', icon: 'check', kind: 'docx' });
+    expect(describeActivity({ id: 2, at: NOW, kind: 'offline_read', data: { path: '/a/Cahier.pdf' } }, NOW).meta).toContain('non téléchargé');
+    expect(describeActivity({ id: 3, at: NOW, kind: 'pause', data: {} }, NOW).name).toBe('Pause');
+    expect(describeActivity({ id: 4, at: NOW, kind: 'quota_exceeded', data: { path: '/x.bin' } }, NOW).icon).toBe('error');
+  });
+  it('describes queued ops with progress', () => {
+    const r = describeOp({ id: 1, kind: 'upload', state: 'running', attempts: 0, item_path: '/a/b.pptx', size: 100, progress_bytes: 45 });
+    expect(r.progress).toBe(45);
+    expect(describeOp({ id: 2, kind: 'mkdir', state: 'queued', attempts: 0, item_path: '/a/Visuels' }).kind).toBe('folder');
+  });
+});
+
+describe('tray menu', () => {
+  const labels = (items: ReturnType<typeof buildLinuxMenu>) => items.map(i => (i.separator ? '---' : i.label));
+  it('builds the Linux menu of the mockup', () => {
+    const d = buildScenario('conflict', NOW);
+    const m = buildLinuxMenu({ status: d.status, connected: true, activity: d.activity.map((a, i) => ({ ...a, id: i + 1 })), now: NOW });
+    expect(labels(m).map(l => nb(l ?? ''))).toEqual([
+      '2 conflits à résoudre', '48,2 Go utilisés sur 100 Go', '---', 'Ouvrir Twake Drive', 'Applications Twake', 'Activité récente',
+      'Résoudre 2 conflits…', '---', 'Mettre en pause la synchronisation', 'Préférences…', '---', 'Quitter Twake Desktop NG',
+    ]);
+    const sub = m.find(i => i.label === 'Activité récente')!.submenu!;
+    expect(sub.at(-1)).toMatchObject({ label: 'Afficher toute l\'activité…', action: 'activity' });
+  });
+  it('switches pause / resume and shows ✓ when up to date', () => {
+    const p = buildScenario('paused', NOW);
+    expect(labels(buildLinuxMenu({ status: p.status, connected: true, activity: [], now: NOW }))).toContain('Reprendre la synchronisation');
+    const ok = buildScenario('up_to_date', NOW);
+    expect(buildLinuxMenu({ status: ok.status, connected: true, activity: [], now: NOW })[0].label).toBe('✓ Votre Drive est à jour');
+  });
+  it('offers to restart a stopped service, and only the wizard before onboarding', () => {
+    const m = buildLinuxMenu({ status: null, connected: false, activity: [] });
+    expect(m[0].label).toBe('Service arrêté');
+    expect(m.some(i => i.action === 'restart-service')).toBe(true);
+    expect(m.some(i => i.action === 'pause')).toBe(false);
+    expect(buildLinuxMenu({ status: null, connected: false, activity: [], onboarding: true }).filter(i => i.action).map(i => i.action)).toEqual(['wizard', 'quit']);
+    expect(buildPanelContextMenu({ status: null, connected: true, activity: [] }).map(i => i.action).filter(Boolean)).toEqual(['panel', 'prefs', 'quit']);
+  });
+});

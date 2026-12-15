@@ -53,7 +53,7 @@ export type UiAction =
   | { type: 'open-drive' } | { type: 'apps' } | { type: 'open-twake' }
   | { type: 'open-prefs'; tab?: PrefsTab } | { type: 'open-conflicts'; id?: number } | { type: 'open-activity' }
   | { type: 'close' } | { type: 'restart-service' } | { type: 'open-logs' } | { type: 'diagnostic' }
-  | { type: 'open-path'; path: string } | { type: 'logout' } | { type: 'quit' };
+  | { type: 'open-path'; path: string } | { type: 'open-url'; url: string } | { type: 'logout' } | { type: 'quit' };
 
 export type WizardEvent =
   | { type: 'auth-url'; url: string }
