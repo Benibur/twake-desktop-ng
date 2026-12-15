@@ -16,7 +16,7 @@ import { MockService, serveMock } from '../service/mock/server';
 import type { ScenarioName } from '../service/mock/scenarios';
 import { IPC } from '../shared/ipc';
 import type { AppsList, Bounds, PrefsTab, RpcReply, TwakeApp, UiAction, UiConfig, UiState, ViewName, WizardEvent } from '../shared/ipc';
-import { deviceName, statusView } from '../shared/present';
+import { deviceName, driveMoveNotice, statusView } from '../shared/present';
 import { buildLinuxMenu, buildPanelContextMenu, tooltip } from '../shared/trayMenu';
 import type { TrayAction, TrayItem } from '../shared/trayMenu';
 import { AccountStore, binaryRunner } from './account';
@@ -168,6 +168,7 @@ client.on('event', (ev: ServiceEvent) => {
   } else if (ev.type === 'activity') {
     hub.activity = [ev.entry, ...hub.activity.filter(a => a.id !== ev.entry.id)].slice(0, 50);
     if (ev.entry.kind === 'conflict') notifyConflict(ev.entry);
+    else if (ev.entry.kind === 'moved_to_drive') notifyDriveMove(ev.entry);
   } else if (ev.type === 'conflicts') {
     hub.conflicts = ev.conflicts;
   }
@@ -186,6 +187,15 @@ function notifyConflict(entry: ActivityEntry) {
   n.on('click', () => openView('conflict'));
   n.show();
   log('notification', { kind: 'conflict', path: entry.data.path });
+}
+
+/** Move into a shared drive of another instance (C.2): who gets access, history left behind. */
+function notifyDriveMove(entry: ActivityEntry) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ ...driveMoveNotice(entry), icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) });
+  n.on('click', () => openView('activity'));
+  n.show();
+  log('notification', { kind: 'moved_to_drive', path: entry.data.path, drive: entry.data.drive });
 }
 
 async function restartService() {
