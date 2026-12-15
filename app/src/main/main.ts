@@ -16,7 +16,7 @@ import { MockService, serveMock } from '../service/mock/server';
 import type { ScenarioName } from '../service/mock/scenarios';
 import { IPC } from '../shared/ipc';
 import type { AppsList, Bounds, PrefsTab, RpcReply, TwakeApp, UiAction, UiConfig, UiState, ViewName, WizardEvent } from '../shared/ipc';
-import { statusView } from '../shared/present';
+import { deviceName, statusView } from '../shared/present';
 import { buildLinuxMenu, buildPanelContextMenu, tooltip } from '../shared/trayMenu';
 import type { TrayAction, TrayItem } from '../shared/trayMenu';
 import { AccountStore, binaryRunner } from './account';
@@ -487,8 +487,7 @@ function closeAuthView() {
 
 async function startAuth(url: string, bounds: Bounds, sender: Electron.WebContents) {
   closeAuthView();
-  const deviceName = `Twake Desktop NG (${os.hostname()})`;
-  const oauthClient = await registerClient(url, deviceName, app.getVersion());
+  const oauthClient = await registerClient(url, deviceName(os.hostname()), app.getVersion());
   const pkce = makePkce();
   const state = crypto.randomBytes(16).toString('hex');
   authFlow = { url, client: oauthClient, state, verifier: pkce.verifier, sender };

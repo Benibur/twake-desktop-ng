@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { deviceName } from '../../src/shared/present';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, normalizeAddress, parseCallback, REDIRECT_URI, registerClient, revokeClient } from '../../src/main/oauth';
 import { AccountStore } from '../../src/main/account';
 import type { Runner } from '../../src/main/account';
@@ -29,6 +30,12 @@ describe('addresses', () => {
 });
 
 describe('OAuth flow', () => {
+  it('names the device « Twake Desktop NG (<machine>) » (3.1)', () => {
+    expect(deviceName('ben-laptop')).toBe('Twake Desktop NG (ben-laptop)');
+    expect(deviceName('DESKTOP-7Q2K')).toBe('Twake Desktop NG (DESKTOP-7Q2K)');
+    expect(deviceName('Bens-MacBook-Pro.local')).toBe('Twake Desktop NG (Bens-MacBook-Pro)');
+    expect(deviceName('')).toBe('Twake Desktop NG');
+  });
   it('builds the authorize URL with PKCE S256', () => {
     const p = makePkce();
     expect(crypto.createHash('sha256').update(p.verifier).digest('base64url')).toBe(p.challenge);

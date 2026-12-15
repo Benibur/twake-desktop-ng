@@ -191,3 +191,10 @@ export function quotaLine(status: SyncStatus | null): string | undefined {
   if (!q) return undefined;
   return q.total_bytes ? `${formatBytes(q.used_bytes)} utilisés sur ${formatBytes(q.total_bytes)}` : `${formatBytes(q.used_bytes)} utilisés`;
 }
+
+/** Name of this device in the Twake account (Paramètres › Appareils): « Twake Desktop NG (<machine>) »
+ *  (Ben, 2026-12-15, 3.1). macOS host names end with ".local": dropped. */
+export function deviceName(hostname: string): string {
+  const host = hostname.trim().replace(/\.local$/i, '');
+  return host ? `Twake Desktop NG (${host})` : 'Twake Desktop NG';
+}
