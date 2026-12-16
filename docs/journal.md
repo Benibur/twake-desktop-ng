@@ -746,3 +746,35 @@ Objectif : combler les écarts Windows (service `twake-vfs`, éditeur Office, fe
   relecture des flux à la migration v4).
 - Non vérifié : Windows (`twake-vfs` n'a pas encore `files.query`), macOS, `<video>`, jeu `large`, migration v4 d'une
   vraie base existante, retrait des fichiers d'une ancienne version de Drive en conditions réelles (tests unitaires).
+
+## 2026-12-16 (soir) — Batteries de tests documentées, cas particuliers de synchro
+
+Demande de Ben : « des batteries de tests bien documentées, qu'on agrandit progressivement pour couvrir les risques de
+régression et explorer les cas particuliers ».
+- **Catalogue** `docs/tests/catalogue.md` : les 20 suites (quoi, comment, où, durée, données), matrice des risques
+  (13 domaines : couvert / manques), bogues à trier, et 47 cas particuliers recensés dans les scénarios de
+  cozy-desktop et nos ADR (couvert / non couvert). **Conventions** `docs/tests/conventions.md` : nommage
+  (`EDGE-<DOMAINE>-<NN>`, `BUG-<SUITE>-<n>`), étiquettes, échecs connus (xfail / XPASS), « chaque bogue corrigé a son
+  test de non-régression », où ajouter un test. Rubrique « Tests » ajoutée au site de docs.
+- **`bin/test`** : `fast` (lint, `cargo test`, clippy, typecheck + Vitest : 3-5 min), `core`, `e2e`, `all`, ou des
+  suites nommées ; verrou `flock /tmp/tdesk-e2e.lock` pris suite par suite (les autres sessions passent entre deux),
+  tableau récapitulatif à la fin. Les suites destructives ou des VM restent hors `all`.
+- **Cas particuliers** `tests/core/edge.py` (`ONLY=edge tests/core/run.sh`), 35 scénarios contre une instance
+  **`edge`** dédiée et vide (`bin/stack reset edge`, ajoutée à `bin/stack`) : pour ne jamais toucher aux jeux
+  partagés et pouvoir révoquer, vider la corbeille, remplir le disque. Divergence déterministe : service en
+  `--poll 0 --no-realtime`, `pause` → changements des deux côtés → `resume`. Disques de données et de cache sur des
+  tmpfs de taille fixe (scénarios disque plein). Chaque scénario se termine par base locale == montage == serveur.
+- Résultat : 29 réussis et 6 échecs connus (dernier passage complet par `bin/test core-edge` : suite verte, 3 min
+  plus l'attente du verrou), **7 bogues** trouvés. Corrigé (petit, évident) : **BUG-EDGE-7** — un `rm` dans le montage
+  pouvait répondre EIO (« database is locked ») juste après un envoi : transactions SQLite différées → `IMMEDIATE`,
+  test de non-régression qui échoue sans la correction. Marqués « échec connu », à trier : BUG-EDGE-5 (erreur 500 →
+  opération « failed » pour toujours, sans avertissement, fichier illisible dans le montage), BUG-EDGE-3 (déplacements
+  croisés → les deux dossiers disparaissent du montage), BUG-EDGE-2 (échange de noms → deux copies « conflit »),
+  BUG-EDGE-4 (`rm -r` vs modification serveur → version serveur à la corbeille), BUG-EDGE-6 (restauration parallèle
+  fichier + dossier → dossier « F (n) » en double), BUG-EDGE-1 (bit exécutable non envoyé).
+- Constats : la stack de test refuse les noms de plus de ~245 octets (HTTP 500, stockage disque) ; le seuil d'espace
+  libre du cache (1 Go) vide le cache en continu sur un petit disque ; disque plein → EIO et non ENOSPC.
+- Vérifié : `bin/test fast` (lint, cargo test 67, clippy, 83 tests Vitest) ; `bin/test core-edge` complet ; suite
+  `tests/core/run.sh` par défaut verte (lancée par erreur sans `ONLY` lors du premier essai : 0 échec).
+  Non vérifié : `bin/test core` et `bin/test e2e` complets par `bin/test` (suites existantes inchangées, d'autres agents
+  les faisaient tourner au même moment) ; rien dans les VM.
