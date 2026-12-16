@@ -285,6 +285,7 @@ fn tree_list(store: &Store, params: &Value) -> Result<Value, RpcError> {
             "type": if c.is_dir() { "directory" } else { "file" }, "pinned": pinned,
             "pinned_by_parent": inherited && !c.pinned, "dir_id": dir.id, "rev": c.rev,
             "md5": c.md5, "mime": c.mime, "mtime": c.mtime});
+        add_meta(store, &c, &mut v)?;
         if c.is_dir() {
             let s = store.subtree_stats(&c.id)?;
             v["size"] = json!(s.bytes);
@@ -310,6 +311,40 @@ fn tree_list(store: &Store, params: &Value) -> Result<Value, RpcError> {
                 (false, false) => "none",
             });
         }
+        out.push(v);
+    }
+    Ok(json!(out))
+}
+
+/// Favourite flag and references of the server document (`favorite`, `referenced_by`):
+/// favourites and sharings of the Drive window offline (lot 8).
+fn add_meta(store: &Store, n: &Node, v: &mut Value) -> Result<(), RpcError> {
+    let m = store.file_meta(&n.id)?;
+    v["favorite"] = json!(m.favorite);
+    v["referenced_by"] = json!(m.referenced_by);
+    Ok(())
+}
+
+/// `files.query {view, limit?, offset?, ref_type?}`: the views of Twake Drive that are not a
+/// folder, for the Drive window offline (lot 8). `recent`: files of the personal drive, most
+/// recently modified first; `favorites`: favourites; `referenced`: items with references
+/// (`ref_type`: only those of one type, e.g. `io.cozy.sharings`). Entries: the fields of
+/// `item.info` that describe the item (no `local_path`, `state`, lock).
+fn files_query(store: &Store, params: &Value) -> Result<Value, RpcError> {
+    let view: twake_core::views::FilesView = params["view"]
+        .as_str()
+        .ok_or_else(|| err(-32602, "expected \"view\": recent | favorites | referenced"))?
+        .parse()
+        .map_err(|e: twake_core::Error| err(-32602, e.to_string()))?;
+    let limit = params["limit"].as_u64().unwrap_or(50).min(1000) as usize;
+    let offset = params["offset"].as_u64().unwrap_or(0) as usize;
+    let mut out = Vec::new();
+    for n in store.files_view(view, params["ref_type"].as_str(), limit, offset)? {
+        let mut v = json!({"id": n.id, "path": store.path_of(&n)?, "name": n.name,
+            "type": if n.is_dir() { "directory" } else { "file" }, "size": n.size,
+            "dir_id": n.parent_id, "rev": n.rev, "md5": n.md5, "mime": n.mime, "mtime": n.mtime,
+            "pinned": store.is_pinned(&n)?, "available": !n.is_dir() && store.is_available(&n)?});
+        add_meta(store, &n, &mut v)?;
         out.push(v);
     }
     Ok(json!(out))
@@ -462,15 +497,15 @@ fn item_info(store: &Store, shared: &Shared, params: &Value) -> Result<Value, Rp
     // Lot 8 (Drive window offline): same fields as a `tree.list` entry, plus `available`.
     let pinned = store.is_pinned(&n)?;
     let available = !n.is_dir() && store.is_available(&n)?;
-    Ok(
-        json!({"id": n.id, "rev": n.rev, "path": path, "local_path": local_path,
+    let mut v = json!({"id": n.id, "rev": n.rev, "path": path, "local_path": local_path,
         "name": n.name, "type": if n.is_dir() { "directory" } else { "file" },
         "size": n.size, "md5": n.md5, "state": state,
         "dir_id": n.parent_id, "mime": n.mime, "mtime": n.mtime, "pinned": pinned, "available": available,
         "edit_lock": lock.map(|l| json!({"since": l.since, "until": l.until})),
         "held_rev": store.held_rev(&n.id)?,
-        "keep_fresh_until": store.keep_fresh_until(&n.id)?}),
-    )
+        "keep_fresh_until": store.keep_fresh_until(&n.id)?});
+    add_meta(store, &n, &mut v)?;
+    Ok(v)
 }
 
 fn dispatch(
@@ -561,6 +596,7 @@ fn dispatch(
             json!({"paused": pause, "paused_until": until})
         }
         "tree.list" => tree_list(store, params)?,
+        "files.query" => files_query(store, params)?,
         "item.info" => item_info(store, shared, params)?,
         "edit.begin" => {
             let n = target_any(store, shared, params)?;
