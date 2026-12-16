@@ -145,6 +145,11 @@ jobs:
       - name: Electron binary (win32-x64)
         working-directory: app
         run: node node_modules/electron/install.js
+      # x2t-wasm (offline Office editing, sha512 pinned in src/office/x2t.ts): shipped in resources\x2t by
+      # electron-builder.config.cjs when present; without it the local editor cannot open a document offline.
+      - name: x2t-wasm
+        working-directory: app
+        run: node scripts/fetch-x2t.mjs
       - name: Build the app
         working-directory: app
         run: |

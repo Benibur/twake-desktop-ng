@@ -7,8 +7,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const APP = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'); // (URL.pathname is wrong on Windows)
 const src = fs.readFileSync(path.join(APP, 'src/office/x2t.ts'), 'utf8');
 const version = src.match(/version: '([^']+)'/)[1];
 const sha512 = src.match(/sha512: '([0-9a-f]+)'/)[1];
@@ -31,7 +32,9 @@ if (got !== sha512) throw new Error(`x2t.zip sha512 mismatch: ${got}`);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'x2t-'));
 fs.writeFileSync(path.join(tmp, 'x2t.zip'), zip);
 fs.mkdirSync(path.join(tmp, 'out'));
-execFileSync('python3', ['-I', '-m', 'zipfile', '-e', path.join(tmp, 'x2t.zip'), path.join(tmp, 'out')]);
+// Windows (CI job windows-packages): the system's bsdtar reads zip files; elsewhere python3's zipfile.
+if (process.platform === 'win32') execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', path.join(tmp, 'x2t.zip'), '-C', path.join(tmp, 'out')]);
+else execFileSync('python3', ['-I', '-m', 'zipfile', '-e', path.join(tmp, 'x2t.zip'), path.join(tmp, 'out')]);
 const inner = fs.existsSync(path.join(tmp, 'out', 'x2t.wasm')) ? path.join(tmp, 'out') : path.join(tmp, 'out', 'x2t');
 fs.mkdirSync(dest, { recursive: true });
 for (const f of ['x2t.js', 'x2t.wasm']) fs.copyFileSync(path.join(inner, f), path.join(dest, f));
