@@ -676,3 +676,17 @@ Objectif : combler les écarts Windows (service `twake-vfs`, éditeur Office, fe
 - VM Windows laissée avec la version locale 0.1.2612160016 installée (assistant réel, `winui`), application lancée,
   réseau rétabli ; dossiers de test `/WinCheck-*` laissés dans `winui`. Dernier passage : 62/62 (`bin/deploy-windows
   --version 0.1.2612160016 --no-publish --checks`). La prochaine version de la CI publiée la remplacera par la mise à jour.
+
+## 2026-12-16 (nuit) — Écritures hors ligne dans Drive, Windows à niveau, x2t compilé par nous
+
+- **Lot 8, étape 2** fusionnée : écritures hors ligne dans la fenêtre Drive par le dossier Twake Drive (e2e 59/59).
+  Questions H.1-H.3.
+- **Windows** fusionné : parité de l'API de `twake-vfs` (verrou d'édition partagé `twake-core/editlock.rs`,
+  `cache.keep_fresh`, champs de `tree.list`), copies de conflit par le planificateur, x2t inclus dans l'installateur de
+  la CI (il manquait : pas d'édition hors ligne sous Windows), fenêtres d'applications ; 62/62 dans la VM.
+  `bin/build windows` construit l'installateur en local (wine).
+- **x2t** : construction reproductible fusionnée (`bin/build x2t`) ; le passage de l'application à notre x2t attend la
+  publication du binaire (question I.1, commit `53e7109` gardé sur sa branche).
+- CI : test du cycle de vie du service instable sur GitHub (ETXTBSY probable) → lancement du service réessayé ; fausse
+  alerte « jeton » dans la vérification Windows (liste des appareils connectés de Drive) → la vérification cherche des
+  valeurs de jeton. Toutes les suites e2e vertes sur main ; VM Ubuntu 0.1.2612160036 (17/17), Windows 0.1.2612160030.

@@ -60,3 +60,12 @@ collaboratif, bandeau « ouvrir sa version ») et F.3 (préférence « Édition 
   attendant, refuser au-delà de 200 Mo avec « disponible au retour du réseau ». (oui)
 - **H.3 Retour du réseau** : la fenêtre Drive attend jusqu'à 60 s que le service ait tout envoyé avant de se
   recharger (en pratique 1,7 s dans les tests). (oui)
+
+## Nouvelle question (x2t compilé par nous, nuit du 2026-12-16)
+
+- **I.1 Publier notre x2t.** x2t 10.0.0.169 est compilé depuis les sources officielles d'ONLYOFFICE (`bin/build x2t`,
+  23 min, versions épinglées, `infra/x2t-wasm/`) et passe tous les tests Office (55/55, 125 conversions). Pour que la
+  CI et les paquets l'utilisent, le fichier `x2t.zip` (20 Mo) doit être téléchargeable : proposition, une **« release »
+  GitHub** du dépôt public `Benibur/twake-desktop-ng` (binaire AGPL, sources = `infra/x2t-wasm` + étiquettes ONLYOFFICE
+  citées), adresse et empreinte sha512 inscrites dans `app/scripts/fetch-x2t.mjs`. Tant que ce n'est pas fait,
+  l'application garde le x2t de CryptPad. (oui, release GitHub)
