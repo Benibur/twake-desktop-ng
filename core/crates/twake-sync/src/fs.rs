@@ -73,11 +73,19 @@ pub struct TwakeFs {
     uid: u32,
     gid: u32,
     handles: Mutex<HashMap<u64, Arc<Handle>>>,
+    /// Listing of each open directory (`opendir` handle), taken at its first `readdir` (offset
+    /// 0, also after a `rewinddir`): the kernel reads a directory in chunks of about 100 entries,
+    /// and reading the children again for each chunk made a folder of 10 000 items quadratic
+    /// (`ls -R` of 110 000 items: 9 to 12 s instead of about 2).
+    dir_listings: Mutex<HashMap<u64, Arc<Vec<DirEntry>>>>,
     next_fh: AtomicU64,
     shared: Arc<Shared>,
     /// Entry/attribute validity given to the kernel.
     pub ttl: Duration,
 }
+
+/// One `readdir` entry: inode, type, local name.
+type DirEntry = (u64, FileType, String);
 
 fn errno_of(e: &Error) -> Errno {
     match e {
@@ -105,6 +113,7 @@ impl TwakeFs {
             uid,
             gid,
             handles: Mutex::new(HashMap::new()),
+            dir_listings: Mutex::new(HashMap::new()),
             next_fh: AtomicU64::new(1),
             shared,
             ttl: TTL,
@@ -217,6 +226,43 @@ impl TwakeFs {
             return;
         }
         let _ = std::fs::remove_file(path);
+    }
+
+    /// Entries of directory `ino` for `readdir`: ".", "..", then the visible children by name.
+    fn list_dir(&self, ino: INodeNo) -> Result<Vec<DirEntry>, Errno> {
+        let dir = match self.node(ino) {
+            Ok(n) if n.is_dir() => n,
+            Ok(_) => return Err(Errno::ENOTDIR),
+            Err(e) => return Err(e),
+        };
+        let store = self.store.lock().unwrap();
+        let parent_ino = match dir.parent_id.as_deref() {
+            Some(pid) if dir.id != ROOT_DIR_ID => store
+                .node_by_id(pid)
+                .ok()
+                .flatten()
+                .map(|p| p.ino)
+                .unwrap_or(1),
+            _ => 1,
+        };
+        let children = store.children(&dir.id).map_err(|e| {
+            tracing::error!("readdir: {e}");
+            Errno::EIO
+        })?;
+        drop(store);
+        let mut entries: Vec<DirEntry> = Vec::with_capacity(children.len() + 2);
+        entries.push((dir.ino, FileType::Directory, ".".into()));
+        entries.push((parent_ino, FileType::Directory, "..".into()));
+        entries.extend(children.into_iter().map(|c| {
+            let t = if c.is_dir() {
+                FileType::Directory
+            } else {
+                FileType::RegularFile
+            };
+            let name = twake_core::names::local_name(&c.name).into_owned();
+            (c.ino, t, name)
+        }));
+        Ok(entries)
     }
 
     fn node(&self, ino: INodeNo) -> Result<Node, Errno> {
@@ -965,52 +1011,57 @@ impl Filesystem for TwakeFs {
         }
     }
 
+    fn opendir(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
+        match self.node(ino) {
+            Ok(n) if n.is_dir() => {
+                let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
+                reply.opened(FileHandle(fh), FopenFlags::empty())
+            }
+            Ok(_) => reply.error(Errno::ENOTDIR),
+            Err(e) => reply.error(e),
+        }
+    }
+
+    fn releasedir(
+        &self,
+        _req: &Request,
+        _ino: INodeNo,
+        fh: FileHandle,
+        _flags: OpenFlags,
+        reply: ReplyEmpty,
+    ) {
+        self.dir_listings.lock().unwrap().remove(&fh.0);
+        reply.ok();
+    }
+
     fn readdir(
         &self,
         _req: &Request,
         ino: INodeNo,
-        _fh: FileHandle,
+        fh: FileHandle,
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        let dir = match self.node(ino) {
-            Ok(n) if n.is_dir() => n,
-            Ok(_) => return reply.error(Errno::ENOTDIR),
-            Err(e) => return reply.error(e),
+        let kept = if offset > 0 {
+            self.dir_listings.lock().unwrap().get(&fh.0).cloned()
+        } else {
+            None
         };
-        let store = self.store.lock().unwrap();
-        let parent_ino = match dir.parent_id.as_deref() {
-            Some(pid) if dir.id != ROOT_DIR_ID => store
-                .node_by_id(pid)
-                .ok()
-                .flatten()
-                .map(|p| p.ino)
-                .unwrap_or(1),
-            _ => 1,
+        let entries = match kept {
+            Some(e) => e,
+            None => match self.list_dir(ino) {
+                Ok(e) => {
+                    let e = Arc::new(e);
+                    if fh.0 != 0 {
+                        self.dir_listings.lock().unwrap().insert(fh.0, e.clone());
+                    }
+                    e
+                }
+                Err(e) => return reply.error(e),
+            },
         };
-        let children = match store.children(&dir.id) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!("readdir: {e}");
-                return reply.error(Errno::EIO);
-            }
-        };
-        drop(store);
-        let mut entries: Vec<(u64, FileType, String)> = vec![
-            (dir.ino, FileType::Directory, ".".into()),
-            (parent_ino, FileType::Directory, "..".into()),
-        ];
-        entries.extend(children.into_iter().map(|c| {
-            let t = if c.is_dir() {
-                FileType::Directory
-            } else {
-                FileType::RegularFile
-            };
-            let name = twake_core::names::local_name(&c.name).into_owned();
-            (c.ino, t, name)
-        }));
-        for (i, (ino, kind, name)) in entries.into_iter().enumerate().skip(offset as usize) {
-            if reply.add(INodeNo(ino), (i + 1) as u64, kind, name) {
+        for (i, (ino, kind, name)) in entries.iter().enumerate().skip(offset as usize) {
+            if reply.add(INodeNo(*ino), (i + 1) as u64, *kind, name) {
                 break;
             }
         }
