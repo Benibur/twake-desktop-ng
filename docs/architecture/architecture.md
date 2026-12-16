@@ -418,6 +418,9 @@ plus une création, et l'historique des versions serait perdu. Les fichiers temp
 | renommé ou déplacé | renommé ou déplacé autrement | le nom du serveur l'emporte ; le nom local est proposé à l'utilisateur |
 | créé | créé avec le même nom (autre fichier) | suffixe de conflit sur la version locale |
 | déplacé dans un dossier | dossier supprimé | restaurer le dossier parent |
+| dossier supprimé (`rm -r`) | un fichier dedans modifié | le fichier **et ses dossiers** reviennent, à leur place ; les autres éléments supprimés le restent (_2026-12-16_, BUG-EDGE-4) |
+| A déplacé dans B | B déplacé dans A (cycle) | l'arborescence du serveur l'emporte : le déplacement local est annulé, signalé (`move_cancelled`) ; rien ne disparaît (_2026-12-16_, BUG-EDGE-3) |
+| modifié | dossier parent et fichier mis à la corbeille | seul le dossier le plus haut est restauré (il ramène son contenu), puis la modification part (_2026-12-16_, BUG-EDGE-6) |
 
 ### 4.5 Conflits : rien n'est perdu
 
@@ -447,6 +450,20 @@ l'opération au planificateur, qui la traite comme un conflit potentiel.
   déjà pris) → suffixe ; 413 (quota) → erreur signalée à l'utilisateur, l'opération reste en attente ;
   403 → droits insuffisants (dossier partagé en lecture seule), signalé. Nouvelles tentatives avec
   délai croissant.
+- _Précisé le 2026-12-16 (BUG-EDGE-5)_ : **erreurs transitoires du serveur** (5xx, 429, 408) → l'opération
+  reste en attente, retenue avec un délai croissant (2 s, 4 s, 8 s… plafonné à 10 min, plus 25 % d'aléa ; un
+  `Retry-After` du serveur l'emporte, plafonné à 1 h), sans bloquer les autres ; première erreur inscrite dans
+  l'activité (`sync_retry`) ; l'état n'est **jamais « à jour »** pendant l'attente (`error`, `error_kind:
+  server_unavailable`, `retry_at`). Même règle pour un cycle entier (flux des changements en 5xx) : nouvel essai
+  seul, avec le même délai. Les erreurs qui ne peuvent pas réussir en réessayant (4xx autres que 409, 412, 413)
+  mettent l'opération en `failed`, inscrite dans l'activité (`sync_error`) et comptée dans l'état
+  (`failed_ops`) ; `ops.retry` la relance. Dans tous les cas le contenu local reste lisible dans le montage
+  (il est lu depuis le dossier « en attente d'envoi ») et un nouvel enregistrement relance l'envoi.
+- _Précisé le 2026-12-16_ : **ordre des opérations dépendantes**. Un déplacement dont le nom de destination est
+  encore tenu sur le serveur par un élément lui-même en partance attend celui-ci ; une chaîne qui se referme
+  (noms échangés par un nom temporaire : a→t, b→a, t→b) est cassée en passant d'abord un des éléments par un nom
+  temporaire (`a.twake-swap-<n>.txt`), sans conflit (BUG-EDGE-2). Une restauration attend celle d'un dossier
+  parent lui aussi à la corbeille (BUG-EDGE-6). Les dossiers créés le sont avant leur contenu (déjà le cas).
 - L'état « en attente d'envoi » de l'Explorateur et du panneau vient directement de cette file.
 
 ### 4.7 Cas particuliers à traiter
@@ -461,7 +478,8 @@ l'opération au planificateur, qui la traite comme un conflit potentiel.
   _À vérifier_ ; sinon, un envoi coupé repart de zéro.
 - **Dossiers partagés et drives partagés** : droits en lecture seule, règles de déplacement propres
   (`/sharings/drives/move`).
-- **Liens symboliques** : ignorés. **Bit exécutable** : conservé (champ `executable`).
+- **Liens symboliques** : ignorés. **Bit exécutable** : conservé (champ `executable`), dans les deux sens
+  (`chmod +x` / `-x` envoyé depuis le 2026-12-16, BUG-EDGE-1).
 - _2026-12-15_ : traités côté cœur et Linux, voir les ADR 019 (déplacements entre drives par
   `/sharings/drives/move`), 020 (politique des noms entre systèmes), 021 (« Récupérés » après un plantage ou un
   partage retiré) et 022 (invalidation du cache du noyau) ; envois en flux et connexion limitée dans
