@@ -69,3 +69,21 @@ collaboratif, bandeau « ouvrir sa version ») et F.3 (préférence « Édition 
   GitHub** du dépôt public `Benibur/twake-desktop-ng` (binaire AGPL, sources = `infra/x2t-wasm` + étiquettes ONLYOFFICE
   citées), adresse et empreinte sha512 inscrites dans `app/scripts/fetch-x2t.mjs`. Tant que ce n'est pas fait,
   l'application garde le x2t de CryptPad. (oui, release GitHub)
+
+## Nouvelle question (connexion automatique des applications, 2026-12-16)
+
+- **J.1 Ouvrir les applications Twake sans se reconnecter, dans nos fenêtres et dans le navigateur.** Sans rien
+  changer au serveur, cozy-stack sait fabriquer un « code de session » à usage unique (`POST /auth/session_code`)
+  qu'on ajoute à l'adresse d'une application (`?session_code=…`) : la fenêtre **ou le navigateur** s'ouvre déjà
+  connecté. C'est ce que fait l'application mobile Twake. Condition côté serveur (existante) : le jeton de
+  l'appareil doit avoir **tous les droits** (portée `*`), ce que cozy-stack n'accorde à une application non
+  certifiée qu'après une **confirmation par un code à 6 chiffres envoyé par e-mail**, une seule fois, à la
+  connexion dans l'assistant.
+  - Option A (proposée) : l'assistant demande la portée `*` (code e-mail une fois), puis Twake Desktop NG ouvre
+    chaque application, dans ses fenêtres comme dans le navigateur, avec un code de session neuf. Conséquence :
+    le jeton gardé dans le trousseau du système donne accès à tout l'espace (comme l'application mobile), au lieu
+    des seuls fichiers.
+  - Option B : rester comme aujourd'hui : fenêtres d'applications connectées par la session de l'assistant
+    (installations neuves ; une connexion à faire une fois sur les installations antérieures au lot 8) ; dans le
+    navigateur, la session propre du navigateur.
+  (A, avec le code e-mail une seule fois — à confirmer par toi car c'est un choix de sécurité)
