@@ -150,7 +150,9 @@ ligne propagées au retour du réseau, aucun conflit qui perd des données.
   **Mesuré le 2026-12-14 (prototype)** : (a) 8,4 s, (b) 0,1 s, (c) 8,5 s, (d) 0,15 s — voir `docs/arbitrages.md` § D1 bis.
   **Seuils resserrés à la demande de Ben (2026-12-14)**, mesurés désormais avec une latence réseau
   simulée de 50 ms aller-retour (`tc netem` dans le conteneur de test) : (a) **< 60 s**, (b) **< 5 s**,
-  (c) **< 30 s**, (d) **< 2 s**. À ajouter plus tard : débit d'envoi d'une série de petits fichiers et
+  (c) **< 30 s**, (d) **< 2 s**. **Mesuré le 2026-12-16** (moteur actuel, 50 ms, `tests/perf/run.sh`) : (a) 11,0 s
+  (11,4 s par le service), (b) 0,70 s, (c) 22,4 s, (d) 0,37 s, plus listes, FUSE et fenêtre Drive hors ligne sur de
+  gros dossiers — voir `docs/environnement/mesures-performances.md`. À ajouter plus tard : débit d'envoi d'une série de petits fichiers et
   d'un gros fichier (seuils à définir).
 - Les applications standard (cp, éditeur de texte, LibreOffice en ligne de commande) lisent et écrivent
   correctement dans le montage.

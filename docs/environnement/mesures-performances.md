@@ -1,0 +1,137 @@
+# Mesures de charge et de performances (instance `large`)
+
+_2026-12-16, agent Claude Code. Non relu par Ben. Client Linux (`twake-sync` + FUSE) ; Windows : voir la fin._
+
+## En bref
+
+Tous les seuils de Ben sont tenus avec le moteur actuel (lot 5 et suivants), 50 ms de latence ajoutée :
+
+| Seuil (plan de réalisation, lot 2, resserré le 2026-12-14) | Mesure du 2026-12-16 | Seuil | |
+|---|---|---|---|
+| (a) synchro initiale de l'arborescence complète | **11,0 s** (commande `sync`, 115 346 changements) ; **11,4 s** par le service lui-même (`mount` sur une base vide, ce que fait l'application après l'assistant) | 60 s (5 min au départ) | ✅ |
+| (b) redémarrage sans changement → « à jour » | **0,70 s** (3 autres redémarrages : 0,65 à 0,70 s) | 5 s | ✅ |
+| (c) 1 000 changements (500 sur le poste hors ligne, 500 sur le serveur) → à jour des deux côtés | **22,4 s** (986 changements reçus, 486 opérations envoyées), arbre local identique au serveur, aucune opération mise de côté | 30 s | ✅ |
+| (d) en ligne : changement du serveur visible sur le poste | **0,37 s** (médiane, max 0,42 s) ; renommage 0,44 s | 2 s | ✅ |
+
+Trois **points chauds** trouvés et corrigés (détail plus bas) :
+
+| Point chaud | Avant | Après |
+|---|---|---|
+| FUSE : lecture d'un dossier de 10 000 éléments quadratique (`readdir` relisait tous les enfants à chaque tranche d'environ 100 entrées) | `ls -R` du montage (114 572 entrées) 9,0 à 12,3 s, `find` 9,3 à 10,7 s, 125 Mo de mémoire | **1,6 à 1,7 s**, **1,8 à 1,9 s**, 62 Mo |
+| Fenêtre Drive hors ligne : chaque requête de Drive sur un même dossier redemandait toute la liste au service | dossier de 10 000 fichiers : ouverture ≈ 0,8 s, défilement jusqu'au bout **28 s** (280 ms par page de 100) | ouverture **0,30 s**, défilement **2,7 s** (27 ms par page) |
+| `tree.list` de la racine : tailles et états hors ligne de chaque dossier de premier niveau recalculés à chaque appel (parcours des 110 000 éléments) | 360 ms à **chaque** appel (p95 610 ms) ; la fenêtre Drive en fait trois pour ouvrir la racine | 240 ms au premier appel, puis **0,3 ms** tant que rien ne change |
+
+## Jeu de données et conditions
+
+- Instance dédiée `large.cozy.tdesk.dev.sonadresse.com` (jeu généré, voir `core/README.md` § « Mesures sur le jeu
+  `large` ») : environ 100 000 éléments (5 000 dossiers de profondeur 1 à 4, 95 000 petits fichiers). Le jeu généré a
+  **au plus une cinquantaine d'éléments par dossier** : pour mesurer de gros dossiers, `tests/perf/big_folders.py`
+  ajoute une fois pour toutes `/Perf gros dossiers/10000 fichiers` (10 000 petits fichiers) et
+  `/Perf gros dossiers/1000 dossiers` (1 000 sous-dossiers de 3 fichiers) : 3 min 30 la première fois. Avec les
+  changements laissés par les passages successifs du scénario (c), l'instance compte maintenant **114 571 éléments**
+  (6 424 dossiers, 108 147 fichiers avant le (c) du 2026-12-16).
+- Client dans le conteneur `tdesk-e2e:22.04` (FUSE, `NET_ADMIN`), binaire `twake-sync` en mode release compilé
+  depuis `core/` ; serveur atteint par le réseau Docker interne (Caddy de dev-hub en HTTP, puis cozy-stack), **50 ms
+  ajoutées à chaque aller-retour** (`tc qdisc netem delay 50ms` sur `eth0` du conteneur, ping 50 à 100 ms).
+- Machine : serveur partagé, AMD Ryzen 7 3800X (16 fils), client, stack et CouchDB sur le même hôte, avec d'autres
+  agents au travail (charge moyenne 6 à 8 pendant les mesures : les écarts de 10 à 20 % d'un passage à l'autre en
+  viennent). Le cache de pages du noyau de l'hôte n'est pas vidé (pas de droits root) : « à froid » veut dire
+  « montage neuf » (caches FUSE du noyau vides, base SQLite probablement en mémoire de l'hôte).
+
+## Méthode (rejouable)
+
+```
+tests/perf/run.sh [dossier]          # ≈ 8 min ; défaut /tmp/tdesk-perf
+```
+
+Le script vérifie que l'instance `large` existe (sinon `bin/stack reset large`, 22 min, seulement si elle manque),
+ajoute les gros dossiers s'ils manquent, puis lance `tests/core/bench_large.py <dossier> --rtt-ms 50 --internal` sous
+`flock /tmp/tdesk-e2e.lock` (les gros passages e2e du serveur sont sérialisés) et écrit `results.json` et
+`report.md` (tableau en français, `tests/perf/report.py`) ; `results.json` est aussi copié dans
+`tests/core/results-large.json`. Le scénario (c) fait 500 changements sur l'instance à chaque passage (elle reste
+utilisable). Étapes :
+
+| Étape | Ce qui est mesuré |
+|---|---|
+| (a) | `twake-sync sync` sur une base vide : durée, pages, temps HTTP / SQLite, mémoire maximale ; arbre local comparé élément par élément à un parcours indépendant du serveur |
+| (a2) | le **service** (`twake-sync mount`) sur une base vide jusqu'à l'état « à jour » (`status.json`) : durée, mémoire à « à jour » et 5 s après |
+| (b) | service arrêté puis relancé sans changement → « à jour » ; `find` du montage juste après |
+| (e) | API locale (`tests/perf/rpc_bench.py`, dans le conteneur, une connexion JSON-RPC persistante comme l'application) : `tree.list {id, files: true}` (fenêtre Drive) et `tree.list {id}` (arbre de l'application) sur la racine, les 3 dossiers qui ont le plus d'enfants et celui qui a le plus de sous-dossiers : premier appel puis 20 appels (p50, p95, max) ; `item.info {id}` sur 200 fichiers au hasard ; fenêtre Drive hors ligne (ci-dessous) ; parcours FUSE : `ls -R`, `ls -lR`, `find`, `find -size +1k` du montage entier, à froid (montage neuf) et à chaud ; trois redémarrages ; mémoire du service |
+| (c) | réseau coupé, 500 changements dans le montage ; service arrêté, 500 changements sur le serveur par l'API ; réseau rétabli, redémarrage → « à jour » des deux côtés ; comparaison complète avec le serveur |
+| (d) | en ligne, délai entre un changement fait sur le serveur et son apparition dans la base et le montage (20 créations, 20 renommages), avec le WebSocket puis en scrutation seule |
+
+**Fenêtre Drive hors ligne : ce qui est mesuré exactement.** Pas la vraie fenêtre Electron avec la page Drive (trop
+lourd à piloter contre `large` dans le conteneur) : `tests/perf/drive-listing.ts` appelle **le vrai code de
+l'interception** (`app/src/apps/drive-offline.ts`, `mango.ts`, `cache.ts`, empaqueté par l'esbuild de l'application
+et lancé par node sur l'hôte) branché sur **le vrai service** (son socket JSON-RPC), avec les requêtes que Drive
+envoie pour une vue de dossier : `GET /files/:id` (document du dossier, 100 premiers enfants inclus), puis les deux
+requêtes Mango (dossiers, puis fichiers, `limit: 100`), puis une requête par page de 100 fichiers en faisant défiler
+jusqu'au bout. L'ouverture est mesurée avec une interception neuve à chaque essai (5 essais, médiane). Ne sont donc
+pas comptés : le rendu de la page Drive, le passage par `protocol.handle` d'Electron, la sérialisation vers le
+moteur de rendu.
+
+## Résultats détaillés (2026-12-16, après corrections)
+
+| Mesure | Résultat |
+|---|---|
+| (a) `sync` | 11,0 s ; 115 346 changements en 24 pages, HTTP 10,0 s, SQLite 0,8 s ; 26 Mo de mémoire maximale ; arbre identique au serveur |
+| (a2) service, base vide → « à jour » | 11,4 s ; 35 Mo (0,9 s de processeur) |
+| (b) redémarrage → « à jour » | 0,70 s, 20 Mo ; `find` juste après : 1,8 s pour 114 572 entrées |
+| `tree.list` racine (14 dossiers) | 1er appel 237 ms (tailles des 110 000 éléments), ensuite p50 0,26 ms, p95 0,36 ms |
+| `tree.list` `/Perf gros dossiers/10000 fichiers` | avec fichiers : 1er 187 ms, p50 170 ms, p95 174 ms (réponse de 3,9 Mo) ; dossiers seuls : p50 3,7 ms |
+| `tree.list` `/Perf gros dossiers/1000 dossiers` | 1er 31 ms, p50 17 ms |
+| `tree.list` dossier ordinaire (48 éléments) | 1er 3,1 ms, p50 0,8 ms |
+| `item.info` | p50 0,17 ms, p95 0,22 ms |
+| Fenêtre Drive, ouverture du dossier de 10 000 fichiers | 295 ms (dont 228 ms d'appel au service, JSON compris) |
+| Fenêtre Drive, défilement jusqu'au bout | 100 pages en 2,7 s (27 ms par page : tri Mango des 10 000 documents à chaque page) |
+| Fenêtre Drive, racine | 1,5 ms (service déjà au courant des tailles) |
+| FUSE `ls -R` montage entier (114 572 entrées) | à froid 1,72 s, à chaud 1,59 s |
+| FUSE `find` | à froid 1,90 s, à chaud 1,78 s |
+| FUSE `ls -lR` / `find -size +1k` (un `stat` par entrée) | 8,9 s / 6,7 s (60 à 80 µs par entrée : aller-retour FUSE + requête SQLite) |
+| Mémoire du service | 20 Mo au repos après redémarrage ; 35 Mo après la synchro initiale ; 52 à 64 Mo après les parcours complets (pic 92 Mo pendant les `tree.list` de 10 000 fichiers) |
+| Base SQLite | 72 Mo (dont 14 Mo de WAL) pour 114 571 éléments |
+| (c) | 22,4 s ; arbre identique ; 21 Mo |
+| (d) | création 0,37 s, renommage 0,44 s (médianes) ; en scrutation seule (5 s) : 4,8 à 5,4 s |
+
+## Corrections faites (2026-12-16)
+
+1. **FUSE, lecture de dossier** (`core/crates/twake-sync/src/fs.rs`) : `opendir` donne un descripteur, la liste du
+   dossier est prise au premier `readdir` (décalage 0, donc aussi après un `rewinddir`) et servie par tranches depuis
+   cette copie, libérée par `releasedir`. Avant, chaque tranche (≈ 100 entrées) relisait tous les enfants dans
+   SQLite : 100 lectures de 10 000 lignes pour un dossier de 10 000 éléments. Effet secondaire voulu : une lecture de
+   dossier en cours voit une liste cohérente même si le dossier change pendant ce temps (comme un système de fichiers
+   local).
+2. **`tree.list`** (`twake-core/src/views.rs`, `store.rs`, `twake-sync/src/rpc.rs`) :
+   - les agrégats d'un sous-arbre (`subtree_stats` : taille, nombre de fichiers, disponibles, épinglés) sont gardés
+     en mémoire **tant que la base ne change pas** : `PRAGMA data_version` (écritures des autres connexions : moteur,
+     FUSE) et `total_changes()` (écritures de cette connexion) inchangés. Le parcours récursif emporte les colonnes
+     utiles (plus de seconde lecture de chaque ligne par identifiant : −30 %). Profite aussi à `twake-vfs` (Windows),
+     qui appelle la même fonction ;
+   - « dossiers seulement » ne lit plus les fichiers (`child_dirs`) : 78 → 4 ms sur un dossier de 10 000 fichiers ;
+   - disponibilité des fichiers d'un dossier en une requête (`cached_md5_of_children`) au lieu d'une par fichier ;
+   - tri des enfants sur la colonne indexée (`vis_name`) : plus d'arbre de tri temporaire (−20 % sur 10 000 lignes).
+3. **Fenêtre Drive hors ligne** (`app/src/apps/drive-offline.ts`) : la liste d'un dossier est gardée 10 s pour les
+   requêtes que Drive enchaîne (document du dossier, dossiers, pages de fichiers), vidée à chaque écriture de la
+   fenêtre. Un changement fait entre-temps dans le gestionnaire de fichiers apparaît après ce délai.
+
+Vérifié : `cargo fmt`, `cargo clippy -D warnings` (Linux, et cible Windows GNU comme la CI), `cargo test` (67 tests
+de `twake-core`, dont un nouveau : le mémo suit les écritures d'une autre connexion), tests d'intégration FUSE
+`ONLY=tree|inval|names|conflicts|cache tests/core/run.sh`, `pnpm test` (84, dont un nouveau sur le cache des listes),
+`pnpm typecheck`, puis le passage complet ci-dessus.
+
+## Pas mesuré, limites
+
+- **Windows** : pas de mesures de charge dans la VM (pas fait par cette tâche). À faire de la même façon : synchro
+  initiale de `large` par `twake-vfs` (temps jusqu'à `status.state = up_to_date`, mémoire du processus), redémarrage,
+  `tree.list` / `item.info` par le tube nommé (`twake-vfs rpc tree.list -` avec `{"id": "<id>", "files": true}`),
+  parcours de l'Explorateur / `Get-ChildItem -Recurse` sur le dossier Cloud Files (fichiers fantômes : pas de
+  téléchargement), création des 10 000 fichiers fantômes d'un gros dossier.
+- Le rendu de la page Drive et le trajet Electron de l'interception (voir la méthode).
+- La vraie latence d'Internet (ici 50 ms simulées sur un serveur local) et un serveur chargé par d'autres
+  utilisateurs ; les contenus (le scénario est « métadonnées seulement », comme décidé) ; le débit d'envoi de
+  nombreux petits fichiers ou d'un gros fichier (seuils à définir).
+- `ls -lR` (un `stat` par entrée) reste à 60-80 µs par entrée ; `READDIRPLUS` (attributs renvoyés avec la liste)
+  pourrait le diviser, non tenté.
+- Réponse `tree.list` d'un dossier de 10 000 fichiers : 170 ms, surtout la construction et l'envoi de 3,9 Mo de JSON ;
+  le premier appel sur la racine (240 ms) reste à payer une fois après chaque changement de la base pendant une
+  synchro active.

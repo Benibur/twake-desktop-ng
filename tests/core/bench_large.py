@@ -10,9 +10,15 @@ NET_ADMIN), the server changes are made from the host through the API.
       compared with an independent server walk;
   (d) client mounted and online: delay server change -> local DB / mount (realtime WebSocket,
       then polling only for comparison).
+Added 2026-12-16 (tests/perf/run.sh wraps this script):
+  (a2) the service's own first sync: `mount` on an empty database, time to "up to date", memory;
+  (e) browsing (after b): local API latency on the biggest folders (tests/perf/rpc_bench.py), the Drive
+      window's offline listing on the real interception code (tests/perf/drive-listing.ts, bundled with the
+      app's esbuild, run with node on the host against the service's socket), FUSE `ls -R` / `find` of the
+      whole mount, cold (fresh mount) and warm, restart times, memory. --skip-e skips it.
 Writes <out>/results.json and copies it to tests/core/results-large.json.
 Prerequisites: `bin/stack reset large`, image tdesk-e2e:22.04, binary built (done here).
-Usage: python3 -I tests/core/bench_large.py [outdir] [--changes 1000] [--trials 20] [--skip-a] [--rtt-ms 50]
+Usage: python3 -I tests/core/bench_large.py [outdir] [--changes 1000] [--trials 20] [--skip-a] [--skip-e] [--rtt-ms 50]
   --rtt-ms N: adds N ms of latency to every packet leaving the client container (tc netem on eth0,
   egress only), i.e. N ms more round-trip time to the server (thresholds tightened by Ben, 2026-12-14).
   --internal: the client reaches the stack through the internal Docker network (dev-hub Caddy, plain
@@ -37,6 +43,7 @@ TRIALS = int(args[args.index("--trials") + 1]) if "--trials" in args else 20
 SKIP_A = "--skip-a" in args
 RTT_MS = int(args[args.index("--rtt-ms") + 1]) if "--rtt-ms" in args else 0
 INTERNAL = "--internal" in args
+SKIP_E = "--skip-e" in args
 NAME = "tdesk-core-bench"
 MNT = "/mnt/twake"
 D = ["--data-dir", "/out/data", "--cache-dir", "/out/cache"]
@@ -217,7 +224,7 @@ def main():
     sh(["docker", "run", "-d", "--name", NAME, "--init", "--device", "/dev/fuse", "--cap-add", "SYS_ADMIN",
         "--cap-add", "NET_ADMIN", "--security-opt", "apparmor=unconfined", *netargs,
         "-v", f"{REPO}/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro",
-        "-v", f"{REPO}/tests/core:/tests:ro", "-v", f"{OUT}:/out", "-e", "TWAKE_TOKEN_FILE=/out/token-client.json",
+        "-v", f"{REPO}/tests/core:/tests:ro", "-v", f"{REPO}/tests/perf:/perf:ro", "-v", f"{OUT}:/out", "-e", "TWAKE_TOKEN_FILE=/out/token-client.json",
         "--entrypoint", "sleep", "tdesk-e2e:22.04", "infinity"])
     dx("mkdir", "-p", MNT)
     netem()
@@ -236,6 +243,81 @@ def main():
         dst = os.path.join(REPO, "tests/core/results-large.json")
         shutil.copy(os.path.join(OUT, "results.json"), dst)
         log("results:", dst)
+
+
+def service_first_sync():
+    """(a2) The service's own first sync: `mount` on an empty database (what the app does after the wizard)."""
+    log("(a2) service first sync (mount on an empty database)")
+    shutil.rmtree(os.path.join(OUT, "data"))
+    shutil.rmtree(os.path.join(OUT, "cache"), ignore_errors=True)
+    t0 = start_mount()
+    secs, s = wait_up_to_date(t0)
+    ps = proc_stats()
+    time.sleep(5)
+    ps_idle = proc_stats()
+    results["a2_service_first_sync"] = {"seconds_to_up_to_date": round(secs, 3), "status": s, "process_at_up_to_date": ps,
+                                        "process_idle_5s": ps_idle, "db_bytes": db_size(), "pass": secs < 60}
+    log(f"(a2) service up to date in {secs:.2f} s; rss {ps['rss_kb']} kB, peak {ps['hwm_kb']} kB")
+    stop_mount()
+    save()
+
+
+def dtime(cmd):
+    """Wall time (ms) of a shell command run in the client container (output discarded), measured inside it."""
+    out = dx("bash", "-c", f"s=$(date +%s%N); {cmd} > /dev/null 2>&1; e=$(date +%s%N); echo $(( (e - s) / 1000000 ))")
+    return int(out.strip())
+
+
+def browse():
+    """(e) Browsing a big tree: local API latency on the biggest folders, the Drive window's offline listing (real
+    interception code, tests/perf/drive-listing.ts), FUSE walks of the whole mount, cold (fresh mount: empty kernel
+    caches) and warm. The mount of (b) is running, and is left running."""
+    log("(e) local API latency (tree.list, item.info) on the biggest folders")
+    e = results["e_browse"] = {}
+    e["rpc"] = json.loads(dx("python3", "-I", "/perf/rpc_bench.py", "/out/data/twake-sync.sock", "/out/data/twake.db",
+                             str(TRIALS), "/out"))
+    for f in e["rpc"]["folders"]:
+        log(f"(e) {f['label']} {f['path']} ({f['children']} children, {f['child_folders']} folders): tree.list files "
+            f"first {f['tree_list_files']['first_ms']} ms p50 {f['tree_list_files']['p50_ms']} ms "
+            f"p95 {f['tree_list_files']['p95_ms']} ms; folders only p50 {f['tree_list_dirs_only']['p50_ms']} ms")
+    big = json.load(open(os.path.join(OUT, "biggest-tree-list.json")))
+    harness = os.path.join(OUT, "drive-listing.mjs")
+    esbuild = os.path.join(REPO, "app/node_modules/.bin/esbuild")
+    if os.path.exists(esbuild):
+        sh([esbuild, os.path.join(REPO, "tests/perf/drive-listing.ts"), "--bundle", "--platform=node", "--format=esm",
+            "--target=node20", "--log-level=error", f"--outfile={harness}"])
+        log("(e) Drive window offline listing (interception code, real service) of", big["path"])
+        e["drive_window"] = json.loads(sh(["node", harness, os.path.join(OUT, "data", "twake-sync.sock"), big["id"], "5"]))
+        e["drive_window"]["path"] = big["path"]
+        log("(e) Drive window:", e["drive_window"])
+    else:
+        e["drive_window"] = {"skipped": "app/node_modules missing (pnpm install)"}
+    e["process_after_api"] = proc_stats()
+    save()
+    log("(e) FUSE walks (cold = first walk after a fresh mount)")
+    stop_mount()
+    t0 = start_mount()
+    secs1, _ = wait_up_to_date(t0)
+    w = e["fuse"] = {"entries": int(dx("bash", "-c", f"find {MNT} | wc -l").strip())}
+    stop_mount()
+    t0 = start_mount()
+    secs2, _ = wait_up_to_date(t0)
+    w["ls_R_cold_ms"] = dtime(f"ls -R {MNT}")
+    w["ls_R_warm_ms"] = dtime(f"ls -R {MNT}")
+    w["ls_lR_warm_ms"] = dtime(f"ls -lR {MNT}")
+    w["process_after_ls"] = proc_stats()
+    stop_mount()
+    t0 = start_mount()
+    secs3, _ = wait_up_to_date(t0)
+    w["find_cold_ms"] = dtime(f"find {MNT}")
+    w["find_warm_ms"] = dtime(f"find {MNT}")
+    w["find_size_warm_ms"] = dtime(f"find {MNT} -size +1k")
+    w["process_after_find"] = proc_stats()
+    e["restart_to_up_to_date_s"] = [round(x, 3) for x in (secs1, secs2, secs3)]
+    log(f"(e) {w['entries']} entries: ls -R cold {w['ls_R_cold_ms']} ms, warm {w['ls_R_warm_ms']} ms; "
+        f"find cold {w['find_cold_ms']} ms, warm {w['find_warm_ms']} ms; restarts {e['restart_to_up_to_date_s']} s; "
+        f"rss {w['process_after_find']['rss_kb']} kB")
+    save()
 
 
 def run():
@@ -257,6 +339,7 @@ def run():
         # Same, CLI incremental with nothing to do.
         out, m = measure("twake-sync", *D, "sync")
         results["b_cli_incremental_no_change"] = {"seconds": m["wall_s"], "pull": json.loads(out.strip().splitlines()[-1])["pull"]}
+        service_first_sync()
 
     # --- (b) restart, nothing changed ---------------------------------------------------
     log("(b) restart with no change")
@@ -272,6 +355,8 @@ def run():
                                       "db_bytes": db_size(), "pass": secs < 5}
     log(f"(b) up to date in {secs:.2f} s; rss {ps['rss_kb']} kB; find {n} entries in {find_s:.1f} s")
     save()
+    if not SKIP_E:
+        browse()
 
     # --- (c) 1000 changes, half local (offline), half server (client stopped) -----------
     log("(c) offline local changes + server changes, then restart")

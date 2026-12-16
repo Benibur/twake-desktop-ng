@@ -1,7 +1,7 @@
 {
  "dataset": "large",
  "instance": "large.cozy.tdesk.dev.sonadresse.com",
- "date": "2026-12-15T08:59:13+0000",
+ "date": "2026-12-16T21:38:46+0000",
  "thresholds_s": {
   "a": 60,
   "b": 5,
@@ -12,8 +12,8 @@
  "network": {
   "rtt_added_ms": 50,
   "method": "tc qdisc netem delay 50ms on eth0 of the client container (egress only = +50 ms per round trip)",
-  "ping": "rtt min/avg/max/mdev = 50.045/66.758/100.175/23.629 ms",
-  "get_version_s": "0.101092",
+  "ping": "rtt min/avg/max/mdev = 50.032/66.727/100.115/23.608 ms",
+  "get_version_s": "0.101044",
   "path": "internal Docker network: client -> dev-hub Caddy (HTTP) -> cozy-stack, kernel TCP"
  },
  "client_host": {
@@ -21,91 +21,91 @@
   "note": "shared 16-core server, client in a container, server reached through nginx + Caddy (TLS) on the same host"
  },
  "a_initial_sync": {
-  "seconds": 10.079,
+  "seconds": 11.038,
   "process": {
-   "wall_s": 10.079,
-   "user_s": 0.725,
-   "sys_s": 0.57,
-   "max_rss_kb": 26436,
+   "wall_s": 11.038,
+   "user_s": 0.898,
+   "sys_s": 0.451,
+   "max_rss_kb": 26652,
    "rc": 0
   },
   "pull": {
-   "changes": 100673,
-   "db_seconds": 0.939142545,
+   "changes": 115346,
+   "db_seconds": 0.771450025,
    "deletes": 0,
-   "http_seconds": 8.886667273000002,
-   "last_seq": "102235-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHheGUuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8w6BHYoOSkJKNU4yR0bVkAj2gt0A",
-   "pages": 21,
-   "seconds": 9.850383324,
+   "http_seconds": 9.982055227,
+   "last_seq": "118453-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHheXQuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8wKApsUHJSklGqcRK6tiwAhEYtag",
+   "pages": 24,
+   "seconds": 10.779822506,
    "since": "0",
    "unchanged": 0,
-   "upserts": 100613
+   "upserts": 115226
   },
   "tree": {
    "cached_files": 0,
-   "local_seq": 100673,
-   "rows": 100613,
-   "trashed_rows": 329,
-   "visible_bytes": 427900374,
-   "visible_dirs": 5211,
-   "visible_files": 95072
+   "local_seq": 115346,
+   "rows": 115226,
+   "trashed_rows": 654,
+   "visible_bytes": 425416475,
+   "visible_dirs": 6424,
+   "visible_files": 108147
   },
   "server_cpu_during_sync": {
    "couchdb": {
-    "mean_cpu_pct": 96.3,
-    "max_cpu_pct": 150.95
+    "mean_cpu_pct": 113.3,
+    "max_cpu_pct": 161.13
    },
    "stack": {
-    "mean_cpu_pct": 31.7,
-    "max_cpu_pct": 47.3
+    "mean_cpu_pct": 30.9,
+    "max_cpu_pct": 39.55
    },
    "samples": 6
   },
   "db_bytes": {
-   "twake.db": 50327552,
+   "twake.db": 57155584,
    "twake.db-wal": 0,
    "twake.db-shm": 0,
-   "total": 50327552
+   "total": 57155584
   },
   "pass": true,
   "check": {
-   "local_dirs": 5211,
-   "local_files": 95072,
-   "server_dirs": 5211,
-   "server_files": 95072,
+   "local_dirs": 6424,
+   "local_files": 108147,
+   "server_dirs": 6424,
+   "server_files": 108147,
    "identical": true,
    "differences": 0,
    "first_differences": [],
-   "server_walk_s": 62.7
+   "server_walk_s": 72.7
   }
  },
  "b_cli_incremental_no_change": {
-  "seconds": 0.339,
+  "seconds": 0.378,
   "pull": {
    "changes": 0,
    "db_seconds": 0.0,
    "deletes": 0,
-   "http_seconds": 0.105512201,
-   "last_seq": "102235-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHheGUuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8w6BHYoOSkJKNU4yR0bVkAj2gt0A",
+   "http_seconds": 0.105216,
+   "last_seq": "118453-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHheXQuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8wKApsUHJSklGqcRK6tiwAhEYtag",
    "pages": 0,
-   "seconds": 0.105523451,
-   "since": "102235-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHheGUuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8w6BHYoOSkJKNU4yR0bVkAj2gt0A",
+   "seconds": 0.105235721,
+   "since": "118453-g1AAAACReJzLYWBgYMpgTmHgzcvPy09JdcjLz8gvLskBCScyJNX___8_K4M5iYHheXQuUIzdMMXcLM3SHF09DhPyWIAkQwOQ-o8wKApsUHJSklGqcRK6tiwAhEYtag",
    "unchanged": 0,
    "upserts": 0
   }
  },
- "b_restart_no_change": {
-  "seconds_to_up_to_date": 0.699,
+ "a2_service_first_sync": {
+  "seconds_to_up_to_date": 11.427,
   "status": {
-   "at": 1797325234.7603173,
+   "at": 1797457228.5915139,
    "cache_bytes": 0,
    "cache_files": 0,
    "cache_limit_bytes": 10000000000,
    "conflicts": 0,
    "fetched": 0,
-   "items": 100283,
-   "last_cycle_s": 0.596315812,
-   "last_sync_at": 1797325234.5358593,
+   "items": 114571,
+   "last_cycle_s": 0.57696908,
+   "last_sync_at": 1797457228.3382776,
    "offline": false,
    "paused": false,
    "pending_ops": 0,
@@ -124,52 +124,48 @@
    "pushed": 0,
    "quota": {
     "total_bytes": null,
-    "used_bytes": 430609615
+    "used_bytes": 430809205
    },
    "realtime": false,
-   "since_start_s": 0.596316192,
+   "since_start_s": 0.57696978,
    "state": "up_to_date"
   },
-  "process_after": {
+  "process_at_up_to_date": {
    "pid": 78,
-   "rss_kb": 17816,
-   "hwm_kb": 17816,
-   "user_s": 0.16,
-   "sys_s": 0.13,
-   "threads": 13
+   "rss_kb": 35476,
+   "hwm_kb": 35476,
+   "user_s": 0.91,
+   "sys_s": 0.52,
+   "threads": 12
   },
-  "find_whole_mount": {
-   "entries": 100284,
-   "seconds": 2.55,
-   "process_after": {
-    "pid": 78,
-    "rss_kb": 21760,
-    "hwm_kb": 21760,
-    "user_s": 2.23,
-    "sys_s": 0.4,
-    "threads": 13
-   }
+  "process_idle_5s": {
+   "pid": 78,
+   "rss_kb": 35476,
+   "hwm_kb": 35476,
+   "user_s": 0.92,
+   "sys_s": 0.54,
+   "threads": 12
   },
   "db_bytes": {
-   "twake.db": 50327552,
-   "twake.db-wal": 16512,
+   "twake.db": 57110528,
+   "twake.db-wal": 13884432,
    "twake.db-shm": 32768,
-   "total": 50376832
+   "total": 71027728
   },
   "pass": true
  },
- "c_1000_changes": {
-  "seconds_to_up_to_date": 22.2,
+ "b_restart_no_change": {
+  "seconds_to_up_to_date": 0.699,
   "status": {
-   "at": 1797325334.0383482,
-   "cache_bytes": 3860,
-   "cache_files": 160,
+   "at": 1797457235.0152721,
+   "cache_bytes": 0,
+   "cache_files": 0,
    "cache_limit_bytes": 10000000000,
    "conflicts": 0,
    "fetched": 0,
-   "items": 100426,
-   "last_cycle_s": 22.09704862,
-   "last_sync_at": 1797325333.810002,
+   "items": 114571,
+   "last_cycle_s": 0.568617751,
+   "last_sync_at": 1797457234.7598538,
    "offline": false,
    "paused": false,
    "pending_ops": 0,
@@ -184,14 +180,241 @@
     "same_content": 0,
     "server_wins": 0
    },
-   "pulled": 987,
-   "pushed": 487,
+   "pulled": 0,
+   "pushed": 0,
    "quota": {
     "total_bytes": null,
-    "used_bytes": 430614120
+    "used_bytes": 430809205
    },
    "realtime": false,
-   "since_start_s": 22.09704833,
+   "since_start_s": 0.568617602,
+   "state": "up_to_date"
+  },
+  "process_after": {
+   "pid": 127,
+   "rss_kb": 20276,
+   "hwm_kb": 20276,
+   "user_s": 0.21,
+   "sys_s": 0.15,
+   "threads": 13
+  },
+  "find_whole_mount": {
+   "entries": 114572,
+   "seconds": 1.82,
+   "process_after": {
+    "pid": 127,
+    "rss_kb": 34480,
+    "hwm_kb": 34480,
+    "user_s": 1.5,
+    "sys_s": 0.47,
+    "threads": 13
+   }
+  },
+  "db_bytes": {
+   "twake.db": 57110528,
+   "twake.db-wal": 13884432,
+   "twake.db-shm": 32768,
+   "total": 71027728
+  },
+  "pass": true
+ },
+ "e_browse": {
+  "rpc": {
+   "trials": 20,
+   "folders": [
+    {
+     "label": "root",
+     "id": "io.cozy.files.root-dir",
+     "path": "/",
+     "children": 14,
+     "child_folders": 14,
+     "response_bytes": 5074,
+     "tree_list_files": {
+      "first_ms": 237.11,
+      "n": 20,
+      "p50_ms": 0.26,
+      "p95_ms": 0.36,
+      "max_ms": 0.36
+     },
+     "tree_list_dirs_only": {
+      "first_ms": 0.4,
+      "n": 20,
+      "p50_ms": 0.24,
+      "p95_ms": 0.26,
+      "max_ms": 0.26
+     }
+    },
+    {
+     "label": "most children #1",
+     "id": "f97f8bbb2b525b1e6e27f16c824a403b",
+     "path": "/Perf gros dossiers/10000 fichiers",
+     "children": 10000,
+     "child_folders": 0,
+     "response_bytes": 3920037,
+     "tree_list_files": {
+      "first_ms": 186.93,
+      "n": 20,
+      "p50_ms": 169.62,
+      "p95_ms": 174.32,
+      "max_ms": 174.32
+     },
+     "tree_list_dirs_only": {
+      "first_ms": 4.18,
+      "n": 20,
+      "p50_ms": 3.73,
+      "p95_ms": 3.78,
+      "max_ms": 3.78
+     }
+    },
+    {
+     "label": "most children #2",
+     "id": "f97f8bbb2b525b1e6e27f16c824a4e37",
+     "path": "/Perf gros dossiers/1000 dossiers",
+     "children": 1000,
+     "child_folders": 1000,
+     "response_bytes": 396037,
+     "tree_list_files": {
+      "first_ms": 31.47,
+      "n": 20,
+      "p50_ms": 16.69,
+      "p95_ms": 17.53,
+      "max_ms": 17.53
+     },
+     "tree_list_dirs_only": {
+      "first_ms": 16.73,
+      "n": 20,
+      "p50_ms": 16.57,
+      "p95_ms": 19.01,
+      "max_ms": 19.01
+     }
+    },
+    {
+     "label": "most children #3",
+     "id": "3f66d84bd17ce21b540ca056cf319260",
+     "path": "/Juridique/2026 — À faire",
+     "children": 48,
+     "child_folders": 30,
+     "response_bytes": 19539,
+     "tree_list_files": {
+      "first_ms": 3.1,
+      "n": 20,
+      "p50_ms": 0.79,
+      "p95_ms": 0.92,
+      "max_ms": 0.92
+     },
+     "tree_list_dirs_only": {
+      "first_ms": 0.56,
+      "n": 20,
+      "p50_ms": 0.52,
+      "p95_ms": 0.56,
+      "max_ms": 0.56
+     }
+    }
+   ],
+   "item_info": {
+    "n": 200,
+    "p50_ms": 0.17,
+    "p95_ms": 0.22,
+    "max_ms": 0.26
+   },
+   "status": {
+    "n": 20,
+    "p50_ms": 0.1,
+    "p95_ms": 0.15,
+    "max_ms": 0.15
+   }
+  },
+  "drive_window": {
+   "folder": "f97f8bbb2b525b1e6e27f16c824a403b",
+   "trials": 5,
+   "first_screen_ms": {
+    "median": 295.3,
+    "rpc_median": 228.4,
+    "folders": 0,
+    "files": 10000,
+    "page_bytes": 71206
+   },
+   "all_file_pages": {
+    "pages": 100,
+    "ms": 2660.7,
+    "rpc_ms": 0,
+    "per_page_ms": 26.6
+   },
+   "path": "/Perf gros dossiers/10000 fichiers"
+  },
+  "process_after_api": {
+   "pid": 127,
+   "rss_kb": 52580,
+   "hwm_kb": 92244,
+   "user_s": 6.6,
+   "sys_s": 1.31,
+   "threads": 12
+  },
+  "fuse": {
+   "entries": 114572,
+   "ls_R_cold_ms": 1719,
+   "ls_R_warm_ms": 1592,
+   "ls_lR_warm_ms": 8877,
+   "process_after_ls": {
+    "pid": 241,
+    "rss_kb": 56628,
+    "hwm_kb": 56628,
+    "user_s": 7.69,
+    "sys_s": 2.45,
+    "threads": 12
+   },
+   "find_cold_ms": 1899,
+   "find_warm_ms": 1777,
+   "find_size_warm_ms": 6652,
+   "process_after_find": {
+    "pid": 310,
+    "rss_kb": 63920,
+    "hwm_kb": 63920,
+    "user_s": 7.22,
+    "sys_s": 1.88,
+    "threads": 12
+   }
+  },
+  "restart_to_up_to_date_s": [
+   0.647,
+   0.647,
+   0.699
+  ]
+ },
+ "c_1000_changes": {
+  "seconds_to_up_to_date": 22.398,
+  "status": {
+   "at": 1797457393.3878324,
+   "cache_bytes": 3860,
+   "cache_files": 160,
+   "cache_limit_bytes": 10000000000,
+   "conflicts": 0,
+   "fetched": 0,
+   "items": 114715,
+   "last_cycle_s": 22.257549359,
+   "last_sync_at": 1797457393.129931,
+   "offline": false,
+   "paused": false,
+   "pending_ops": 0,
+   "pinned_bytes": 0,
+   "planner": {
+    "content_conflicts": 0,
+    "examined": 0,
+    "name_clashes": 0,
+    "rebased": 0,
+    "redownloads": 0,
+    "restores": 0,
+    "same_content": 0,
+    "server_wins": 0
+   },
+   "pulled": 986,
+   "pushed": 486,
+   "quota": {
+    "total_bytes": null,
+    "used_bytes": 430813710
+   },
+   "realtime": false,
+   "since_start_s": 22.257550119,
    "state": "up_to_date"
   },
   "local": {
@@ -201,16 +424,16 @@
     "create": 100,
     "modify": 60,
     "rename_file": 100,
-    "move_file": 63,
+    "move_file": 64,
     "rename_dir": 20,
     "move_dir": 10,
     "rmdir": 5,
-    "unlink": 82
+    "unlink": 81
    },
-   "seconds": 0.424,
-   "wall_s": 1.13
+   "seconds": 0.325,
+   "wall_s": 0.9
   },
-  "queued_ops": 487,
+  "queued_ops": 486,
   "server": {
    "changes": 500,
    "by_kind": {
@@ -223,85 +446,85 @@
     "move_dir": 10,
     "trash": 80
    },
-   "seconds": 11.08,
+   "seconds": 10.888,
    "latency": {
     "mkdir": {
      "n": 50,
-     "mean_ms": 18.3,
-     "p95_ms": 25.0
+     "mean_ms": 17.3,
+     "p95_ms": 20.4
     },
     "create": {
      "n": 100,
-     "mean_ms": 19.8,
-     "p95_ms": 21.6
+     "mean_ms": 21.3,
+     "p95_ms": 23.9
     },
     "modify": {
      "n": 75,
-     "mean_ms": 24.2,
-     "p95_ms": 27.4
+     "mean_ms": 24.7,
+     "p95_ms": 27.9
     },
     "rename_file": {
      "n": 100,
-     "mean_ms": 20.4,
-     "p95_ms": 23.9
+     "mean_ms": 20.3,
+     "p95_ms": 23.3
     },
     "move_file": {
      "n": 65,
-     "mean_ms": 27.6,
-     "p95_ms": 33.6
+     "mean_ms": 24.1,
+     "p95_ms": 26.5
     },
     "rename_dir": {
      "n": 20,
-     "mean_ms": 29.9,
-     "p95_ms": 32.3
+     "mean_ms": 26.8,
+     "p95_ms": 29.2
     },
     "move_dir": {
      "n": 10,
-     "mean_ms": 34.2,
-     "p95_ms": 36.6
+     "mean_ms": 32.3,
+     "p95_ms": 34.6
     },
     "trash": {
      "n": 80,
      "mean_ms": 19.7,
-     "p95_ms": 22.6
+     "p95_ms": 21.7
     }
    }
   },
   "process_after": {
-   "pid": 192,
-   "rss_kb": 19212,
-   "hwm_kb": 19212,
-   "user_s": 2.44,
-   "sys_s": 3.4,
+   "pid": 436,
+   "rss_kb": 21356,
+   "hwm_kb": 21356,
+   "user_s": 2.62,
+   "sys_s": 3.57,
    "threads": 12
   },
   "server_cpu_during_catch_up": {
    "couchdb": {
-    "mean_cpu_pct": 104.2,
-    "max_cpu_pct": 236.83
+    "mean_cpu_pct": 88.2,
+    "max_cpu_pct": 176.13
    },
    "stack": {
     "mean_cpu_pct": 8.3,
-    "max_cpu_pct": 22.94
+    "max_cpu_pct": 19.24
    },
    "samples": 12
   },
   "db_bytes": {
-   "twake.db": 51118080,
-   "twake.db-wal": 5112952,
+   "twake.db": 57978880,
+   "twake.db-wal": 13884432,
    "twake.db-shm": 32768,
-   "total": 56263800
+   "total": 71896080
   },
   "pass": true,
   "check": {
-   "local_dirs": 5316,
-   "local_files": 95110,
-   "server_dirs": 5316,
-   "server_files": 95110,
+   "local_dirs": 6529,
+   "local_files": 108186,
+   "server_dirs": 6529,
+   "server_files": 108186,
    "identical": true,
    "differences": 0,
    "first_differences": [],
-   "server_walk_s": 66.7
+   "server_walk_s": 68.1
   },
   "parked_ops": []
  },
@@ -309,128 +532,128 @@
   "mode": "realtime WebSocket + poll 30 s",
   "create_db": {
    "n": 20,
-   "min": 0.296,
-   "median": 0.327,
-   "p95": 0.339,
-   "max": 0.342
+   "min": 0.313,
+   "median": 0.404,
+   "p95": 0.437,
+   "max": 0.444
   },
   "create_mount": {
    "n": 20,
-   "min": 0.272,
-   "median": 0.303,
-   "p95": 0.311,
-   "max": 0.328
+   "min": 0.283,
+   "median": 0.374,
+   "p95": 0.408,
+   "max": 0.415
   },
   "rename_db": {
    "n": 20,
-   "min": 0.383,
-   "median": 0.415,
-   "p95": 0.429,
-   "max": 0.43
+   "min": 0.433,
+   "median": 0.464,
+   "p95": 0.47,
+   "max": 0.471
   },
   "rename_mount": {
    "n": 20,
-   "min": 0.383,
-   "median": 0.391,
-   "p95": 0.42,
-   "max": 0.422
+   "min": 0.431,
+   "median": 0.436,
+   "p95": 0.464,
+   "max": 0.469
   },
   "samples": {
    "create_db": [
-    0.308,
-    0.331,
-    0.342,
-    0.335,
-    0.333,
-    0.3,
-    0.304,
-    0.327,
-    0.339,
-    0.332,
-    0.3,
-    0.303,
-    0.338,
-    0.339,
-    0.31,
-    0.328,
-    0.33,
-    0.296,
-    0.301,
-    0.3
+    0.313,
+    0.404,
+    0.401,
+    0.384,
+    0.403,
+    0.404,
+    0.403,
+    0.403,
+    0.407,
+    0.407,
+    0.404,
+    0.401,
+    0.4,
+    0.404,
+    0.405,
+    0.405,
+    0.403,
+    0.437,
+    0.444,
+    0.408
    ],
    "create_mount": [
-    0.28,
-    0.304,
-    0.31,
-    0.307,
-    0.305,
-    0.3,
-    0.304,
-    0.299,
-    0.311,
-    0.301,
-    0.272,
-    0.274,
-    0.309,
-    0.31,
-    0.311,
-    0.328,
-    0.302,
-    0.296,
-    0.273,
-    0.272
+    0.283,
+    0.374,
+    0.371,
+    0.384,
+    0.403,
+    0.374,
+    0.373,
+    0.373,
+    0.377,
+    0.407,
+    0.404,
+    0.371,
+    0.37,
+    0.404,
+    0.405,
+    0.375,
+    0.373,
+    0.408,
+    0.415,
+    0.374
    ],
    "rename_db": [
-    0.42,
-    0.408,
-    0.421,
-    0.429,
-    0.414,
-    0.413,
-    0.413,
-    0.383,
-    0.417,
-    0.417,
-    0.412,
-    0.42,
-    0.401,
-    0.43,
-    0.42,
-    0.418,
-    0.411,
-    0.412,
-    0.416,
-    0.413
+    0.464,
+    0.468,
+    0.461,
+    0.464,
+    0.464,
+    0.463,
+    0.462,
+    0.463,
+    0.434,
+    0.466,
+    0.471,
+    0.465,
+    0.433,
+    0.469,
+    0.47,
+    0.465,
+    0.446,
+    0.437,
+    0.442,
+    0.464
    ],
    "rename_mount": [
-    0.391,
-    0.408,
-    0.422,
-    0.4,
-    0.386,
-    0.413,
-    0.413,
-    0.383,
-    0.389,
-    0.386,
-    0.384,
-    0.391,
-    0.401,
-    0.4,
-    0.42,
-    0.419,
-    0.383,
-    0.384,
-    0.385,
-    0.385
+    0.434,
+    0.438,
+    0.431,
+    0.464,
+    0.434,
+    0.433,
+    0.432,
+    0.433,
+    0.434,
+    0.436,
+    0.44,
+    0.435,
+    0.434,
+    0.469,
+    0.44,
+    0.436,
+    0.446,
+    0.437,
+    0.442,
+    0.434
    ]
   },
   "process_after": {
-   "pid": 192,
-   "rss_kb": 20028,
-   "hwm_kb": 20028,
-   "user_s": 11.57,
-   "sys_s": 10.54,
+   "pid": 436,
+   "rss_kb": 22244,
+   "hwm_kb": 22244,
+   "user_s": 13.72,
+   "sys_s": 11.29,
    "threads": 12
   }
  },
@@ -438,87 +661,87 @@
   "mode": "polling every 5 s, no WebSocket",
   "create_db": {
    "n": 10,
-   "min": 4.775,
-   "median": 4.799,
-   "p95": 4.832,
-   "max": 4.844
+   "min": 4.819,
+   "median": 4.835,
+   "p95": 4.854,
+   "max": 4.858
   },
   "create_mount": {
    "n": 10,
-   "min": 4.747,
-   "median": 4.775,
-   "p95": 4.794,
-   "max": 4.817
+   "min": 4.789,
+   "median": 4.812,
+   "p95": 4.83,
+   "max": 4.854
   },
   "rename_db": {
    "n": 10,
-   "min": 5.295,
-   "median": 5.307,
-   "p95": 5.411,
-   "max": 5.472
+   "min": 5.336,
+   "median": 5.367,
+   "p95": 5.37,
+   "max": 5.554
   },
   "rename_mount": {
    "n": 10,
-   "min": 5.267,
-   "median": 5.303,
-   "p95": 5.383,
-   "max": 5.472
+   "min": 5.315,
+   "median": 5.338,
+   "p95": 5.357,
+   "max": 5.523
   },
   "samples": {
    "create_db": [
-    4.844,
-    4.791,
-    4.8,
-    4.789,
-    4.822,
-    4.788,
-    4.797,
-    4.775,
+    4.854,
+    4.858,
+    4.845,
+    4.846,
+    4.836,
+    4.83,
     4.832,
-    4.805
+    4.835,
+    4.819,
+    4.83
    ],
    "create_mount": [
-    4.817,
-    4.791,
-    4.773,
-    4.759,
-    4.786,
-    4.76,
-    4.77,
-    4.747,
-    4.794,
-    4.778
+    4.854,
+    4.828,
+    4.813,
+    4.811,
+    4.804,
+    4.83,
+    4.802,
+    4.805,
+    4.789,
+    4.83
    ],
    "rename_db": [
-    5.295,
-    5.309,
-    5.303,
-    5.299,
-    5.411,
-    5.472,
-    5.314,
-    5.306,
-    5.375,
-    5.295
+    5.357,
+    5.336,
+    5.367,
+    5.37,
+    5.368,
+    5.554,
+    5.346,
+    5.368,
+    5.355,
+    5.368
    ],
    "rename_mount": [
-    5.295,
-    5.309,
-    5.275,
-    5.299,
-    5.383,
-    5.472,
-    5.286,
-    5.306,
-    5.375,
-    5.267
+    5.357,
+    5.337,
+    5.33,
+    5.34,
+    5.337,
+    5.523,
+    5.315,
+    5.338,
+    5.355,
+    5.338
    ]
   }
  },
  "db_bytes_final": {
-  "twake.db": 51118080,
-  "twake.db-wal": 5112952,
+  "twake.db": 57978880,
+  "twake.db-wal": 13884432,
   "twake.db-shm": 32768,
-  "total": 56263800
+  "total": 71896080
  }
 }

@@ -453,6 +453,10 @@ Détails :
 
 ## Mesures avec 50 ms de latence (lot 5, 2026-12-14, seuils resserrés par Ben)
 
+> **Mise à jour 2026-12-16** : nouvelles mesures avec le moteur actuel, gros dossiers, API locale, FUSE et fenêtre
+> Drive hors ligne, trois points chauds corrigés : `docs/environnement/mesures-performances.md`, script
+> `tests/perf/run.sh`. Le tableau ci-dessous est l'état du 2026-12-14.
+
 **Conditions** : jeu `large` (100 000 éléments ; l'instance gardait l'état laissé par le (c) du lot 2, les
 scripts de (c) étiquettent désormais leurs noms par exécution), client dans `tdesk-e2e:22.04`, **50 ms ajoutées à
 chaque aller-retour** par `tc qdisc replace dev eth0 root netem delay 50ms` sur le conteneur du client (sortie
