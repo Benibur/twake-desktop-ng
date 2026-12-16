@@ -528,7 +528,7 @@ test` (tests `tests/unit/apps.test.ts`), suite `wizard` de `bin/e2e app`. Captur
 | Interception | `protocol.handle('https')` sur la partition, dans le processus principal, sans port ni certificat. En ligne, chaque requête part au réseau par la pile de la partition (`net.request`, cookies de la session) ; **`ses.fetch` ne convient pas** : il suit lui-même les redirections (la page garde la première adresse : la page de connexion s'affichait sous l'adresse de Drive) et, avec `redirect: 'manual'`, échoue (« Redirect was cancelled », Electron 45). Les redirections sont rendues à Chromium (statut 3xx + `Location`). Réponses locales et copies : seulement pour la fenêtre Drive (hôte de Drive, ou requêtes vers l'espace dont `initiatorOrigin` est Drive). WebSocket `/realtime/` non interceptée. |
 | Copies gardées en ligne | Coquille de Drive (page sans le jeton de l'application, remplacé par `offline`), scripts et styles (et, en arrière-plan, les fichiers que ces scripts nomment : lecteur PDF), `/settings`, `/apps`, `/sharings`, `/permissions`, `/data`, vignettes, réponses de `_find` ; documents `io.cozy.files` vus (`docs.json`). Dans `<userData>/apps-cache/drive/` (700, fichiers 600), une seule instance à la fois. |
 | Hors ligne (lecture seule) | État donné par le service (`status.offline`, détection rapide du lot 5), ou une requête vers l'espace qui échoue avant qu'il ne le voie. `navigator.onLine` forcé à vrai dans Drive (script préchargé, rien d'exposé). `POST /files/_find` avec `dir_id` : enfants du dossier par `tree.list`, filtrés et triés par le sous-ensemble de Mango (égalité, `$gt`, `$nin`, `$in`, `$exists`, `$or`, `$and`, `$not`, `$regex`, `$elemMatch`…), documents complétés par la dernière version vue en ligne quand la révision est la même ; autres `_find` (favoris, récents) : dernière réponse en ligne, sinon liste vide. `GET /files/:id`, `/files/metadata`, `/data/io.cozy.files/_all_docs?keys` : `item.info`. Téléchargement et aperçu : `POST /files/downloads` → lien local → contenu lu dans le montage si `available` (sinon 503 et bandeau « … n'est pas disponible hors ligne »). Le reste : copie gardée, sinon 503 (ou liste CouchDB vide pour `/data`). Préflights CORS répondus localement. |
-| Écritures hors ligne | Refusées : toute requête qui écrit (`POST /files/:dir`, `PATCH`, `PUT`, `DELETE`, corbeille, partages…) reçoit un 503 JSON:API « Hors ligne : action disponible au retour du réseau. », et le **bandeau de Twake Desktop NG** passe en rouge 8 s : « Hors ligne : créer, renommer, déplacer, supprimer et envoyer seront disponibles au retour du réseau. » Drive web est inchangé (« Créer » reste actif puisque `navigator.onLine` est vrai). |
+| Écritures hors ligne | **Étape 1** (remplacé par la deuxième étape, § 9 quater) : refusées ; toute requête qui écrit (`POST /files/:dir`, `PATCH`, `PUT`, `DELETE`, corbeille, partages…) reçoit un 503 JSON:API « Hors ligne : action disponible au retour du réseau. », et le **bandeau de Twake Desktop NG** passe en rouge 8 s : « Hors ligne : créer, renommer, déplacer, supprimer et envoyer seront disponibles au retour du réseau. » Drive web est inchangé (« Créer » reste actif puisque `navigator.onLine` est vrai). |
 | Bandeau | Vue de Twake Desktop NG au-dessus de la page (40 px, la page est décalée, jamais d'injection) : hors ligne (orange), action refusée ou fichier absent (rouge, 8 s), « Connexion rétablie : Twake Drive se met à jour… » puis « … est à jour » (vert, 5 s). |
 | Retour du réseau | Les fenêtres qui ont montré du contenu local (Drive) ou la page « a besoin du réseau » sont **rechargées automatiquement** 1,5 s après l'information. |
 | Autres applications hors ligne | Page locale « <Application> a besoin du réseau » (Réessayer, « Ouvrir Twake Drive (disponible hors ligne) », simples liens : aucune IPC), rechargement au retour. |
@@ -550,9 +550,10 @@ test` (tests `tests/unit/apps.test.ts`), suite `wizard` de `bin/e2e app`. Captur
 
 ### Limites constatées dans Drive web hors ligne
 
-- **« Créer », « Importer », renommer… restent actifs** (`navigator.onLine` forcé) : l'action part, reçoit le 503 ;
-  Drive garde par exemple le champ du nouveau dossier en rouge (sans texte lisible) et c'est le bandeau de Twake
-  Desktop NG qui explique. Le message de Drive lui-même n'est pas maîtrisé (Drive web inchangé).
+- **« Créer », « Importer », renommer… restent actifs** (`navigator.onLine` forcé) : à l'étape 1, l'action part, reçoit
+  le 503 ; Drive garde par exemple le champ du nouveau dossier en rouge (sans texte lisible) et c'est le bandeau de
+  Twake Desktop NG qui explique. Le message de Drive lui-même n'est pas maîtrisé (Drive web inchangé). Depuis la
+  deuxième étape, ces actions sont faites hors ligne (§ 9 quater).
 - **Fichiers chargés à la première utilisation d'une fonction** : le lecteur PDF de Drive charge son « worker »
   (`static/resource/….mjs`) au premier aperçu ; jamais utilisé en ligne, il manquait hors ligne (aperçu vide).
   Corrigé en préchargeant les fichiers que les scripts de Drive nomment explicitement ; une fonction dont les
@@ -560,7 +561,7 @@ test` (tests `tests/unit/apps.test.ts`), suite `wizard` de `bin/e2e app`. Captur
 - **Récents, Partages, favoris, recherche** : dernière réponse vue en ligne (état ancien), sinon liste vide ; seule
   la navigation par dossiers vient du service. Les drives partagés (`/sharings/drives/:id/…`) : copies seulement.
 - **Vignettes** : seulement celles déjà vues en ligne ; sinon l'icône du type.
-- **Bannière « Installez Twake Drive pour ordinateur »** affichée par Drive dans notre fenêtre (question ci-dessous).
+- **Bannière « Installez Twake Drive pour ordinateur »** affichée par Drive dans notre fenêtre : masquée depuis la deuxième étape (G.5, § 9 quater).
 - Contenus servis entiers (pas de requêtes partielles `Range`) : un gros fichier vidéo est lu en mémoire.
 - Fichier non disponible sur l'appareil : 503 et bandeau « … n'est pas disponible hors ligne » ; l'aperçu de Drive
   montre son erreur.
@@ -585,6 +586,106 @@ ligne** depuis Drive (vérifiée en ligne : éditeur de Twake Desktop NG, magasi
    suivante), le bandeau explique.
 3. Les analyses d'audience (`matomo.cozycloud.cc`, si le suivi est activé sur l'espace) : laissées passer ; les bloquer
    comme les rapports d'erreurs ?
+
+(Réponses de Ben : G.5 masquer, G.6 laisser les boutons, G.7 laisser passer ; voir `questions-en-attente.md`.)
+
+## 9 quater. Lot 8, deuxième étape : écritures hors ligne dans la fenêtre Drive (2026-12-16)
+
+Décidé par Ben le 2026-12-15 : hors ligne, dans la fenêtre Drive (Drive web inchangé), créer un dossier, importer
+un fichier, renommer, déplacer et mettre à la corbeille ; les opérations sont faites sur le poste par le service et
+envoyées par lui au retour du réseau, jamais par l'interception (un seul envoyeur, ADR 016).
+
+### Choix : par le montage, pas par de nouvelles méthodes JSON-RPC
+
+Chaque écriture de Drive devient une **opération de fichiers dans le dossier Twake Drive** (le montage), exactement
+comme la même action faite dans l'Explorateur ou Nautilus : `mkdir`, `rename`, `rm` / `rm -r`, écriture d'un fichier.
+C'est ce que prévoyait le § 5.5, et c'est le plus propre :
+
+- **un seul chemin pour les modifications locales** : FUSE écrit dans SQLite tout de suite (visible aussitôt par
+  `tree.list` / `item.info`, donc par la fenêtre), met l'opération en file, donne l'identifiant temporaire `tmp-…`,
+  regroupe un `rm -r` en une seule mise à la corbeille, refuse (`EACCES`) les dossiers partagés en lecture seule,
+  applique les règles de conflit au retour du réseau. Rien de cela n'est réécrit ;
+- **aucune nouvelle méthode dans `twake-sync`** à maintenir, ni dans `twake-vfs` (Windows) : sous Windows, les mêmes
+  opérations sur le dossier Cloud Files passent par le même code du service (non essayé) ;
+- l'envoi reste celui du moteur (fusion, dépendances, `If-Match`, adoption des identifiants serveur).
+
+Inconvénients acceptés : le contenu d'un envoi transite par le montage (une copie de plus) ; FUSE enregistre le
+fichier à sa fermeture, de façon asynchrone, donc la réponse donne la taille et le md5 **calculés sur les octets
+écrits** ; un nom invalide sur le poste (ADR 020, Windows surtout) ne peut pas être créé hors ligne ; « ne jamais
+remplacer » au renommage est vérifié par `lstat` avant `rename` (Node n'a pas `RENAME_NOREPLACE`) ; un envoi est
+gardé entier en mémoire le temps de l'écrire.
+
+### Ce qui est fait (code : `app/src/apps/drive-offline.ts`, `windows.ts`)
+
+| Requête de Drive (observée) | Opération dans le dossier Twake Drive | Réponse |
+|---|---|---|
+| `POST /files/:dir?Type=directory&Name=` (« Créer » → « Dossier ») | `mkdir` | 201, document JSON:API avec l'identifiant `tmp-…` donné par le service |
+| `POST /files/:dir?Type=file&Name=…` (« Importer », corps = contenu) | écriture exclusive du fichier | 201 (`size`, `md5sum`, `mime`, `class` du contenu écrit) ; nom pris → 409, comme la plateforme |
+| `PUT /files/:id` (« Remplacer » de Drive après un 409 à l'import) | réécriture du fichier (nouvelle version, même identifiant) | 200 |
+| `PATCH /files/:id` avec `name` et/ou `dir_id` (« Renommer », « Déplacer vers… ») | `rename` (jamais par-dessus un autre élément : 409) | 200, même identifiant |
+| `DELETE /files/:id` (« Supprimer », confirmation de Drive) | `rm` / `rm -r` → corbeille Twake | 200, document `trashed`, `dir_id` = corbeille, `restore_path` |
+| `POST /files/_all_docs` (lecture, cozy-client `getAll`, demandé par Drive après un renommage) | — | documents du service (sans elle, Drive cessait de répondre) |
+
+- Drive envoie **le document entier** dans un `PATCH` (cozy-client `save`, document normalisé). Seuls `name` et
+  `dir_id` sont appliqués ; si un autre attribut diffère du document servi (favori, étiquettes, métadonnées…), la
+  requête est **refusée** (503 « disponible au retour du réseau ») plutôt que perdue en silence.
+- Erreurs du montage traduites comme la plateforme : `EEXIST` → 409, `EACCES` → 403 (partage en lecture seule),
+  `ENOENT` → 404, nom ou destination invalide → 422, disque plein → 413 ; `If-Match` périmé → 412. Chemins hors du
+  dossier Twake Drive refusés.
+- Restent **refusés hors ligne** (503 + bandeau rouge « cette action sera disponible au retour du réseau ») :
+  partages et liens, favoris et autres attributs, restauration et suppression définitive (corbeille), copie,
+  `POST /files/upload/metadata`, téléchargement par le serveur (`SourceURL`), drives partagés (`/sharings/drives/…`).
+- Bandeau bleu 5 s après chaque écriture : « Hors ligne : « Nom » créé / ajouté / renommé / déplacé / mis à la
+  corbeille sur cet ordinateur, envoyé au retour du réseau. » ; bandeau orange au repos : « … Vos modifications seront
+  envoyées au retour du réseau. »
+- Une écriture partie au serveur qui échoue pour cause de réseau (avant que la coupure soit vue) n'est **pas**
+  rejouée localement (elle a pu arriver au serveur : pas de doublon) ; Drive affiche son erreur, l'action peut être
+  refaite, hors ligne cette fois.
+- **Retour du réseau** : si la fenêtre a écrit hors ligne, le bandeau dit « envoi des modifications faites hors
+  ligne, puis Twake Drive se met à jour… » et la page n'est rechargée qu'une fois la file du service vide
+  (`status.pending_ops = 0`, au plus 60 s) : la page rechargée montre les éléments avec leurs identifiants serveur,
+  sans élément manquant un instant.
+- **G.5** : la bannière « Installez Twake Drive pour ordinateur » est masquée dans notre fenêtre Drive, en ligne et
+  hors ligne, par une règle de style (`webContents.insertCSS`, sélecteur sur l'alerte qui contient le lien de
+  téléchargement, conteneur `banners-…` de Drive). **G.6** : les boutons de Drive sont laissés tels quels.
+
+### Vérification (`bin/e2e apps`, instance `alice`, vrai `twake-sync`, vraie coupure réseau, 2026-12-16)
+
+Scénario `writes` (dans un dossier `/E2E-hors-ligne-<horodatage>` créé pour l'essai puis supprimé), uniquement par
+l'interface de Drive (clics réels ; l'import passe par le champ fichier « Importer » de Drive) : nouveau dossier,
+import d'un fichier, renommage, « Déplacer vers… » dans un sous-dossier, suppression d'un fichier puis d'un dossier
+non vide. Résultats : **59/59** (toutes les suites : `launcher`, `online`, `offline`, `writes`, `back`).
+
+| Mesure | Valeur |
+|---|---|
+| Six écritures hors ligne par l'interface (clics compris) | 16 s ; file du service : 6 opérations (`mkdir`, `upload`, `move` ×2, `trash` ×2) |
+| Rechargement à froid hors ligne après les écritures | nouvel état affiché depuis le service |
+| Retour du réseau → file vide | moins de 1,5 s (file déjà vide au moment du contrôle) ; rechargement 1,7 s après le retour |
+| Serveur après le retour | exactement le nouvel état, **mêmes identifiants** pour l'élément renommé, déplacé et les deux mis à la corbeille ; un seul exemplaire du dossier et du fichier créés (identifiants `tmp-…` adoptés), contenu identique (md5) |
+| Page rechargée | le nouveau dossier s'ouvre sous son identifiant serveur (aucun `tmp-`) |
+
+Tests unitaires (`apps.test.ts`) : écritures sur un vrai dossier temporaire (création, import, 409, `PUT`,
+renommage/déplacement, document entier de cozy-client, favori refusé, corbeille d'un dossier, erreurs, chemins
+hors du dossier).
+
+### Limites constatées dans Drive web
+
+- Drive envoie le document entier dans un `PATCH` : impossible de distinguer « renommer » d'une modification
+  d'un autre attribut sans comparer au document servi (fait) ; un document servi incomplet (élément jamais vu en
+  ligne) peut faire refuser un renommage pour un attribut que Drive a ajouté lui-même (non observé).
+- Après un renommage, Drive relit les éléments par `POST /files/_all_docs` ; sans réponse locale, l'interface se
+  figeait (menus inopérants) : route ajoutée. D'autres lectures rares peuvent manquer (réponse 503 → message de Drive).
+- Les éléments créés hors ligne gardent leur identifiant `tmp-…` dans la page jusqu'au rechargement du retour du
+  réseau ; un lien copié entre-temps ne sera plus valable.
+- Les fichiers `.txt` apparaissent avec l'icône « document texte » (classe `text`, comme sur la plateforme).
+
+### Non vérifié
+
+Windows (opérations sur le dossier Cloud Files, `item.info` de `twake-vfs` sans `dir_id`) et macOS ; conflits
+réels au retour (même nom créé des deux côtés, élément modifié sur le serveur pendant la coupure : règles du moteur,
+vérifiées par `tests/core`, pas depuis la fenêtre Drive) ; « Remplacer » de Drive après un 409 à l'import (couvert
+par les tests unitaires seulement) ; dossier partagé en lecture seule depuis la fenêtre (403 couvert par les tests
+unitaires) ; gros fichiers (envoi gardé en mémoire).
 
 ## 10. Questions pour Ben
 

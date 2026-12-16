@@ -1,16 +1,22 @@
-// End-to-end tests of the Twake applications in windows (lot 8, first step). Runs INSIDE tdesk-e2e (bin/e2e apps),
-// against the test stack, instance alice (read-only: nothing is written on her Drive):
+// End-to-end tests of the Twake applications in windows (lot 8). Runs INSIDE tdesk-e2e (bin/e2e apps), against the
+// test stack, instance alice (writes only in a folder /E2E-hors-ligne-<stamp> created for the run, then deleted):
 //   launcher   GET /apps/ through the app (all installed applications)
 //   online     Drive window: login page in the window (shared persistent partition), Drive online, folder opened,
 //              links (other application → its window, external → browser), error reports blocked, office document
 //              → our editor, session kept after a restart (no second login)
 //   offline    real network cut (ip link set eth0 down): band, cold reload of Drive answered by the REAL twake-sync
 //              (tree.list / item.info) and the copies kept online, folder contents == service, PDF preview from
-//              the cache, write actions refused (« disponible au retour du réseau »), other app → "needs network"
-//   back       network back: band « Connexion rétablie », automatic reload, Drive online again
+//              the cache, unsupported write refused (favourite: « disponible au retour du réseau »), other app →
+//              "needs network"; Drive's « Installez Twake Drive pour ordinateur » banner hidden (G.5)
+//   writes     offline, from Drive's own interface: new folder, upload, rename, move, trash of a file and of a folder
+//              → done in the mount (temporary ids, queue of the service), visible after a cold reload offline
+//   back       network back: band « Connexion rétablie », the service sends the offline changes, then automatic
+//              reload, Drive online again; the server has them (same ids for renamed/moved/trashed items, one copy of
+//              each new item, same content)
 // Screenshots: $OUT/screenshots/12-*.png       Report: $OUT/report-apps.md
 import { _electron as electron } from '@playwright/test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -18,7 +24,7 @@ const OUT = process.env.OUT || '/out';
 const SHOTS = path.join(OUT, 'screenshots');
 const LOGS = path.join(OUT, 'logs');
 for (const d of [SHOTS, LOGS]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); }
-const ONLY = (process.env.ONLY || 'launcher,online,offline,back').split(',').filter(Boolean);
+const ONLY = (process.env.ONLY || 'launcher,online,offline,writes,back').split(',').filter(Boolean);
 const TOKEN = path.join(OUT, 'token.json');
 const tok = JSON.parse(fs.readFileSync(TOKEN, 'utf8'));
 const INSTANCE = tok.instance; // https://alice.cozy.tdesk.dev.sonadresse.com
@@ -128,11 +134,50 @@ async function dump(label) {
   for (const w of st.windows ?? []) fs.writeFileSync(path.join(LOGS, `${label}.${w.slug}.txt`), `${w.url}\n\n${await text(w.slug)}`);
 }
 
+/** Drive's desktop-client banner: present in the page (Drive renders it) but not displayed (our style rule). */
+const bannerState = () => exec('drive', `(() => { const el = [...document.querySelectorAll('[role=alert]')].find(e => /Installez Twake Drive/.test(e.textContent));
+  return el ? (el.getClientRects().length ? 'affichée' : 'dans la page, masquée') : 'absente de la page'; })()`).catch(e => String(e));
+const bannerHidden = async () => !!(await waitFor(async () => !(await text('drive')).includes('Installez Twake Drive') && (await text('drive')).includes('Documents'), 10000));
+
 /** Waits for the Drive list to show `names` (all). */
 const showsAll = async (names, ms = 20000) => waitFor(async () => { const t = await text('drive'); return names.every(n => t.includes(n)) ? t : false; }, ms);
 
+// ---------------------------------------------------------------- platform API (setup and checks of the writes)
+const api = async (method, p, body, headers = {}) => {
+  const r = await fetch(`${INSTANCE}${p}`, { method, body, headers: { Authorization: `Bearer ${tok.access_token}`, Accept: 'application/vnd.api+json', ...headers } });
+  const t = await r.text();
+  if (!r.ok) throw new Error(`${method} ${p} → ${r.status} ${t.slice(0, 200)}`);
+  return t ? JSON.parse(t) : null;
+};
+const apiCreate = async (dirId, name, content) => (await api('POST', `/files/${dirId}?Type=${content === undefined ? 'directory' : 'file'}&Name=${encodeURIComponent(name)}`,
+  content, content === undefined ? {} : { 'Content-Type': 'text/plain' })).data.id;
+/** Children of a folder on the server (all pages). */
+async function apiChildren(id) {
+  const out = [];
+  let next = `/files/${id}?page[limit]=100`;
+  while (next) {
+    const r = await api('GET', next);
+    out.push(...(r.included ?? []).map(d => ({ id: d.id, name: d.attributes.name, type: d.attributes.type, md5: d.attributes.md5sum, trashed: d.attributes.trashed })));
+    next = r.links?.next ?? null;
+  }
+  return out;
+}
+/** Folder of the "writes" scenario, made online before the run (server ids noted). */
+const W = { name: `E2E-hors-ligne-${Date.now().toString(36)}`, ids: {} };
+const WN = { rename: 'A renommer.txt', renamed: 'Renommé hors ligne.txt', move: 'A deplacer.txt', target: 'Cible', trashFile: 'A supprimer.txt',
+  trashDir: 'Dossier a supprimer', newDir: 'Nouveau hors ligne', upload: 'Envoi hors ligne.txt' };
+const UPLOAD = `Contenu envoyé hors ligne depuis la fenêtre Drive (${new Date().toISOString()})\n`.repeat(20);
+
 // ---------------------------------------------------------------- setup
 try {
+  if (ONLY.includes('writes')) {
+    W.id = await apiCreate('io.cozy.files.root-dir', W.name);
+    W.ids.target = await apiCreate(W.id, WN.target);
+    W.ids.trashDir = await apiCreate(W.id, WN.trashDir);
+    await apiCreate(W.ids.trashDir, 'dedans.txt', 'x');
+    for (const k of ['rename', 'move', 'trashFile']) W.ids[k] = await apiCreate(W.id, WN[k], `contenu de ${WN[k]}\n`);
+    check('Dossier du scénario d\'écritures créé sur le serveur', !!W.id, `/${W.name} (${Object.keys(W.ids).length + 1} éléments)`);
+  }
   const sync = spawnSync('twake-sync', [...D, 'sync'], { env, encoding: 'utf8' });
   check('twake-sync sync (alice)', sync.status === 0, (sync.stdout || sync.stderr).trim().slice(0, 160));
   startMount();
@@ -194,6 +239,7 @@ async function scOnline() {
   check('Drive en ligne : racine affichée (passage au serveur à travers l\'interception)', !!shown, `${root.slice(0, 4).join(', ')} en ${metrics.driveOnlineMs} ms`);
   const w = await win('drive');
   check('Titre de la fenêtre : application et domaine', /Twake Drive — .*-drive\./.test(w.title), w.title);
+  check('Bannière de Drive « Installez Twake Drive pour ordinateur » masquée (G.5)', await bannerHidden(), await bannerState());
   await clickText('drive', 'Documents', 2);
   const docs = DOCS();
   const inDocs = await showsAll(docs, 20000);
@@ -277,16 +323,20 @@ async function scOffline() {
     await apps('key', 'drive', 'Escape');
     await sleep(800);
   }
-  // Write action from Drive's own interface: refused, with the information « disponible au retour du réseau ».
+  check('Hors ligne : bannière « Installez Twake Drive pour ordinateur » masquée (G.5)', await bannerHidden(), await bannerState());
+  // Write action not supported offline (favourite), from Drive's own interface: refused, « disponible au retour du réseau ».
   const refusedBefore = (await apps('state')).stats.drive?.refused ?? 0;
-  const created = await createFolderViaUi(`Hors-ligne-${Date.now().toString(36)}`);
+  const target = docs.find(n => /\.pdf$/.test(n)) ?? docs[0];
+  let how = 'menu « Plus » introuvable';
+  if (await rowMore(target)) { how = await clickMenu(['Ajouter aux favoris']); }
   const refused = await waitFor(async () => ((await apps('state')).stats.drive?.refused ?? 0) > refusedBefore, 15000);
   const nb = await apps('band', 'drive');
-  check('Hors ligne : création de dossier depuis Drive refusée, bandeau « disponible au retour du réseau »', !!refused && nb?.kind === 'notice' && /retour du réseau/.test(nb.text),
-    `${created}; bandeau : ${nb?.text}`);
+  check('Hors ligne : action non prise en charge (favori) refusée, bandeau « disponible au retour du réseau »', !!refused && nb?.kind === 'notice' && /retour du réseau/.test(nb.text),
+    `${target} : ${how} ; ${JSON.stringify(appLog().filter(e => e.event === 'drive-offline-write-refused').slice(-1)[0] ?? {})} ; bandeau : ${nb?.text}`);
   await sleep(1500);
   await shot('drive', '12-apps-4-action-refusee.png');
-  await dump('offline-after-write');
+  await apps('key', 'drive', 'Escape').catch(() => {});
+  await dump('offline-after-refused');
   // Another application offline: "needs the network" page.
   await hook('openApp', 'settings');
   const nn = await waitFor(async () => (await win('settings'))?.needsNetwork, 10000);
@@ -330,6 +380,167 @@ async function createFolderViaUi(name) {
   return 'pas de bouton de création trouvé';
 }
 
+/** Capture of the Drive page (diagnosis of a failed UI step). */
+const snap = async label => { try { fs.writeFileSync(path.join(LOGS, `${label}-${Date.now()}.png`), Buffer.from(await apps('capture', 'drive'), 'base64')); } catch { /* none */ } };
+
+/** Real click on the « Plus » button (actions menu) of the row that shows `name`. */
+async function rowMore(name) {
+  const r = await waitFor(() => exec('drive', `(() => {
+    let best = null;
+    for (const el of document.querySelectorAll('body *')) {
+      if (el.textContent.trim() !== ${JSON.stringify(name)}) continue;
+      const q = el.getBoundingClientRect();
+      if (q.width && q.height && (!best || q.width * q.height < best.a)) best = { el, a: q.width * q.height };
+    }
+    if (!best) return null;
+    const plus = e => [...e.querySelectorAll('button[aria-label="Plus"]')].filter(b => b.dataset.testid !== 'more-button');
+    let e = best.el;
+    while (e && plus(e).length !== 1) e = e.parentElement;
+    if (!e) return null;
+    const q = plus(e)[0].getBoundingClientRect();
+    return { x: Math.round(q.x + q.width / 2), y: Math.round(q.y + q.height / 2) };
+  })()`), 10000);
+  if (!r) return false;
+  await apps('click', 'drive', r.x, r.y);
+  await sleep(700);
+  return true;
+}
+
+/** Clicks the first entry of an open menu among `labels`. */
+async function clickMenu(labels) {
+  const label = await waitFor(async () => { for (const l of labels) if (await rectOf('drive', l)) return l; return false; }, 8000);
+  if (!label) { fs.writeFileSync(path.join(LOGS, `menu-${Date.now()}.txt`), await text("drive")); await snap("menu"); return `aucune entrée ${labels.join(' / ')}`; }
+  await clickText('drive', label);
+  await sleep(700);
+  return `« ${label} »`;
+}
+
+/** Real click on an element of the open dialog whose text matches `re` (buttons first). */
+async function dialogClick(re, { dbl = false } = {}) {
+  const r = await waitFor(() => exec('drive', `(() => {
+    const d = [...document.querySelectorAll('[role=dialog]')].pop();
+    if (!d) return null;
+    const re = new RegExp(${JSON.stringify(re.source)}, ${JSON.stringify(re.flags)});
+    const cands = [...d.querySelectorAll('button'), ...d.querySelectorAll('*')].filter(e => re.test(e.textContent.trim()) && e.getBoundingClientRect().width && !e.disabled);
+    let best = null;
+    for (const e of cands) { const q = e.getBoundingClientRect(); if (!best || (e.tagName === 'BUTTON') > (best.e.tagName === 'BUTTON') || ((e.tagName === 'BUTTON') === (best.e.tagName === 'BUTTON') && q.width * q.height < best.a)) best = { e, a: q.width * q.height }; }
+    if (!best) return null;
+    const q = best.e.getBoundingClientRect();
+    return { x: Math.round(q.x + q.width / 2), y: Math.round(q.y + q.height / 2), t: best.e.textContent.trim().slice(0, 40) };
+  })()`), 10000);
+  if (!r) { fs.writeFileSync(path.join(LOGS, `dialog-${Date.now()}.txt`), await exec('drive', `([...document.querySelectorAll('[role=dialog]')].pop() || {}).innerText || 'pas de dialogue'`)); await snap("dialog"); return null; }
+  await apps('click', 'drive', r.x, r.y, dbl ? 2 : 1);
+  await sleep(800);
+  return r.t;
+}
+
+async function scWrites() {
+  if (!app || !W.id) { check('écritures : application lancée et dossier du scénario', false); return; }
+  app.label = 'writes';
+  if (!(await apps('state')).offline) { cutNetwork(); await waitFor(async () => (await apps('state')).offline, 30000, 200); }
+  check('Écritures : la fenêtre Drive est hors ligne (réseau coupé)', (await apps('state')).offline && !networkUp());
+  await exec('drive', `location.hash = '#/folder/${W.id}'; true`);
+  const initial = [WN.target, WN.trashDir, WN.rename, WN.move, WN.trashFile];
+  check('Hors ligne : dossier du scénario affiché', !!await showsAll(initial, 20000), `/${W.name} : ${initial.join(', ')}`);
+  const kids = () => rpc('tree.list', { id: W.id, files: true });
+  const nW = async () => (await apps('state')).stats.drive?.written ?? 0;
+  const written = async n0 => waitFor(async () => (await nW()) > n0, 15000);
+  const lastWrite = () => JSON.stringify(appLog().filter(e => /^drive-offline-write/.test(e.event)).slice(-1)[0] ?? {});
+  const t0 = Date.now();
+
+  // 1. New folder, from Drive's « Créer » menu.
+  let n0 = await nW();
+  let how = await createFolderViaUi(WN.newDir);
+  await written(n0);
+  let k = await waitFor(() => kids().find(c => c.name === WN.newDir), 5000);
+  check('Hors ligne : « Créer » → « Dossier » → dossier créé dans le montage (identifiant temporaire du service)',
+    k && k.id.startsWith('tmp-') && fs.statSync(path.join(MNT, W.name, WN.newDir)).isDirectory(), `${how} ; ${k?.id} ; ${lastWrite()}`);
+  check('… et affiché aussitôt par Drive', !!await showsAll([WN.newDir], 10000));
+  W.tmpDir = k?.id;
+  await apps('key', 'drive', 'Escape').catch(() => {});
+
+  // 2. Upload of a file (Drive's « Importer » file input).
+  n0 = await nW();
+  const up = await exec('drive', `(() => {
+    const i = document.querySelector('input[type=file][data-testid=upload-btn]') || document.querySelector('input[type=file]');
+    if (!i) return 'pas de champ fichier';
+    const dt = new DataTransfer();
+    dt.items.add(new File([${JSON.stringify(UPLOAD)}], ${JSON.stringify(WN.upload)}, { type: 'text/plain' }));
+    i.files = dt.files;
+    i.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'fichier donné au champ « Importer » de Drive';
+  })()`);
+  await written(n0);
+  k = await waitFor(() => kids().find(c => c.name === WN.upload), 5000);
+  const local = await waitFor(() => { try { return fs.readFileSync(path.join(MNT, W.name, WN.upload), 'utf8'); } catch { return false; } }, 5000);
+  check('Hors ligne : envoi d\'un fichier → écrit dans le montage (même contenu), identifiant temporaire', k && k.id.startsWith('tmp-') && local === UPLOAD,
+    `${up} ; ${k?.id} ; ${local ? `${Buffer.byteLength(local)} octets` : 'absent'} ; ${lastWrite()}`);
+  check('… et affiché par Drive', !!await showsAll([WN.upload], 10000));
+  await sleep(1500);
+  await apps('key', 'drive', 'Escape').catch(() => {});
+
+  // 3. Rename (row menu « Renommer », Drive's inline field).
+  n0 = await nW();
+  how = (await rowMore(WN.rename)) ? await clickMenu(['Renommer']) : 'menu « Plus » introuvable';
+  const field = await waitFor(() => exec('drive', `(() => { const a = document.activeElement; if (!a || a.tagName !== 'INPUT') return false; a.select(); return a.value; })()`), 8000);
+  if (field) { await apps('type', 'drive', WN.renamed); await sleep(300); await apps('key', 'drive', 'Enter'); }
+  await written(n0);
+  k = await waitFor(() => kids().find(c => c.name === WN.renamed), 5000);
+  check('Hors ligne : « Renommer » → renommé dans le montage, même identifiant (serveur)', k?.id === W.ids.rename && !kids().some(c => c.name === WN.rename),
+    `${how}, champ « ${field} » ; ${k?.id} ; ${lastWrite()}`);
+  check('… et affiché par Drive', !!await showsAll([WN.renamed], 10000));
+
+  // 4. Move (row menu « Déplacer vers… », Drive's folder picker).
+  n0 = await nW();
+  how = (await rowMore(WN.move)) ? await clickMenu(['Déplacer vers…', 'Déplacer']) : 'menu « Plus » introuvable';
+  await sleep(1200);
+  fs.writeFileSync(path.join(LOGS, 'move-dialog.txt'), await exec('drive', `([...document.querySelectorAll('[role=dialog]')].pop() || {}).innerText || 'pas de dialogue'`));
+  const into = await dialogClick(new RegExp(`^${WN.target}$`));
+  await sleep(1200);
+  fs.writeFileSync(path.join(LOGS, 'move-dialog-2.txt'), await exec('drive', `([...document.querySelectorAll('[role=dialog]')].pop() || {}).innerText || 'pas de dialogue'`));
+  const btn = await dialogClick(/^Déplacer/);
+  await written(n0);
+  k = await waitFor(() => rpc('tree.list', { id: W.ids.target, files: true }).find(c => c.name === WN.move), 5000);
+  check('Hors ligne : « Déplacer vers… » → déplacé dans « Cible » par le montage, même identifiant', k?.id === W.ids.move && !kids().some(c => c.name === WN.move),
+    `${how} → « ${into} » → « ${btn} » ; ${lastWrite()}`);
+  await apps('key', 'drive', 'Escape').catch(() => {});
+  await sleep(500);
+
+  // 5. Trash: a file, then a folder with its contents (row menu « Supprimer », Drive's confirmation).
+  for (const key of ['trashFile', 'trashDir']) {
+    n0 = await nW();
+    how = (await rowMore(WN[key])) ? await clickMenu(['Supprimer', 'Mettre à la corbeille']) : 'menu « Plus » introuvable';
+    const ok = await dialogClick(/^(Supprimer|Mettre à la corbeille)$/i);
+    await written(n0);
+    const gone = await waitFor(() => !kids().some(c => c.name === WN[key]) && !fs.existsSync(path.join(MNT, W.name, WN[key])), 5000);
+    check(`Hors ligne : « Supprimer » ${key === 'trashDir' ? 'un dossier et son contenu' : 'un fichier'} → retiré du montage (corbeille Twake au retour du réseau)`, !!gone,
+      `${how} → « ${ok} » ; ${lastWrite()}`);
+  }
+  metrics.offlineWritesMs = Date.now() - t0;
+  const ops = rpc('ops.list');
+  const kinds = ops.map(o => o.kind);
+  check('File du service : les opérations attendent le réseau (création, envoi, renommage/déplacement, corbeille)',
+    ['mkdir', 'upload', 'move', 'trash'].every(x => kinds.includes(x)), kinds.join(', '));
+  metrics.queuedOps = ops.length;
+
+  // 6. Cold reload, still offline: Drive shows the new state, entirely from the service.
+  await exec('drive', `location.href = location.origin + '/#/folder/${W.id}'; location.reload(); true`).catch(() => {});
+  const after = [WN.target, WN.newDir, WN.upload, WN.renamed];
+  const shown = await showsAll(after, 30000);
+  const t = await text('drive');
+  check('Hors ligne, après rechargement : Drive montre le nouvel état (service), sans les éléments déplacés ou supprimés',
+    !!shown && ![WN.rename, WN.move, WN.trashFile, WN.trashDir].some(n => t.includes(n)), after.join(', '));
+  await sleep(1000);
+  await shot('drive', '12-apps-8-ecritures-hors-ligne.png');
+  await exec('drive', `location.hash = '#/folder/${W.ids.target}'; true`);
+  check('Hors ligne : « Cible » contient l\'élément déplacé', !!await showsAll([WN.move], 15000));
+  // Back to Documents for the network-return scenario (it checks the reload keeps the folder shown).
+  const docsId = rpc('item.info', { path: '/Documents' }).id;
+  await exec('drive', `location.hash = '#/folder/${docsId}'; true`);
+  await showsAll(DOCS(), 15000);
+  await dump('writes-end');
+}
+
 async function scBack() {
   if (!app) { check('retour du réseau : application lancée', false); return; }
   app.label = 'back';
@@ -341,8 +552,16 @@ async function scBack() {
   check('Retour du réseau : information visible « Connexion rétablie »', !!info, `${info?.text} (${metrics.backDetectMs} ms)`);
   await sleep(300);
   await shot('drive', '12-apps-6-reseau-retabli.png');
-  const reloaded = await waitFor(async () => (await apps('state')).stats.reloadsAfterReturn > reloadsBefore, 15000);
-  check('Retour du réseau : fenêtre Drive rechargée automatiquement', !!reloaded);
+  const reloaded = await waitFor(async () => (await apps('state')).stats.reloadsAfterReturn > reloadsBefore, 70000);
+  metrics.backReloadMs = Date.now() - t0;
+  check('Retour du réseau : fenêtre Drive rechargée automatiquement', !!reloaded, `${metrics.backReloadMs} ms après le retour du réseau`);
+  const wrote = W.id && ONLY.includes('writes');
+  if (wrote) {
+    const sent = appLog().find(e => e.event === 'apps-offline-changes-sent');
+    const st0 = rpc('status');
+    check('Modifications hors ligne envoyées par le service AVANT le rechargement de Drive (file vide)', sent?.sent === true && st0.pending_ops === 0,
+      `${JSON.stringify(sent ?? {})}, file : ${st0.pending_ops}`);
+  }
   const fine = await waitFor(async () => { const b = await apps('band', 'drive'); return b?.kind === 'updated' ? b : false; }, 30000);
   check('Après rechargement : Drive en ligne, bandeau « … est à jour »', !!fine, fine?.text);
   const online = await showsAll(DOCS(), 20000); // the reload keeps the folder that was shown (Documents)
@@ -351,9 +570,49 @@ async function scBack() {
   await shot('drive', '12-apps-7-drive-a-jour.png');
   const nn = await waitFor(async () => { const w = await win('settings'); return w && !w.needsNetwork && w.url.startsWith(APP('settings')); }, 20000);
   check('Autre application : rechargée seule au retour du réseau', !!nn, (await win('settings'))?.url.split('?')[0]);
+  if (wrote) await checkServerAfterWrites();
 }
 
-const SC = { launcher: scLauncher, online: scOnline, offline: scOffline, back: scBack };
+/** The offline changes, as the server has them after the network return. */
+async function checkServerAfterWrites() {
+  const wk = await apiChildren(W.id);
+  const names = wk.map(c => c.name).sort();
+  const expected = [WN.target, WN.newDir, WN.upload, WN.renamed].sort();
+  check('Serveur : le dossier contient exactement le nouvel état (nouveau dossier, fichier envoyé, renommé), sans doublon ni copie de conflit',
+    JSON.stringify(names) === JSON.stringify(expected), names.join(', '));
+  check('Serveur : renommage appliqué au même élément (même identifiant)', wk.find(c => c.name === WN.renamed)?.id === W.ids.rename, W.ids.rename);
+  const tk = await apiChildren(W.ids.target);
+  check('Serveur : déplacement appliqué au même élément (dans « Cible », même identifiant)', tk.length === 1 && tk[0].id === W.ids.move && tk[0].name === WN.move,
+    JSON.stringify(tk.map(c => [c.name, c.id])));
+  const tf = (await api('GET', `/files/${W.ids.trashFile}`)).data.attributes;
+  const td = (await api('GET', `/files/${W.ids.trashDir}`)).data.attributes;
+  check('Serveur : fichier et dossier mis à la corbeille Twake (mêmes identifiants, restaurables)', tf.trashed === true && td.dir_id === 'io.cozy.files.trash-dir',
+    `${tf.path} ; ${td.path}`);
+  const upl = wk.find(c => c.name === WN.upload);
+  check('Serveur : fichier envoyé avec le contenu écrit hors ligne (md5)', upl?.md5 === crypto.createHash('md5').update(UPLOAD).digest('base64'), upl?.md5);
+  const svc = rpc('tree.list', { id: W.id, files: true });
+  const nd = wk.find(c => c.name === WN.newDir);
+  check('Identifiants temporaires adoptés : le service a les identifiants du serveur pour les éléments créés hors ligne',
+    !svc.some(c => c.id.startsWith('tmp-')) && svc.find(c => c.name === WN.newDir)?.id === nd?.id && svc.find(c => c.name === WN.upload)?.id === upl?.id,
+    `${W.tmpDir} → ${nd?.id}`);
+  // The Drive page (reloaded after the queue was sent): the new folder opens under its server id.
+  await exec('drive', `location.hash = '#/folder/${W.id}'; true`);
+  const shown = await showsAll(expected, 20000);
+  if (shown) await clickText('drive', WN.newDir, 2).catch(() => {});
+  const url = await waitFor(async () => { const u = (await win('drive')).url; return u.includes(nd?.id) ? u : false; }, 10000);
+  check('Drive en ligne après le retour : le nouveau dossier s\'ouvre sous son identifiant serveur (aucun tmp-)', !!shown && !!url && !url.includes('tmp-'),
+    (await win('drive')).url.split('#')[1]);
+  await shot('drive', '12-apps-9-ecritures-envoyees.png');
+}
+
+/** Deletes the folder of the writes scenario (and the items trashed by it) for good. */
+async function cleanupWrites() {
+  if (!W.id) return;
+  try { await api('DELETE', `/files/${W.id}`); } catch { /* already in the trash */ }
+  for (const id of [W.id, W.ids.trashFile, W.ids.trashDir]) { try { await api('DELETE', `/files/trash/${id}`); } catch { /* gone */ } }
+}
+
+const SC = { launcher: scLauncher, online: scOnline, offline: scOffline, writes: scWrites, back: scBack };
 for (const name of ONLY) {
   cur = name;
   console.log(`\n# ${name}`);
@@ -362,6 +621,7 @@ for (const name of ONLY) {
 }
 try { if (defaultRoute && !networkUp()) restoreNetwork(); } catch { /* ignore */ }
 await closeApp();
+await cleanupWrites();
 try { rpc('unpin', { path: '/Documents' }); } catch { /* ignore */ }
 try { mount?.kill('SIGTERM'); } catch { /* gone */ }
 await sleep(1500);

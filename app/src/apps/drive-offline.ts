@@ -1,4 +1,4 @@
-// Offline answers for the Twake Drive window (lot 8, step 1: READ-ONLY; option C of ADR 018, applications-pwa.md § 5).
+// Offline answers for the Twake Drive window (lot 8; option C of ADR 018, applications-pwa.md § 5).
 // The Drive web app is used unmodified: its requests to the platform are intercepted by the window's session
 // (windows.ts). Online they go to the server and the useful answers are kept (`record`); offline `respond` builds
 // them from:
@@ -6,10 +6,15 @@
 //     Drive mount (what the service has in its cache: same rule as the file explorer);
 //   - the documents last seen online (DocsIndex), for the attributes the service does not keep;
 //   - the responses kept online (ResponseCache): application shell, settings, sharings, thumbnails…
-// Write requests (create, rename, move, delete, upload…) are refused with a JSON:API error and a notice: writes will
-// go through the service's queue in a later step (questions-en-attente 1.2).
+// Writes (lot 8, step 2): creating a folder, uploading a file or a new version, renaming, moving and deleting (to the
+// Twake trash) are done offline as operations in the Twake Drive folder (the mount), exactly like the same actions in
+// the file explorer: the service records them, gives temporary ids (`tmp-…`) to new items and sends them when the
+// network is back (single sender, ADR 016). The answer is the item as the service then describes it. Every other
+// write (sharing, restoring from the trash, copies…) is refused with a JSON:API error and a notice.
 // No Electron import here: unit-tested with fake service and requests (tests/unit/apps.test.ts).
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import nodePath from 'node:path';
 import type { DocsIndex, FileResource, ResponseCache } from './cache';
 import type { SpaceHosts } from './hosts';
 import { runQuery, selectorDirId, UnsupportedQuery } from './mango';
@@ -33,20 +38,69 @@ export interface ServiceItem {
   mtime?: number;
   available?: boolean;
   offline_state?: string;
+  /** Path in the Twake Drive folder (local names), from `item.info`. */
+  local_path?: string | null;
 }
 
 export interface OfflineService {
   /** Children of a folder (files and folders), null when the service does not know the folder. */
   children(dirId: string): Promise<ServiceItem[] | null>;
-  /** One item by id or Drive path, null when unknown. */
-  item(q: { id?: string; path?: string }): Promise<ServiceItem | null>;
+  /** One item by id, Drive path or path in the Twake Drive folder, null when unknown. */
+  item(q: { id?: string; path?: string; local_path?: string }): Promise<ServiceItem | null>;
   /** Content of a file, from the service's cache (throws when it is not available on this device). */
   content(item: ServiceItem): Promise<Buffer>;
 }
 
-export type Notice = { kind: 'write-refused'; method: string; path: string } | { kind: 'not-available'; name: string };
+/** Operations in the Twake Drive folder (the mount: FUSE, Cloud Files…), absolute local paths. Errors carry the
+ *  system `code` (EEXIST, EACCES…). */
+export interface LocalFiles {
+  mkdir(p: string): Promise<void>;
+  /** Rename and/or move; fails with EEXIST when `to` is another existing item (never replaces it). */
+  rename(from: string, to: string): Promise<void>;
+  /** Deletion, to the Twake trash (a folder with its contents: one trash of the folder, like `rm -r`). */
+  remove(p: string): Promise<void>;
+  /** Writes a file: a new one (`exclusive`, EEXIST if the name is taken) or a new version of an existing one. */
+  write(p: string, data: Buffer, exclusive: boolean): Promise<void>;
+}
 
-export interface PlainRequest { method: string; url: string; headers: Record<string, string>; body: string }
+/** The Drive window's writes as plain file operations in the Twake Drive folder (the mount): the same code path as
+ *  the file explorer (the service queues them and sends them at network return; ADR 016 and 018). Paths outside the
+ *  folder are refused. */
+export function mountFiles(mountPoint: () => string): LocalFiles {
+  const inMount = (p: string) => {
+    const mp = nodePath.resolve(mountPoint());
+    const r = nodePath.resolve(p);
+    if (r === mp || !r.startsWith(mp + nodePath.sep)) throw fsError('EACCES', 'outside the Twake Drive folder');
+    return r;
+  };
+  return {
+    mkdir: async p => { await fs.promises.mkdir(inMount(p)); },
+    rename: async (from, to) => {
+      const [a, b] = [inMount(from), inMount(to)];
+      // Never replace an existing item (a rename onto a file is an "atomic save" for the service). The same item under
+      // another case (case-insensitive systems) is not "another item".
+      const there = await fs.promises.lstat(b).catch(() => null);
+      if (there) {
+        const src = await fs.promises.lstat(a);
+        if (there.ino !== src.ino || there.dev !== src.dev) throw fsError('EEXIST', 'name taken');
+      }
+      await fs.promises.rename(a, b);
+    },
+    remove: async p => { await fs.promises.rm(inMount(p), { recursive: true }); },
+    write: async (p, data, exclusive) => { await fs.promises.writeFile(inMount(p), data, { flag: exclusive ? 'wx' : 'w' }); },
+  };
+}
+
+export type WriteAction = 'mkdir' | 'upload' | 'update' | 'rename' | 'move' | 'trash';
+
+export type Notice = { kind: 'write-refused'; method: string; path: string } | { kind: 'not-available'; name: string }
+  | { kind: 'written'; action: WriteAction; name: string } | { kind: 'write-failed'; action: WriteAction; name: string; status: number };
+
+export interface PlainRequest {
+  method: string; url: string; headers: Record<string, string>; body: string;
+  /** The body as bytes (uploads). */
+  raw?: Buffer;
+}
 export interface PlainResponse { status: number; headers: Record<string, string>; body: Buffer | string }
 
 export interface DriveOfflineDeps {
@@ -56,12 +110,47 @@ export interface DriveOfflineDeps {
   cache: ResponseCache;
   docs: DocsIndex;
   service: OfflineService;
+  /** Writes in the Twake Drive folder; absent: every write is refused (read-only). */
+  files?: LocalFiles;
   notice: (n: Notice) => void;
   log: (event: string, data?: Record<string, unknown>) => void;
 }
 
 /** Message shown by Drive for a refused write (its alert shows the error's detail or title when it can). */
 export const WRITE_REFUSED = 'Hors ligne : action disponible au retour du réseau.';
+
+/** `/files/<segment>` routes that are not items (or not writable as items). */
+const RESERVED = new Set(['', 'trash', 'metadata', 'downloads', 'download', 'archive', 'upload', '_find', '_changes', '_all_docs',
+  'fsck', 'shared-drives', ROOT_ID, TRASH_ID]);
+
+/** Attributes of a PATCH done offline (name, dir_id), or that a PATCH does not change: the platform ignores them, and
+ *  cozy-client sends them back as it holds them (normalized document: `attributes`, `meta`, `links`… nested). */
+const PATCH_KEYS = new Set(['name', 'dir_id', '_id', 'id', '_rev', '_type', 'type', 'path', 'updated_at', 'created_at', 'attributes', 'meta',
+  'links', 'relationships', 'size', 'md5sum', 'mime', 'class', 'trashed', 'encrypted', 'restore_path']);
+
+/** JSON with sorted keys (comparison of documents). */
+const stable = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().map(k => [k, (x as Record<string, unknown>)[k]])) : x)) ?? 'undefined';
+
+/** Answer of the platform to an error of the local operation (codes of the file system). */
+export function statusOfFsError(e: unknown): { status: number; title: string; detail: string } {
+  const code = (e as NodeJS.ErrnoException)?.code ?? '';
+  switch (code) {
+    case 'EEXIST': case 'ENOTEMPTY': return { status: 409, title: 'Conflict', detail: 'Un élément porte déjà ce nom.' };
+    case 'EACCES': case 'EPERM': case 'EROFS': return { status: 403, title: 'Forbidden', detail: 'Hors ligne : modification non autorisée ici (lecture seule).' };
+    case 'ENOENT': return { status: 404, title: 'Not Found', detail: 'Élément introuvable.' };
+    case 'EINVAL': case 'ENAMETOOLONG': case 'ENOTDIR': case 'EISDIR': return { status: 422, title: 'Unprocessable Entity', detail: 'Nom ou destination invalide.' };
+    case 'ENOSPC': case 'EDQUOT': return { status: 413, title: 'Request Entity Too Large', detail: 'Espace disque insuffisant sur cet ordinateur.' };
+    default: return { status: 503, title: 'Hors ligne', detail: `Hors ligne : l'opération a échoué (${code || String((e as Error)?.message ?? e)}).` };
+  }
+}
+
+/** A name Drive may give to a new or renamed item (cozy-stack refuses the same ones; `\` is a separator on Windows). */
+export function validName(name: string | null | undefined): name is string {
+  return !!name && name !== '.' && name !== '..' && !/[/\0]/.test(name) && !(nodePath.sep === '\\' && name.includes('\\'));
+}
+
+const fsError = (code: string, message: string) => Object.assign(new Error(message), { code });
 
 const JSONAPI = 'application/vnd.api+json';
 
@@ -158,7 +247,7 @@ const mangoDoc = (r: FileResource) => ({ _id: r.id, ...r.attributes });
 export class DriveOffline {
   /** Download secrets handed out offline (`POST /files/downloads` → `GET /files/downloads/<secret>/<name>`). */
   private secrets = new Map<string, string>();
-  readonly stats = { local: 0, kept: 0, refused: 0, missing: 0 };
+  readonly stats = { local: 0, kept: 0, refused: 0, missing: 0, written: 0, writeErrors: 0 };
 
   constructor(private d: DriveOfflineDeps) {}
 
@@ -246,6 +335,8 @@ export class DriveOffline {
         'access-control-allow-headers': req.headers['access-control-request-headers'] || 'authorization, content-type, accept', 'access-control-max-age': '600' }, body: '' };
     }
     if (isWrite(method, p)) {
+      const w = this.d.files ? await this.write(method, u, req) : null;
+      if (w) return w;
       this.stats.refused++;
       this.d.notice({ kind: 'write-refused', method, path: p });
       this.d.log('drive-offline-write-refused', { method, path: p });
@@ -259,6 +350,15 @@ export class DriveOffline {
       return this.json({ data: resourceOf(it, this.d.docs.get(it.id)), links: {} });
     }
     if (method === 'POST' && p === '/files/downloads') return this.downloadLink(u);
+    if (method === 'POST' && p === '/files/_all_docs') {
+      // Several items at once (cozy-client's getAll), JSON:API; unknown ids are left out, like the platform.
+      let keys: unknown;
+      try { keys = JSON.parse(req.body || '{}').keys; } catch { keys = null; }
+      if (!Array.isArray(keys)) return { status: 400, headers: { 'content-type': JSONAPI }, body: this.error(400, 'Bad Request', 'keys expected') };
+      const data = [];
+      for (const id of keys) { const r = typeof id === 'string' ? await this.resource(id) : null; if (r) data.push(r); }
+      return this.json({ data, meta: { count: data.length } }, 'application/json');
+    }
     let m = /^\/files\/downloads\/([^/]+)\/[^/]+$/.exec(p);
     if (method === 'GET' && m) {
       const id = this.secrets.get(m[1]);
@@ -375,5 +475,151 @@ export class DriveOffline {
     const mime = it.mime || mimeOfName(it.name);
     return { status: 200, headers: { 'content-type': mime, 'content-length': String(data.length),
       'content-disposition': `${attachment ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(it.name)}` }, body: data };
+  }
+
+  // ------------------------------------------------------------ offline writes (through the Twake Drive folder)
+  /** The write as an operation in the Twake Drive folder, or null when it is not supported offline (refused). */
+  private async write(method: string, u: URL, req: PlainRequest): Promise<PlainResponse | null> {
+    const m = /^\/files\/([^/]*)$/.exec(u.pathname);
+    if (!m || u.searchParams.has('SourceURL')) return null; // SourceURL: download done by the server
+    const id = decodeURIComponent(m[1]);
+    const type = u.searchParams.get('Type');
+    if (method === 'POST' && (type === 'directory' || type === 'file') && (id === '' || id === ROOT_ID || !RESERVED.has(id))) {
+      return this.create(id || ROOT_ID, type, u, req);
+    }
+    if (RESERVED.has(id)) return null;
+    if (method === 'PUT' && type !== 'directory') return this.update(id, req);
+    if (method === 'PATCH') {
+      let attrs: Record<string, unknown>;
+      try { attrs = JSON.parse(req.body || '{}')?.data?.attributes ?? {}; } catch { return null; }
+      // Only renames and moves are done offline: any other change (favourite, tags, metadata…) waits for the network.
+      // Drive sends the whole document it holds (cozy-client's save): compared with the document we serve for it.
+      const it = await this.d.service.item({ id });
+      const now: Record<string, unknown> = it ? resourceOf(it, this.d.docs.get(id)).attributes : this.d.docs.get(id)?.attributes ?? {};
+      const other = Object.keys(attrs).filter(k => !PATCH_KEYS.has(k) && attrs[k] !== undefined && stable(attrs[k]) !== stable(now[k]));
+      if (other.length) { this.d.log('drive-offline-patch-unsupported', { keys: other }); return null; }
+      return this.patch(id, req);
+    }
+    if (method === 'DELETE') return this.trash(id, req);
+    return null;
+  }
+
+  private done(status: number, r: FileResource): PlainResponse {
+    this.stats.local++; this.stats.written++;
+    return { status, headers: { 'content-type': JSONAPI }, body: JSON.stringify({ data: r, links: { self: `/files/${r.id}` } }) };
+  }
+
+  private writeError(action: WriteAction, name: string, e: unknown): PlainResponse {
+    const { status, title, detail } = statusOfFsError(e);
+    this.stats.writeErrors++;
+    this.d.log('drive-offline-write-failed', { action, status, error: String((e as Error)?.message ?? e) });
+    this.d.notice({ kind: 'write-failed', action, name, status });
+    return { status, headers: { 'content-type': JSONAPI }, body: this.error(status, title, detail) };
+  }
+
+  private failed(status: number, title: string, detail: string): PlainResponse {
+    this.stats.writeErrors++;
+    return { status, headers: { 'content-type': JSONAPI }, body: this.error(status, title, detail) };
+  }
+
+  /** An item with its path in the Twake Drive folder, from the service. */
+  private async localItem(id: string): Promise<(ServiceItem & { local_path: string }) | null> {
+    const it = await this.d.service.item({ id });
+    return it && it.local_path ? it as ServiceItem & { local_path: string } : null;
+  }
+
+  /** `If-Match` of the request against the revision the service knows (items created offline have none). */
+  private stale(req: PlainRequest, it: ServiceItem): boolean {
+    const want = req.headers['if-match'];
+    return !!want && !!it.rev && want !== it.rev;
+  }
+
+  /** POST /files/:dir-id?Type=directory|file&Name=… : new folder, or upload of a new file (body = content). */
+  private async create(dirId: string, type: 'directory' | 'file', u: URL, req: PlainRequest): Promise<PlainResponse> {
+    const name = u.searchParams.get('Name');
+    const action: WriteAction = type === 'directory' ? 'mkdir' : 'upload';
+    if (!validName(name)) return this.failed(422, 'Unprocessable Entity', 'Nom invalide.');
+    const dir = await this.localItem(dirId);
+    if (!dir) return this.writeError(action, name, fsError('ENOENT', 'unknown folder'));
+    if (dir.type !== 'directory') return this.writeError(action, name, fsError('ENOTDIR', 'not a folder'));
+    const target = nodePath.join(dir.local_path, name);
+    const data = type === 'file' ? (req.raw ?? Buffer.from(req.body ?? '', 'utf8')) : null;
+    try {
+      if (data) await this.d.files!.write(target, data, true);
+      else await this.d.files!.mkdir(target);
+    } catch (e) { return this.writeError(action, name, e); }
+    let it = await this.d.service.item({ local_path: target });
+    if (!it) return this.writeError(action, name, fsError('EIO', 'created, but unknown to the service'));
+    if (data) {
+      // The service records the content when the file is closed (asynchronously): what was written is authoritative.
+      const ctype = (req.headers['content-type'] ?? '').split(';')[0].trim();
+      const byName = mimeOfName(name);
+      it = { ...it, size: data.length, md5: crypto.createHash('md5').update(data).digest('base64'),
+        mime: byName !== 'application/octet-stream' ? byName : ctype || byName };
+    }
+    it = { ...it, dir_id: it.dir_id ?? dirId, mtime: it.mtime || Math.floor(Date.now() / 1000) };
+    this.d.log('drive-offline-write', { action, id: it.id, dir: dirId, bytes: data?.length });
+    this.d.notice({ kind: 'written', action, name });
+    const r = resourceOf(it);
+    r.attributes.created_at = r.attributes.updated_at;
+    return this.done(201, r);
+  }
+
+  /** PUT /files/:id : new version of a file (Drive's « replace » after a name conflict on upload). */
+  private async update(id: string, req: PlainRequest): Promise<PlainResponse> {
+    const cur = await this.localItem(id);
+    if (!cur) return this.writeError('update', id, fsError('ENOENT', 'unknown item'));
+    if (cur.type !== 'file') return this.writeError('update', cur.name, fsError('EISDIR', 'folder'));
+    if (this.stale(req, cur)) return this.failed(412, 'Precondition Failed', 'Invalid revision');
+    const data = req.raw ?? Buffer.from(req.body ?? '', 'utf8');
+    try { await this.d.files!.write(cur.local_path, data, false); } catch (e) { return this.writeError('update', cur.name, e); }
+    const it = { ...((await this.d.service.item({ id })) ?? cur), size: data.length, md5: crypto.createHash('md5').update(data).digest('base64'),
+      mtime: Math.floor(Date.now() / 1000) };
+    this.d.log('drive-offline-write', { action: 'update', id, bytes: data.length });
+    this.d.notice({ kind: 'written', action: 'update', name: cur.name });
+    // New content: the document last seen online no longer describes it (different revision).
+    return this.done(200, resourceOf({ ...it, rev: `${it.rev || '1'}-local` }, this.d.docs.get(id)));
+  }
+
+  /** PATCH /files/:id : rename (`name`) and/or move (`dir_id`). Other attributes are not changed offline. */
+  private async patch(id: string, req: PlainRequest): Promise<PlainResponse> {
+    let attrs: { name?: string; dir_id?: string } = {};
+    try { attrs = JSON.parse(req.body || '{}')?.data?.attributes ?? {}; } catch { return this.failed(400, 'Bad Request', 'invalid JSON'); }
+    const cur = await this.localItem(id);
+    if (!cur) return this.writeError('rename', id, fsError('ENOENT', 'unknown item'));
+    if (this.stale(req, cur)) return this.failed(412, 'Precondition Failed', 'Invalid revision');
+    const name = attrs.name ?? cur.name;
+    const dirId = attrs.dir_id ?? cur.dir_id ?? ROOT_ID;
+    if (dirId === TRASH_ID) return this.trash(id, req);
+    const action: WriteAction = dirId !== cur.dir_id ? 'move' : 'rename';
+    if (!validName(name)) return this.failed(422, 'Unprocessable Entity', 'Nom invalide.');
+    if (name !== cur.name || dirId !== cur.dir_id) {
+      const dir = dirId === cur.dir_id ? { local_path: nodePath.dirname(cur.local_path), type: 'directory' } : await this.localItem(dirId);
+      if (!dir) return this.writeError(action, name, fsError('ENOENT', 'unknown folder'));
+      if (dir.type !== 'directory') return this.writeError(action, name, fsError('ENOTDIR', 'not a folder'));
+      const to = nodePath.join(dir.local_path, name);
+      // A folder into itself or one of its sub-folders.
+      if (cur.type === 'directory' && (to + nodePath.sep).startsWith(cur.local_path + nodePath.sep)) return this.writeError(action, name, fsError('EINVAL', 'into itself'));
+      try { await this.d.files!.rename(cur.local_path, to); } catch (e) { return this.writeError(action, name, e); }
+      this.d.log('drive-offline-write', { action, id, dir: dirId });
+      this.d.notice({ kind: 'written', action, name });
+    }
+    const it = (await this.d.service.item({ id })) ?? { ...cur, name, dir_id: dirId };
+    return this.done(200, resourceOf(it, this.d.docs.get(id)));
+  }
+
+  /** DELETE /files/:id : to the Twake trash (`rm` / `rm -r` in the Twake Drive folder). */
+  private async trash(id: string, req: PlainRequest): Promise<PlainResponse> {
+    const cur = await this.localItem(id);
+    if (!cur) return this.writeError('trash', id, fsError('ENOENT', 'unknown item'));
+    if (this.stale(req, cur)) return this.failed(412, 'Precondition Failed', 'Invalid revision');
+    try { await this.d.files!.remove(cur.local_path); } catch (e) { return this.writeError('trash', cur.name, e); }
+    this.d.log('drive-offline-write', { action: 'trash', id });
+    this.d.notice({ kind: 'written', action: 'trash', name: cur.name });
+    // The document as the platform returns it: in the trash, with the path to restore it to.
+    const r = resourceOf(cur, this.d.docs.get(id));
+    Object.assign(r.attributes, { trashed: true, dir_id: TRASH_ID, path: `/.cozy_trash/${cur.name}`, restore_path: nodePath.posix.dirname(cur.path) });
+    r.relationships = { ...r.relationships, parent: { links: { related: `/files/${TRASH_ID}` }, data: { id: TRASH_ID, type: 'io.cozy.files' } } };
+    return this.done(200, r);
   }
 }

@@ -18,7 +18,7 @@ Captures (Linux, conteneur `tdesk-e2e`) : `screenshots/` (`01-` assistant, `02-`
 `04-` panneau, `05-` préférences, `06-` conflits, `07-` avec le vrai `twake-sync`, `08-` éditeur Office,
 `10-` fenêtre principale ; `11-vm-` : paquet installé dans la VM Ubuntu 24.04, fenêtres au premier plan sous GNOME Wayland,
 menu lu par D-Bus dans `11-vm-menu-dbus.json`, par `tests/demo/vm-check-package.sh` ; `12-apps-` : applications Twake
-en fenêtres, Drive en ligne, hors ligne, action refusée, réseau rétabli, `bin/e2e apps`).
+en fenêtres, Drive en ligne, hors ligne, action refusée, écritures hors ligne, réseau rétabli, `bin/e2e apps`).
 
 **Image de marque Twake** : logo officiel Twake (`src/shared/twakeMark.ts`, tracés du logo Twake Workplace de
 cozy-stack) pour l'icône de l'application, de la barre système (avec une pastille d'état) et des fenêtres ; thème
@@ -137,11 +137,20 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   Chromium) ; la fenêtre Drive garde des copies utiles (`cache.ts`, `<userData>/apps-cache/drive/`, jeton de la page
   retiré). Hors ligne (état `status.offline` du service, ou requête échouée), la fenêtre Drive est servie par
   `drive-offline.ts` : arborescence par `tree.list` / `item.info` du service, contenus lus dans le montage
-  (seulement s'ils sont sur l'appareil), copies gardées pour le reste. **Lecture seule** : les écritures reçoivent
-  un 503 « Hors ligne : action disponible au retour du réseau. » et le bandeau le dit. `navigator.onLine` est forcé
-  à vrai dans Drive (`preload.ts`, rien d'exposé à la page).
-- **Retour du réseau** : bandeau « Connexion rétablie : Twake Drive se met à jour… », rechargement automatique,
-  puis « … est à jour ». Autres applications hors ligne : page « a besoin du réseau », rechargée au retour.
+  (seulement s'ils sont sur l'appareil), copies gardées pour le reste. `navigator.onLine` est forcé à vrai dans
+  Drive (`preload.ts`, rien d'exposé à la page).
+- **Écritures hors ligne** (deuxième étape, § 9 quater) : créer un dossier, importer un fichier (et « Remplacer »),
+  renommer, déplacer, mettre à la corbeille sont faits **dans le dossier Twake Drive** (le montage : `mkdir`,
+  `rename`, `rm -r`, écriture ; `mountFiles` dans `drive-offline.ts`), comme depuis l'Explorateur : le service les
+  met en file avec des identifiants `tmp-…` et les envoie au retour du réseau (l'interception n'envoie jamais rien
+  elle-même, ADR 016). Réponse : le document de l'élément tel que le service le décrit ensuite. Le reste (partages,
+  favoris, restauration, copie…) reçoit un 503 « Hors ligne : action disponible au retour du réseau. » et le
+  bandeau le dit.
+- **Retour du réseau** : bandeau « Connexion rétablie : Twake Drive se met à jour… » (ou « envoi des modifications
+  faites hors ligne… » : la page attend alors que la file du service soit vide, au plus 60 s), rechargement
+  automatique, puis « … est à jour ». Autres applications hors ligne : page « a besoin du réseau », rechargée au retour.
+- La bannière de Drive « Installez Twake Drive pour ordinateur » est masquée dans la fenêtre Drive (règle de style
+  `DRIVE_CSS`, `insertCSS`, G.5).
 - **Documents Office** ouverts depuis Drive (route `#/onlyoffice/<id>` ou visionneuse `#/…/file/<id>` d'un docx,
   xlsx, pptx) : éditeur de Twake Desktop NG (`src/office`), par le montage quand le service connaît le fichier.
 - Crochets de test (`TDESK_TEST=1`) : `__tdesk.openApp(slug)`, `__tdesk.listApps()`, `__tdesk.apps.*` (état,
@@ -290,7 +299,9 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
   TypeScript, puis l'interface sur le vrai socket (menu D-Bus « ✓ Votre Drive est à jour », pause depuis le menu,
   arborescence des Préférences, curseur du cache).
 - **Applications en fenêtres** (`bin/e2e apps`, lot 8) : instance `alice`, vrai `twake-sync` (montage FUSE, `/Documents`
-  épinglé), vraie coupure du réseau (`ip link set eth0 down`) ; `ONLY=launcher,online,offline,back`. Voir
+  épinglé), vraie coupure du réseau (`ip link set eth0 down`) ; `ONLY=launcher,online,offline,writes,back`
+  (`writes` : écritures hors ligne par l'interface de Drive dans un dossier `/E2E-hors-ligne-<horodatage>` créé
+  pour l'essai puis supprimé ; `back` vérifie alors l'état du serveur : mêmes identifiants, pas de doublon). Voir
   `tests/e2e/apps/run-apps-e2e.mjs` et le rapport `report-apps.md` ; captures `screenshots/12-apps-*`. La suite
   `wizard` de `bin/e2e app` vérifie aussi que Drive s'ouvre sans seconde connexion après l'assistant
   (`TDESK_E2E_INSTANCE=alice.cozy.tdesk.dev.sonadresse.com` pour la lancer sur `alice`).
