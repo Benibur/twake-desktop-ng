@@ -32,6 +32,11 @@ export class ResponseCache {
     } catch { return null; }
   }
 
+  /** A copy exists (no read of its body). */
+  has(method: string, url: string, body = ''): boolean {
+    return fs.existsSync(path.join(this.dir, `${ResponseCache.key(method, url, body)}.json`));
+  }
+
   put(method: string, url: string, body: string, res: { status: number; headers: Headers | Record<string, string> }, data: Buffer): boolean {
     if (data.length > this.maxEntryBytes) return false;
     const headers: Record<string, string> = {};

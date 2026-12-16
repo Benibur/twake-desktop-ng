@@ -276,6 +276,16 @@ describe('Drive offline answers', () => {
     drive.record(req('GET', '/files/p1/thumbnails/abc/small'), { status: 200, headers: { 'content-type': 'image/jpeg' } }, Buffer.from('SERVER'));
     expect(String((await drive.respond(req('GET', '/files/p1/thumbnails/abc/small'))).body)).toBe('SERVER');
     expect((await drive.respond(req('GET', '/files/f1/thumbnails/x/small'))).status).toBe(404);
+    // A server thumbnail link of the last online answer is kept only when its copy was kept (else Drive would show an
+    // empty image instead of the icon of the type).
+    const seenPdf = { type: 'io.cozy.files' as const, id: 'f1', attributes: {}, meta: { rev: '2-f' }, links: { tiny: '/files/f1/thumbnails/s3/tiny', small: '/files/f1/thumbnails/s3/small' } };
+    expect(resourceOf(items[2], seenPdf, () => false).links?.tiny).toBeUndefined();
+    expect(resourceOf(items[2], seenPdf, l => l.endsWith('tiny')).links).toMatchObject({ tiny: '/files/f1/thumbnails/s3/tiny' });
+    expect(resourceOf(items[2], seenPdf, l => l.endsWith('tiny')).links?.small).toBeUndefined();
+    drive.docs.ingest({ data: seenPdf });
+    drive.record(req('GET', '/files/f1/thumbnails/s3/tiny'), { status: 200, headers: { 'content-type': 'image/jpeg' } }, Buffer.from('PDFTHUMB'));
+    const listed = json((await drive.respond(req('GET', '/files/d1'))).body).included.find((x: { id: string }) => x.id === 'f1');
+    expect(listed.links).toEqual({ self: '/files/f1', tiny: '/files/f1/thumbnails/s3/tiny' });
   });
 
   it('scrubs the application token from kept pages', () => {

@@ -268,8 +268,9 @@ export function parseRange(h: string | undefined, size: number): [number, number
 const iso = (unixS?: number) => (unixS ? new Date(unixS * 1000).toISOString() : undefined);
 
 /** JSON:API resource of an item: the document last seen online when it is the same revision, otherwise that
- *  document (or a new one) updated with what the service knows (name, folder, size, checksum, date). */
-export function resourceOf(item: ServiceItem, seen?: FileResource): FileResource {
+ *  document (or a new one) updated with what the service knows (name, folder, size, checksum, date). `kept`: whether
+ *  the copy of a thumbnail link of the platform was kept online (absent: assumed). */
+export function resourceOf(item: ServiceItem, seen?: FileResource, kept?: (link: string) => boolean): FileResource {
   const isRoot = item.id === ROOT_ID;
   const attrs: Record<string, unknown> = { ...(seen?.attributes ?? {}) };
   const same = !!seen && !!item.rev && seen.meta?.rev === item.rev;
@@ -304,11 +305,12 @@ export function resourceOf(item: ServiceItem, seen?: FileResource): FileResource
   }
   const rev = item.rev || seen?.meta?.rev || '1-offline';
   const links: Record<string, string> = { self: `/files/${item.id}` };
-  // Thumbnails: those of the last online answer (served from the kept copies) for the same revision, else made on
-  // this device from the content, for an image available offline (THUMB_FORMATS, `local` instead of the secret).
-  if (same && seen?.links) for (const k of THUMB_FORMATS) if (seen.links[k]) links[k] = seen.links[k];
-  if (!links.tiny && item.type === 'file' && LOCAL_THUMB_MIME.test(String(attrs.mime ?? '')) && (item.available === true || item.offline_state === 'up_to_date')) {
-    for (const k of THUMB_FORMATS) links[k] = `/files/${item.id}/thumbnails/local-${encodeURIComponent(rev)}/${k}`;
+  // Thumbnails: those of the last online answer for the same revision, when their copy was kept (`kept`; a link
+  // without its copy would show an empty image instead of the icon of the type), else made on this device from the
+  // content, for an image available offline (THUMB_FORMATS, `local` instead of the secret).
+  if (same && seen?.links) for (const k of THUMB_FORMATS) if (seen.links[k] && (!kept || kept(seen.links[k]))) links[k] = seen.links[k];
+  if (item.type === 'file' && LOCAL_THUMB_MIME.test(String(attrs.mime ?? '')) && (item.available === true || item.offline_state === 'up_to_date')) {
+    for (const k of THUMB_FORMATS) links[k] ??= `/files/${item.id}/thumbnails/local-${encodeURIComponent(rev)}/${k}`;
   }
   return {
     type: 'io.cozy.files', id: item.id, attributes: attrs, meta: { rev }, links,
@@ -435,9 +437,14 @@ export class DriveOffline {
     return { status: 200, headers: { 'content-type': type }, body: JSON.stringify(body) };
   }
 
+  /** The resource of a service item, with the last online version of its document and the thumbnails at hand. */
+  private res(item: ServiceItem): FileResource {
+    return resourceOf(item, this.d.docs.get(item.id), link => this.d.cache.has('GET', this.d.space.origin + link));
+  }
+
   private async resource(id: string): Promise<FileResource | null> {
     const it = await this.d.service.item({ id });
-    if (it) return resourceOf(it, this.d.docs.get(id));
+    if (it) return this.res(it);
     // Unknown to the service (trash, another drive…): last online version.
     return this.d.docs.get(id) ?? null;
   }
@@ -446,7 +453,7 @@ export class DriveOffline {
     const kids = await this.d.service.children(dirId);
     if (!kids) return null;
     // Local-only folders of the service (e.g. "Drives partagés") are not part of the Drive tree.
-    return kids.filter(k => !k.id.startsWith('local.')).map(k => resourceOf({ ...k, dir_id: k.dir_id ?? dirId }, this.d.docs.get(k.id)));
+    return kids.filter(k => !k.id.startsWith('local.')).map(k => this.res({ ...k, dir_id: k.dir_id ?? dirId }));
   }
 
   private async respondApi(method: string, u: URL, req: PlainRequest): Promise<PlainResponse> {
@@ -469,7 +476,7 @@ export class DriveOffline {
     if (method === 'GET' && p === '/files/metadata') {
       const it = await this.d.service.item({ path: u.searchParams.get('Path') ?? '/' });
       if (!it) return this.notFound();
-      return this.json({ data: resourceOf(it, this.d.docs.get(it.id)), links: {} });
+      return this.json({ data: this.res(it), links: {} });
     }
     if (method === 'POST' && p === '/files/downloads') return this.downloadLink(u);
     if (method === 'POST' && p === '/files/_all_docs') {
@@ -559,7 +566,7 @@ export class DriveOffline {
       const items = await this.d.service.query(ask);
       if (items) {
         try {
-          const cands = items.filter(k => !k.id.startsWith('local.')).map(k => resourceOf(k, this.d.docs.get(k.id)));
+          const cands = items.filter(k => !k.id.startsWith('local.')).map(k => this.res(k));
           const byId = new Map(cands.map(k => [k.id, k]));
           const res = runQuery(cands.map(mangoDoc), q);
           const data = res.docs.map(d => byId.get(d._id as string)!);
@@ -597,7 +604,7 @@ export class DriveOffline {
     if (!it || it.type !== 'file') return this.notFound();
     const secret = crypto.randomBytes(8).toString('hex');
     this.secrets.set(secret, it.id);
-    const r = resourceOf(it, this.d.docs.get(it.id));
+    const r = this.res(it);
     return this.json({ data: r, links: { related: `/files/downloads/${secret}/${encodeURIComponent(it.name)}` } });
   }
 
@@ -670,7 +677,7 @@ export class DriveOffline {
       // Only renames and moves are done offline: any other change (favourite, tags, metadata…) waits for the network.
       // Drive sends the whole document it holds (cozy-client's save): compared with the document we serve for it.
       const it = await this.d.service.item({ id });
-      const now: Record<string, unknown> = it ? resourceOf(it, this.d.docs.get(id)).attributes : this.d.docs.get(id)?.attributes ?? {};
+      const now: Record<string, unknown> = it ? this.res(it).attributes : this.d.docs.get(id)?.attributes ?? {};
       const other = Object.keys(attrs).filter(k => !PATCH_KEYS.has(k) && attrs[k] !== undefined && stable(attrs[k]) !== stable(now[k]));
       if (other.length) { this.d.log('drive-offline-patch-unsupported', { keys: other }); return null; }
       return this.patch(id, req);
@@ -764,7 +771,7 @@ export class DriveOffline {
     this.d.log('drive-offline-write', { action: 'update', id, bytes: w.size });
     this.d.notice({ kind: 'written', action: 'update', name: cur.name });
     // New content: the document last seen online no longer describes it (different revision).
-    return this.done(200, resourceOf({ ...it, rev: `${it.rev || '1'}-local` }, this.d.docs.get(id)));
+    return this.done(200, this.res({ ...it, rev: `${it.rev || '1'}-local` }));
   }
 
   /** PATCH /files/:id : rename (`name`) and/or move (`dir_id`). Other attributes are not changed offline. */
@@ -791,7 +798,7 @@ export class DriveOffline {
       this.d.notice({ kind: 'written', action, name });
     }
     const it = (await this.d.service.item({ id })) ?? { ...cur, name, dir_id: dirId };
-    return this.done(200, resourceOf(it, this.d.docs.get(id)));
+    return this.done(200, this.res(it));
   }
 
   /** DELETE /files/:id : to the Twake trash (`rm` / `rm -r` in the Twake Drive folder). */
@@ -803,7 +810,7 @@ export class DriveOffline {
     this.d.log('drive-offline-write', { action: 'trash', id });
     this.d.notice({ kind: 'written', action: 'trash', name: cur.name });
     // The document as the platform returns it: in the trash, with the path to restore it to.
-    const r = resourceOf(cur, this.d.docs.get(id));
+    const r = this.res(cur);
     Object.assign(r.attributes, { trashed: true, dir_id: TRASH_ID, path: `/.cozy_trash/${cur.name}`, restore_path: nodePath.posix.dirname(cur.path) });
     r.relationships = { ...r.relationships, parent: { links: { related: `/files/${TRASH_ID}` }, data: { id: TRASH_ID, type: 'io.cozy.files' } } };
     return this.done(200, r);
