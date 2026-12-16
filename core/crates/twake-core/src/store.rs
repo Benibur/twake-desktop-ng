@@ -32,7 +32,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -144,6 +144,16 @@ CREATE TABLE IF NOT EXISTS shares (
   owner      TEXT,
   instance   TEXT                           -- URL of the instance hosting a drive (owner)
 );
+-- Attributes of the server documents that the sync does not use but the Drive window offline
+-- does (lot 8: favourites, sharings and `referenced_by` views), schema v4. Sparse: one row only
+-- for a document that is a favourite or has references. Remote state only (from the feeds).
+CREATE TABLE IF NOT EXISTS file_meta (
+  id       TEXT PRIMARY KEY,                -- server id
+  favorite INTEGER NOT NULL DEFAULT 0,      -- cozyMetadata.favorite
+  refs     TEXT                             -- referenced_by, JSON array of {type, id} (NULL: none)
+);
+CREATE TRIGGER IF NOT EXISTS file_meta_gone AFTER DELETE ON nodes
+  BEGIN DELETE FROM file_meta WHERE id = old.id; END;
 "#;
 
 /// Indexes on the visible state (created after the v3 columns exist).
@@ -249,7 +259,7 @@ impl Node {
     pub fn is_tmp(&self) -> bool {
         self.id.starts_with(TMP_ID_PREFIX)
     }
-    fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
+    pub(crate) fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
         let kind: String = r.get("kind")?;
         let b_rev: Option<String> = r.get("b_rev")?;
         let base = match b_rev {
@@ -546,8 +556,13 @@ impl Store {
                 }
             }
         }
+        // v3 -> v4: `file_meta` is filled from the feeds, read again from the start once.
+        let refill_meta = table_exists(&conn, "nodes")? && !table_exists(&conn, "file_meta")?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(VISIBLE_INDEXES)?;
+        if refill_meta {
+            conn.execute("UPDATE feeds SET last_seq = '0'", [])?;
+        }
         conn.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
             params![SCHEMA_VERSION.to_string()],
@@ -2318,6 +2333,11 @@ fn apply_changes(
             None => None,
         };
         let mut del_cache = tx.prepare_cached("DELETE FROM cache WHERE id = ?1 RETURNING path")?;
+        let mut meta_put = tx.prepare_cached(
+            "INSERT INTO file_meta (id, favorite, refs) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (id) DO UPDATE SET favorite = excluded.favorite, refs = excluded.refs",
+        )?;
+        let mut meta_del = tx.prepare_cached("DELETE FROM file_meta WHERE id = ?1")?;
         let any_held: bool =
             tx.query_row("SELECT EXISTS (SELECT 1 FROM held_changes)", [], |r| {
                 r.get(0)
@@ -2392,6 +2412,15 @@ fn apply_changes(
                 stats.upserts += 1
             } else {
                 stats.unchanged += 1
+            }
+            // Always written (also for an unchanged revision: the feeds read again after the
+            // v4 migration fill the table).
+            let refs = doc.referenced_by.as_ref().filter(|r| !r.is_empty());
+            if doc.is_favorite() || refs.is_some() {
+                let refs = refs.map(serde_json::to_string).transpose()?;
+                meta_put.execute(params![change.id, doc.is_favorite(), refs])?;
+            } else {
+                meta_del.execute(params![change.id])?;
             }
         }
     }
@@ -2728,12 +2757,16 @@ pub(crate) mod tests {
                    state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
                    last_error TEXT, created_at INTEGER NOT NULL, remote_id TEXT);
                  INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at)
-                   VALUES ('move', 2, '1-f', '', '', 0, 0);",
+                   VALUES ('move', 2, '1-f', '', '', 0, 0);
+                 CREATE TABLE feeds (feed TEXT PRIMARY KEY, last_seq TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                 INSERT INTO feeds VALUES ('personal', '42-x', 0);",
             )
             .unwrap();
         }
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 3);
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        // v4: the feeds are read again from the start to fill `file_meta`.
+        assert_eq!(s.last_seq("personal").unwrap().as_deref(), Some("0"));
         let n = s.resolve("/a.txt").unwrap().unwrap();
         assert!(n.base.is_none() && !n.pinned);
         assert_eq!(s.ops(true).unwrap()[0].not_before, 0.0);

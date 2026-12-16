@@ -22,8 +22,9 @@ const TCP_USER_TIMEOUT: Duration = Duration::from_secs(8);
 /// dead connection is caught by `TCP_USER_TIMEOUT` and the keepalive instead).
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 /// Fields of `io.cozy.files` docs used by the client (changes feed `fields` option).
-const CHANGES_FIELDS: &str =
-    "_id,_rev,_deleted,type,name,dir_id,size,md5sum,mime,trashed,executable,updated_at,path";
+/// `cozyMetadata.favorite` and `referenced_by`: favourites and sharings views of the Drive
+/// window offline (lot 8; nested fields are supported by the stack's `fields`).
+const CHANGES_FIELDS: &str = "_id,_rev,_deleted,type,name,dir_id,size,md5sum,mime,trashed,executable,updated_at,path,cozyMetadata.favorite,referenced_by";
 
 /// Content of an upload: a file streamed from disk (pending folder), with its size and md5,
 /// counted in the transfer registry under the item's inode (byte progress).
