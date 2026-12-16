@@ -23,8 +23,13 @@ _2026-12-15 — statut : proposé, en attente de validation par Ben. Décisions 
 - Étapes : `cargo build --release -p twake-sync` (binaire réduit par `strip`) → `pnpm install --frozen-lockfile`
   → `pnpm build` → icônes PNG dessinées par le code de l'application (`app/scripts/make-icons.mjs`, aucun
   binaire dans le dépôt) → electron-builder (`app/electron-builder.config.cjs`).
-- Version : `0.1.<aaMMjjHHmm UTC>` par défaut (toujours croissante) ; `--version` pour la fixer. Le commit, l'état
-  « modifié » et la présence du jeton sont dans `build-info.json`.
+- Version (décision 5.6, ADR 024) : `aa.MMjj.HHmm` en UTC par défaut, **zéros de tête enlevés** (`26.1216.2130` pour le
+  16/12/2026 à 21 h 30, `26.105.930` pour le 5 janvier à 9 h 30 : semver interdit les zéros de tête, l'ordre reste le
+  même) ; `bin/build version` l'affiche, `--version` la fixe (refusée si elle a des zéros de tête ou une partie
+  > 65535, limite des numéros de version de Windows). Toujours croissante, et **plus grande que les anciennes
+  `0.1.<aaMMjjHHmm>`** (majeure 26 > 0) pour semver (electron-updater), dpkg et rpm : les versions de test déjà
+  installées se mettent à jour normalement. Le commit, l'état « modifié » et la présence du jeton sont dans
+  `build-info.json`.
 
 ## Contenu des paquets
 

@@ -2,12 +2,15 @@
 # Twake Desktop NG — reproducible packages, built in a container (rootless Docker, nothing on the host).
 # Usage: bin/build <command>
 #   image                      build the tdesk-build:22.04 image (infra/build/Dockerfile)
+#   version                    print the default version of a build made now (aa.MMjj.HHmm UTC, see below; CI)
 #   linux [--version V] [--out DIR] [--no-token]
 #                              twake-sync (core/) + Electron app (app/) -> deb, rpm, AppImage + test-linux.yml
 #                              (update metadata) + SHA256SUMS + build-info.json in DIR
 #                              (default .tdesk-out/packages/<version>).
-#                              Version: --version, else $TDESK_VERSION, else 0.1.<UTC yymmddHHMM> (monotonic,
-#                              so deb/rpm/electron-updater order builds correctly; the commit is in build-info.json).
+#                              Version: --version, else $TDESK_VERSION, else aa.MMjj.HHmm in UTC, leading zeros
+#                              dropped (26.1216.2130, 26.105.930; `bin/build version` prints it): monotonic, so
+#                              deb/rpm/electron-updater order builds correctly, newer than the former 0.1.<yymmddHHMM>
+#                              builds, each part <= 65535 (Windows); the commit is in build-info.json.
 #                              The update feed token (docs/decisions/015) is embedded when
 #                              ~/.config/dev-hub/tdesk-updates.env exists, unless --no-token (CI: never).
 #   windows [--version V] [--out DIR]
@@ -37,6 +40,24 @@ FEED=https://updates.tdesk.dev.sonadresse.com
 
 image() { docker build -t "$IMG" infra/build; }
 
+# Default version aa.MMjj.HHmm (UTC; decision 5.6, ADR 024): 26.1216.2130 for 2026-12-16 21:30. Leading zeros are
+# dropped (26.105.930 for 01-05 09:30): semver forbids them, and the numeric order is the same. Every part stays
+# <= 65535 (Windows file versions: 16-bit fields). Any such version is newer, for semver (electron-updater), dpkg
+# and rpm, than the former 0.1.<aaMMjjHHmm> ones (major 26 > 0): installed test builds update normally.
+default_version() {
+  local y md hm
+  read -r y md hm <<<"$(date -u '+%y %m%d %H%M')"
+  echo "$((10#$y)).$((10#$md)).$((10#$hm))"
+}
+check_version() {
+  local p
+  [[ "$1" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+    || { echo "version must be X.Y.Z without leading zeros (semver, deb/rpm ordering): $1" >&2; exit 2; }
+  for p in "${BASH_REMATCH[@]:1}"; do
+    [ "$p" -le 65535 ] || { echo "version part $p > 65535 (Windows file version): $1" >&2; exit 2; }
+  done
+}
+
 linux() {
   local version="${TDESK_VERSION:-}" out="" token=1
   while [ $# -gt 0 ]; do
@@ -47,8 +68,8 @@ linux() {
       *) echo "unknown option $1" >&2; exit 2 ;;
     esac
   done
-  [ -n "$version" ] || version="0.1.$(date -u +%y%m%d%H%M)"
-  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must be X.Y.Z (deb/rpm ordering): $version" >&2; exit 2; }
+  [ -n "$version" ] || version="$(default_version)"
+  check_version "$version"
   out="${out:-.tdesk-out/packages/$version}"
   mkdir -p "$out"; out="$(cd "$out" && pwd)"
   docker image inspect "$IMG" >/dev/null 2>&1 || image
@@ -118,7 +139,8 @@ windows() {
       *) echo "unknown option $1" >&2; exit 2 ;;
     esac
   done
-  [ -n "$version" ] || version="0.1.$(date -u +%y%m%d%H%M)"
+  [ -n "$version" ] || version="$(default_version)"
+  check_version "$version"
   out="${out:-.tdesk-out/packages/windows/$version}"
   mkdir -p "$out"; out="$(cd "$out" && pwd)"
   local ev edist
@@ -183,5 +205,6 @@ case "$cmd" in
   linux) linux "$@" ;;
   windows) windows "$@" ;;
   x2t) x2t "$@" ;;
+  version) default_version ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac

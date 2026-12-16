@@ -78,7 +78,7 @@ Start-Sleep 3
 foreach (\$k in \$envs.Keys) { [Environment]::SetEnvironmentVariable(\$k, \$null, 'User') }
 EOF
 }
-# Installed version: the uninstall entry (the exe's file version cannot hold 0.1.<yymmddHHMM>: 16-bit fields).
+# Installed version: the uninstall entry (the exe file version cannot hold the former 0.1.<yymmddHHMM> versions: 16-bit fields).
 app_version() { $PS "$UNINSTALL_ENTRY.DisplayVersion" 2>/dev/null | tr -d '\r' | head -1 || true; }
 # JSON-RPC call over the service's named pipe: `twake-vfs rpc <method> -` reads the parameters on stdin
 # (PowerShell 5.1 mangles quotes in the arguments of native programs).

@@ -132,9 +132,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Version (0.1.<UTC yymmddHHMM>, like bin/build)
+      - name: Version (aa.MMjj.HHmm UTC, same rule as bin/build)
         shell: bash
-        run: echo "TDESK_VERSION=0.1.$(date -u +%y%m%d%H%M)" >> "$GITHUB_ENV"
+        run: echo "TDESK_VERSION=$(bin/build version)" >> "$GITHUB_ENV"
       - name: Clippy (twake-core, twake-vfs-windows; MSVC)
         working-directory: core
         run: cargo clippy --release --locked -p twake-core -p twake-vfs-windows -- -D warnings

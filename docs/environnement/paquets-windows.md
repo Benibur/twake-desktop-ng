@@ -34,7 +34,10 @@ réglages et les données restent. La mise à jour automatique suivante remplace
 - `pnpm install --frozen-lockfile`, Electron win32-x64, **x2t-wasm** (`scripts/fetch-x2t.mjs`, depuis le 2026-12-15 :
   sans lui l'éditeur Office ne s'ouvre pas hors ligne ; décompression par le `tar.exe` de Windows), `pnpm build`, icônes (`scripts/make-icons.mjs` produit aussi
   `icon.ico`), puis `electron-builder --win --x64` (`app/electron-builder.config.cjs`, `TDESK_TWAKE_VFS`).
-- Version `0.1.<aaMMjjHHmm UTC>` comme `bin/build linux`. **Aucun jeton du flux** dans un build de la CI.
+- Version `aa.MMjj.HHmm` UTC sans zéros de tête (`26.1216.2130`), donnée par `bin/build version` comme pour
+  `bin/build linux` : chaque partie tient dans les 16 bits des numéros de version de Windows (le numéro de version
+  du fichier `.exe` est donc juste, il ne plafonne plus à `0.1.65535.0`), et toute version de ce format est plus
+  récente que les anciennes `0.1.<aaMMjjHHmm>` déjà installées. **Aucun jeton du flux** dans un build de la CI.
 
 ## Contenu de l'installation
 
