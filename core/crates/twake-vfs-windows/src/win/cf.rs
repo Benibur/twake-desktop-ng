@@ -170,41 +170,61 @@ fn metadata(node: &Node) -> CF_FS_METADATA {
     }
 }
 
-/// Creates the placeholder of `node` named `name` in local directory `parent`, in sync,
-/// not hydrated (files) / fully populated by us (directories).
-pub fn create_placeholder(parent: &Path, name: &str, node: &Node) -> Result<()> {
-    let base = wide_path(parent);
-    let wname = wide(name);
-    let ident = identity_of(node.ino);
-    let mut flags = CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC;
-    if node.is_dir() {
-        flags |= CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION;
+/// Creates the placeholders of several children of `parent` in ONE `CfCreatePlaceholders`
+/// call (a first sync creates ~115 000 of them: one call per item cost about a third of the
+/// time). Returns, per node and in order, whether it was created.
+pub fn create_placeholders(parent: &Path, nodes: &[&Node]) -> Result<Vec<Result<()>>> {
+    if nodes.is_empty() {
+        return Ok(Vec::new());
     }
-    let mut info = [CF_PLACEHOLDER_CREATE_INFO {
-        RelativeFileName: PCWSTR(wname.as_ptr()),
-        FsMetadata: metadata(node),
-        FileIdentity: ident.as_ptr() as *const _,
-        FileIdentityLength: ident.len() as u32,
-        Flags: flags,
-        Result: Default::default(),
-        CreateUsn: 0,
-    }];
+    let base = wide_path(parent);
+    let names: Vec<Vec<u16>> = nodes.iter().map(|n| wide(&n.name)).collect();
+    let idents: Vec<Vec<u8>> = nodes.iter().map(|n| identity_of(n.ino)).collect();
+    let mut infos: Vec<CF_PLACEHOLDER_CREATE_INFO> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let mut flags = CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC;
+            if n.is_dir() {
+                flags |= CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION;
+            }
+            CF_PLACEHOLDER_CREATE_INFO {
+                RelativeFileName: PCWSTR(names[i].as_ptr()),
+                FsMetadata: metadata(n),
+                FileIdentity: idents[i].as_ptr() as *const _,
+                FileIdentityLength: idents[i].len() as u32,
+                Flags: flags,
+                Result: Default::default(),
+                CreateUsn: 0,
+            }
+        })
+        .collect();
     let mut done = 0u32;
-    // SAFETY: all pointers outlive the call.
-    unsafe {
+    // SAFETY: `names` and `idents` outlive the call; one info per node.
+    let r = unsafe {
         CfCreatePlaceholders(
             PCWSTR(base.as_ptr()),
-            &mut info,
+            &mut infos,
             CF_CREATE_FLAG_NONE,
             Some(&mut done),
         )
+    };
+    // On a partial failure the call fails but each entry has its own result.
+    if let Err(e) = r
+        && done == 0
+        && infos.iter().all(|i| i.Result.is_ok())
+    {
+        return Err(e).with_context(|| format!("CfCreatePlaceholders {}", parent.display()));
     }
-    .with_context(|| format!("CfCreatePlaceholders {}\\{name}", parent.display()))?;
-    info[0]
-        .Result
-        .ok()
-        .with_context(|| format!("placeholder {}\\{name}", parent.display()))?;
-    Ok(())
+    Ok(infos
+        .iter()
+        .zip(nodes)
+        .map(|(i, n)| {
+            i.Result
+                .ok()
+                .with_context(|| format!("placeholder {}\\{}", parent.display(), n.name))
+        })
+        .collect())
 }
 
 /// Turns a regular local file/directory into a placeholder with identity `ino`.

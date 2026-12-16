@@ -793,6 +793,10 @@ impl Engine {
         let mut visible = HashSet::new();
         let mut queue = VecDeque::from([(ROOT_DIR_ID.to_owned(), String::new())]);
         while let Some((dir_id, dir_rel)) = queue.pop_front() {
+            // New remote items of this folder: created on disk in one call at the end of the
+            // folder (see `cf::create_placeholders`); names already on disk read once.
+            let mut to_create: Vec<(Node, String)> = Vec::new();
+            let mut on_disk: Option<HashSet<String>> = None;
             for node in self.store.children(&dir_id)? {
                 if !valid_windows_name(&node.name) {
                     if self.warned_names.insert(node.ino) {
@@ -813,32 +817,24 @@ impl Engine {
                         placed = None;
                     }
                     None => {
-                        let abs = self.abs(&rel);
-                        if std::fs::symlink_metadata(&abs).is_ok() {
+                        let names = on_disk.get_or_insert_with(|| {
+                            std::fs::read_dir(self.abs(&dir_rel))
+                                .map(|rd| {
+                                    rd.filter_map(|e| e.ok())
+                                        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        });
+                        if names.contains(&node.name.to_lowercase()) {
                             // A local item with this name the scan has not registered yet,
                             // or a case clash: leave it, the next cycles sort it out.
                             tracing::debug!(path = rel, "remote item: local name already taken");
                             placed = None;
                         } else {
-                            match cf::create_placeholder(&self.abs(&dir_rel), &node.name, &node) {
-                                Ok(()) => {
-                                    self.local.upsert(&Item {
-                                        ino: node.ino,
-                                        rel: rel.clone(),
-                                        is_dir: node.is_dir(),
-                                        md5: node.md5.clone(),
-                                        rev: node.rev.clone(),
-                                        missing_since: None,
-                                        dirty: false,
-                                    })?;
-                                    changed = true;
-                                    tracing::debug!(path = rel, "placeholder created");
-                                }
-                                Err(e) => {
-                                    tracing::warn!("{e:#}");
-                                    placed = None;
-                                }
-                            }
+                            // Created below with the other new items of the folder; its
+                            // sub-folder is walked after (breadth first).
+                            to_create.push((node.clone(), rel.clone()));
                         }
                     }
                     Some(it) => {
@@ -890,6 +886,41 @@ impl Engine {
                     && let Some(r) = placed
                 {
                     queue.push_back((node.id.clone(), r));
+                }
+            }
+            if !to_create.is_empty() {
+                let nodes: Vec<&Node> = to_create.iter().map(|(n, _)| n).collect();
+                let results = match cf::create_placeholders(&self.abs(&dir_rel), &nodes) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::warn!("{e:#}");
+                        nodes
+                            .iter()
+                            .map(|_| Err(anyhow::anyhow!("not created")))
+                            .collect()
+                    }
+                };
+                for ((node, rel), res) in to_create.iter().zip(results) {
+                    match res {
+                        Ok(()) => {
+                            self.local.upsert(&Item {
+                                ino: node.ino,
+                                rel: rel.clone(),
+                                is_dir: node.is_dir(),
+                                md5: node.md5.clone(),
+                                rev: node.rev.clone(),
+                                missing_since: None,
+                                dirty: false,
+                            })?;
+                            changed = true;
+                            tracing::debug!(path = rel, "placeholder created");
+                        }
+                        Err(e) => {
+                            tracing::warn!("{e:#}");
+                            // Not on disk: its contents are not walked this time.
+                            queue.retain(|(id, _)| id != &node.id);
+                        }
+                    }
                 }
             }
         }

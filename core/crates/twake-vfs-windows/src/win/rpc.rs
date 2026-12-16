@@ -383,6 +383,22 @@ fn tree_list(
     } else {
         store.child_dirs(&dir.id)?
     };
+    // Attributes of the folder's entries in ONE enumeration (FindFirstFile/FindNextFile data):
+    // not a base lookup plus a stat per child (10 000 files: 1.2 s → see mesures-performances.md).
+    let on_disk: std::collections::HashMap<String, u32> = if kids.is_empty() {
+        Default::default()
+    } else {
+        std::fs::read_dir(&dir_abs)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let a = e.metadata().ok()?.file_attributes();
+                        Some((e.file_name().to_string_lossy().to_lowercase(), a))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     for c in kids {
         if !super::engine::valid_windows_name(&c.name) {
             continue;
@@ -392,8 +408,16 @@ fn tree_list(
         } else {
             format!("{base}/{}", c.name)
         };
-        let abs = local_abs(store, local, shared, &c)?;
-        let a = attrs(&abs).unwrap_or(0);
+        // Not on disk under its name (renamed, not applied or not scanned yet): where the
+        // local base has it.
+        let (abs, a) = match on_disk.get(&c.name.to_lowercase()) {
+            Some(&a) => (dir_abs.join(&c.name), a),
+            None => {
+                let abs = local_abs(store, local, shared, &c)?;
+                let a = attrs(&abs).unwrap_or(0);
+                (abs, a)
+            }
+        };
         let pinned = a & cf::ATTR_PINNED != 0;
         // dir_id, rev, md5, mime, mtime: what the Drive window needs to build file documents
         // offline (lot 8, app/src/apps), as in twake-sync.
