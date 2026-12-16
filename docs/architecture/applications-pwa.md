@@ -1,6 +1,6 @@
 # Twake Desktop NG — applications Twake en mode PWA, dont Drive hors ligne
 
-_Version 0.2, 2026-12-15. Statut : **accepté** (ADR 018) ; première étape du lot 8 réalisée (§ 9 ter). Complète le dossier
+_Version 0.2, 2026-12-15 (Windows vérifié le 2026-12-16, § 9 ter). Statut : **accepté** (ADR 018) ; première étape du lot 8 réalisée (§ 9 ter). Complète le dossier
 d'architecture (`architecture.md` § 8 et § 9.1) pour le § 5 du cahier des charges. ADR associé : 018._
 
 **Exigence** : toutes les applications Twake s'ouvrent dans des fenêtres de type « PWA » (une fenêtre par
@@ -570,10 +570,25 @@ test` (tests `tests/unit/apps.test.ts`), suite `wizard` de `bin/e2e app`. Captur
 
 ### Non vérifié
 
-Connexion OIDC (pages étrangères atteintes par redirection) ; *intents* entre applications ; Windows (identité
-`AppUserModelID`, `item.info` de `twake-vfs` sans `dir_id`/`mtime` : dates et dossiers parents pris dans la dernière
-version vue en ligne) et macOS ; épinglage des applications dans l'OS ; ouverture d'un document Office **hors
-ligne** depuis Drive (vérifiée en ligne : éditeur de Twake Desktop NG, magasin « montage ») ; jeu `large`.
+Connexion OIDC (pages étrangères atteintes par redirection) ; *intents* entre applications ; Windows : identité
+`AppUserModelID` (regroupement dans la barre des tâches) ; macOS ; épinglage des applications dans l'OS ; ouverture
+d'un document Office **hors ligne** depuis Drive (vérifiée en ligne : éditeur de Twake Desktop NG, magasin
+« montage ») ; jeu `large`.
+
+### Windows (2026-12-16)
+
+Le code de `app/src/apps/` est le même ; il manquait au service Windows (`twake-vfs`) les champs que la fenêtre Drive
+lit : `tree.list` donne maintenant `dir_id, rev, md5, mime, mtime`, et `item.info` aussi `pinned` et `available`
+(fichier fantôme hydraté ou fichier local). Sans `available`, un fichier non téléchargé était lu dans le dossier
+Twake Drive, ce qui demande à Windows de l'hydrater : hors ligne, environ 20 s d'attente avant l'échec ; c'est
+désormais un 503 immédiat. Vérifié dans la VM Windows 11 (`bin/deploy-windows --checks`, `app/tests/e2e/vm-windows.mjs`,
+instance `winui`, après l'assistant réel, vraie coupure `bin/vm offline windows`) : lanceur (`GET /apps`), fenêtre
+Drive **sans seconde connexion** (session web de l'assistant), hors ligne : dossier de test et racine listés depuis le
+service, métadonnées par `item.info` (`dir_id`), contenu d'un fichier épinglé lu dans le dossier Twake Drive, fichier
+non disponible refusé tout de suite (503), écriture refusée (503), rechargement automatique au retour du réseau.
+Captures `w03-drive-en-ligne.png`, `w04-drive-hors-ligne.png` du rapport. Une installation dont l'assistant date
+d'avant le lot 8 n'a pas de session web : la fenêtre Drive montre la page de connexion de l'espace (comportement
+prévu, la connexion faite là sert ensuite à toutes les applications).
 
 ### Questions pour Ben (nouvelles)
 

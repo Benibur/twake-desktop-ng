@@ -50,10 +50,24 @@ Installé par l'installateur Windows (`resources\bin\twake-vfs.exe`, voir `docs/
 - **API locale** : le contrat JSON-RPC de `twake-sync` (`core/README.md`) sur un tube nommé réservé à l'utilisateur
   (`src/win/pipe.rs`, `src/win/rpc.rs`), plus `item.info` ; `twake-vfs rpc status`,
   `twake-vfs rpc item.info "{\"local_path\":\"C:\\Users\\tdesk\\Twake Drive\\a.docx\"}"` ;
+- **parité avec `twake-sync` pour l'application** (2026-12-15, nuit) : `item.info` et `tree.list` donnent aussi
+  `dir_id, rev, md5, mime, mtime` (et `item.info` : `pinned`, `available` = contenu sur le poste, `edit_lock`,
+  `held_rev`, `keep_fresh_until`) pour la fenêtre Drive hors ligne ; **verrou d'édition** `edit.begin` / `edit.end`
+  de l'éditeur Office (même code que Linux : `twake_core::editlock`, bail, levé quand la connexion au tube se ferme,
+  changement du serveur retenu par `Store::set_edit_locked` / `release_held`) ; **`cache.keep_fresh`** (la nouvelle
+  version du serveur d'un document marqué est hydratée aussitôt, `cache.evict` retire la marque) ;
+- **planificateur de `twake-core` après chaque `pull`** (mêmes règles que `twake-sync`) : un conflit de contenu
+  donne la copie de conflit « Nom (conflit <nom> <date locale>).ext » de notre version ; sur le disque, le fichier
+  qui la contient reçoit l'identité de la copie et son nom (`Engine::place_conflict_copies`), puis l'original revient
+  en fichier fantôme de la version du serveur. Les envois refusés (412) sont replanifiés au lieu d'être mis de côté ;
 - `twake-vfs account save | show [--secrets] | delete | refresh` : ce que lance l'application ;
 - pause (`pause`, `resume`) : les modifications locales restent en file, rien ne part ni n'arrive ;
 - la base refuse un autre espace Twake que le sien (`meta.instance`, comme `twake-sync`) ;
 - icône du volet de navigation : celle de l'application installée.
+
+Essayer l'arbre de travail sans installateur : `tests/windows/deploy-dev.sh` (remplace `app.asar`, `x2t\` et
+`twake-vfs.exe` de l'application installée, puis la relance) ; vérifications `app/tests/e2e/vm-windows.mjs`
+(voir `docs/environnement/paquets-windows.md`).
 
 Le prototype du lot 4 (tâche planifiée `TwakeVfs`, `token.json`, instance `win`, `tests/windows/deploy.sh`) reste
 utilisable pour `run_tests.py` ; `bin/deploy-windows` le retire avant d'installer le produit.
@@ -150,8 +164,11 @@ l'Explorateur (`StorageProviderStatusUISource`, Windows 11 22H2+), les commandes
 
 - Le parcours local relit toute l'arborescence à chaque signal (suffisant pour `small`, pas pour 100 000
   éléments : il faudra exploiter les chemins renvoyés par `ReadDirectoryChangesW` ou le journal USN).
-- Conflits : l'opération reste mise de côté (pas encore de copie « (conflit …) », lot 5) ; les opérations
-  mises de côté s'accumulent dans `ops` (jamais purgées).
+- Conflits : copie de conflit du planificateur depuis le 2026-12-15 (voir plus haut) ; une opération refusée
+  deux fois de suite reste mise de côté (`parked_ops`, état « Conflit ») et n'est jamais purgée. Résolution par
+  l'application (`conflicts.resolve`) : code de `twake-core` ; « garder les deux » vérifié dans la VM, « la mienne » et « celle du serveur » non.
+- Tests unitaires : `cargo test --no-run --target x86_64-pc-windows-gnu -p twake-core -p twake-vfs-windows`, puis
+  les exécutables copiés et lancés dans la VM (62 + 2 tests, 2026-12-15) ; pas de wine sur le serveur.
 - Hors ligne, chaque cycle attend le délai de connexion de `twake-core` (8 s par adresse) : les changements
   locaux faits hors ligne sont mis en file avec quelques secondes de retard, et le rejeu peut attendre la fin
   d'un cycle en cours (jusqu'à 30 s mesurées).
