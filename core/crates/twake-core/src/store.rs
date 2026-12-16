@@ -515,8 +515,13 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        // Write transactions take the write lock at BEGIN. A deferred one that reads first and
+        // writes after another connection committed fails at once with SQLITE_BUSY (the busy
+        // timeout does not apply): a FUSE `rm` answered EIO while the engine was writing
+        // (BUG-EDGE-7, found by tests/core/edge.py EDGE-OF-02).
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         // WAL: the FUSE threads read while the sync thread writes.
         let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
@@ -2701,6 +2706,43 @@ pub(crate) mod tests {
         assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let root = store.node_by_ino(1).unwrap().unwrap();
         assert_eq!(root.id, ROOT_DIR_ID);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Regression test for BUG-EDGE-7: a transaction that reads, then writes after another
+    /// connection (FUSE thread vs engine) committed, must wait for the lock, not fail.
+    #[test]
+    fn concurrent_write_transactions_wait_instead_of_busy() {
+        let dir = std::env::temp_dir().join(format!("twake-store-busy-{}", std::process::id()));
+        let path = dir.join("t.db");
+        let mut a = Store::open(&path).unwrap();
+        let b = Store::open(&path).unwrap();
+        let tx = a.conn.transaction().unwrap();
+        let _: i64 = tx
+            .query_row("SELECT count(*) FROM nodes", [], |r| r.get(0))
+            .unwrap();
+        let other = std::thread::spawn(move || {
+            b.conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('t', 'b')",
+                [],
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('t', 'a')",
+            [],
+        )
+        .expect("write after a concurrent writer: must not be SQLITE_BUSY");
+        tx.commit().unwrap();
+        other
+            .join()
+            .unwrap()
+            .expect("the other writer waits for the lock");
+        let v: String = a
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 't'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, "b", "the other writer ran after our commit");
         std::fs::remove_dir_all(dir).ok();
     }
 
