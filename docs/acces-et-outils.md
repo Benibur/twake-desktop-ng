@@ -46,6 +46,14 @@ dans `~/.config/tdesk/` (hors dépôt)._
 - RDP depuis ton PC : tunnel SSH, par exemple `ssh -N -L 3391:127.0.0.1:8231 ben@<serveur>` puis client RDP
   sur `localhost:3391`. Sous Linux, deux connexions successives : identifiant RDP, puis l'écran de connexion
   GNOME (`bin/vm rdp` affiche le mode d'emploi). Windows : `bin/vm-windows rdp`.
+- **Presse-papiers de l'écran web** (Ubuntu, Fedora) : ouvrir le volet de noVNC (la petite poignée sur le bord
+  gauche de l'écran), bouton **Presse-papiers**. Ce que tu colles dans la zone de texte arrive dans le
+  presse-papiers de la VM (Ctrl+V dans une application) ; ce que tu copies dans la VM apparaît dans la zone, à
+  recopier sur ton PC. Texte seulement (accents compris), pas d'images ni de fichiers ; le contenu venu du
+  navigateur n'existe dans la VM que tant que l'écran web est ouvert. Mécanisme : `qemu-vdagent` (QEMU) et
+  `spice-vdagent` (VM).
+- Fedora : extension GNOME **AppIndicator** installée et activée (icône de Twake Desktop NG dans la barre du
+  haut, comme sous Ubuntu).
 - Démarrer / arrêter : `bin/vm resume <vm>` (garde l'état), `bin/vm start <vm>` (état neuf), `bin/vm stop <vm>`,
   `bin/vm status` ; Windows : `bin/vm-windows up|stop|status`.
 - **Simuler une coupure en gardant l'accès à la VM** : `bin/vm offline <vm> on|off` (`ubuntu`, `fedora`,

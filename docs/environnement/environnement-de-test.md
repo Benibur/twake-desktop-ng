@@ -359,6 +359,11 @@ lit les captures. Une version de test peut aussi exposer le port de débogage El
 de dépannage depuis n'importe quel navigateur. Guacamole se branche derrière dev-hub, Authelia lui
 transmettant l'identité. Le RDP de chaque VM n'écoute que sur la boucle locale du serveur.
 
+> **Mis en place (2026-12-16)** : à la place de Guacamole, l'écran web des VM Linux est **noVNC** sur le VNC de
+> QEMU, derrière dev-hub (`ubuntu.tdesk…`, `fedora.tdesk…`). **Presse-papiers texte dans les deux sens** :
+> périphérique `qemu-vdagent` (clipboard=on) de QEMU + `spice-vdagent` dans la VM, panneau « Presse-papiers » de
+> noVNC (voir `acces-et-outils.md`). Fedora a l'extension GNOME AppIndicator (icône de barre système).
+
 Exemple pour Ben : `ssh -L 3389:127.0.0.1:8230 ben@<serveur>`, puis connexion RDP à `localhost:3389`
 avec le compte de test (identifiants dans `~/.config/tdesk/vm.env`, lisibles par Ben).
 

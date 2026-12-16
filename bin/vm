@@ -16,7 +16,8 @@
 #   rdp                  print how to reach the VMs over RDP from Ben's PC
 # VMs: ubuntu (Ubuntu 24.04 + GNOME), fedora (Fedora 45 Workstation). Windows 11: see bin/vm-windows.
 # Ports (127.0.0.1 only): ubuntu ssh 8230 / rdp 8231, fedora ssh 8232 / rdp 8233.
-# Web viewer (noVNC, behind Authelia): https://<vm>.tdesk.dev.sonadresse.com (needs dev-hub).
+# Web viewer (noVNC, behind Authelia): https://<vm>.tdesk.dev.sonadresse.com (needs dev-hub). Clipboard:
+# QEMU's qemu-vdagent (clipboard=on) <-> spice-vdagent in the guest <-> VNC cut text <-> noVNC clipboard panel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
@@ -41,6 +42,8 @@ qemu_args() { # $1 vm, $2 disk path (inside container), extra args follow
     -qmp "unix:/vm/run/$vm/qmp.sock,server=on,wait=off" \
     -chardev "socket,path=/vm/run/$vm/qga.sock,server=on,wait=off,id=qga0" \
     -device virtio-serial -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0 \
+    -chardev qemu-vdagent,id=vdagent0,name=vdagent,clipboard=on \
+    -device virtserialport,chardev=vdagent0,name=com.redhat.spice.0 \
     -serial "file:/vm/run/$vm/serial.log" "$@"
 }
 
@@ -157,5 +160,5 @@ EOF
     ;;
   rdp-password) need; envval VM_RDP_PASSWORD ;;
   user-password) need; envval VM_USER_PASSWORD ;;
-  *) sed -n '2,19p' "$0" ;;
+  *) sed -n '2,20p' "$0" ;;
 esac

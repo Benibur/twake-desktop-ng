@@ -30,13 +30,14 @@ write_files:
       disable-lock-screen=true
       [org/gnome/shell]
       welcome-dialog-last-shown-version='9999'
+      enabled-extensions=['appindicatorsupport@rgcjonas.gmail.com']
   - path: /etc/gdm/custom.conf
     content: |
       [daemon]
       AutomaticLoginEnable=True
       AutomaticLogin=tdesk
 runcmd:
-  - dnf -y install @workstation-product-environment gnome-remote-desktop langpacks-fr qemu-guest-agent fuse3 attr openssl
+  - dnf -y install @workstation-product-environment gnome-remote-desktop langpacks-fr qemu-guest-agent fuse3 attr openssl spice-vdagent gnome-shell-extension-appindicator
   - systemctl set-default graphical.target
   - dconf update
   - install -d -o tdesk -g tdesk /home/tdesk/.config
