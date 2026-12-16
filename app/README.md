@@ -146,6 +146,20 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   elle-même, ADR 016). Réponse : le document de l'élément tel que le service le décrit ensuite. Le reste (partages,
   favoris, restauration, copie…) reçoit un 503 « Hors ligne : action disponible au retour du réseau. » et le
   bandeau le dit.
+- **Vues et contenus hors ligne** (troisième étape, § 9 quinquies) : Récents, Favoris et les requêtes
+  `referenced_by` sont répondus par le service (`files.query`, puis le même sous-ensemble de Mango), plus seulement
+  par la dernière réponse vue en ligne ; favori et références des documents viennent du service. Contenus servis
+  **en flux** depuis le montage, avec les requêtes partielles (`Range` → 206) ; les imports hors ligne sont écrits
+  **en flux** dans le dossier Twake Drive (plus de copie en mémoire, plus de limite de taille, H.2). Vignettes :
+  celles du serveur gardées en ligne, sinon faites sur l'appareil pour une image PNG/JPEG disponible hors ligne
+  (`nativeImage`). En ligne, les contenus de fichiers ne sont plus copiés en mémoire par l'interception.
+- **Préchargement** (`prefetch.ts`, `AppWindows.prefetchDrive`) : en arrière-plan quand l'appareil est en ligne
+  (20 s après le démarrage, 5 s après la connexion de l'assistant, au retour du réseau, toutes les 6 h), les fichiers
+  de la version installée de Drive (paquet `GET /apps/drive/download/<version>` avec le jeton de l'appareil, borné à
+  64 Mo) puis, si la page n'est pas gardée ou si la version a changé, une **visite cachée** de Drive avec la session
+  web (page rendue par la plateforme, réglages, Récents, Partages, Favoris). Drive s'ouvre alors hors ligne même s'il
+  n'a jamais été ouvert en ligne sur l'ordinateur. Version notée dans `apps-cache/drive/prefetch.json` ; rien n'est
+  refait tant qu'elle ne change pas (une requête).
 - **Retour du réseau** : bandeau « Connexion rétablie : Twake Drive se met à jour… » (ou « envoi des modifications
   faites hors ligne… » : la page attend alors que la file du service soit vide, au plus 60 s), rechargement
   automatique, puis « … est à jour ». Autres applications hors ligne : page « a besoin du réseau », rechargée au retour.
@@ -154,7 +168,8 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
 - **Documents Office** ouverts depuis Drive (route `#/onlyoffice/<id>` ou visionneuse `#/…/file/<id>` d'un docx,
   xlsx, pptx) : éditeur de Twake Desktop NG (`src/office`), par le montage quand le service connaît le fichier.
 - Crochets de test (`TDESK_TEST=1`) : `__tdesk.openApp(slug)`, `__tdesk.listApps()`, `__tdesk.apps.*` (état,
-  clics réels, bandeau, cookies).
+  clics réels, bandeau, cookies, `prefetch`, `memory`) ; journal `apps-online-request` des requêtes de Drive en
+  ligne (tests seulement). Pas de préchargement automatique en test (l'e2e l'appelle).
 
 ## Service de synchronisation (`src/main/service.ts`)
 
@@ -299,9 +314,12 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
   TypeScript, puis l'interface sur le vrai socket (menu D-Bus « ✓ Votre Drive est à jour », pause depuis le menu,
   arborescence des Préférences, curseur du cache).
 - **Applications en fenêtres** (`bin/e2e apps`, lot 8) : instance `alice`, vrai `twake-sync` (montage FUSE, `/Documents`
-  épinglé), vraie coupure du réseau (`ip link set eth0 down`) ; `ONLY=launcher,online,offline,writes,back`
+  épinglé), vraie coupure du réseau (`ip link set eth0 down`) ; `ONLY=launcher,online,views,offline,writes,back,cold`
   (`writes` : écritures hors ligne par l'interface de Drive dans un dossier `/E2E-hors-ligne-<horodatage>` créé
-  pour l'essai puis supprimé ; `back` vérifie alors l'état du serveur : mêmes identifiants, pas de doublon). Voir
+  pour l'essai puis supprimé ; `back` vérifie alors l'état du serveur : mêmes identifiants, pas de doublon ; `views` :
+  Récents / Favoris / Partages hors ligne, cas limites et fichiers de 200 Mo dans `/E2E-vues-<horodatage>`, un
+  fichier supprimé sur le serveur pendant la coupure par un assistant côté hôte, `tests/e2e/apps/helper.mjs` ;
+  `cold` : premier démarrage hors ligne après le préchargement). Voir
   `tests/e2e/apps/run-apps-e2e.mjs` et le rapport `report-apps.md` ; captures `screenshots/12-apps-*`. La suite
   `wizard` de `bin/e2e app` vérifie aussi que Drive s'ouvre sans seconde connexion après l'assistant
   (`TDESK_E2E_INSTANCE=alice.cozy.tdesk.dev.sonadresse.com` pour la lancer sur `alice`).

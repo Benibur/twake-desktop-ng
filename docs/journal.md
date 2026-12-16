@@ -690,3 +690,45 @@ Objectif : combler les écarts Windows (service `twake-vfs`, éditeur Office, fe
 - CI : test du cycle de vie du service instable sur GitHub (ETXTBSY probable) → lancement du service réessayé ; fausse
   alerte « jeton » dans la vérification Windows (liste des appareils connectés de Drive) → la vérification cherche des
   valeurs de jeton. Toutes les suites e2e vertes sur main ; VM Ubuntu 0.1.2612160036 (17/17), Windows 0.1.2612160030.
+
+## 2026-12-16 (soir) — Lot 8, troisième étape : Drive hors ligne plus complet
+
+- Fait (détail : `architecture/applications-pwa.md` § 9 quinquies) : **Récents et Favoris** hors ligne répondus par le
+  service, plus seulement par la dernière réponse vue en ligne ; **premier démarrage hors ligne** sans visite
+  préalable de Drive (préchargement en arrière-plan) ; contenus **en flux avec `Range`** ; **imports hors ligne en flux**
+  (H.2 : plus de limite) ; **vignettes** faites sur l'appareil pour les images disponibles hors ligne.
+- Service (`twake-sync`) : le flux demande aussi `cozyMetadata.favorite` (champ imbriqué, accepté par `fields`) et
+  `referenced_by`, gardés dans une table creuse `file_meta` (schéma v4 ; migration : flux relus une fois). Nouvelle
+  méthode **`files.query {view: recent | favorites | referenced}`** ; `tree.list` / `item.info` donnent `favorite` et
+  `referenced_by`. À ajouter dans `twake-vfs` (Windows) : `files.query` et ces deux champs (le moteur commun les a
+  déjà) ; sans eux, la fenêtre garde le comportement d'avant.
+- Choix : la fenêtre reconnaît la vue d'un `_find` (favori, références, récents) et prend ses **candidats** au service,
+  puis applique la requête de Drive telle quelle (Mango) : pas de traduction vue par vue des requêtes de Drive.
+  Partages : la liste des partages reste la copie gardée (le service ne connaît ni membres ni droits), les éléments
+  viennent du service.
+- Choix : premier démarrage hors ligne = **paquet** de la version installée de Drive (`/apps/drive/download/<version>`,
+  jeton de l'appareil, redirection vers l'archive publique du registre ; 268 fichiers, 28 Mo pour Drive 1.114, borné à
+  64 Mo) + **visite cachée** de Drive avec la session web pour la page rendue par la plateforme et ses premières
+  réponses. Rien n'est refait tant que la version ne change pas (une requête). Écarté : explorer les scripts pour
+  trouver leurs morceaux (leurs noms sont calculés à l'exécution par le bundler), rendre nous-mêmes le modèle de page
+  (jeton, polices, thème, drapeaux : fragile).
+- Constat : Drive garde ses listes en mémoire ; une vue déjà vue en ligne dans la page n'est redemandée qu'au
+  rechargement (l'e2e recharge à froid après la coupure, comme le fait un démarrage hors ligne).
+- Constat (Electron) : `protocol.handle` charge entier un corps de requête fait d'un **Blob en mémoire** (premier essai
+  de l'e2e : +420 Mo pour 200 Mo) ; un **fichier de l'ordinateur** (sélecteur, glisser-déposer) arrive bien en flux
+  (+50 Mo au plus). L'e2e donne désormais un vrai fichier au champ « Importer » (protocole DevTools). Pas de limite de
+  taille ajoutée.
+- En ligne : l'interception ne copiait pas les téléchargements sur disque mais les lisait entiers en mémoire pour
+  rien (clone de la réponse) ; corrigé.
+- Vérifié : `bin/e2e apps` **86/86** (nouveaux scénarios `views` et `cold`, instance `alice`, vrai `twake-sync`, vraie
+  coupure, assistant côté hôte pour supprimer un fichier sur le serveur pendant la coupure), tests unitaires de l'app
+  (90), `cargo fmt`/`clippy`/`test` Linux (twake-core 67), clippy Windows (cible GNU, `twake-vfs-windows` + `twake-core`),
+  `tests/core/run.sh` `ONLY=cache` (35/35) et `ONLY=editlock` (28/28). Drive est passé de 1.113 à 1.114 sur la
+  stack entre deux essais : le préchargement a pris la nouvelle version.
+- Vignettes : un lien de vignette du serveur n'est plus donné hors ligne que si sa copie a été gardée (sinon image
+  cassée au lieu de l'icône du type) ; vérifié dans Récents. (Les PDF de test apparaissent sans icône en ligne comme
+  hors ligne : leur vraie vignette est une page blanche.)
+- Questions pour Ben : § 9 quinquies (partages hors ligne, visite cachée et paquet du registre, vignettes PDF/vidéo,
+  relecture des flux à la migration v4).
+- Non vérifié : Windows (`twake-vfs` n'a pas encore `files.query`), macOS, `<video>`, jeu `large`, migration v4 d'une
+  vraie base existante, retrait des fichiers d'une ancienne version de Drive en conditions réelles (tests unitaires).

@@ -1,6 +1,6 @@
 # Twake Desktop NG — applications Twake en mode PWA, dont Drive hors ligne
 
-_Version 0.2, 2026-12-15 (Windows vérifié le 2026-12-16, § 9 ter). Statut : **accepté** (ADR 018) ; première étape du lot 8 réalisée (§ 9 ter). Complète le dossier
+_Version 0.3, 2026-12-16 (Windows vérifié le 2026-12-16, § 9 ter ; troisième étape, § 9 quinquies). Statut : **accepté** (ADR 018) ; étapes 1 à 3 du lot 8 réalisées (§ 9 ter, § 9 quater, § 9 quinquies). Complète le dossier
 d'architecture (`architecture.md` § 8 et § 9.1) pour le § 5 du cahier des charges. ADR associé : 018._
 
 **Exigence** : toutes les applications Twake s'ouvrent dans des fenêtres de type « PWA » (une fenêtre par
@@ -560,12 +560,16 @@ test` (tests `tests/unit/apps.test.ts`), suite `wizard` de `bin/e2e app`. Captur
   fichiers sont nommés autrement (table de morceaux du bundler) peut encore manquer hors ligne.
 - **Récents, Partages, favoris, recherche** : dernière réponse vue en ligne (état ancien), sinon liste vide ; seule
   la navigation par dossiers vient du service. Les drives partagés (`/sharings/drives/:id/…`) : copies seulement.
-- **Vignettes** : seulement celles déjà vues en ligne ; sinon l'icône du type.
+  (Depuis la troisième étape, § 9 quinquies : Récents et Favoris viennent du service ; la recherche, non.)
+- **Vignettes** : seulement celles déjà vues en ligne ; sinon l'icône du type. (Depuis la troisième étape : faites
+  sur l'appareil pour les images PNG/JPEG disponibles hors ligne.)
 - **Bannière « Installez Twake Drive pour ordinateur »** affichée par Drive dans notre fenêtre : masquée depuis la deuxième étape (G.5, § 9 quater).
-- Contenus servis entiers (pas de requêtes partielles `Range`) : un gros fichier vidéo est lu en mémoire.
+- Contenus servis entiers (pas de requêtes partielles `Range`) : un gros fichier vidéo est lu en mémoire. (Corrigé à
+  la troisième étape : flux et `Range`.)
 - Fichier non disponible sur l'appareil : 503 et bandeau « … n'est pas disponible hors ligne » ; l'aperçu de Drive
   montre son erreur.
 - Premier démarrage hors ligne sans avoir jamais ouvert Drive en ligne : page « Twake Drive a besoin du réseau ».
+  (Corrigé à la troisième étape : préchargement en arrière-plan, si une session web existe.)
 - Le passage par l'interception concerne toute la partition (toutes les applications) : coût en ligne non mesuré
   sur de gros téléchargements (risque déjà noté au § 8).
 
@@ -628,7 +632,7 @@ Inconvénients acceptés : le contenu d'un envoi transite par le montage (une co
 fichier à sa fermeture, de façon asynchrone, donc la réponse donne la taille et le md5 **calculés sur les octets
 écrits** ; un nom invalide sur le poste (ADR 020, Windows surtout) ne peut pas être créé hors ligne ; « ne jamais
 remplacer » au renommage est vérifié par `lstat` avant `rename` (Node n'a pas `RENAME_NOREPLACE`) ; un envoi est
-gardé entier en mémoire le temps de l'écrire.
+gardé entier en mémoire le temps de l'écrire (écrit en flux depuis la troisième étape, § 9 quinquies).
 
 ### Ce qui est fait (code : `app/src/apps/drive-offline.ts`, `windows.ts`)
 
@@ -700,7 +704,102 @@ Windows (opérations sur le dossier Cloud Files, `item.info` de `twake-vfs` sans
 réels au retour (même nom créé des deux côtés, élément modifié sur le serveur pendant la coupure : règles du moteur,
 vérifiées par `tests/core`, pas depuis la fenêtre Drive) ; « Remplacer » de Drive après un 409 à l'import (couvert
 par les tests unitaires seulement) ; dossier partagé en lecture seule depuis la fenêtre (403 couvert par les tests
-unitaires) ; gros fichiers (envoi gardé en mémoire).
+unitaires) ; gros fichiers (envoi gardé en mémoire ; vérifié à la troisième étape, § 9 quinquies).
+
+## 9 quinquies. Lot 8, troisième étape : Drive hors ligne plus complet (2026-12-16)
+
+But : que la fenêtre Drive hors ligne ne dépende plus de « la dernière réponse vue en ligne » pour ses vues
+principales, qu'elle s'ouvre hors ligne sans visite préalable, et qu'elle tienne les gros fichiers. Linux d'abord ;
+la conception reste celle du § 5 (le service décrit, la fenêtre traduit), donc valable pour `twake-vfs` (Windows) dès
+qu'il donne les mêmes champs (voir « Pour `twake-vfs` »).
+
+### Ce que Drive demande (observé, Drive 1.113 puis 1.114 sur la stack de test)
+
+| Vue | Requête de Drive |
+|---|---|
+| Récents | `POST /files/_find` `{updated_at: {$gt: null}, type: "file", trashed: false, dir_id: {$nin: [corbeille]}}`, tri `updated_at` décroissant, 50 par page ; puis la même avec `limit: 1` |
+| Favoris | `POST /files/_find` `{name: {$gt: null}, "cozyMetadata.favorite": true, path: {$or: [absent, hors corbeille]}, trashed: {$or: [absent, false]}, driveId: absent}`, tri par nom |
+| Partages | `GET /sharings/doctype/io.cozy.files?shared_docs=false` (les partages et leurs règles), `GET /permissions/doctype/io.cozy.files/shared-by-link`, `GET /sharings/drives`, puis les éléments par `GET /data/io.cozy.files/_all_docs?keys=[…]` |
+| Dossier « Téléchargements » | `POST /files/_find` `{dir_id: racine, type: "directory", referenced_by: {$elemMatch: {type: "io.cozy.apps", id: "io.cozy.apps/downloads"}}}` |
+
+(cozy-client fusionne le filtre partiel de l'index dans le sélecteur : le sous-ensemble de Mango l'évalue tel quel.)
+
+### Ce qui est fait
+
+| Point | Réalisation |
+|---|---|
+| Récents, Favoris, `referenced_by` | Le service garde désormais, depuis le flux des changements, `cozyMetadata.favorite` et `referenced_by` (champs ajoutés à `fields` ; table creuse `file_meta`, schéma v4, voir `core/README.md`). Nouvelle méthode **`files.query {view: recent \| favorites \| referenced, limit, offset, ref_type}`** ; `tree.list` et `item.info` donnent aussi `favorite` et `referenced_by`. La fenêtre reconnaît la vue d'un `_find` sans `dir_id` (`viewOfQuery` : champ `cozyMetadata.favorite` → favoris, `referenced_by` → références, tri ou filtre `updated_at` sur des fichiers → récents), demande les candidats au service (récents : `skip + limit + 1`, dans l'ordre de la requête ; favoris et références : tous, au plus 1 000) puis applique la requête elle-même (filtres, tri, page) avec le même sous-ensemble de Mango. Les documents servis portent le favori et les références du service (plus frais que la dernière réponse en ligne). Sans réponse du service (non connecté, ou service sans `files.query`) : dernière réponse en ligne, sinon liste vide, comme avant. |
+| Partages | La liste des partages (`/sharings/doctype/io.cozy.files` : membres, règles, propriétaire) reste la **copie gardée en ligne** (préchargée, voir ligne suivante) ; les éléments partagés viennent du service (`_all_docs` → `item.info`, avec `referenced_by`). Pas de liste de partages fabriquée hors ligne : le service ne connaît ni les membres ni les droits des partages dont l'utilisateur est propriétaire. |
+| Premier démarrage hors ligne | **Préchargement en arrière-plan** (`prefetch.ts`, `AppWindows.prefetchDrive`), en ligne : 20 s après le démarrage, 5 s après la connexion de l'assistant, 30 s après un retour du réseau, toutes les 6 h. 1) `GET /apps/drive` (jeton de l'appareil, portée `io.cozy.apps:GET` déjà demandée) donne la version ; si elle est celle notée dans `apps-cache/drive/prefetch.json`, rien d'autre (une requête, environ 30 ms). 2) Sinon, le **paquet** de cette version : `GET /apps/drive/download/<version>` → redirection vers l'archive du registre (adresse publique, aucun jeton envoyé là), lue en mémoire (au plus 64 Mo compressés), décompressée ; seuls les fichiers servis par l'hôte de Drive et chargés par la page sont gardés (`static/`, `assets/`, `favicons/` ; pas les modèles de page, services, licences, cartes de sources), au plus 64 Mo, scripts et styles d'abord. Drive 1.114 : 268 fichiers, 28 Mo (tous les morceaux du bundler, lecteur PDF, `pdfium.wasm`, polices). 3) Si la page n'est pas gardée ou si la version a changé (et que la fenêtre Drive n'est pas ouverte) : une **visite cachée** de Drive (fenêtre invisible de la même partition, donc même session web et même interception) charge la page rendue par la plateforme et ses premières réponses, puis Récents, Partages, Favoris et la racine. 4) Les fichiers de l'ancienne version sont retirés une fois la nouvelle page gardée (pas avant : l'ancienne page en a encore besoin). Les fichiers du paquet sont servis même quand la page les demande avec une chaîne de version (`?2cc21b99…` sur les styles). |
+| Téléchargements, aperçus | Contenus **en flux** depuis le montage (`fileSource` : `fs.createReadStream`, jamais lus entiers en mémoire), avec **`Range`** (une plage `bytes=a-b`, `a-`, `-n` → 206 et `Content-Range` ; plage impossible → 416 ; plusieurs plages → contenu entier) et `HEAD`. En ligne, l'interception ne copie plus les contenus de fichiers (`/files/download…`, réponses non JSON sous `/files/`) : ils passent au navigateur sans être gardés en mémoire. |
+| Imports hors ligne (H.2) | Le corps de `POST /files/:dir?Type=file` et `PUT /files/:id` est lu **en flux** et écrit dans le dossier Twake Drive (taille et md5 calculés au passage) : plus de copie entière dans la fenêtre, **plus de limite de taille**. Un fichier nouveau dont le corps est plus court que `Content-Length` (page fermée pendant l'envoi) est supprimé, jamais laissé à moitié écrit. Limite d'Electron constatée : un corps fait d'un *Blob en mémoire* (fabriqué par la page) est d'abord chargé entier par Electron (`protocol.handle`) ; un **fichier de l'ordinateur** (sélecteur « Importer », glisser-déposer) arrive bien en flux (mesuré ci-dessous). |
+| Vignettes | Celles du serveur gardées en ligne pour la même révision (comme avant, mais un lien n'est donné que si sa copie a été gardée : sans elle, Drive afficherait une image cassée au lieu de l'icône du type) ; sinon, pour une image PNG ou JPEG **disponible sur l'appareil** (moins de 50 Mo), des liens `…/thumbnails/local-<rev>/<format>` sont donnés au document et la vignette est faite à la demande depuis le montage (`nativeImage`, largeur 96 / 640 / 1280 / 1920 px selon le format, JPEG). Image non disponible ou autre type (PDF, vidéo) : pas de lien, Drive montre l'icône du type. Choix : pas de vignettes PDF/vidéo locales (il faudrait un moteur de rendu), pas de vignettes générées à l'avance. |
+
+### Pour `twake-vfs` (Windows, à faire par le chantier Windows)
+
+- `files.query` (même contrat ; sans elle, `-32601` et la fenêtre garde le comportement d'avant pour Récents et
+  Favoris) ; `favorite` et `referenced_by` dans `tree.list` et `item.info` (absents : la fenêtre garde ceux de la
+  dernière réponse en ligne). Le moteur commun (`twake-core`) stocke déjà ces champs (schéma v4, `Store::files_view`,
+  `Store::file_meta`) : `twake-vfs` n'a qu'à les exposer.
+- Contenus, `Range`, imports en flux et vignettes passent par le chemin local du fichier (`local_path`) : rien à
+  ajouter si le fichier est hydraté (`available`).
+
+### Vérification (`bin/e2e apps`, instance `alice`, vrai `twake-sync`, vraie coupure réseau, 2026-12-16)
+
+Scénarios `views` (dossier `/E2E-vues-<horodatage>`, créé pour l'essai puis supprimé définitivement) et `cold` ;
+toutes les suites : **86/86** (`launcher`, `online`, `views`, `offline`, `writes`, `back`, `cold`).
+
+| Vérification | Résultat |
+|---|---|
+| Récents hors ligne (rechargement à froid) | fichier créé sur le serveur **après** la visite en ligne affiché en tête : la liste vient du service |
+| Favoris hors ligne | fichier mis en favori sur le serveur après la visite en ligne : affiché (service, `cozyMetadata.favorite` du flux) |
+| Partages (« Avec moi », « Par moi ») | même affichage qu'en ligne ; réponses locales 200 |
+| Dossier vide, noms très longs (≈ 200 octets) et non ASCII | affichés, aucune erreur |
+| Vignette d'une image jamais vue en ligne | faite sur l'appareil (`drive-offline-thumbnail`) ; aucune vignette vide dans Récents hors ligne |
+| 200 Mo, `Range: bytes=100000000-100000015` | 206, bons octets |
+| 200 Mo lus en entier par la page | flux, 0,3 à 0,9 s ; mémoire du processus principal : +60 Mo au plus |
+| Import de 200 Mo par « Importer » (fichier de l'ordinateur) | écrit en flux dans le montage (md5 identique), mémoire : +50 Mo au plus ; arrivé sur le serveur au retour (md5) |
+| Fichier supprimé définitivement sur le serveur pendant la coupure (par un autre appareil, assistant côté hôte) | encore ouvert depuis l'appareil hors ligne ; au retour, oublié par le service et absent de Drive |
+| Premier démarrage hors ligne (copies effacées, session web gardée) | préchargement : 268 fichiers, 28 Mo, visite cachée, 16 s (copies : 324 réponses, 33,5 Mo) ; deuxième appel : 31 ms, rien de retéléchargé ; hors ligne : racine, Récents, aperçu PDF (lecteur jamais chargé en ligne, pris dans le paquet), aucun fichier de Drive manquant |
+
+Tests unitaires (`apps.test.ts`) : vues (Mango sur les candidats du service, pages), favori et références, plages,
+vignettes, import en flux (8 Mo, corps coupé, nom long, fichier vide), lecture du paquet (tar, noms longs GNU, borne),
+copies sans chaîne de version, retrait d'une ancienne version. Rust : `views::tests::drive_window_views`, migration v3
+→ v4 (flux relus).
+
+### Limites
+
+- Drive garde ses listes en mémoire tant que la page vit : après une coupure, une vue déjà affichée en ligne reste
+  celle de la page jusqu'au rechargement (premier démarrage hors ligne, ou rechargement) ; les vues jamais ouvertes
+  dans la page viennent du service.
+- Partages : liste des partages = copie gardée (au plus aussi vieille que le dernier préchargement ou la dernière
+  visite en ligne) ; un partage reçu depuis n'apparaît pas hors ligne (ses éléments sont pourtant dans le dossier
+  Twake Drive).
+- Recherche, drives partagés (`/sharings/drives/:id/…`), dossiers Nextcloud : comme avant (copie, sinon vide).
+- Préchargement : il faut une session web (assistant fait depuis le lot 8) ; sans elle, les fichiers du paquet sont
+  gardés mais pas la page, et Drive affiche « a besoin du réseau » au premier démarrage hors ligne. Le changement de
+  version n'a été vu qu'une fois, de façon fortuite (Drive 1.113 → 1.114 sur la stack entre deux essais) ; le retrait
+  des fichiers de l'ancienne version est couvert par les tests unitaires.
+- Imports : un Blob fabriqué en mémoire par la page (pas un fichier de l'ordinateur) est chargé entier par Electron.
+- Vignettes locales : PNG et JPEG seulement.
+
+### Non vérifié
+
+Windows (`twake-vfs` sans `files.query` : repli vérifié seulement par les tests unitaires) ; macOS ; vidéo lue par
+`<video>` (plages vérifiées par `fetch`) ; jeu `large` (100 000 éléments : coût de `files.query recent`, qui parcourt
+les fichiers par date) ; relecture des flux après migration v4 sur une vraie base existante.
+
+### Questions pour Ben (nouvelles)
+
+1. **Partages hors ligne** : la liste des partages reste la dernière copie (préchargée ou vue en ligne). Fabriquer
+   hors ligne une liste à partir du service (partages reçus connus ; pour ceux dont on est propriétaire, ni membres ni
+   droits) ? Proposé : non, la copie suffit.
+2. **Préchargement** : d'accord pour la visite cachée de Drive en arrière-plan (environ 15 s, seulement quand la
+   version de Drive change ou que rien n'est gardé) et pour le téléchargement du paquet de Drive depuis l'adresse que
+   donne la plateforme (le registre `apps-registry.cozycloud.cc` pour une application du registre) ?
+3. **Vignettes** des PDF et vidéos hors ligne : laissées à l'icône du type (sauf celles vues en ligne) ? Proposé : oui.
+4. **Migration v4 du service** : relecture complète des flux une fois à la mise à jour (quelques minutes pour
+   100 000 éléments, synchronisation normale pendant ce temps) : acceptable ?
 
 ## 10. Questions pour Ben
 

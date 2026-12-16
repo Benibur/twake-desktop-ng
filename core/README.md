@@ -201,6 +201,12 @@ dans `~/.local/share/twake-desktop/twake.db` et le cache dans `~/.cache/twake-de
   requêtes (`adopt_remote`) efface les surcharges devenues égales à l'état distant et fixe la nouvelle base.
 - Éléments créés localement (`tmp-…`) : pas d'état distant ; leurs colonnes simples portent l'état local jusqu'à
   l'attribution de l'identifiant serveur (renommage/suppression pendant l'envoi conservés et rejoués).
+- **Schéma v4 (2026-12-16, lot 8)** : table `file_meta (id, favorite, refs)`, creuse (une ligne seulement pour un
+  favori ou un élément qui a des références), remplie depuis le flux, qui demande en plus `cozyMetadata.favorite`
+  (champ imbriqué : la stack l'accepte dans `fields`) et `referenced_by`. Elle sert à la fenêtre Drive hors ligne
+  (favoris, partages, `referenced_by`), pas à la synchronisation. Migration : à l'ouverture d'une base v3, les flux
+  sont relus une fois depuis le début (`last_seq = 0`, comme `resync`) pour la remplir ; une ligne disparaît avec
+  son élément (déclencheur).
 
 ### Planificateur (`planner.rs`, après chaque `pull`, sur les éléments sales dont la révision distante a changé)
 
@@ -315,6 +321,7 @@ JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. C
 | `settings.get` | — | `{cache_limit_bytes, min_free_bytes, evict_after_days, upload_limit_bps, download_limit_bps, prefetch_on_metered}` (défauts : 10 Go, 1 Go, 0 = jamais, 0 = illimité, 0, `false`) |
 | `settings.set` | sous-ensemble de ces champs | les réglages + `{evicted_files, evicted_bytes}` (éviction immédiate) ; clé inconnue ou mauvais type : `-32602`, rien n'est écrit |
 | `tree.list` | `{path \| id, files?: false}` | enfants d'un dossier (dossiers seulement, sauf `files`) : `{id, path, name, type, size, files, pinned, pinned_by_parent, partially_pinned, offline_state: none \| downloading \| up_to_date, progress?, has_children}` ; `size` = total des fichiers du sous-arbre ; depuis le lot 8 aussi `dir_id, rev, md5, mime, mtime` (secondes Unix) : la fenêtre Drive hors ligne en fait des documents `io.cozy.files` |
+| `files.query` | `{view: "recent" \| "favorites" \| "referenced", limit?: 50 (≤ 1000), offset?: 0, ref_type?}` | (2026-12-16, lot 8) les vues de Twake Drive qui ne sont pas un dossier, pour la fenêtre Drive hors ligne : `recent` = fichiers du Drive personnel, les plus récemment modifiés d'abord (date du serveur, ou de la modification locale) ; `favorites` = favoris ; `referenced` = éléments qui ont des références (`ref_type` : d'un seul type, par exemple `io.cozy.sharings` pour les partages). Seulement les éléments visibles du Drive personnel (ni corbeille, ni drives partagés, ni dossiers locaux). Entrées : `{id, path, name, type, size, dir_id, rev, md5, mime, mtime, pinned, available, favorite, referenced_by}`. `tree.list` et `item.info` donnent aussi `favorite` et `referenced_by` (`[{type, id}]`). **À ajouter à `twake-vfs`** (Windows) : sans elle (`-32601`), la fenêtre Drive garde la dernière réponse vue en ligne pour ces vues |
 | `cache.list` | `{limit?: 20}` | plus gros fichiers en cache : `{id, path, size, last_open_at, pinned}` |
 | `cache.evict` | `{path \| id}` ou `{all: true}` | `{evicted_files, evicted_bytes}` : « Libérer de l'espace » (retire l'épinglage de l'élément puis ses contenus en cache ; refusé, `-32000`, si un dossier parent est épinglé) ; `all` : tout le cache non épinglé. Les contenus en attente d'envoi ne sont jamais dans le cache |
 | `resync` | — | `{started: true}` : tous les flux sont relus depuis le début au cycle suivant |
