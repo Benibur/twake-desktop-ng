@@ -37,8 +37,13 @@ export interface SyncStatus {
   planner?: unknown;
   realtime?: unknown;
   // ---- Optional fields (twake-sync since lot 6 integration; error_kind: auth_expired, service) ----
-  /** Machine-readable error kind, e.g. "disk_full", "quota_exceeded", "auth_expired". */
+  /** Machine-readable error kind, e.g. "disk_full", "quota_exceeded", "auth_expired", "server_unavailable"
+   * (5xx / 429: the changes stay queued and are retried, see `retry_at`). */
   error_kind?: string;
+  /** Unix time of the next automatic retry after a server error (error_kind = server_unavailable). */
+  retry_at?: number | null;
+  /** Changes refused for good by the server (kept on this device; activity `sync_error`, `ops.retry`). */
+  failed_ops?: number;
   /** Unix time of the last successful sync cycle. */
   last_sync_at?: number;
   /** Unix time at which the service went offline. */
@@ -64,7 +69,9 @@ export interface ActivityEntry {
   at: number;
   /**
    * Known kinds (twake-sync): offline_read, offline, online, conflict, conflict_resolved,
-   * rename_conflict, name_clash, restore, redownload, forbidden, quota_exceeded, pin, unpin,
+   * rename_conflict, name_clash, restore, redownload, forbidden, quota_exceeded, sync_retry ({path, kind, status,
+   * retry_in_s}: server error, retried), sync_error ({path, kind, error}: refused for good), move_cancelled
+   * ({path, local_destination}: crossed moves, the server tree wins), pin, unpin,
    * pause, resume, pinned_downloaded.
    * Also (twake-sync): uploaded, downloaded, created, renamed, moved, trashed, evicted, resync, moved_to_drive
    * (moved into a shared drive of another instance: {path, drive, owner, instance, history: false}). PROPOSED

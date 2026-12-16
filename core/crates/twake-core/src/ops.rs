@@ -11,11 +11,21 @@
 //! created before its content, a folder is trashed after its content moved out). A 409 in a
 //! batch (two renames racing for a name) is retried alone afterwards.
 //!
-//! Errors: network → the op stays pending, the run stops (replayed later); 412 → the server
-//! changed meanwhile: replanned after the next pull (the planner decides), parked as
-//! `conflict` after 3 attempts; 409 on a creation/rename → the local name gets a conflict
-//! suffix; 403 → read-only (shared folder or drive): parked `failed`, logged in the activity;
-//! 413 → quota: stays pending, logged. Held ops (`not_before`, rm -r collapsing) are skipped.
+//! Errors: network → the op stays pending, the run stops (replayed later); transient server
+//! errors (5xx, 429, 408) → the op stays pending, held with an exponential backoff (2 s, 4 s …
+//! 10 min, or the server's `Retry-After`), logged once in the activity (`sync_retry`), the
+//! other ops go on (BUG-EDGE-5); 412 → the server changed meanwhile: replanned after the next
+//! pull (the planner decides), parked as `conflict` after 3 attempts; 409 on a creation/rename
+//! → the local name gets a conflict suffix; 403 → read-only (shared folder or drive): parked
+//! `failed`, logged in the activity; 413 → quota: stays pending, logged; any other error is
+//! permanent: parked `failed` and logged (`sync_error`), never silent. Held ops (`not_before`:
+//! rm -r collapsing, retry backoff) are skipped.
+//!
+//! Ordering (BUG-EDGE-2, BUG-EDGE-6): a move whose destination name is still held on the
+//! server by another item that is itself being moved away waits for it; a cycle of such moves
+//! (names swapped through a temporary name) is broken by first moving one of them to a
+//! temporary name. A restore waits for the restore of a trashed ancestor (restoring a folder
+//! brings its content back; restoring the content first would recreate the folder).
 
 use crate::api::Client;
 use crate::api::UploadSource;
@@ -39,6 +49,23 @@ pub struct RunStats {
     /// Ops answered 412/409 and left for the planner / a retry: run again after a pull.
     pub replan: u64,
     pub held: u64,
+    /// Ops answered a transient server error (5xx, 429…): held for a backoff.
+    pub retrying: u64,
+}
+
+/// Backoff before retrying an op after a transient server error: 2 s, 4 s, 8 s … capped at
+/// 10 min, plus up to 25 % jitter (many clients hitting a recovering server); a `Retry-After`
+/// sent by the server wins (capped at 1 h). `attempts`: failed attempts before this one.
+pub fn retry_delay(attempts: i64, retry_after: Option<u64>) -> f64 {
+    if let Some(s) = retry_after {
+        return (s as f64).clamp(1.0, 3600.0);
+    }
+    let base = 2f64.powi(attempts.clamp(0, 16) as i32 + 1).min(600.0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    base * (1.0 + 0.25 * f64::from(nanos % 1000) / 1000.0)
 }
 
 /// Execution context.
@@ -73,6 +100,8 @@ enum Outcome {
     Replan,
     /// 409 inside a parallel batch: retried alone.
     RetryAlone,
+    /// Transient server error: held for a backoff.
+    Retry,
 }
 
 /// A prepared request (no store access needed to execute it).
@@ -112,6 +141,16 @@ enum Req {
         base: String,
         name: String,
         parent: String,
+        /// Step to a temporary name that breaks a cycle of moves (swap): the op stays queued
+        /// for the real destination.
+        interim: bool,
+    },
+    /// Executable bit (`PATCH /files/:id {executable}`, BUG-EDGE-1).
+    Meta {
+        drive: Option<String>,
+        id: String,
+        base: String,
+        executable: bool,
     },
     Trash {
         drive: Option<String>,
@@ -180,7 +219,14 @@ impl Req {
                 base,
                 name,
                 parent,
+                ..
             } => c.rename_move(drive.as_deref(), id, base, name, parent),
+            Req::Meta {
+                drive,
+                id,
+                base,
+                executable,
+            } => c.set_executable(drive.as_deref(), id, base, *executable),
             Req::Trash { drive, id, base } => c.trash(drive.as_deref(), id, base),
             Req::Restore { drive, id } => c.restore(drive.as_deref(), id),
         };
@@ -297,7 +343,7 @@ pub fn run_pending(client: &Client, store: &mut Store, ctx: &Ctx<'_>) -> Result<
 /// Directory ops and restores run alone.
 fn is_barrier(store: &Store, op: &Op) -> Result<bool> {
     Ok(match op.kind.as_str() {
-        "upload" => false,
+        "upload" | "meta" => false,
         "move" | "trash" => match store.node_by_ino(op.ino)? {
             Some(n) => n.is_dir(),
             None => false,
@@ -327,8 +373,7 @@ fn run_batch(
             Ok(Prep::Skip(o)) => count(stats, o, &op, retry),
             Ok(Prep::Send(req)) => sends.push((op, req)),
             Err(e) => {
-                tracing::error!(op = op.id, kind = %op.kind, "op failed: {e}");
-                store.op_error(op.id, "failed", &e.to_string())?;
+                fail_permanently(store, &op, &e.to_string())?;
                 stats.failed += 1;
             }
         }
@@ -372,11 +417,14 @@ fn run_batch(
                     *net_err = Some(e);
                 }
             }
+            Err(e) if e.is_unavailable() => {
+                let o = retry_later(store, &op, &e)?;
+                count(stats, o, &op, retry);
+            }
             res => match apply(store, ctx, &op, &req, res, alone) {
                 Ok(o) => count(stats, o, &op, retry),
                 Err(e) => {
-                    tracing::error!(op = op.id, kind = %op.kind, "op failed: {e}");
-                    store.op_error(op.id, "failed", &e.to_string())?;
+                    fail_permanently(store, &op, &e.to_string())?;
                     stats.failed += 1;
                 }
             },
@@ -393,7 +441,54 @@ fn count(stats: &mut RunStats, o: Outcome, op: &Op, retry: &mut Vec<Op>) {
         Outcome::Failed => stats.failed += 1,
         Outcome::Replan => stats.replan += 1,
         Outcome::RetryAlone => retry.push(op.clone()),
+        Outcome::Retry => stats.retrying += 1,
     }
+}
+
+/// Transient server error (5xx, 429, 408): the op stays pending, held for a backoff; the
+/// first failure is logged in the activity (`sync_retry`), so that the user knows a change
+/// is waiting (the status says so too: `server_unavailable`).
+fn retry_later(store: &Store, op: &Op, e: &Error) -> Result<Outcome> {
+    let delay = retry_delay(op.attempts, e.retry_after());
+    store.op_error(op.id, "pending", &e.to_string())?;
+    store.op_hold(op.id, now_f() + delay)?;
+    let status = match e {
+        Error::Unavailable { status, .. } => *status,
+        _ => 0,
+    };
+    tracing::warn!(op = op.id, kind = %op.kind, status, attempts = op.attempts + 1,
+        retry_in_s = delay as u64, "server error, retried later: {e}");
+    if op.attempts == 0 {
+        let path = store
+            .node_by_ino(op.ino)?
+            .map(|n| store.path_of(&n))
+            .transpose()?;
+        store.log_activity(
+            "sync_retry",
+            serde_json::json!({"path": path, "kind": op.kind, "status": status,
+                "retry_in_s": delay.round(),
+                "reason": "the server answered an error: the change stays queued and is retried"}),
+        )?;
+    }
+    Ok(Outcome::Retry)
+}
+
+/// Permanent failure (an answer that cannot succeed by retrying): parked `failed`, logged in
+/// the activity (`sync_error`) and counted in the status (`failed_ops`): never silent. The
+/// local content stays on the device (pending folder, still readable in the mount).
+fn fail_permanently(store: &Store, op: &Op, error: &str) -> Result<()> {
+    tracing::error!(op = op.id, kind = %op.kind, "op failed: {error}");
+    store.op_error(op.id, "failed", error)?;
+    let path = store
+        .node_by_ino(op.ino)?
+        .map(|n| store.path_of(&n))
+        .transpose()?;
+    store.log_activity(
+        "sync_error",
+        serde_json::json!({"path": path, "kind": op.kind, "error": error,
+            "reason": "the server refused the change: kept on this device"}),
+    )?;
+    Ok(())
 }
 
 fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
@@ -527,13 +622,73 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                     dest_zone: to,
                 }));
             }
+            if store
+                .ancestors_by_id(&parent)?
+                .iter()
+                .any(|a| a.ino == node.ino)
+            {
+                // Into its own subtree (the server moved the destination under it meanwhile):
+                // the planner undoes such a local move (BUG-EDGE-3); never sent.
+                return Ok(Prep::Skip(Outcome::Deferred));
+            }
             let base = op.base_rev.clone().unwrap_or_else(|| node.rev.clone());
+            let drive = drive_of(&node.feed).map(str::to_owned);
+            match move_blocker(store, &node, &parent)? {
+                Blocker::Free => {}
+                Blocker::Wait => return Ok(Prep::Skip(Outcome::Deferred)),
+                Blocker::Cycle => {
+                    // Names swapped (a→t, b→a, t→b): this item steps aside to a temporary
+                    // name in its current server folder; the others then move, and so does it.
+                    let rparent = node.remote.parent_id.clone().unwrap_or_default();
+                    let name = interim_name(store, &rparent, &node.remote.name, node.ino)?;
+                    tracing::info!(id = %node.id, from = %node.remote.name, tmp = %name,
+                        "moves form a cycle: temporary name first");
+                    return Ok(Prep::Send(Req::Move {
+                        drive,
+                        id: node.id.clone(),
+                        base,
+                        name,
+                        parent: rparent,
+                        interim: true,
+                    }));
+                }
+            }
             Ok(Prep::Send(Req::Move {
-                drive: drive_of(&node.feed).map(str::to_owned),
+                drive,
                 id: node.id.clone(),
                 base,
                 name: node.name.clone(),
                 parent,
+                interim: false,
+            }))
+        }
+        "meta" => {
+            let Some(node) = node else {
+                store.op_done(op.id)?;
+                return Ok(Prep::Skip(Outcome::Done));
+            };
+            if node.is_tmp() {
+                return Ok(Prep::Skip(Outcome::Deferred)); // created first
+            }
+            let Some((executable, remote)) = store.executable_override(op.ino)? else {
+                store.op_done(op.id)?;
+                store.clean_if_synced(op.ino)?;
+                return Ok(Prep::Skip(Outcome::Done));
+            };
+            if executable == remote {
+                store.op_done(op.id)?;
+                return Ok(Prep::Skip(Outcome::Done));
+            }
+            let base = op
+                .base_rev
+                .clone()
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| node.rev.clone());
+            Ok(Prep::Send(Req::Meta {
+                drive: drive_of(&node.feed).map(str::to_owned),
+                id: node.id.clone(),
+                base,
+                executable,
             }))
         }
         "trash" => {
@@ -574,6 +729,14 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                 store.op_done(op.id)?;
                 return Ok(Prep::Skip(Outcome::Done));
             }
+            // An ancestor waiting for its own restore goes first: restoring it brings this
+            // item back too, while restoring this item first would make cozy-stack recreate
+            // the folder, and the original would come back as « F (2) » (BUG-EDGE-6).
+            for a in store.ancestors(&node)? {
+                if store.ops_of(a.ino)?.iter().any(|o| o.kind == "restore") {
+                    return Ok(Prep::Skip(Outcome::Deferred));
+                }
+            }
             Ok(Prep::Send(Req::Restore {
                 drive: drive_of(&node.feed).map(str::to_owned),
                 id: node.id.clone(),
@@ -583,6 +746,79 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
             store.op_error(op.id, "failed", &format!("unknown op kind {other}"))?;
             Ok(Prep::Skip(Outcome::Failed))
         }
+    }
+}
+
+/// Whether a move can be sent now (BUG-EDGE-2).
+#[derive(Debug, PartialEq, Eq)]
+enum Blocker {
+    /// The destination name is free on the server (or held by an item that stays: a real
+    /// clash, the 409 path renames the local item).
+    Free,
+    /// Held by an item that is itself being moved away: after it.
+    Wait,
+    /// The moves form a cycle and this item breaks it (lowest inode of the cycle).
+    Cycle,
+}
+
+/// True when `n` is waiting to be moved/renamed on the server.
+fn moving_away(store: &Store, n: &crate::store::Node) -> Result<bool> {
+    Ok(n.local_moved && store.ops_of(n.ino)?.iter().any(|o| o.kind == "move"))
+}
+
+/// Follows the chain "my destination is held by X, X's destination is held by Y…" on the
+/// server state.
+fn move_blocker(store: &Store, node: &crate::store::Node, parent: &str) -> Result<Blocker> {
+    let Some(first) = store.remote_occupant(parent, &node.name, node.ino)? else {
+        return Ok(Blocker::Free);
+    };
+    if !moving_away(store, &first)? {
+        return Ok(Blocker::Free);
+    }
+    let mut min_ino = node.ino.min(first.ino);
+    let mut cur = first;
+    for _ in 0..64 {
+        let dest = cur.parent_id.clone().unwrap_or_default();
+        match store.remote_occupant(&dest, &cur.name, cur.ino)? {
+            Some(next) if next.ino == node.ino => {
+                return Ok(if node.ino == min_ino {
+                    Blocker::Cycle
+                } else {
+                    Blocker::Wait
+                });
+            }
+            Some(next) if moving_away(store, &next)? => {
+                min_ino = min_ino.min(next.ino);
+                cur = next;
+            }
+            // The end of the chain can move (or will be renamed on a real clash): wait.
+            _ => return Ok(Blocker::Wait),
+        }
+    }
+    Ok(Blocker::Free) // too long a chain: send, the 409 path copes
+}
+
+/// Free temporary name for the first step of a cycle of moves: "a.twake-swap-12.txt" (the
+/// extension is kept, so that the server keeps the same type).
+fn interim_name(store: &Store, parent: &str, name: &str, ino: u64) -> Result<String> {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && i < name.len() - 1 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let mut i = 0;
+    loop {
+        let suffix = if i == 0 {
+            String::new()
+        } else {
+            format!("-{i}")
+        };
+        let candidate = format!("{stem}.twake-swap-{ino}{suffix}{ext}");
+        if store.remote_occupant(parent, &candidate, ino)?.is_none()
+            && store.child(parent, &candidate)?.is_none()
+        {
+            return Ok(candidate);
+        }
+        i += 1;
     }
 }
 
@@ -668,7 +904,7 @@ fn apply(
         // ---------------------------------------------------------------- uploads
         (Req::UploadNew { md5, .. } | Req::UploadUpdate { md5, .. }, Ok(doc)) => {
             if doc.md5sum.as_deref() != Some(md5.as_str()) {
-                store.op_error(op.id, "failed", "server md5 differs after upload")?;
+                fail_permanently(store, op, "server md5 differs after upload")?;
                 return Ok(Outcome::Failed);
             }
             // A newer save may have been merged into this op while we were sending.
@@ -743,6 +979,26 @@ fn apply(
             e => Err(e),
         },
         // ---------------------------------------------------------------- move
+        (Req::Move { interim: true, .. }, Ok(doc)) => {
+            // First step of a cycle: the op stays queued for the real destination, rebased
+            // on the revision we just made.
+            store.adopt_remote(op.ino, &doc)?;
+            store.transaction(|tx| {
+                tx.execute(
+                    "UPDATE ops SET base_rev = ?2 WHERE id = ?1",
+                    rusqlite::params![op.id, doc.rev],
+                )?;
+                Ok(())
+            })?;
+            Ok(Outcome::Replan)
+        }
+        (Req::Move { interim: true, .. }, Err(e)) => match e {
+            Error::Http { status: 409, .. } | Error::Http { status: 412, .. } => {
+                store.op_error(op.id, "pending", &e.to_string())?;
+                Ok(Outcome::Replan)
+            }
+            e => Err(e),
+        },
         (Req::Move { name, .. }, Ok(doc)) => {
             store.op_done(op.id)?;
             // Where it was on the server (activity `from`).
@@ -773,11 +1029,34 @@ fn apply(
         (Req::Move { name, .. }, Err(e)) => match e {
             Error::NotFound(_) => {
                 tracing::warn!(name = %name, "move: item or destination not found on the server");
-                store.op_error(op.id, "failed", "404")?;
+                fail_permanently(
+                    store,
+                    op,
+                    "404: item or destination not found on the server",
+                )?;
                 Ok(Outcome::Failed)
             }
             Error::Http { status: 412, body } => on_412(store, op, &body),
             Error::Http { status: 409, .. } => on_409(store, ctx, op, alone),
+            Error::Http {
+                status: s @ (403 | 413),
+                body,
+            } => on_forbidden(store, op, s, &body),
+            e => Err(e),
+        },
+        // ---------------------------------------------------------------- executable bit
+        (Req::Meta { executable, .. }, Ok(doc)) => {
+            store.op_done(op.id)?;
+            store.adopt_remote(op.ino, &doc)?;
+            tracing::info!(id = %doc.id, executable, "executable bit sent");
+            Ok(Outcome::Done)
+        }
+        (Req::Meta { .. }, Err(e)) => match e {
+            Error::NotFound(_) => {
+                store.op_done(op.id)?; // gone on the server: the planner handles the item
+                Ok(Outcome::Done)
+            }
+            Error::Http { status: 412, body } => on_412(store, op, &body),
             Error::Http {
                 status: s @ (403 | 413),
                 body,
@@ -1233,5 +1512,299 @@ mod tests {
             "held op not sent (no network error either)"
         );
         assert!(s.next_held_op().unwrap().is_some());
+    }
+
+    fn client(base: String) -> Client {
+        Client::new(&Credentials {
+            instance: base,
+            access_token: "t".into(),
+        })
+        .unwrap()
+    }
+
+    /// A new local file "n.txt" whose content waits in `dir/1`.
+    fn new_local_file(s: &mut Store, dir: &std::path::Path) -> (u64, std::path::PathBuf) {
+        std::fs::create_dir_all(dir).unwrap();
+        let n = s.create_local_file(crate::ROOT_DIR_ID, "n.txt").unwrap();
+        let p = dir.join("1");
+        std::fs::write(&p, b"hello").unwrap();
+        s.set_local_content(n.ino, 5, &md5_base64(b"hello"))
+            .unwrap();
+        s.enqueue_upload(n.ino, None, p.to_str().unwrap(), &md5_base64(b"hello"), 5)
+            .unwrap();
+        (n.ino, p)
+    }
+
+    /// BUG-EDGE-5: a 5xx keeps the op pending and visible, held for a backoff (the server's
+    /// Retry-After wins), logged once in the activity; the local content stays readable;
+    /// sent once the server answers again.
+    #[test]
+    fn server_error_is_retried_later_and_content_stays_readable() {
+        let fail = Arc::new(Mutex::new(2u32));
+        let fail2 = fail.clone();
+        let (base, log) = testserver::start_with_headers(Arc::new(move |req| {
+            let mut f = fail2.lock().unwrap();
+            if *f > 0 {
+                *f -= 1;
+                return (
+                    503,
+                    vec![("Retry-After".into(), "7".into())],
+                    b"{}".to_vec(),
+                );
+            }
+            let md5 = req.header("content-md5").unwrap_or("").to_owned();
+            let body = file_json("srv1", "1-s", "n.txt", req.body.len(), &md5);
+            (201, vec![], body)
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-5xx-{}", std::process::id()));
+        let (ino, p) = new_local_file(&mut s, &dir);
+
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.retrying, st.done, st.failed), (1, 0, 0));
+        let op = s.ops(true).unwrap()[0].clone();
+        assert_eq!((op.state.as_str(), op.attempts), ("pending", 1));
+        let wait = op.not_before - now_f();
+        assert!((6.0..8.0).contains(&wait), "Retry-After respected: {wait}");
+        assert_eq!(s.retrying_ops().unwrap().0, 1);
+        assert_eq!(s.pending_ops().unwrap(), 1, "still counted as pending");
+        let node = s.node_by_ino(ino).unwrap().unwrap();
+        assert_eq!(
+            s.local_content_path(&node).unwrap().as_deref(),
+            p.to_str(),
+            "content readable from the pending folder"
+        );
+        // Held: not sent again before its time.
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.held, log.lock().unwrap().len()), (1, 1));
+        // Second failure: not logged again.
+        s.op_hold(op.id, 0.0).unwrap();
+        assert_eq!(
+            run_pending(&c, &mut s, &Ctx::default()).unwrap().retrying,
+            1
+        );
+        let logged = s
+            .activity_recent(20)
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.kind == "sync_retry")
+            .count();
+        assert_eq!(logged, 1);
+        // The server is back.
+        s.op_hold(op.id, 0.0).unwrap();
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().done, 1);
+        assert!(s.ops(false).unwrap().is_empty());
+        assert_eq!(s.node_by_ino(ino).unwrap().unwrap().id, "srv1");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn retry_delay_grows_and_is_capped() {
+        let d0 = retry_delay(0, None);
+        assert!((2.0..2.6).contains(&d0), "{d0}");
+        let d3 = retry_delay(3, None);
+        assert!((16.0..20.1).contains(&d3), "{d3}");
+        assert!(retry_delay(40, None) <= 750.0);
+        assert_eq!(retry_delay(5, Some(30)), 30.0);
+        assert_eq!(retry_delay(0, Some(99_999)), 3600.0);
+    }
+
+    /// BUG-EDGE-5: an answer that cannot succeed (here 422) is parked `failed`, visible in
+    /// the activity and the status count, the content stays on the device; `ops.retry` puts
+    /// it back in the queue.
+    #[test]
+    fn permanent_error_is_visible_and_content_kept() {
+        let (base, _) = testserver::start(Arc::new(|_| {
+            (422, br#"{"errors":[{"status":"422"}]}"#.to_vec())
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-422-{}", std::process::id()));
+        let (ino, p) = new_local_file(&mut s, &dir);
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().failed, 1);
+        assert_eq!(s.ops(false).unwrap()[0].state, "failed");
+        assert_eq!(s.failed_ops().unwrap(), 1);
+        let a = &s.activity_recent(1).unwrap()[0];
+        assert_eq!(
+            (a.kind.as_str(), a.data["path"].as_str()),
+            ("sync_error", Some("/n.txt"))
+        );
+        let node = s.node_by_ino(ino).unwrap().unwrap();
+        assert_eq!(s.local_content_path(&node).unwrap().as_deref(), p.to_str());
+        assert_eq!(s.retry_failed_ops(None).unwrap(), 1);
+        assert_eq!(s.pending_ops().unwrap(), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Server of the move tests: items `id -> (dir, name, rev)`; PATCH answers 412 on a stale
+    /// If-Match and 409 when the name is taken.
+    type Items = Arc<Mutex<std::collections::HashMap<String, (String, String, u32)>>>;
+
+    fn move_server(items: Items, clashes: Arc<Mutex<u32>>) -> String {
+        let (base, _) = testserver::start(Arc::new(move |req| {
+            let id = req.target.trim_start_matches("/files/").to_owned();
+            let v: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let a = &v["data"]["attributes"];
+            let mut items = items.lock().unwrap();
+            let (dir, name, rev) = items.get(&id).cloned().unwrap();
+            if req.header("if-match") != Some(format!("{rev}-s").as_str()) {
+                return (412, b"{}".to_vec());
+            }
+            let ndir = a["dir_id"].as_str().unwrap_or(&dir).to_owned();
+            let nname = a["name"].as_str().unwrap_or(&name).to_owned();
+            if items
+                .iter()
+                .any(|(k, (d, n, _))| *k != id && *d == ndir && *n == nname)
+            {
+                *clashes.lock().unwrap() += 1;
+                return (409, b"{}".to_vec());
+            }
+            items.insert(id.clone(), (ndir.clone(), nname.clone(), rev + 1));
+            let body = format!(
+                r#"{{"data":{{"type":"io.cozy.files","id":"{id}","meta":{{"rev":"{}-s"}},
+                  "attributes":{{"type":"file","name":"{nname}","dir_id":"{ndir}","size":"3","md5sum":"x"}}}}}}"#,
+                rev + 1
+            );
+            (200, body.into_bytes())
+        }));
+        base
+    }
+
+    /// BUG-EDGE-2 (EDGE-MV-06): names swapped through a temporary name (a→t, b→a, t→b): the
+    /// moves are ordered, the cycle goes through a temporary server name; no 409, no
+    /// conflict suffix, the user's names are kept.
+    #[test]
+    fn swapped_names_are_moved_in_order_without_conflict() {
+        use crate::store::tests::{file, initial, page};
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","pending":0,"results":[{}]}}"#,
+                file("f2", "1-s", "d1", "b.txt", "6-a")
+            )),
+        )
+        .unwrap();
+        s.transaction(|tx| {
+            tx.execute("UPDATE nodes SET rev = '1-s' WHERE id = 'f1'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let items: Items = Arc::default();
+        items
+            .lock()
+            .unwrap()
+            .insert("f1".into(), ("d1".into(), "a.txt".into(), 1));
+        items
+            .lock()
+            .unwrap()
+            .insert("f2".into(), ("d1".into(), "b.txt".into(), 1));
+        let clashes = Arc::new(Mutex::new(0));
+        let c = client(move_server(items.clone(), clashes.clone()));
+        let (a, b) = (
+            s.node_by_id("f1").unwrap().unwrap().ino,
+            s.node_by_id("f2").unwrap().unwrap().ino,
+        );
+        s.local_move(a, "d1", "t.txt").unwrap();
+        s.local_move(b, "d1", "a.txt").unwrap();
+        s.local_move(a, "d1", "b.txt").unwrap();
+        for _ in 0..6 {
+            if s.pending_ops().unwrap() == 0 {
+                break;
+            }
+            run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        }
+        assert_eq!(s.pending_ops().unwrap(), 0);
+        assert_eq!(*clashes.lock().unwrap(), 0, "no 409");
+        let items = items.lock().unwrap();
+        assert_eq!(items["f1"].1, "b.txt");
+        assert_eq!(items["f2"].1, "a.txt");
+        assert_eq!(s.resolve("/Docs/a.txt").unwrap().unwrap().id, "f2");
+        assert_eq!(s.resolve("/Docs/b.txt").unwrap().unwrap().id, "f1");
+        assert!(
+            !s.activity_recent(20)
+                .unwrap()
+                .iter()
+                .any(|x| x.kind == "name_clash")
+        );
+    }
+
+    /// BUG-EDGE-6 (EDGE-DL-02): a file and its folder both waiting for a restore: the folder
+    /// goes first (it brings the file back), the file's restore is not sent.
+    #[test]
+    fn restore_of_a_folder_comes_before_its_content() {
+        use crate::store::tests::initial;
+        let (base, log) = testserver::start(Arc::new(|req| {
+            assert_eq!(req.target, "/files/trash/d1", "only the folder is restored");
+            let body = r#"{"data":{"type":"io.cozy.files","id":"d1","meta":{"rev":"3-d"},
+                "attributes":{"type":"directory","name":"Docs","dir_id":"io.cozy.files.root-dir","path":"/Docs"}}}"#;
+            (200, body.as_bytes().to_vec())
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.transaction(|tx| {
+            tx.execute("UPDATE nodes SET trashed = 1 WHERE id IN ('d1', 'f1')", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let (d, f) = (
+            s.node_by_id("d1").unwrap().unwrap().ino,
+            s.node_by_id("f1").unwrap().unwrap().ino,
+        );
+        s.enqueue_restore(f).unwrap(); // queued first, as the planner does
+        s.enqueue_restore(d).unwrap();
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.done, st.deferred), (1, 1));
+        // The next pull brings the file back (restored with its folder).
+        s.transaction(|tx| {
+            tx.execute("UPDATE nodes SET trashed = 0 WHERE id = 'f1'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().done, 1);
+        assert!(s.ops(false).unwrap().is_empty());
+        assert_eq!(log.lock().unwrap().len(), 1);
+    }
+
+    /// BUG-EDGE-1 (EDGE-MT-02): `chmod +x` is sent (PATCH executable with If-Match), then the
+    /// item is clean again.
+    #[test]
+    fn executable_bit_is_sent() {
+        use crate::store::tests::initial;
+        let (base, _) = testserver::start(Arc::new(|req| {
+            assert_eq!(
+                (req.method.as_str(), req.target.as_str()),
+                ("PATCH", "/files/f1")
+            );
+            assert_eq!(req.header("if-match"), Some("1-f"));
+            let v: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(v["data"]["attributes"]["executable"], true);
+            let body = r#"{"data":{"type":"io.cozy.files","id":"f1","meta":{"rev":"2-f"},
+                "attributes":{"type":"file","name":"a.txt","dir_id":"d1","size":"3","md5sum":"x","executable":true}}}"#;
+            (200, body.as_bytes().to_vec())
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        assert!(!f.executable);
+        s.set_local_executable(f.ino, true).unwrap();
+        assert!(
+            s.node_by_ino(f.ino).unwrap().unwrap().executable,
+            "visible at once"
+        );
+        assert_eq!(s.ops(true).unwrap()[0].kind, "meta");
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().done, 1);
+        let n = s.node_by_ino(f.ino).unwrap().unwrap();
+        assert!(n.executable && n.base.is_none() && n.rev == "2-f");
+        assert!(s.executable_override(f.ino).unwrap().is_none());
+        assert!(s.ops(false).unwrap().is_empty());
+        // chmod back and forth before sending: nothing to send.
+        s.set_local_executable(f.ino, false).unwrap();
+        s.set_local_executable(f.ino, true).unwrap();
+        assert!(s.ops(false).unwrap().is_empty());
     }
 }

@@ -44,6 +44,14 @@ describe('status header per scenario (mockup texts)', () => {
   it('shows "Service arrêté" when the service is unreachable', () => {
     expect(statusView(null, false)).toMatchObject({ kind: 'stopped', title: 'Service arrêté' });
   });
+  it('shows server errors being retried and changes refused for good (BUG-EDGE-5)', () => {
+    const base = { state: 'up_to_date' as const, pending_ops: 0, conflicts: 0, offline: false, paused: false, cache_bytes: 0, cache_files: 0, cache_limit_bytes: 0 };
+    const retrying = statusView({ ...base, state: 'error', error_kind: 'server_unavailable', pending_ops: 2, retry_at: NOW + 60 }, true, [], NOW);
+    expect(retrying).toMatchObject({ kind: 'error', title: 'Serveur Twake indisponible' });
+    expect(nb(retrying.sub)).toContain('2 modifications en attente · nouvelle tentative à');
+    const refused = statusView({ ...base, failed_ops: 1 }, true, [], NOW);
+    expect(refused).toMatchObject({ kind: 'error', title: '1 modification refusée par le serveur' });
+  });
 });
 
 describe('rows', () => {

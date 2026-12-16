@@ -102,18 +102,32 @@ pub(crate) mod testserver {
     }
 
     pub type Handler = dyn Fn(&Request) -> (u16, Vec<u8>) + Send + Sync;
+    /// A handler that also sets response headers.
+    pub type HandlerH = dyn Fn(&Request) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync;
 
     /// Starts the server; returns its base URL and the log of request targets.
     pub fn start(handler: Arc<Handler>) -> (String, Arc<Mutex<Vec<String>>>) {
-        serve(handler, false)
+        serve(wrap(handler), false)
     }
 
     /// Same, one thread per connection (concurrent requests).
     pub fn start_threaded(handler: Arc<Handler>) -> (String, Arc<Mutex<Vec<String>>>) {
-        serve(handler, true)
+        serve(wrap(handler), true)
     }
 
-    fn serve(handler: Arc<Handler>, threaded: bool) -> (String, Arc<Mutex<Vec<String>>>) {
+    /// Same as [`start`], with response headers (e.g. `Retry-After`).
+    pub fn start_with_headers(handler: Arc<HandlerH>) -> (String, Arc<Mutex<Vec<String>>>) {
+        serve(handler, false)
+    }
+
+    fn wrap(h: Arc<Handler>) -> Arc<HandlerH> {
+        Arc::new(move |r: &Request| {
+            let (s, b) = h(r);
+            (s, Vec::new(), b)
+        })
+    }
+
+    fn serve(handler: Arc<HandlerH>, threaded: bool) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -132,7 +146,7 @@ pub(crate) mod testserver {
         (format!("http://{addr}"), log)
     }
 
-    fn handle(mut stream: std::net::TcpStream, handler: &Arc<Handler>, log2: &Mutex<Vec<String>>) {
+    fn handle(mut stream: std::net::TcpStream, handler: &Arc<HandlerH>, log2: &Mutex<Vec<String>>) {
         {
             {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -169,9 +183,10 @@ pub(crate) mod testserver {
                     headers,
                     body,
                 };
-                let (status, body) = handler(&req);
+                let (status, extra, body) = handler(&req);
+                let extra: String = extra.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
                 let head = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/json\r\n{extra}Connection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(head.as_bytes());

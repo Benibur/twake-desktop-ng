@@ -2,7 +2,7 @@
 //! 600, one JSON object per line), for the Electron UI and the CLI. Documented in
 //! `core/README.md` (« API locale du service »).
 //!
-//! Methods: `status`, `activity`, `ops.list`, `conflicts.list`, `conflicts.resolve`, `pin`,
+//! Methods: `status`, `activity`, `ops.list`, `ops.retry`, `conflicts.list`, `conflicts.resolve`, `pin`,
 //! `unpin`, `pause`, `resume`, `settings.get`, `settings.set`, `subscribe` (then the server
 //! pushes `event` notifications: `{"type": "activity", ...}` and `{"type": "status", ...}`).
 //!
@@ -214,6 +214,7 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
             "conflicts".into(),
             json!(store.conflicts(true).map(|c| c.len()).unwrap_or(0)),
         );
+        o.insert("failed_ops".into(), json!(store.failed_ops().unwrap_or(0)));
         o.insert("paused".into(), json!(paused));
         o.insert("edit_locks".into(), json!(shared.edit_locks.len()));
         o.insert("offline".into(), json!(shared.net.recently_offline()));
@@ -544,6 +545,15 @@ fn dispatch(
                 v.push(o);
             }
             json!(v)
+        }
+        // Changes refused for good (`failed`, `sync_error` in the activity): sent again,
+        // all of them or the one `id` (after the user fixed the cause).
+        "ops.retry" => {
+            let n = store.retry_failed_ops(params["id"].as_i64())?;
+            if n > 0 {
+                shared.wake(Wake::Api);
+            }
+            json!({"retried": n})
         }
         "conflicts.list" => conflicts_list(store, params["all"].as_bool().unwrap_or(false))?,
         "conflicts.resolve" => {
