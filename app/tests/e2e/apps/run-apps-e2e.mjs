@@ -13,6 +13,15 @@
 //   back       network back: band « Connexion rétablie », the service sends the offline changes, then automatic
 //              reload, Drive online again; the server has them (same ids for renamed/moved/trashed items, one copy of
 //              each new item, same content)
+//   views      (folder /E2E-vues-<stamp>, created for the run then deleted) online visit of Récents / Favoris /
+//              Partages, then changes on the server (new favourite, new file) seen by the service only, real cut:
+//              Récents and Favoris answered by the service (files.query), Partages as online, empty folder, very long
+//              and non-ASCII names, thumbnail made on this device, 200 MB file read with HTTP ranges and streamed
+//              (memory of the main process measured), 200 MB upload from Drive streamed to the mount, file deleted
+//              on the server during the cut (by the host helper) still opened from this device; checked at `back`:
+//              200 MB upload on the server (md5), deleted file gone from Drive
+//   cold       Drive never opened on this computer (copies removed, web session kept): background prefetch (package
+//              of the current Drive version + hidden visit), real cut, Drive opens offline (folders, Récents, PDF)
 // Screenshots: $OUT/screenshots/12-*.png       Report: $OUT/report-apps.md
 import { _electron as electron } from '@playwright/test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -24,7 +33,7 @@ const OUT = process.env.OUT || '/out';
 const SHOTS = path.join(OUT, 'screenshots');
 const LOGS = path.join(OUT, 'logs');
 for (const d of [SHOTS, LOGS]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); }
-const ONLY = (process.env.ONLY || 'launcher,online,offline,writes,back').split(',').filter(Boolean);
+const ONLY = (process.env.ONLY || 'launcher,online,views,offline,writes,back,cold').split(',').filter(Boolean);
 const TOKEN = path.join(OUT, 'token.json');
 const tok = JSON.parse(fs.readFileSync(TOKEN, 'utf8'));
 const INSTANCE = tok.instance; // https://alice.cozy.tdesk.dev.sonadresse.com
@@ -49,7 +58,12 @@ const waitFor = async (pred, ms = 15000, every = 250) => { const t0 = Date.now()
 
 // ---------------------------------------------------------------- network of the container
 let defaultRoute = null;
-function cutNetwork() { defaultRoute = sh('ip', ['route', 'show', 'default']); sh('ip', ['link', 'set', 'eth0', 'down']); return Date.now(); }
+function cutNetwork() {
+  const r = sh('ip', ['route', 'show', 'default']);
+  if (r) defaultRoute = r; // already cut: the route noted at the first cut stays
+  sh('ip', ['link', 'set', 'eth0', 'down']);
+  return Date.now();
+}
 function restoreNetwork() {
   sh('ip', ['link', 'set', 'eth0', 'up']);
   const m = defaultRoute.match(/via (\S+) dev (\S+)/);
@@ -168,8 +182,45 @@ const WN = { rename: 'A renommer.txt', renamed: 'Renommé hors ligne.txt', move:
   trashDir: 'Dossier a supprimer', newDir: 'Nouveau hors ligne', upload: 'Envoi hors ligne.txt' };
 const UPLOAD = `Contenu envoyé hors ligne depuis la fenêtre Drive (${new Date().toISOString()})\n`.repeat(20);
 
+/** Folder of the "views" scenario (edge cases, large files), made online before the run. */
+const V = { name: `E2E-vues-${Date.now().toString(36)}`, ids: {} };
+const VN = { empty: 'Dossier vide', long: `${'Nom très long éàüß '.repeat(8)}— 日本語 ${'x'.repeat(20)}.txt`, accents: 'Été — 日本語 ñ ç ø.txt',
+  fav: 'Favori hors ligne.txt', after: 'Créé après la visite.txt', image: 'Image locale.png', image2: 'Image après la visite.png', big: 'Gros fichier 200 Mo.bin',
+  deleted: 'Supprimé sur le serveur.txt', bigUp: 'Envoi 200 Mo hors ligne.bin' };
+const BIG = 200 * 1024 * 1024;
+/** Content of the 200 MB files: byte i = i & 255 (ranges checkable). */
+const pattern = n => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = i & 255; return b; };
+const md5Of = b => crypto.createHash('md5').update(b).digest('base64');
+let BIG_MD5 = null;
+async function md5File(p) { const h = crypto.createHash('md5'); for await (const c of fs.createReadStream(p, { highWaterMark: 1 << 20 })) h.update(c); return h.digest('base64'); }
+
+// ---------------------------------------------------------------- host helper (network kept during the cut)
+let rpcN = 0;
+async function hostApi(method, p, body) {
+  const n = `${Date.now()}-${++rpcN}`;
+  const dir = path.join(OUT, 'rpc');
+  fs.writeFileSync(path.join(dir, `${n}.req.json.tmp`), JSON.stringify({ op: 'api', args: { method, path: p, body } }));
+  fs.renameSync(path.join(dir, `${n}.req.json.tmp`), path.join(dir, `${n}.req.json`));
+  const res = path.join(dir, `${n}.res.json`);
+  if (!await waitFor(() => fs.existsSync(res), 30000, 200)) throw new Error('host helper: no answer');
+  const out = JSON.parse(fs.readFileSync(res, 'utf8'));
+  if (!out.ok) throw new Error(out.error);
+  return out.result;
+}
+
 // ---------------------------------------------------------------- setup
 try {
+  if (ONLY.includes('views')) {
+    V.id = await apiCreate('io.cozy.files.root-dir', V.name);
+    V.ids.empty = await apiCreate(V.id, VN.empty);
+    for (const k of ['long', 'accents', 'fav', 'deleted']) V.ids[k] = await apiCreate(V.id, VN[k], `contenu de ${VN[k]}\n`);
+    V.ids.image = (await api('POST', `/files/${V.id}?Type=file&Name=${encodeURIComponent(VN.image)}`,
+      fs.readFileSync('/repo/infra/datasets/small/tree/Projets/Lancement 2027/Logo-v3.png'), { 'Content-Type': 'image/png' })).data.id;
+    const big = pattern(BIG);
+    BIG_MD5 = md5Of(big);
+    V.ids.big = (await api('POST', `/files/${V.id}?Type=file&Name=${encodeURIComponent(VN.big)}`, big, { 'Content-Type': 'application/octet-stream' })).data.id;
+    check('Dossier du scénario « vues » créé sur le serveur (vide, nom long, accents, image, 200 Mo…)', !!V.ids.big, `/${V.name}`);
+  }
   if (ONLY.includes('writes')) {
     W.id = await apiCreate('io.cozy.files.root-dir', W.name);
     W.ids.target = await apiCreate(W.id, WN.target);
@@ -186,6 +237,11 @@ try {
   rpc('pin', { path: '/Documents' });
   const ready = await waitFor(() => rpc('tree.list', { path: '/Documents', files: true }).every(n => n.type !== 'file' || n.offline_state === 'up_to_date'), 60000);
   check('/Documents épinglé et téléchargé (disponible hors ligne)', ready, JSON.stringify(rpc('tree.list', { path: '/Documents', files: true }).map(n => [n.name, n.offline_state])));
+  if (V.id) {
+    rpc('pin', { path: `/${V.name}` });
+    const vr = await waitFor(() => rpc('tree.list', { path: `/${V.name}`, files: true }).every(n => n.type !== 'file' || n.offline_state === 'up_to_date'), 120000, 1000);
+    check(`/${V.name} épinglé et téléchargé (dont 200 Mo)`, vr, JSON.stringify(rpc('tree.list', { path: `/${V.name}`, files: true }).map(n => [n.name.slice(0, 20), n.offline_state])));
+  }
   const it = rpc('item.info', { path: '/Documents' });
   check('item.info du service (Linux) : identifiant, chemin, parent', it.id && it.path === '/Documents' && it.dir_id === 'io.cozy.files.root-dir', JSON.stringify(it).slice(0, 200));
 } catch (e) { check('mise en place', false, String(e.stack || e).slice(0, 400)); }
@@ -557,7 +613,7 @@ async function scBack() {
   check('Retour du réseau : fenêtre Drive rechargée automatiquement', !!reloaded, `${metrics.backReloadMs} ms après le retour du réseau`);
   const wrote = W.id && ONLY.includes('writes');
   if (wrote) {
-    const sent = appLog().find(e => e.event === 'apps-offline-changes-sent');
+    const sent = await waitFor(() => appLog().find(e => e.event === 'apps-offline-changes-sent'), 70000);
     const st0 = rpc('status');
     check('Modifications hors ligne envoyées par le service AVANT le rechargement de Drive (file vide)', sent?.sent === true && st0.pending_ops === 0,
       `${JSON.stringify(sent ?? {})}, file : ${st0.pending_ops}`);
@@ -571,6 +627,7 @@ async function scBack() {
   const nn = await waitFor(async () => { const w = await win('settings'); return w && !w.needsNetwork && w.url.startsWith(APP('settings')); }, 20000);
   check('Autre application : rechargée seule au retour du réseau', !!nn, (await win('settings'))?.url.split('?')[0]);
   if (wrote) await checkServerAfterWrites();
+  if (V.id && ONLY.includes('views')) await checkServerAfterViews();
 }
 
 /** The offline changes, as the server has them after the network return. */
@@ -612,7 +669,206 @@ async function cleanupWrites() {
   for (const id of [W.id, W.ids.trashFile, W.ids.trashDir]) { try { await api('DELETE', `/files/trash/${id}`); } catch { /* gone */ } }
 }
 
-const SC = { launcher: scLauncher, online: scOnline, offline: scOffline, writes: scWrites, back: scBack };
+/** Text of the Drive page after a route change, once it shows all `names` (or after `ms`). */
+async function route(hash, names = [], ms = 20000) {
+  await exec('drive', `location.hash = ${JSON.stringify(hash)}; true`);
+  return (names.length ? await showsAll(names, ms) : (await sleep(3000), await text('drive'))) || await text('drive');
+}
+/** Main process memory sampled while `p` runs: {base, peak} (MB). */
+async function peakRss(p) {
+  let done = false;
+  const base = (await apps('memory')).rss;
+  let peak = base;
+  const r = p.finally(() => { done = true; });
+  while (!done) { peak = Math.max(peak, (await apps('memory')).rss); await sleep(150); }
+  return { base, peak, result: await r };
+}
+
+async function scViews() {
+  if (!app || !V.id) { check('vues : application lancée et dossier du scénario', false); return; }
+  app.label = 'views';
+  if ((await apps('state')).offline) { check('vues : la fenêtre doit commencer en ligne', false); return; }
+  // 1. Online visit of the three views (their answers are kept, as before this lot).
+  const online = {};
+  for (const v of ['recent', 'favorites', 'sharings']) { online[v] = await route(`#/${v}`); fs.writeFileSync(path.join(LOGS, `views-online-${v}.txt`), online[v]); }
+  // Partages, tab « Par moi » (alice shares a folder and drives).
+  await clickText('drive', 'Par moi').catch(() => {});
+  await sleep(2500);
+  online.byMe = await text('drive');
+  fs.writeFileSync(path.join(LOGS, 'views-online-sharings-by-me.txt'), online.byMe);
+  check('En ligne : Récents, Favoris et Partages visités (réponses gardées)', online.recent.includes(VN.big.replace(/\.bin$/, '')), `${online.recent.length} caractères`);
+  // 2. Changes on the server after the visit: only the service can know them (changes feed).
+  await api('PATCH', `/files/${V.ids.fav}`, JSON.stringify({ data: { type: 'io.cozy.files', id: V.ids.fav, attributes: { cozyMetadata: { favorite: true } } } }),
+    { 'Content-Type': 'application/vnd.api+json' });
+  V.ids.after = await apiCreate(V.id, VN.after, 'nouveau\n');
+  V.ids.image2 = (await api('POST', `/files/${V.id}?Type=file&Name=${encodeURIComponent(VN.image2)}`,
+    fs.readFileSync('/repo/infra/datasets/small/tree/Photos/2026/Vacances-2026-0002.png'), { 'Content-Type': 'image/png' })).data.id;
+  // (the folder is pinned: the new image is downloaded by the service before the cut)
+  const seen = await waitFor(() => rpc('item.info', { id: V.ids.fav }).favorite === true && rpc('tree.list', { id: V.id, files: true }).some(n => n.name === VN.after)
+    && rpc('item.info', { id: V.ids.image2 }).available === true, 60000, 1000);
+  check('Le service voit le nouveau favori et le nouveau fichier (flux des changements : cozyMetadata.favorite)', !!seen,
+    JSON.stringify(rpc('files.query', { view: 'favorites' }).map(n => n.name)));
+  // 3. Real cut.
+  cutNetwork();
+  check('Coupure réelle du réseau (vues)', !!await waitFor(async () => (await apps('state')).offline, 30000, 200));
+  // Cold reload offline (Drive keeps its lists in memory while the page lives: what it asks again now comes from us).
+  await exec('drive', 'location.href = location.origin + "/#/recent"; location.reload(); true').catch(() => {});
+  await sleep(1500);
+  // Récents: from the service (the new file is not in the kept answer).
+  const svcRecent = rpc('files.query', { view: 'recent', limit: 5 }).map(n => n.name);
+  const rt = await showsAll([VN.after.replace(/\.txt$/, '')], 20000) || await text('drive');
+  const views = () => appLog().filter(e => e.event === 'drive-offline-view');
+  check('Hors ligne, Récents : liste du service (fichier créé après la visite en ligne en tête)', rt.includes(VN.after.replace(/\.txt$/, '')) && views().some(e => e.view === 'recent'),
+    `service : ${svcRecent.join(', ')} ; ${JSON.stringify(views().filter(e => e.view === 'recent').slice(-1)[0] ?? {})}`);
+  await sleep(1500);
+  const broken = await exec('drive', `[...document.querySelectorAll('img')].filter(i => i.src.includes('/thumbnails/') && i.complete && !i.naturalWidth).map(i => i.src.split('/files/')[1])`);
+  check('Hors ligne, Récents : aucune vignette vide (lien seulement si sa copie est gardée, ou faite ici)', broken.length === 0, broken.join(', ') || 'aucune');
+  await shot('drive', '12-apps-10-recents-hors-ligne.png');
+  const ft = await route('#/favorites', [VN.fav.replace(/\.txt$/, '')], 20000);
+  check('Hors ligne, Favoris : favori marqué sur le serveur après la visite (service)', ft.includes(VN.fav.replace(/\.txt$/, '')) && views().some(e => e.view === 'favorites'),
+    JSON.stringify(views().filter(e => e.view === 'favorites').slice(-1)[0] ?? {}));
+  await shot('drive', '12-apps-11-favoris-hors-ligne.png');
+  const st = await route('#/sharings');
+  await clickText('drive', 'Par moi').catch(() => {});
+  await sleep(2500);
+  const stByMe = await text('drive');
+  fs.writeFileSync(path.join(LOGS, 'views-offline-sharings.txt'), `${st}\n\n-----\n\n${stByMe}`);
+  const shareAnswers = appLog().filter(e => e.event === 'drive-offline-answer' && /^\/(sharings|data\/io\.cozy\.files\/_all_docs)/.test(e.path));
+  // The view itself (from its tabs on), not the side menu (which now lists the new favourite).
+  const viewText = t => t.slice(t.indexOf('Avec moi')).split('\n').filter(l => l.trim()).join('|');
+  check('Hors ligne, Partages (« Avec moi », « Par moi ») : même affichage qu\'en ligne (liste des partages gardée, éléments par le service)',
+    viewText(st) === viewText(online.sharings) && viewText(stByMe) === viewText(online.byMe) && shareAnswers.every(e => e.status === 200),
+    `${shareAnswers.length} réponse(s) locale(s) : ${[...new Set(shareAnswers.map(e => `${e.path} ${e.status}`))].join(', ')}`);
+  // 4. The scenario folder: empty folder, long and non-ASCII names, thumbnail made here.
+  const names = [VN.empty, VN.accents.replace(/\.txt$/, ''), VN.long.slice(0, 40), VN.image.replace(/\.png$/, '')];
+  const ft2 = await route(`#/folder/${V.id}`, names, 20000);
+  check('Hors ligne : noms très longs et non ASCII affichés (dossier du scénario)', names.every(n => ft2.includes(n)), names.map(n => n.slice(0, 24)).join(' | '));
+  const thumb = await waitFor(async () => {
+    const imgs = await exec('drive', `[...document.querySelectorAll('img')].filter(i => i.src.includes('/thumbnails/')).map(i => ({ src: i.src, w: i.naturalWidth }))`);
+    return imgs.find(i => i.src.includes(V.ids.image2) && i.w > 0) ?? false;
+  }, 15000);
+  const made = appLog().filter(e => e.event === 'drive-offline-thumbnail' && e.id === V.ids.image2);
+  check('Hors ligne : vignette d\'une image jamais vue en ligne, faite sur l\'appareil (contenu du cache)', !!thumb && made.length > 0,
+    `${thumb ? thumb.src.split('/files/')[1] : 'aucune image'} ; ${JSON.stringify(made[0] ?? {})}`);
+  await shot('drive', '12-apps-12-vignette-locale.png');
+  const errorsBefore = appLog().filter(e => e.event === 'drive-offline-answer' && e.status >= 500).length;
+  await clickText('drive', VN.empty, 2).catch(() => {});
+  const inEmpty = await waitFor(async () => (await win('drive')).url.includes(V.ids.empty), 10000);
+  await sleep(2000);
+  const et = await text('drive');
+  const errs = appLog().filter(e => e.event === 'drive-offline-answer' && e.status >= 500).slice(errorsBefore);
+  check('Hors ligne : dossier vide ouvert sans erreur', !!inEmpty && !errs.length && !names.slice(1).some(n => et.includes(n)), errs.map(e => `${e.path} ${e.status}`).join(', ') || 'aucune erreur');
+  await route(`#/folder/${V.id}`, names, 15000);
+  // 5. 200 MB file: a range, then the whole content streamed (memory of the main process sampled meanwhile).
+  const dl = await peakRss(exec('drive', `(async () => {
+    const base = ${JSON.stringify(INSTANCE)};
+    const l = await fetch(base + '/files/downloads?Id=${V.ids.big}&Filename=x', { method: 'POST' }).then(r => r.json());
+    const url = base + l.links.related;
+    const p = await fetch(url, { headers: { Range: 'bytes=100000000-100000015' } });
+    const part = Array.from(new Uint8Array(await p.arrayBuffer()));
+    const t0 = performance.now();
+    const full = await fetch(url);
+    const rd = full.body.getReader(); let n = 0, bad = 0;
+    for (;;) { const { done, value } = await rd.read(); if (done) break; if (value[0] !== ((n) & 255)) bad++; n += value.length; }
+    return { s206: p.status, range: p.headers.get('content-range'), part, status: full.status, n, bad, ms: Math.round(performance.now() - t0) };
+  })()`));
+  const r = dl.result;
+  const okPart = r.part.length === 16 && r.part.every((b, k) => b === ((100000000 + k) & 255));
+  metrics.download200 = { ms: r.ms, rssBase: dl.base, rssPeak: dl.peak };
+  check('Hors ligne : 200 Mo, requête partielle (Range) → 206 et les bons octets', r.s206 === 206 && r.range === `bytes 100000000-100000015/${BIG}` && okPart, `${r.s206} ${r.range}`);
+  check('Hors ligne : 200 Mo lus en entier en flux (mémoire du processus principal bornée)', r.status === 200 && r.n === BIG && r.bad === 0 && dl.peak - dl.base < 120,
+    `${r.n} octets en ${r.ms} ms, RSS ${dl.base} → pic ${dl.peak} Mo`);
+  // 6. 200 MB upload from Drive's « Importer » field (a file of this computer, as chosen in the file picker),
+  // streamed to the mount.
+  const src = path.join('/tmp', VN.bigUp);
+  fs.writeFileSync(src, pattern(BIG));
+  const n0 = (await apps('state')).stats.drive?.written ?? 0;
+  const up = peakRss((async () => {
+    const given = await apps('setFiles', 'drive', 'input[type=file]', [src]);
+    if (!given) return false;
+    return waitFor(async () => ((await apps('state')).stats.drive?.written ?? 0) > n0, 180000, 500);
+  })());
+  const u = await up;
+  const local = path.join(MNT, V.name, VN.bigUp);
+  const w = appLog().filter(e => e.event === 'drive-offline-write' && e.action === 'upload').slice(-1)[0];
+  const md5 = fs.existsSync(local) ? await md5File(local) : null;
+  metrics.upload200 = { rssBase: u.base, rssPeak: u.peak };
+  check('Hors ligne : envoi de 200 Mo par « Importer » de Drive → écrit en flux dans le montage (taille, md5)', !!u.result && md5 === BIG_MD5 && w?.bytes === BIG,
+    `${JSON.stringify(w ?? {})} ; md5 ${md5 === BIG_MD5 ? 'identique' : md5}`);
+  check('… sans copie entière en mémoire dans le processus principal', u.peak - u.base < 150, `RSS ${u.base} → pic ${u.peak} Mo`);
+  fs.rmSync(src, { force: true });
+  V.ids.bigUpTmp = rpc('item.info', { local_path: local }).id;
+  // 7. A file deleted on the server during the cut (another device): still on this device until the network is back.
+  const del = await hostApi('DELETE', `/files/${V.ids.deleted}`);
+  const gone = await hostApi('DELETE', `/files/trash/${V.ids.deleted}`);
+  check('Pendant la coupure : fichier supprimé définitivement sur le serveur par un autre appareil', del.status === 200 && gone.status === 204, `${del.status}, ${gone.status}`);
+  await clickText('drive', VN.deleted.replace(/\.txt$/, ''), 2).catch(() => clickText('drive', VN.deleted, 2)).catch(() => {});
+  const opened = await waitFor(() => appLog().some(e => e.event === 'drive-offline-content' && e.id === V.ids.deleted), 15000);
+  check('Hors ligne : ce fichier s\'ouvre encore depuis l\'appareil (le service ne sait pas encore)', !!opened);
+  await apps('key', 'drive', 'Escape').catch(() => {});
+  await sleep(800);
+  await dump('views-end');
+}
+
+/** Network back (in `back`): the 200 MB upload reached the server, the file deleted elsewhere left Drive. */
+async function checkServerAfterViews() {
+  const vk = await apiChildren(V.id);
+  const big = vk.find(c => c.name === VN.bigUp);
+  check('Serveur : envoi de 200 Mo fait hors ligne arrivé (md5 identique)', big?.md5 === BIG_MD5, big?.md5 ?? 'absent');
+  const goneSvc = await waitFor(() => { try { return !rpc('item.info', { id: V.ids.deleted }); } catch { return true; } }, 60000, 1000);
+  await exec('drive', `location.hash = '#/folder/${V.id}'; true`);
+  await showsAll([VN.empty], 20000);
+  await sleep(1500);
+  const t = await text('drive');
+  const status = await api('GET', `/files/${V.ids.deleted}`).then(() => 200, e => (/→ (\d+)/.exec(String(e)) ?? [])[1]);
+  check('Après le retour : le fichier supprimé sur le serveur a quitté le service et Drive', goneSvc && !t.includes(VN.deleted.replace(/\.txt$/, '')) && status === '404',
+    `service : ${goneSvc ? 'oublié' : 'encore là'}, Drive : ${t.includes(VN.deleted.replace(/\.txt$/, '')) ? 'encore affiché' : 'absent'}, serveur : ${status}`);
+}
+
+async function scCold() {
+  await closeApp();
+  if (!networkUp()) restoreNetwork();
+  // Drive never opened on this computer: what the window kept is removed (the web session of the wizard stays).
+  fs.rmSync(path.join(USER_DATA, 'apps-cache'), { recursive: true, force: true });
+  await launch('cold');
+  const r = await apps('prefetch', 'test');
+  metrics.prefetch = r;
+  check('Préchargement en arrière-plan (paquet de la version de Drive + visite cachée)', r.done && r.newVersion && r.files > 50 && r.visited === 'ok',
+    `${r.version}, ${r.files} fichiers, ${(r.bytes / 1e6).toFixed(1)} Mo, ${r.skipped} écartés, visite ${r.visited}, ${r.ms} ms`);
+  const again = await apps('prefetch', 'test');
+  check('Version inchangée : rien n\'est retéléchargé', again.done && !again.newVersion && again.visited === null, `${again.ms} ms`);
+  const st = await apps('state');
+  metrics.coldCache = st.cache;
+  check('Taille gardée bornée', st.cache.bytes < 80e6, `${st.cache.entries} réponses, ${(st.cache.bytes / 1e6).toFixed(1)} Mo`);
+  cutNetwork();
+  await waitFor(async () => (await apps('state')).offline, 30000, 200);
+  await hook('openApp', 'drive');
+  const root = ROOT();
+  const shown = await showsAll(root, 30000);
+  check('Premier démarrage hors ligne sans visite de Drive : la racine s\'affiche (service)', !!shown && !(await win('drive')).needsNetwork, root.join(', '));
+  const top = rpc('files.query', { view: 'recent', limit: 3 }).map(n => n.name.replace(/\.[^.]+$/, ''));
+  const rt = await route('#/recent', [top[0]], 20000);
+  check('… Récents (service)', rt.includes(top[0]), top.join(', '));
+  await shot('drive', '12-apps-13-premier-demarrage-hors-ligne.png');
+  await route(`#/folder/${rpc('item.info', { path: '/Documents' }).id}`, DOCS(), 20000);
+  const pdf = DOCS().find(n => /\.pdf$/.test(n));
+  if (pdf) {
+    await clickText('drive', pdf, 2).catch(() => {});
+    const served = await waitFor(() => appLog().some(e => e.event === 'drive-offline-content'), 15000);
+    await sleep(2500);
+    const worker = appLog().filter(e => e.event === 'drive-offline-answer' && /\/static\/resource\//.test(e.path));
+    check('… aperçu PDF (lecteur jamais chargé en ligne : fichiers du paquet)', !!served && worker.length > 0 && worker.every(e => e.status === 200),
+      worker.map(e => `${e.path} ${e.status}`).join(', '));
+    await shot('drive', '12-apps-14-apercu-premier-demarrage.png');
+    await apps('key', 'drive', 'Escape').catch(() => {});
+  }
+  const missing = appLog().filter(e => e.event === 'drive-offline-answer' && e.status === 503 && e.host.includes('-drive.'));
+  check('Aucun fichier de Drive manquant hors ligne', missing.length === 0, missing.map(e => e.path).join(', ') || 'aucun');
+  restoreNetwork();
+  await waitFor(async () => !(await apps('state')).offline, 40000, 200);
+}
+
+const SC = { launcher: scLauncher, online: scOnline, views: scViews, offline: scOffline, writes: scWrites, back: scBack, cold: scCold };
 for (const name of ONLY) {
   cur = name;
   console.log(`\n# ${name}`);
@@ -622,6 +878,11 @@ for (const name of ONLY) {
 try { if (defaultRoute && !networkUp()) restoreNetwork(); } catch { /* ignore */ }
 await closeApp();
 await cleanupWrites();
+if (V.id) {
+  try { rpc('unpin', { path: `/${V.name}` }); } catch { /* gone */ }
+  try { await api('DELETE', `/files/${V.id}`); } catch { /* already in the trash */ }
+  try { await api('DELETE', `/files/trash/${V.id}`); } catch { /* gone */ }
+}
 try { rpc('unpin', { path: '/Documents' }); } catch { /* ignore */ }
 try { mount?.kill('SIGTERM'); } catch { /* gone */ }
 await sleep(1500);
