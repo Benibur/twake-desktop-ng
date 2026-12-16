@@ -1,0 +1,25 @@
+# Free fonts shipped with the offline Office editor: directories (or files) of ONLYOFFICE/core-fonts, one per
+# line, "<path> | <licence> | <role>" ("-<path>": left out). build.sh copies them, checks each directory has a licence file (or that
+# licences/<path>.txt provides one) and writes NOTICE.md from this list.
+# Metric-compatible substitutes (same advance widths: line breaks and pagination of Microsoft documents kept):
+liberation   | GPL 2 + font exception (1.07.4) | Liberation Sans / Serif / Mono / Sans Narrow: Arial, Times New Roman, Courier New, Arial Narrow
+crosextra    | SIL OFL 1.1                    | Carlito: Calibri
+caladea      | SIL OFL 1.1                    | Caladea: Cambria
+# Coverage (Latin, Greek, Cyrillic, Hebrew, Arabic, Indic, CJK, symbols, math):
+dejavu       | Bitstream Vera / public domain | DejaVu Sans / Serif / Mono: wide Unicode coverage, Verdana-like fallback
+opensans     | Apache 2.0                     | Open Sans: common sans-serif of web documents
+openoffice   | SIL OFL 1.0                    | OpenSymbol: Symbol and Wingdings bullets (sdkjs maps them to it)
+asana        | SIL OFL 1.1                    | Asana Math: Cambria Math equations
+droid        | Apache 2.0                     | Droid Sans Fallback: Chinese, Japanese, Korean
+noto         | SIL OFL 1.1                    | Noto (Naskh Arabic, Sinhala, Mongolian, Yi, emoji, historic scripts)
+-noto/Noto_Sans_KR | -                    | left out: 28 MB, Droid Sans Fallback covers Hangul
+lohit-assamese        | SIL OFL 1.1           | Lohit: Indic scripts
+lohit-bengali         | SIL OFL 1.1           | Lohit
+lohit-devanagari      | SIL OFL 1.1           | Lohit
+lohit-gujarati        | SIL OFL 1.1           | Lohit
+lohit-kannada         | SIL OFL 1.1           | Lohit
+lohit-malayalam       | SIL OFL 1.1           | Lohit
+lohit-oriya           | SIL OFL 1.1           | Lohit
+lohit-punjabi         | SIL OFL 1.1           | Lohit
+lohit-tamil           | SIL OFL 1.1           | Lohit
+lohit-telugu          | SIL OFL 1.1           | Lohit

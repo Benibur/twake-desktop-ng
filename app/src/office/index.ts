@@ -21,6 +21,7 @@ import { EditorSession } from './session';
 import type { SessionHost } from './session';
 import { ApiStore, MountStore } from './stores';
 import type { DocumentStore } from './stores';
+import { FontPack, fontsDir } from './fonts';
 import { X2tConverter, x2tDir } from './x2t';
 
 export const MIME: Record<OfficeExt, string> = {
@@ -60,15 +61,20 @@ export class OfficeManager {
   private readonly settingsFile: string;
   private prefetchState: { build?: string; done?: number; total?: number; bytes?: number; result?: unknown; error?: string } = {};
   private flushing = false;
+  private readonly fonts: FontPack | null;
 
   constructor(private readonly d: OfficeDeps) {
     const root = path.join(d.userData, 'office');
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     this.settingsFile = path.join(root, 'office.json');
     this.converter = new X2tConverter(path.join(d.distMain, 'x2t-worker.cjs'), x2tDir(d.appRoot, process.resourcesPath), d.log);
+    const fonts = fontsDir(d.appRoot, process.resourcesPath);
+    this.fonts = fonts ? new FontPack(fonts) : null;
+    d.log('office-fonts', this.fonts ? this.fonts.info() : { pack: null, note: 'no font pack: fonts taken from the platform server' });
     this.engine = new OnlyOfficeEngine({
       cacheRoot: path.join(root, 'editors', 'onlyoffice'), webDir: path.join(d.distMain, '..', 'office', 'web'),
       fetcher: (u, i) => net.fetch(u, { ...i, cache: 'no-store' } as RequestInit), converter: this.converter, isOnline: () => this.isOnline, log: d.log,
+      fonts: this.fonts,
     });
     this.api = new PlatformApi(d.account, (u, i) => net.fetch(u, i));
     this.journal = new Journal(path.join(root, 'journal'));
@@ -280,6 +286,7 @@ export class OfficeManager {
         return Object.fromEntries(texts.map(t => [t, binContains(bin, t)]));
       },
       x2t: () => ({ ...this.converter.info(), ...this.converter.stats, dir: x2tDir(this.d.appRoot, process.resourcesPath) }),
+      fonts: () => this.fonts?.info() ?? null,
       crash: () => { for (const s of this.sessions) s.abandon(); app.exit(9); },
       windows: () => BrowserWindow.getAllWindows().map(w => ({ id: w.id, title: w.getTitle() })),
     };

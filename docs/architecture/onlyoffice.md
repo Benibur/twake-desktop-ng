@@ -345,8 +345,11 @@ les mettre en cache pour le mode local.
 - **Bon moteur** : si l'instance utilise Euro-Office ou ElixirOffice (forks qui gardent la même
   organisation `web-apps` / `sdkjs`), c'est leur éditeur qui est récupéré. C'est la base naturelle du
   « moteur au choix » prévu plus tard.
-- **Polices** : téléchargées depuis le serveur de l'utilisateur au lieu d'être livrées avec
-  l'application, ce qui lève le problème des polices non redistribuables.
+- **Polices** : ~~téléchargées depuis le serveur de l'utilisateur au lieu d'être livrées avec
+  l'application~~. **Révisé le 2026-12-16** : copier sur le poste les polices Microsoft du Document Server reste une
+  redistribution ; l'application livre son propre **jeu de polices libres** (équivalents métriques Liberation,
+  Carlito, Caladea, plus DejaVu, Noto, etc.) avec son index régénéré par `allfontsgen`, et ne prend plus aucune
+  police sur le serveur (`app/README-office.md` § 3 bis).
 - **Limites** : le convertisseur x2t du serveur est un binaire natif, non téléchargeable ; il faut une
   version WebAssembly **assortie** à chaque version d'éditeur (à livrer ou à télécharger depuis nos
   propres versions) ; le premier passage en mode local suppose un premier téléchargement en ligne
@@ -357,7 +360,8 @@ les mettre en cache pour le mode local.
 L'éditeur est passé du prototype à l'application (`app/src/office/`, détail dans `app/README-office.md`) :
 interface « moteur Office » (OnlyOffice n'est qu'un adaptateur), éditeurs et polices **téléchargés depuis le
 serveur OnlyOffice de la plateforme** et mis en cache par version (§ 9 ter vérifié : build 10.0.0-169 de la stack,
-2 123 fichiers, 307 Mo dont 243 polices ; aucune police livrée par l'application), x2t-wasm seule ressource livrée
+2 123 fichiers, 307 Mo dont 243 polices ; aucune police livrée par l'application — depuis le 2026-12-16, polices
+libres livrées et plus aucune prise sur le serveur, voir § 9 ter), x2t-wasm seule ressource livrée
 (règle d'assortiment : mêmes versions de format interne, vérifiées à chaque extraction), x2t dans un
 `utilityProcess`, bascule avec délai de grâce de 3 s, retour automatique, journal anti-plantage. Les fichiers
 s'ouvrent depuis le dossier Twake Drive (FUSE) ; **un seul envoyeur par document** (ADR 016) : le Document Server

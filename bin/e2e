@@ -78,7 +78,7 @@ case "${1:-help}" in
     ;;
   office)
     OUT="${2:-/tmp/tdesk-e2e-office}"; rm -rf "$OUT"; mkdir -p "$OUT/rpc"; chmod 700 "$OUT"; ensure_deps
-    ( cd app && node scripts/fetch-x2t.mjs )
+    ( cd app && node scripts/fetch-x2t.mjs && node scripts/fetch-fonts.mjs )
     docker image inspect tdesk-rust:22.04 >/dev/null 2>&1 || docker build -t tdesk-rust:22.04 infra/rust
     docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
       tdesk-rust:22.04 cargo build --release -p twake-sync

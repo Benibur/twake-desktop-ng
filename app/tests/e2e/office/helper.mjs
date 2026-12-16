@@ -42,7 +42,12 @@ const ops = {
     const out = {};
     for (const [name, src] of Object.entries(files)) {
       const ext = path.extname(name).slice(1);
-      const u = await api('POST', `/files/${dirId}?Type=file&Name=${encodeURIComponent(name)}`, { body: fs.readFileSync(path.join(DATA, src)), headers: { 'Content-Type': MIME[ext] } });
+      let file = path.join(DATA, src);
+      if (src === 'gen:fonts') { // docx in Calibri, Cambria, Arial, Times New Roman, Courier New (free font pack check)
+        file = path.join(TMP, 'fonts.docx');
+        execFileSync('python3', ['-I', path.join(HERE, 'docx-fonts.py'), path.join(DATA, 'Plan de lancement.docx'), file]);
+      }
+      const u = await api('POST', `/files/${dirId}?Type=file&Name=${encodeURIComponent(name)}`, { body: fs.readFileSync(file), headers: { 'Content-Type': MIME[ext] } });
       if (u.status !== 201) throw new Error('upload ' + u.status);
       out[name] = { id: u.json.data.id, rev: u.json.data.meta.rev };
     }

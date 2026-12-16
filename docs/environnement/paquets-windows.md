@@ -32,7 +32,7 @@ réglages et les données restent. La mise à jour automatique suivante remplace
 - `cargo clippy -D warnings` (twake-core, twake-vfs-windows) puis `cargo build --release -p twake-vfs-windows`, chaîne
   MSVC, **CRT statique** (`-C target-feature=+crt-static`) : `twake-vfs.exe` ne dépend d'aucun redistribuable.
 - `pnpm install --frozen-lockfile`, Electron win32-x64, **x2t-wasm** (`scripts/fetch-x2t.mjs`, depuis le 2026-12-15 :
-  sans lui l'éditeur Office ne s'ouvre pas hors ligne ; décompression par le `tar.exe` de Windows), `pnpm build`, icônes (`scripts/make-icons.mjs` produit aussi
+  sans lui l'éditeur Office ne s'ouvre pas hors ligne ; décompression par le `tar.exe` de Windows), **jeu de polices libres** (`scripts/fetch-fonts.mjs`, depuis le 2026-12-16 ; téléchargé depuis sa publication, pas encore faite : d'ici là un avertissement et l'éditeur local prend les polices du serveur ; `bin/build windows` l'inclut toujours), `pnpm build`, icônes (`scripts/make-icons.mjs` produit aussi
   `icon.ico`), puis `electron-builder --win --x64` (`app/electron-builder.config.cjs`, `TDESK_TWAKE_VFS`).
 - Version `aa.MMjj.HHmm` UTC sans zéros de tête (`26.1216.2130`), donnée par `bin/build version` comme pour
   `bin/build linux` : chaque partie tient dans les 16 bits des numéros de version de Windows (le numéro de version

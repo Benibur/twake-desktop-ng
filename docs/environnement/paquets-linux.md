@@ -40,7 +40,7 @@ _2026-12-15 — statut : proposé, en attente de validation par Ben. Décisions 
 | Unité `systemd --user` | `/usr/lib/systemd/user/twake-sync.service` (non activée) | `resources/systemd/twake-sync.service` |
 | Entrée de bureau, icônes | `/usr/share/applications/twake-desktop-ng.desktop`, `hicolor` 16 à 512 px | intégrées |
 | Extension Nautilus et emblèmes | `/usr/share/nautilus-python/extensions/twake_desktop_ng.py`, `/usr/share/icons/hicolor/scalable/emblems/twake-*.svg` (recommandé : `python3-nautilus`) | — |
-| Éditeur Office hors ligne | `resources/x2t` (x2t-wasm, téléchargé par `bin/build`) ; entrée de bureau associée aux docx, xlsx, pptx (« Ouvrir avec ») | idem |
+| Éditeur Office hors ligne | `resources/x2t` (x2t-wasm, téléchargé par `bin/build`), `resources/fonts` (polices libres et leurs licences, `NOTICE.md` ; construites par `bin/build fonts` au besoin) ; entrée de bureau associée aux docx, xlsx, pptx (« Ouvrir avec ») | idem |
 | Dépendances | defaults d'Electron + `fuse3` (+ `libsecret`) ; recommandés : `libappindicator3-1`, `gnome-keyring` | `fusermount3` (runtime statique, pas de `libfuse2`) |
 | Bac à sable Chromium | profil AppArmor (Ubuntu 24.04+) installé par le script de post-installation | `--no-sandbox` ajouté seulement si les espaces de noms sont interdits |
 

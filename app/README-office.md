@@ -14,7 +14,7 @@ l'autre sans perte. Architecture : `docs/architecture/onlyoffice.md` ; décision
 | Parcours | Vérifié |
 |---|---|
 | Éditeurs **téléchargés depuis le serveur OnlyOffice de la plateforme**, mis en cache par version | build `10.0.0-169-89fc3643` lu dans `api.js` ; 2 123 fichiers, 307 Mo dont 243 polices, en 3 s (réseau local) ; rien à retélécharger au 2e passage |
-| Aucune police ni éditeur livré avec l'application | seul x2t-wasm (38 Mo) est une ressource de l'application |
+| Aucun éditeur livré avec l'application ; **polices libres livrées** (§ 3 bis) | ressources de l'application : x2t-wasm (38 Mo) et le jeu de polices libres (103 fichiers, 27 Mo) ; aucune police prise sur le serveur |
 | Ouverture depuis le **montage FUSE** (vrai `twake-sync`) : chemin → identifiant par l'attribut `user.twake.id` | oui |
 | **En ligne** : `GET /office/:id/open` avec le jeton OAuth de l'application, pastille « Collaboratif », avatars | ouverture 1,8 s |
 | **Coédition** : 2e fenêtre, même clé de session, texte visible dans l'autre fenêtre | 270 ms |
@@ -63,14 +63,51 @@ Modifications des fichiers partagés, volontairement minimes : `src/main/main.ts
   écritures atomiques ; un build n'est utilisable hors ligne qu'une fois **complet**.
 - **Jeu élagué** (`manifest.json`, généré par `pnpm office-manifest` depuis le conteneur du Document Server) :
   éditeurs de bureau word/cell/slide, sans aide, mobile, embed, pdf/visio, monaco, replis IE, sources des thèmes,
-  traductions autres que fr/en : 1 893 fichiers, 135 Mo. Plus les **polices** listées par `AllFonts.js` du serveur
-  (243, 165 Mo) : les polices de l'utilisateur, aucune livrée par nous (le problème des polices Microsoft non
-  redistribuables disparaît). 13 fichiers du jeu sont refusés (403) ou absents sur le serveur : ignorés.
+  traductions autres que fr/en : 1 893 fichiers, 135 Mo. **Aucune police** n'est téléchargée depuis le 2026-12-16
+  (§ 3 bis) : celles du Document Server comprennent des polices Microsoft non redistribuables. 13 fichiers du jeu
+  sont refusés (403) ou absents sur le serveur : ignorés.
 - **Fetch-through** : un fichier demandé par l'éditeur local et absent du cache est pris sur le serveur si l'on est
   en ligne, et gardé. La liste n'a donc pas besoin d'être exacte pour chaque version : elle décide seulement de ce
   qui est disponible à la **première** utilisation hors ligne.
 - **Autres moteurs** (Euro-Office, ElixirOffice) : même organisation `web-apps`/`sdkjs` annoncée, non vérifié ;
   un autre adaptateur d'`OfficeEngine` si besoin.
+
+## 3 bis. Polices libres de l'éditeur local (2026-12-16)
+
+L'éditeur local prend ses polices **uniquement dans le jeu livré avec l'application** (`resources/fonts`,
+`src/office/fonts.ts`), jamais sur le serveur OnlyOffice : l'image du Document Server installe les polices Microsoft
+(`ttf-mscorefonts-installer` : Arial, Times New Roman, Courier New…), qu'on ne peut pas redistribuer.
+
+- **Contenu** (`infra/fonts/fonts.list`) : un sous-ensemble d'`ONLYOFFICE/core-fonts` (les polices libres du Document
+  Server), épinglé au tag `v10.0.0.169`. Équivalents **métriques** (mêmes chasses, donc mêmes coupures de ligne et
+  même pagination) : **Liberation Sans / Serif / Mono / Sans Narrow** pour Arial, Times New Roman, Courier New, Arial
+  Narrow ; **Carlito** pour Calibri ; **Caladea** pour Cambria. Couverture : DejaVu, Open Sans, OpenSymbol (puces
+  Symbol / Wingdings), Asana Math (équations), Droid Sans Fallback (chinois, japonais, coréen), Noto (arabe, scripts
+  divers, emoji), Lohit (scripts indiens). Laissés de côté : Noto Sans KR (28 Mo, Droid couvre le hangul), les autres
+  CJK lourds (Takao, Nanum, WenQuanYi, Arphic : 80 Mo), FreeFont, Ubuntu. 103 fichiers, 27 Mo installés, 16 Mo zippés
+  (contre 243 fichiers et 165 Mo pour le jeu du serveur).
+- **Licences** : SIL OFL 1.1 (Carlito, Caladea, Noto, Lohit, Asana), OFL 1.0 (OpenSymbol), Apache 2.0 (Open Sans,
+  Droid), Bitstream Vera + domaine public (DejaVu), GPL 2 avec exception pour les polices (Liberation 1.07.4, celle
+  d'ONLYOFFICE ; source et texte de licence d'origine dans `infra/fonts/licences/liberation.txt`). Le jeu contient
+  `NOTICE.md` (tableau : dossier, licence, rôle, familles) et `licences/<dossier>/` : livrés avec l'application.
+- **Index** : `AllFonts.js`, vignettes de la liste des polices (`fonts_thumbnail*.png`) et fichiers `fonts/NNN`
+  générés par **`allfontsgen` d'ONLYOFFICE, compilé par nous** depuis `ONLYOFFICE/core` `v10.0.0.169` (même source
+  que notre x2t : `infra/x2t-wasm/versions.env`), ICU 74.2 comme `build_tools`, sans le système (`--use-system=false`).
+  Seule modification : `graphics` sans HEIF (inutile pour les polices). **`bin/build fonts`** (conteneur
+  `tdesk-fonts`, volume `tdesk-fonts-work`) : quelques minutes la première fois (ICU, bibliothèques de `core`), ≈ 30 s ensuite ; **reproductible** (même
+  sha512, vérifié par deux constructions). Sortie `.tdesk-out/fonts/<version>/twake-fonts.zip`.
+- **Dans l'application** : `scripts/fetch-fonts.mjs` (sha512 épinglé dans `fonts.ts`) dépose le jeu dans
+  `vendor/fonts/<version>` depuis la construction locale ou, à défaut, sa publication (adresse dans `fonts.ts` ; **pas
+  encore publiée**, voir `docs/todo.md`). `bin/build linux|windows` le construit au besoin et l'exige ; la CI Windows
+  le télécharge (avertissement tant qu'il n'est pas publié). Le protocole `oo://` sert `sdkjs/common/AllFonts.js`,
+  `fonts/*` et `sdkjs/common/Images/fonts_thumbnail*` depuis ce jeu ; le préchargement ne télécharge plus aucune police.
+  Sans jeu (développement sans `fetch-fonts`), l'ancien comportement (polices du serveur) reste en repli, signalé
+  au démarrage (`office-fonts` dans le journal). `TDESK_FONTS_DIR` choisit un autre dossier (vide : aucun jeu).
+- **Remplacement** : un document en Calibri est affiché en Carlito (l'éditeur garde le nom « Calibri » dans le
+  document et la liste ; aucun changement du fichier). La substitution est celle de sdkjs (dictionnaire de polices et
+  PANOSE) ; vérifiée par `bin/e2e office` (scénario `fonts`, § 9).
+- **x2t** : ne reçoit toujours pas de polices (notre x2t-wasm n'a pas d'accès aux fichiers, pas de NODEFS) : sans effet
+  sur docx ↔ format interne ; nécessaire plus tard pour l'export PDF local.
 
 ## 4. x2t : ressource versionnée de l'application
 
@@ -165,9 +202,12 @@ envoyer) → envoyé en tâche de fond dès que la plateforme répond. Effacé u
   `cache.keep_fresh`.
 - Bout en bout : `bin/e2e office` (≈ 12 min), conteneur `tdesk-e2e` avec `/dev/fuse` et `NET_ADMIN`, vrai
   `twake-sync` compilé depuis `core/` qui monte le Drive de **claire** (dossier `/OTL-app-<horodatage>`, rien d'autre
-  n'est touché), OnlyOffice 10.0.0 de la stack, coupure réelle (`ip link set eth0 down`). Côté hôte, `helper.mjs`
+  n'est touché), OnlyOffice 10.0.0 de la stack, coupure réelle (`ip link set eth0 down`). Scénario `fonts` (2026-12-16) : un docx
+  en Calibri, Cambria, Arial, Times New Roman et Courier New (`docx-fonts.py`) ouvert en ligne puis hors ligne ; vérifie
+  que l'éditeur local charge Carlito, Caladea, Liberation Sans / Serif / Mono depuis le jeu de l'application et que le
+  nombre de pages est le même qu'en ligne (captures `08-13-polices-en-ligne.png`, `08-14-polices-libres-hors-ligne.png`). Côté hôte, `helper.mjs`
   garde le réseau (copies de test, vérifications, « autre client »). Jeton de claire dans
-  `~/.config/tdesk/office-e2e/` (700), monté en lecture seule. `ONLY=assets,online,offline,switch,div,lock,crash`.
+  `~/.config/tdesk/office-e2e/` (700), monté en lecture seule. `ONLY=assets,online,offline,switch,div,lock,crash,fonts`.
 
 ## 10. Limites, pas fait
 
@@ -175,7 +215,7 @@ envoyer) → envoyé en tâche de fond dès que la plateforme répond. Effacé u
   une édition faite par quelqu'un d'autre dans OnlyOffice pendant notre absence serait remplacée (gardée dans
   l'historique). À remplacer par l'API `docs/specs/api-sessions-onlyoffice.md`.
 - **Curseur et historique d'annulation** perdus à chaque bascule. Commentaires, suivi des modifications, impression
-  et export PDF en local : non testés (x2t n'a pas encore les polices). Images insérées en ligne pendant la session :
+  et export PDF en local : non testés (x2t n'a pas les polices : le jeu libre ne sert qu'à l'éditeur, § 3 bis). Images insérées en ligne pendant la session :
   pas dans le cache local (perdues à la bascule, à prévoir : récupérer les `media/*` du DS).
 - Fichier du dossier Twake Drive dont la dernière version n'est **pas en cache** : pas d'ouverture hors ligne
   (message clair). Atténué par « garder à jour » (B.4) pour les documents édités récemment dont le contenu était en
@@ -194,7 +234,8 @@ envoyer) → envoyé en tâche de fond dès que la plateforme répond. Effacé u
 ## 11. Commandes
 
 ```
-pnpm install && pnpm --filter twake-desktop-ng-app setup      # Electron + x2t-wasm (vendor/x2t, sha512 vérifié)
+bin/build fonts                                               # jeu de polices libres (infra/fonts) -> .tdesk-out/fonts/<v>
+pnpm install && pnpm --filter twake-desktop-ng-app setup      # Electron + x2t-wasm + polices (vendor/, sha512 vérifiés)
 cd app && pnpm typecheck && pnpm test && pnpm build
 bin/e2e office                                                # tout ; rapport /tmp/tdesk-e2e-office/report-office.md
 ONLY=assets,switch bin/e2e office                             # un sous-ensemble (assets d'abord : cache des éditeurs)

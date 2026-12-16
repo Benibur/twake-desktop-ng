@@ -24,6 +24,10 @@ const electronVersion = require(here('node_modules/electron/package.json')).vers
 // resources/x2t when present (bin/build always fetches it).
 const x2tVersion = fs.readFileSync(here('src/office/x2t.ts'), 'utf8').match(/version: '([^']+)'/)[1];
 const x2t = here('vendor/x2t', x2tVersion);
+// Free font pack of the offline Office editor (src/office/fonts.ts), fetched by scripts/fetch-fonts.mjs: shipped in
+// resources/fonts when present (bin/build builds or fetches it). Its NOTICE.md lists the fonts and their licences.
+const fontsVersion = fs.readFileSync(here('src/office/fonts.ts'), 'utf8').match(/version: '([^']+)'/)[1];
+const fonts = here('vendor/fonts', fontsVersion);
 
 // Nautilus extension (emblems, "Toujours conserver" / "Libérer de l'espace", app/README.md) and its emblems:
 // system-wide, loaded by python3-nautilus (recommended) for every user.
@@ -66,6 +70,7 @@ module.exports = {
       : [{ from: twakeSync, to: 'bin/twake-sync' }, { from: unit, to: 'systemd/twake-sync.service' }]),
     ...(updateConfig ? [{ from: updateConfig, to: 'update.json' }] : []),
     ...(fs.existsSync(path.join(x2t, 'x2t.wasm')) ? [{ from: x2t, to: 'x2t' }] : []),
+    ...(fs.existsSync(path.join(fonts, 'sdkjs/common/AllFonts.js')) ? [{ from: fonts, to: 'fonts' }] : []),
   ],
   artifactName: 'twake-desktop-ng-${version}-${arch}.${ext}',
   // Update metadata (test-linux.yml) for the token-protected feed (docs/decisions/015). The app sets the

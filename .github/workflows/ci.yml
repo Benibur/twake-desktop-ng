@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows bin/build bin/publish bin/deploy-vms bin/deploy-windows infra/datasets/small/load.sh infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows bin/build bin/publish bin/deploy-vms bin/deploy-windows infra/datasets/small/load.sh infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh infra/fonts/build.sh
       - name: JSON and YAML are valid
         run: |
           python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('**/*.json', recursive=True) if 'node_modules' not in f]"
@@ -150,6 +150,11 @@ jobs:
       - name: x2t-wasm
         working-directory: app
         run: node scripts/fetch-x2t.mjs
+      # Free font pack of the offline editor (src/office/fonts.ts, resources/fonts), downloaded from its release
+      # (sha512 checked). Until that release is published, a warning and the editor uses the platform's fonts.
+      - name: Font pack
+        working-directory: app
+        run: node scripts/fetch-fonts.mjs
       - name: Build the app
         working-directory: app
         run: |
