@@ -708,7 +708,8 @@ régression et explorer les cas particuliers ».
   partagés et pouvoir révoquer, vider la corbeille, remplir le disque. Divergence déterministe : service en
   `--poll 0 --no-realtime`, `pause` → changements des deux côtés → `resume`. Disques de données et de cache sur des
   tmpfs de taille fixe (scénarios disque plein). Chaque scénario se termine par base locale == montage == serveur.
-- Résultat : 28 réussis, **7 bogues** trouvés. Corrigé (petit, évident) : **BUG-EDGE-7** — un `rm` dans le montage
+- Résultat : 29 réussis et 6 échecs connus (dernier passage complet par `bin/test core-edge` : suite verte, 3 min
+  plus l'attente du verrou), **7 bogues** trouvés. Corrigé (petit, évident) : **BUG-EDGE-7** — un `rm` dans le montage
   pouvait répondre EIO (« database is locked ») juste après un envoi : transactions SQLite différées → `IMMEDIATE`,
   test de non-régression qui échoue sans la correction. Marqués « échec connu », à trier : BUG-EDGE-5 (erreur 500 →
   opération « failed » pour toujours, sans avertissement, fichier illisible dans le montage), BUG-EDGE-3 (déplacements
