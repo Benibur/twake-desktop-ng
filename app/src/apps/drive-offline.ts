@@ -46,7 +46,7 @@ export interface OfflineService {
   /** Children of a folder (files and folders), null when the service does not know the folder. */
   children(dirId: string): Promise<ServiceItem[] | null>;
   /** One item by id, Drive path or path in the Twake Drive folder, null when unknown. */
-  item(q: { id?: string; path?: string; local_path?: string }): Promise<ServiceItem | null>;
+  item(q: { id?: string; path?: string; local_path?: string; settle?: boolean }): Promise<ServiceItem | null>;
   /** Content of a file, from the service's cache (throws when it is not available on this device). */
   content(item: ServiceItem): Promise<Buffer>;
 }
@@ -615,6 +615,11 @@ export class DriveOffline {
       try { await this.d.files!.rename(cur.local_path, to); } catch (e) { return this.writeError(action, name, e); }
       this.d.log('drive-offline-write', { action, id, dir: dirId });
       this.d.notice({ kind: 'written', action, name });
+      const dirPath = 'path' in dir && dir.path ? dir.path : nodePath.posix.dirname(cur.path);
+      // `settle`: twake-vfs (Windows) records changes of its folder at its next scan, not at once like FUSE; the
+      // answer (and the listings that follow) must already show the new name. It describes what was done anyway.
+      const got = await this.d.service.item({ id, settle: true });
+      return this.done(200, resourceOf({ ...(got ?? cur), name, dir_id: dirId, path: nodePath.posix.join(dirPath, name), local_path: to }, this.d.docs.get(id)));
     }
     const it = (await this.d.service.item({ id })) ?? { ...cur, name, dir_id: dirId };
     return this.done(200, resourceOf(it, this.d.docs.get(id)));

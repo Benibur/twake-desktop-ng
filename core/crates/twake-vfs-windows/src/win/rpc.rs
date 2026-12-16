@@ -258,6 +258,16 @@ fn target(store: &Store, shared: &Shared, params: &Value) -> Result<Node, RpcErr
     n.ok_or_else(|| err(-32004, "no such item"))
 }
 
+/// Longest wait of `item.info {local_path}` for the scan of an item just created on disk.
+const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// `{"local_path": …}` naming something that exists on disk.
+fn fresh_on_disk(params: &Value) -> bool {
+    params["local_path"]
+        .as_str()
+        .is_some_and(|p| std::fs::symlink_metadata(p).is_ok())
+}
+
 /// `C:\Users\u\Twake Drive\Docs\x` → `/Docs/x` (case-insensitive prefix, like NTFS).
 fn drive_path(root: &Path, p: &Path) -> Option<String> {
     let (r, s) = (root.to_string_lossy(), p.to_string_lossy());
@@ -367,10 +377,13 @@ fn tree_list(
     let inherited = attrs(&dir_abs).is_some_and(|a| a & cf::ATTR_PINNED != 0);
     let base = store.path_of(&dir)?;
     let mut out = Vec::new();
-    for c in store.children(&dir.id)? {
-        if !c.is_dir() && !with_files {
-            continue;
-        }
+    // Folders only (the app's tree): the files of the folder are not even read.
+    let kids = if with_files {
+        store.children(&dir.id)?
+    } else {
+        store.child_dirs(&dir.id)?
+    };
+    for c in kids {
         if !super::engine::valid_windows_name(&c.name) {
             continue;
         }
@@ -634,7 +647,32 @@ fn dispatch(
         }
         "cache.evict" => cache_evict(store, local, shared, params)?,
         "item.info" => {
-            let n = target(store, shared, params)?;
+            // `settle`: the caller just changed the Twake Drive folder (rename, move): answer
+            // after the engine's next scan has recorded it (`twake-sync` records at once).
+            if params["settle"].as_bool() == Some(true) {
+                shared.wait_fresh_scan(SCAN_WAIT);
+            }
+            let n = match target(store, shared, params) {
+                // Just written in the Twake Drive folder (Drive window offline: new folder or
+                // upload): local changes reach the store at the engine's next scan (they are
+                // plain NTFS operations), so wait for one, as `twake-sync` answers at once.
+                Err(e) if e.code == -32004 && fresh_on_disk(params) => {
+                    let t0 = std::time::Instant::now();
+                    loop {
+                        if !shared.wait_fresh_scan(SCAN_WAIT.saturating_sub(t0.elapsed())) {
+                            break Err(e);
+                        }
+                        match target(store, shared, params) {
+                            Err(e2) if e2.code == -32004 && t0.elapsed() < SCAN_WAIT => {
+                                // Settling file (written < 1 s ago): left for the next scan.
+                                std::thread::sleep(std::time::Duration::from_millis(200));
+                            }
+                            r => break r,
+                        }
+                    }?
+                }
+                r => r?,
+            };
             let abs = local_abs(store, local, shared, &n)?;
             let a = attrs(&abs);
             // Lot 8 (Drive window offline): same fields as a `tree.list` entry, plus

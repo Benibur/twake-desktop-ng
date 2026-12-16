@@ -15,6 +15,8 @@ export interface ChromeState {
   avatars: string[];
   banner: Banner | null;
   modeHelp: string;
+  /** Name of the document being edited (changes when the window goes on with a conflict copy). */
+  title?: string;
 }
 
 export interface HostInfo {

@@ -30,7 +30,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use twake_core::api::Client;
 use twake_core::editlock::{EditLock, EditLocks};
@@ -72,6 +72,10 @@ pub struct Shared {
     /// Edit locks of the office editor (server id -> lease).
     pub edit_locks: EditLocks,
     tx: Mutex<Option<Sender<Wake>>>,
+    /// Local scans (started, finished): lets an RPC wait for a scan that started after it
+    /// ([`Shared::wait_fresh_scan`]).
+    scans: Mutex<(u64, u64)>,
+    scans_cv: Condvar,
 }
 
 impl Shared {
@@ -93,7 +97,40 @@ impl Shared {
             hydrating: Arc::new(Mutex::new(HashSet::new())),
             edit_locks: EditLocks::default(),
             tx: Mutex::new(None),
+            scans: Mutex::new((0, 0)),
+            scans_cv: Condvar::new(),
         }
+    }
+
+    /// Called by the engine around each local scan.
+    fn scan_started(&self) -> u64 {
+        let mut g = self.scans.lock().unwrap();
+        g.0 += 1;
+        g.0
+    }
+
+    fn scan_finished(&self, n: u64) {
+        let mut g = self.scans.lock().unwrap();
+        g.1 = g.1.max(n);
+        self.scans_cv.notify_all();
+    }
+
+    /// Wakes the engine and waits (at most `timeout`) for a local scan that STARTED after
+    /// this call: what was just written in the sync root (Drive window offline, editor) is
+    /// then in the store. False on timeout.
+    pub fn wait_fresh_scan(&self, timeout: Duration) -> bool {
+        let target = self.scans.lock().unwrap().0 + 1;
+        self.wake(Wake::Api);
+        let deadline = Instant::now() + timeout;
+        let mut g = self.scans.lock().unwrap();
+        while g.1 < target {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            g = self.scans_cv.wait_timeout(g, left).unwrap().0;
+        }
+        true
     }
 
     pub fn set_sender(&self, tx: Sender<Wake>) {
@@ -1303,10 +1340,12 @@ impl Engine {
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
             let mut retry = false;
+            let scan_no = self.shared.scan_started();
             match self.scan() {
                 Ok((_, r)) => retry = r,
                 Err(e) => tracing::error!("local scan: {e:#}"),
             }
+            self.shared.scan_finished(scan_no);
             // Paused: local changes are still queued, nothing goes to or comes from the server.
             let paused = self.shared.paused.load(Ordering::Relaxed);
             let net = if paused {

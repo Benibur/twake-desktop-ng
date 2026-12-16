@@ -273,6 +273,26 @@ describe('Drive offline writes (through the Twake Drive folder)', () => {
     expect((await drive.respond(req('PUT', '/files/f1?Name=Note.txt&Type=file', Buffer.from('x'), { 'if-match': '9-old' }))).status).toBe(412);
   });
 
+  it('answers a rename with what was done when the service records it later (twake-vfs: at its next scan)', async () => {
+    const asked: unknown[] = [];
+    const before = info(path.join(mnt, 'Documents', 'Note.txt'));
+    const d2 = new DriveOffline({
+      space: S, driveOrigin: 'https://alice-drive.twake.app', cache: new ResponseCache(path.join(dir, 'c2')), docs: new DocsIndex(path.join(dir, 'c2', 'docs.json')),
+      service: {
+        children: async () => [],
+        // Still the old name and place: the rename on disk is not recorded yet.
+        item: async q => { asked.push(q); return q.id === 'f1' ? before : q.id === ROOT_ID ? info(mnt) : null; },
+        content: async () => Buffer.alloc(0),
+      },
+      files: mountFiles(() => mnt), notice: () => {}, log: () => {},
+    });
+    const r = await d2.respond(patch('f1', { name: 'Notes.txt' }));
+    expect(r.status).toBe(200);
+    expect(json(r.body).data).toMatchObject({ id: 'f1', attributes: { name: 'Notes.txt', dir_id: 'd1', path: '/Documents/Notes.txt' } });
+    expect(asked).toContainEqual({ id: 'f1', settle: true });
+    expect(fs.existsSync(path.join(mnt, 'Documents', 'Notes.txt'))).toBe(true);
+  });
+
   it('renames and moves (same id), refuses to replace an item or to move a folder into itself', async () => {
     const r = await drive.respond(patch('f1', { name: 'Notes.txt' }));
     expect(r.status).toBe(200);

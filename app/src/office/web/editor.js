@@ -11,7 +11,7 @@
   // ------------------------------------------------------------- chrome (title bar strip, banners)
   function renderUi(ui) {
     if (!ui) return;
-    $('title').textContent = info.title;
+    $('title').textContent = ui.title || info.title;
     const fi = $('fi'); fi.className = 'fi ' + info.ext; fi.textContent = { docx: 'W', xlsx: 'X', pptx: 'P' }[info.ext] || '';
     const mode = $('mode'); mode.className = 'mode ' + ui.pill.cls; $('mode-text').textContent = ui.pill.text;
     document.body.dataset.mode = ui.pill.cls; document.body.dataset.pill = ui.pill.text;
