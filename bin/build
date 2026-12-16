@@ -69,6 +69,12 @@ check_version() {
 font_pack() {
   local fv
   fv="$(sed -n "s/^  version: '\(.*\)',$/\1/p" app/src/office/fonts.ts | head -1)"
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    # CI: no native ONLYOFFICE build here; the published pack (release URL in fonts.ts) or a warning, like the
+    # Windows job (the editor then falls back to the platform's fonts).
+    node app/scripts/fetch-fonts.mjs | tail -1
+    return
+  fi
   if [ ! -f "app/vendor/fonts/$fv/sdkjs/common/AllFonts.js" ] && [ ! -f ".tdesk-out/fonts/$fv/twake-fonts.zip" ]; then
     fonts
   fi
@@ -199,7 +205,8 @@ windows() {
 
 X2T_IMG=tdesk-x2t-wasm:emsdk-4.0.11
 x2t() {
-  local out="" jobs=10 version
+  local out="" jobs version
+  jobs="$(nproc)"; [ "$jobs" -le 10 ] || jobs=10
   while [ $# -gt 0 ]; do
     case "$1" in
       --out) out="$2"; shift 2 ;;
@@ -221,7 +228,8 @@ x2t() {
 
 FONTS_IMG=tdesk-fonts:22.04
 fonts() {
-  local out="" jobs=10 version
+  local out="" jobs version
+  jobs="$(nproc)"; [ "$jobs" -le 10 ] || jobs=10
   while [ $# -gt 0 ]; do
     case "$1" in
       --out) out="$2"; shift 2 ;;
