@@ -99,3 +99,15 @@ Détail : `docs/ux/accueil-et-assistant-ia.md`, maquette pages 8 et 9.
   alors qu'elles n'en ont aucun aujourd'hui (ADR 018).
 - **K.3 Applications hors stack Cozy (Mail, Chat, Agenda).** Demander à leurs équipes de déclarer des outils
   (WebMCP) ? Sinon, chez elles : cartes d'action et pilotage de la page seulement.
+
+## Nouvelles questions (Drive hors ligne plus complet, 2026-12-16)
+
+- **K.1 Vue « Partages » hors ligne** : garder la dernière liste vue en ligne (le service ne connaît pas les membres
+  ni les droits des partages), plutôt qu'une liste fabriquée et incomplète. (garder la copie)
+- **K.2 Préchargement de Drive pour le premier démarrage hors ligne** : téléchargement du paquet de Drive
+  (`apps-registry.cozycloud.cc`, environ 28 Mo) puis visite cachée de Drive (environ 15 s), seulement quand la version
+  de Drive change. (oui)
+- **K.3 Vignettes des PDF et vidéos jamais vus en ligne** : icône du type de fichier (les images PNG/JPEG ont une
+  vignette faite sur le poste). (oui)
+- **K.4 Mise à jour de la base locale (v4)** : les flux sont relus une fois depuis le début à la migration (quelques
+  minutes pour 100 000 éléments), pour connaître favoris et références. (oui)
