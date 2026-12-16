@@ -1,7 +1,8 @@
 // Editor assets taken from the connected platform's OnlyOffice server (docs/architecture/onlyoffice.md § 9 ter):
-// web-apps + sdkjs (pruned set, manifest.json) + the fonts listed by the server's AllFonts.js + 2 dictionaries,
-// cached per editor build under <userData>/office/editors/onlyoffice/<build id>/. Nothing of OnlyOffice is bundled
-// with the app (no Microsoft fonts either: the fonts are the user's own server's).
+// web-apps + sdkjs (pruned set, manifest.json) + 2 dictionaries, cached per editor build under
+// <userData>/office/editors/onlyoffice/<build id>/. No editor is bundled with the app. Fonts: the app's own free
+// font pack (../fonts.ts) when present, and then nothing font-related is downloaded (`ownFonts`); without it
+// (dev builds), the fonts listed by the server's AllFonts.js, as before.
 //   - build = version of api.js ("10.0.0-169", from `_dc=`) + the hash baked in its asset URLs ("/10.0.0-<hash>/");
 //   - prefetch: once per build, in the background, while online (≈ 135 MB + fonts, concurrency 8, atomic writes);
 //   - fetch-through: a file not in the cache is fetched from the server when online and kept (lazy completion);
@@ -10,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { EditorBuild, PrefetchResult } from '../engine';
+import { isFontAsset } from '../fonts';
 import manifest from './manifest.json';
 
 export type Fetcher = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer>; text(): Promise<string> }>;
@@ -48,7 +50,8 @@ export class AssetCache {
   private inflight = new Map<string, Promise<Buffer | null>>();
   private prefetching = new Map<string, Promise<PrefetchResult>>();
 
-  constructor(readonly root: string, private readonly fetcher: Fetcher, private readonly log: (e: string, d?: Record<string, unknown>) => void) {
+  constructor(readonly root: string, private readonly fetcher: Fetcher, private readonly log: (e: string, d?: Record<string, unknown>) => void,
+    private readonly ownFonts = false) {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   }
 
@@ -145,12 +148,12 @@ export class AssetCache {
     const t0 = Date.now();
     const m = this.meta(build);
     if (m?.complete) return { files: m.files, bytes: m.bytes, missing: m.missing, fonts: m.fonts, ms: 0 };
-    const allFonts = await this.download(build, ALL_FONTS);
+    const allFonts = this.ownFonts ? null : await this.download(build, ALL_FONTS);
     const fonts = allFonts ? parseFontFiles(allFonts.toString('utf8')).map(f => `fonts/${f}`) : [];
-    const list = [...(manifest.paths as string[]), ...fonts];
+    const list = [...(manifest.paths as string[]).filter(p => !(this.ownFonts && isFontAsset(p))), ...fonts];
     let done = 0, bytes = 0, next = 0;
     const missing: string[] = [];
-    this.log('prefetch-start', { build: build.id, server: build.serverUrl, files: list.length, fonts: fonts.length });
+    this.log('prefetch-start', { build: build.id, server: build.serverUrl, files: list.length, fonts: fonts.length, ownFonts: this.ownFonts });
     const worker = async () => {
       while (next < list.length) {
         const rel = list[next++];

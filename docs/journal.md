@@ -778,3 +778,46 @@ régression et explorer les cas particuliers ».
   `tests/core/run.sh` par défaut verte (lancée par erreur sans `ONLY` lors du premier essai : 0 échec).
   Non vérifié : `bin/test core` et `bin/test e2e` complets par `bin/test` (suites existantes inchangées, d'autres agents
   les faisaient tourner au même moment) ; rien dans les VM.
+
+## 2026-12-16 (soir) — Polices libres de l'éditeur local, numéros de version aa.MMjj.HHmm, confort des VM
+
+Branche d'agent (worktree), non fusionnée, non poussée.
+
+- **Polices libres** (bloquant pour diffuser) : l'éditeur local ne prend plus **aucune** police sur le Document
+  Server (son image installe les polices Microsoft, non redistribuables ; les copier sur le poste reste une
+  redistribution : le point « polices » du § 9 ter de `architecture/onlyoffice.md` est révisé). L'application livre
+  `resources/fonts` : sous-ensemble d'`ONLYOFFICE/core-fonts` `v10.0.0.169` (`infra/fonts/fonts.list`), équivalents
+  métriques Liberation (Arial, Times New Roman, Courier New, Arial Narrow), Carlito (Calibri), Caladea (Cambria), plus
+  DejaVu, Open Sans, OpenSymbol, Asana Math, Droid Sans Fallback (CJK), Noto, Lohit ; 103 fichiers, 27 Mo (16 Mo
+  zippés, contre 165 Mo pour le jeu du serveur). `NOTICE.md` et textes de licence livrés ; Liberation 1.07.4 est en
+  GPL 2 avec exception pour les polices (source d'origine citée), les autres en OFL, Apache 2.0, licence Bitstream Vera.
+- Index (`AllFonts.js`, vignettes, `fonts/NNN`) régénéré par **`allfontsgen` compilé par nous** depuis le même
+  `ONLYOFFICE/core` que notre x2t (`bin/build fonts`, `infra/fonts`, ICU 74.2 comme `build_tools`, `graphics` sans HEIF,
+  `--use-system=false`). Archive reproductible (même sha512 sur deux constructions), épinglée dans
+  `app/src/office/fonts.ts` ; `scripts/fetch-fonts.mjs`, `bin/build linux|windows` l'exigent (construite au besoin).
+  Impasses : construire l'outil a demandé, comme pour x2t, les sources tierces de `core` (libxml, html, harfbuzz,
+  brotli, hyphen épinglé) et les en-têtes boost ; le dossier `src/` (polices d'origine) et l'index côté serveur pour x2t
+  ont été retirés du jeu (doublon de 27 Mo ; notre x2t-wasm n'a pas d'accès aux fichiers).
+- Vérifié : `bin/e2e office` **57/57** (dont le nouveau scénario `fonts` : docx en Calibri, Cambria, Arial, Times,
+  Courier ouvert hors ligne → Carlito, Caladea, Liberation Sans / Serif / Mono chargées depuis le jeu, même nombre de
+  pages (2) qu'en ligne ; captures `08-13-polices-en-ligne.png` et `08-14-polices-libres-hors-ligne.png` : mêmes
+  coupures de ligne) ; aucune police téléchargée au préchargement ; 87 tests unitaires ; paquets Linux
+  `26.1216.2202` contenant `resources/fonts`.
+- Non vérifié / reste : le jeu n'est **pas publié** (adresse prévue dans `fonts.ts`) : la CI Windows construit sans
+  (avertissement, repli sur les polices du serveur) tant qu'il ne l'est pas (`docs/todo.md`, à voir avec la question
+  I.1) ; x2t toujours sans polices (export PDF local) ; liste des polices de l'éditeur (vignettes) non regardée à
+  l'écran ; Calibri et Cambria n'existent pas non plus sur le Document Server de la stack (Carlito, Caladea des deux
+  côtés) : la comparaison en ligne / hors ligne ne vaut vraiment que pour Arial, Times et Courier.
+- **Numéros de version** (décision 5.6) : `aa.MMjj.HHmm` en UTC, **zéros de tête enlevés** (`26.1216.2202`,
+  `26.105.930` le 5 janvier à 9 h 30 : semver les interdit, l'ordre est le même), chaque partie ≤ 65535 (Windows).
+  `bin/build version` (utilisé par la CI), versions explicites contrôlées. Transition : majeure 26 > 0, donc plus
+  récente que toutes les `0.1.<aaMMjjHHmm>` installées. Vérifié : semver d'electron-updater (`gt`), `dpkg
+  --compare-versions` dans la VM Ubuntu (0.1.2612160036 installée), `rpm.vercmp` dans la VM Fedora, paquets deb, rpm,
+  AppImage et `test-linux.yml` construits en `26.1216.2202`. Non vérifié : une vraie mise à jour par le canal de test
+  (pas publié une version d'une branche non fusionnée sur le canal partagé), l'installateur Windows (CI non lancée).
+- **VM** (agent dédié) : presse-papiers de l'écran web (QEMU `qemu-vdagent` + `spice-vdagent`, panneau
+  Presse-papiers de noVNC, déjà présent dans la page servie par dev-hub : rien à changer dans dev-hub), vérifié dans
+  les deux sens dans les VM Ubuntu et Fedora (texte seulement) ; extension AppIndicator dans la VM Fedora, icône et menu
+  de la barre système visibles (décision 5.2) ; les deux dans le cloud-init (images non reconstruites). Après le
+  redémarrage, la VM Ubuntu a redemandé le trousseau de connexion (déverrouillé à la main, reviendra au prochain
+  démarrage : correction durable déjà listée pour Ben dans `arbitrages.md`). VM Ubuntu et Fedora laissées allumées.

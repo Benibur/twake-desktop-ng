@@ -2,12 +2,15 @@
 # Twake Desktop NG — reproducible packages, built in a container (rootless Docker, nothing on the host).
 # Usage: bin/build <command>
 #   image                      build the tdesk-build:22.04 image (infra/build/Dockerfile)
+#   version                    print the default version of a build made now (aa.MMjj.HHmm UTC, see below; CI)
 #   linux [--version V] [--out DIR] [--no-token]
 #                              twake-sync (core/) + Electron app (app/) -> deb, rpm, AppImage + test-linux.yml
 #                              (update metadata) + SHA256SUMS + build-info.json in DIR
 #                              (default .tdesk-out/packages/<version>).
-#                              Version: --version, else $TDESK_VERSION, else 0.1.<UTC yymmddHHMM> (monotonic,
-#                              so deb/rpm/electron-updater order builds correctly; the commit is in build-info.json).
+#                              Version: --version, else $TDESK_VERSION, else aa.MMjj.HHmm in UTC, leading zeros
+#                              dropped (26.1216.2130, 26.105.930; `bin/build version` prints it): monotonic, so
+#                              deb/rpm/electron-updater order builds correctly, newer than the former 0.1.<yymmddHHMM>
+#                              builds, each part <= 65535 (Windows); the commit is in build-info.json.
 #                              The update feed token (docs/decisions/015) is embedded when
 #                              ~/.config/dev-hub/tdesk-updates.env exists, unless --no-token (CI: never).
 #   windows [--version V] [--out DIR]
@@ -24,6 +27,12 @@
 #                              .tdesk-out/x2t/<version>). CPU-limited container (--cpus N, default 10); sources,
 #                              objects and emscripten cache in Docker volumes tdesk-x2t-work, tdesk-x2t-emcache
 #                              (incremental; `docker volume rm` them to start over). First build: about 1 h.
+#   fonts [--out DIR] [--jobs N]
+#                              font pack of the offline Office editor (infra/fonts): ONLYOFFICE's allfontsgen built
+#                              natively from the same ONLYOFFICE/core as x2t, run on the free fonts of
+#                              infra/fonts/fonts.list (ONLYOFFICE/core-fonts, pinned) -> twake-fonts.zip (+ .sha512),
+#                              BUILD-INFO.txt in DIR (default .tdesk-out/fonts/<version>); image tdesk-fonts, work
+#                              volume tdesk-fonts-work. Then `pnpm --filter twake-desktop-ng-app fetch-fonts`.
 # The build works on a snapshot of the working tree (tracked + untracked, not ignored files): the host's
 # node_modules and core/target are never used nor touched. Caches in Docker volumes: tdesk-cargo (crates),
 # tdesk-build-target (cargo target dir), tdesk-build-pnpm (pnpm store), tdesk-build-cache (Electron and
@@ -37,6 +46,35 @@ FEED=https://updates.tdesk.dev.sonadresse.com
 
 image() { docker build -t "$IMG" infra/build; }
 
+# Default version aa.MMjj.HHmm (UTC; decision 5.6, ADR 024): 26.1216.2130 for 2026-12-16 21:30. Leading zeros are
+# dropped (26.105.930 for 01-05 09:30): semver forbids them, and the numeric order is the same. Every part stays
+# <= 65535 (Windows file versions: 16-bit fields). Any such version is newer, for semver (electron-updater), dpkg
+# and rpm, than the former 0.1.<aaMMjjHHmm> ones (major 26 > 0): installed test builds update normally.
+default_version() {
+  local y md hm
+  read -r y md hm <<<"$(date -u '+%y %m%d %H%M')"
+  echo "$((10#$y)).$((10#$md)).$((10#$hm))"
+}
+check_version() {
+  local p
+  [[ "$1" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+    || { echo "version must be X.Y.Z without leading zeros (semver, deb/rpm ordering): $1" >&2; exit 2; }
+  for p in "${BASH_REMATCH[@]:1}"; do
+    [ "$p" -le 65535 ] || { echo "version part $p > 65535 (Windows file version): $1" >&2; exit 2; }
+  done
+}
+
+# Free font pack of the offline Office editor (app/src/office/fonts.ts) in app/vendor/fonts: built here first
+# (`fonts`, a few minutes once the tool is built) when neither unpacked nor built yet; sha512 checked.
+font_pack() {
+  local fv
+  fv="$(sed -n "s/^  version: '\(.*\)',$/\1/p" app/src/office/fonts.ts | head -1)"
+  if [ ! -f "app/vendor/fonts/$fv/sdkjs/common/AllFonts.js" ] && [ ! -f ".tdesk-out/fonts/$fv/twake-fonts.zip" ]; then
+    fonts
+  fi
+  node app/scripts/fetch-fonts.mjs --required | tail -1
+}
+
 linux() {
   local version="${TDESK_VERSION:-}" out="" token=1
   while [ $# -gt 0 ]; do
@@ -47,8 +85,8 @@ linux() {
       *) echo "unknown option $1" >&2; exit 2 ;;
     esac
   done
-  [ -n "$version" ] || version="0.1.$(date -u +%y%m%d%H%M)"
-  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must be X.Y.Z (deb/rpm ordering): $version" >&2; exit 2; }
+  [ -n "$version" ] || version="$(default_version)"
+  check_version "$version"
   out="${out:-.tdesk-out/packages/$version}"
   mkdir -p "$out"; out="$(cd "$out" && pwd)"
   docker image inspect "$IMG" >/dev/null 2>&1 || image
@@ -67,6 +105,7 @@ linux() {
   # x2t-wasm (offline Office editor, shipped in resources/x2t): fetched on the host (sha512 checked; the build
   # image has no unzip/python), git-ignored, mounted read-only into the build.
   node app/scripts/fetch-x2t.mjs | tail -1
+  font_pack
 
   local commit dirty
   commit="$(git rev-parse HEAD)"; dirty="$(git status --porcelain --untracked-files=no | wc -l)"
@@ -76,7 +115,7 @@ linux() {
     -e ELECTRON_CACHE=/cache/electron -e ELECTRON_BUILDER_CACHE=/cache/electron-builder \
     -v tdesk-cargo:/usr/local/cargo/registry -v tdesk-build-target:/target \
     -v tdesk-build-pnpm:/pnpm-store -v tdesk-build-cache:/cache \
-    -v "$secrets/update.json:/run/update.json:ro" -v "$out:/out" -v "$PWD/app/vendor/x2t:/x2t:ro" \
+    -v "$secrets/update.json:/run/update.json:ro" -v "$out:/out" -v "$PWD/app/vendor/x2t:/x2t:ro" -v "$PWD/app/vendor/fonts:/fonts:ro" \
     "$IMG" bash -euo pipefail -c '
       mkdir -p /work && tar -x -C /work && chmod -R go-w /work/app/packaging
       echo "== twake-sync (release)"
@@ -89,6 +128,7 @@ linux() {
       pnpm build >/dev/null
       node scripts/make-icons.mjs
       mkdir -p vendor && cp -r /x2t vendor/x2t   # offline Office editor (resources/x2t)
+      cp -r /fonts vendor/fonts                  # its free font pack (resources/fonts)
       echo "== electron-builder"
       TDESK_TWAKE_SYNC=/target/release/twake-sync TDESK_UPDATE_CONFIG=/run/update.json \
         pnpm exec electron-builder --linux --x64 --config electron-builder.config.cjs --publish never \
@@ -118,7 +158,8 @@ windows() {
       *) echo "unknown option $1" >&2; exit 2 ;;
     esac
   done
-  [ -n "$version" ] || version="0.1.$(date -u +%y%m%d%H%M)"
+  [ -n "$version" ] || version="$(default_version)"
+  check_version "$version"
   out="${out:-.tdesk-out/packages/windows/$version}"
   mkdir -p "$out"; out="$(cd "$out" && pwd)"
   local ev edist
@@ -128,13 +169,14 @@ windows() {
   docker image inspect tdesk-rust-windows:1 >/dev/null 2>&1 || docker build -t tdesk-rust-windows:1 infra/rust-windows
   docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core tdesk-rust-windows:1 \
     cargo build --release --locked --target x86_64-pc-windows-gnu -p twake-vfs-windows 2>&1 | tail -1
-  echo "== Electron $ev win32-x64, app, icons, x2t"
+  echo "== Electron $ev win32-x64, app, icons, x2t, fonts"
   if [ ! -f "$edist/electron.exe" ]; then
     mkdir -p "$edist"
     curl -fsSL -o "$edist.zip" "https://github.com/electron/electron/releases/download/v$ev/electron-v$ev-win32-x64.zip"
     python3 -I -m zipfile -e "$edist.zip" "$edist"; rm -f "$edist.zip"
   fi
   node app/scripts/fetch-x2t.mjs | tail -1
+  font_pack
   (cd app && pnpm build >/dev/null 2>&1 && node scripts/make-icons.mjs >/dev/null)
   echo '{"feed":"https://updates.tdesk.dev.sonadresse.com"}' > .tdesk-out/cache/update-windows.json   # never the token
   echo "== electron-builder --win (NSIS, wine: electronuserland/builder:wine)"
@@ -177,11 +219,34 @@ x2t() {
   echo "== done: $out"
 }
 
+FONTS_IMG=tdesk-fonts:22.04
+fonts() {
+  local out="" jobs=10 version
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --out) out="$2"; shift 2 ;;
+      --jobs) jobs="$2"; shift 2 ;;
+      *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  version="$(sed -n 's/^FONTS_VERSION=//p' infra/fonts/versions.env)"
+  out="${out:-.tdesk-out/fonts/$version}"
+  mkdir -p "$out"; out="$(cd "$out" && pwd)"
+  docker build -q -t "$FONTS_IMG" infra/fonts >/dev/null
+  echo "== font pack $version -> $out (jobs $jobs)"
+  docker run --rm --cpus "$jobs" -e JOBS="$jobs" \
+    -v "$PWD/infra/fonts:/src:ro" -v "$PWD/infra/x2t-wasm/versions.env:/x2t.env:ro" \
+    -v tdesk-fonts-work:/work -v "$out:/out" "$FONTS_IMG" bash /src/build.sh
+  echo "== done: $out"
+}
+
 cmd="${1:-help}"; shift || true
 case "$cmd" in
   image) image ;;
   linux) linux "$@" ;;
   windows) windows "$@" ;;
   x2t) x2t "$@" ;;
+  fonts) fonts "$@" ;;
+  version) default_version ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac

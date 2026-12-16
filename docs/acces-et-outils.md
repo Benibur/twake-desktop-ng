@@ -47,6 +47,14 @@ dans `~/.config/tdesk/` (hors dépôt)._
 - RDP depuis ton PC : tunnel SSH, par exemple `ssh -N -L 3391:127.0.0.1:8231 ben@<serveur>` puis client RDP
   sur `localhost:3391`. Sous Linux, deux connexions successives : identifiant RDP, puis l'écran de connexion
   GNOME (`bin/vm rdp` affiche le mode d'emploi). Windows : `bin/vm-windows rdp`.
+- **Presse-papiers de l'écran web** (Ubuntu, Fedora) : ouvrir le volet de noVNC (la petite poignée sur le bord
+  gauche de l'écran), bouton **Presse-papiers**. Ce que tu colles dans la zone de texte arrive dans le
+  presse-papiers de la VM (Ctrl+V dans une application) ; ce que tu copies dans la VM apparaît dans la zone, à
+  recopier sur ton PC. Texte seulement (accents compris), pas d'images ni de fichiers ; le contenu venu du
+  navigateur n'existe dans la VM que tant que l'écran web est ouvert. Mécanisme : `qemu-vdagent` (QEMU) et
+  `spice-vdagent` (VM).
+- Fedora : extension GNOME **AppIndicator** installée et activée (icône de Twake Desktop NG dans la barre du
+  haut, comme sous Ubuntu).
 - Démarrer / arrêter : `bin/vm resume <vm>` (garde l'état), `bin/vm start <vm>` (état neuf), `bin/vm stop <vm>`,
   `bin/vm status` ; Windows : `bin/vm-windows up|stop|status`.
 - **Simuler une coupure en gardant l'accès à la VM** : `bin/vm offline <vm> on|off` (`ubuntu`, `fedora`,
@@ -62,7 +70,10 @@ dans `~/.config/tdesk/` (hors dépôt)._
 
 - Paquets Linux : `bin/build linux` ; publication sur le canal de test : `bin/publish linux` (Windows : construit
   par la CI GitHub, publié par `bin/publish windows` ; pour essayer une branche non poussée : `bin/build windows`, puis
-  `bin/deploy-windows --version <v> --no-publish [--checks]`).
+  `bin/deploy-windows --version <v> --no-publish [--checks]`). Numéro de version : `aa.MMjj.HHmm` en UTC sans zéros de
+  tête (`26.1216.2202`), affiché par `bin/build version`.
+- Polices libres de l'éditeur Office hors ligne : `bin/build fonts` (construit au besoin par `bin/build linux|windows`) ;
+  x2t : `bin/build x2t`.
 - Tests : **`bin/test fast | core | e2e | all | <suite>`** (tableau récapitulatif à la fin ; `bin/test list`), ou une
   suite seule : `pnpm --filter twake-desktop-ng-app test` (interface), `bin/e2e app | app-real | office | temoin`,
   `tests/core/run.sh` (moteur de synchro, `ONLY=<groupe>`, `ONLY=edge` : cas particuliers). Catalogue et matrice des

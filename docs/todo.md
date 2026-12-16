@@ -17,9 +17,13 @@ en parle.
   périodique. Plus tard : connaître les réglages de reconnexion du serveur de production.
   → `architecture/onlyoffice.md` § 10.
 - [ ] **Ubuntu 22.04** : fin du support standard en avril 2027, à réévaluer. → ADR 006.
-- [ ] **Polices libres** pour l'éditeur OnlyOffice embarqué (celles du Document Server incluent des
-  polices Microsoft non redistribuables) ; régénérer l'index avec `allfontsgen`. Bloquant pour diffuser.
-  → `prototypes/onlyoffice-local/NOTES.md`.
+- [x] **Polices libres** pour l'éditeur OnlyOffice embarqué : fait le 2026-12-16 (jeu tiré d'`ONLYOFFICE/core-fonts`,
+  index régénéré par notre `allfontsgen`, `bin/build fonts`, livré dans `resources/fonts`). → `app/README-office.md` § 3 bis.
+- [ ] **Publier le jeu de polices** (`twake-fonts.zip`, 16 Mo, reproductible) à l'adresse de `app/src/office/fonts.ts`
+  (release `fonts-v1+oo10.0.0.169` du dépôt GitHub) pour que la CI Windows l'embarque ; d'ici là elle construit sans
+  (avertissement, l'éditeur local prend alors les polices du serveur). À décider avec la question I.1 (x2t).
+- [ ] **Polices pour x2t** (export PDF et impression en local) : notre x2t-wasm n'accède pas aux fichiers ; le compiler
+  avec NODEFS (ou lui passer les polices en mémoire) le jour où l'export PDF local est fait.
 - [ ] **x2t en WebAssembly compilé par nous** depuis ONLYOFFICE/core (celui de CryptPad dérive d'Euro-Office).
 - [ ] **Projet indépendant : API des sessions OnlyOffice dans cozy-stack** (état de session, clôture
   synchrone, provenance des versions, envoi qui reprend la session). Attentes spécifiées dans

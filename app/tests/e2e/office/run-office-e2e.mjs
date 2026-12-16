@@ -3,7 +3,7 @@
 // files from the mount, the editors come from the stack's OnlyOffice 10.0.0, the container's network is really cut
 // (ip link set eth0 down). Platform-side actions that must work while the container is offline go through the
 // host-side helper (helper.mjs) via files in $OUT/rpc.
-// Scenarios (ONLY=a,b): assets online offline switch div lock crash        Screenshots: $OUT/screenshots/08-*.png
+// Scenarios (ONLY=a,b): assets online offline switch div lock crash fonts        Screenshots: $OUT/screenshots/08-*.png
 import { _electron as electron } from '@playwright/test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,7 +13,7 @@ const OUT = process.env.OUT || '/out';
 const SHOTS = path.join(OUT, 'screenshots');
 const LOGS = path.join(OUT, 'logs');
 for (const d of [SHOTS, LOGS]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); }
-const ONLY = (process.env.ONLY || 'assets,online,offline,switch,div,lock,crash').split(',').filter(Boolean);
+const ONLY = (process.env.ONLY || 'assets,online,offline,switch,div,lock,crash,fonts').split(',').filter(Boolean);
 const TOKEN = '/secrets/token.json';
 const tok = JSON.parse(fs.readFileSync(TOKEN, 'utf8'));
 const DATA = '/tmp/office-sync', CACHE = '/tmp/office-cache', MNT = '/mnt/twake-claire';
@@ -169,7 +169,7 @@ async function ctrlS(page) {
 }
 
 // ---------------------------------------------------------------- setup
-const FILES = { 'Plan.docx': 'Plan de lancement.docx', 'Local.docx': 'Plan de lancement.docx', 'Budget.xlsx': 'Budget 2027.xlsx', 'Comite.pptx': 'Présentation comité.pptx',
+const FILES = { 'Polices.docx': 'gen:fonts', 'Plan.docx': 'Plan de lancement.docx', 'Local.docx': 'Plan de lancement.docx', 'Budget.xlsx': 'Budget 2027.xlsx', 'Comite.pptx': 'Présentation comité.pptx',
   'Bascule.docx': 'Plan de lancement.docx', 'Divergence.docx': 'Plan de lancement.docx', 'Crash.docx': 'Plan de lancement.docx', 'Verrou.docx': 'Plan de lancement.docx' };
 let setup;
 try {
@@ -195,7 +195,10 @@ async function scAssets() {
   metrics.prefetchMs = Date.now() - t0;
   check('éditeurs téléchargés depuis le serveur OnlyOffice de la stack, par version', /^10\.0\.0-\d+-[0-9a-f]{8}$/.test(r.build.id),
     `build ${r.build.id} (api.js), ${r.files} fichiers, ${(r.bytes / 1e6).toFixed(0)} Mo dont ${r.fonts} polices, ${r.missing} absents, ${metrics.prefetchMs} ms → ${r.dir}`);
-  check('polices venues du serveur (AllFonts.js), aucune police livrée avec l\'application', r.fonts > 50 && !sh('find', ['dist', 'vendor', '-iname', '*.ttf', '-o', '-iname', '*.otf']).length, `${r.fonts} polices dans le cache`);
+  const fp = await office('fonts');
+  const served = appLog().filter(e => e.event === 'asset-fetch-through' && /^(fonts\/|sdkjs\/common\/AllFonts)/.test(e.path)).length;
+  check('polices : jeu libre de l\'application (AllFonts.js régénéré), aucune police prise sur le serveur', !!fp && fp.files > 50 && r.fonts === 0 && served === 0
+    && !(fs.existsSync(path.join(r.dir, 'fonts')) && fs.readdirSync(path.join(r.dir, 'fonts')).length), fp ? `${fp.files} polices, jeu ${fp.version} (${fp.dir}) ; 0 police téléchargée` : 'pas de jeu de polices (pnpm fetch-fonts)');
   const x = await office('x2t');
   check('x2t-wasm : ressource versionnée de l\'application', x.version === '9.3.2+4' && fs.existsSync(path.join(x.dir, 'x2t.wasm')), `${x.version}, formats ${x.formats.join(' ')}, ${x.dir}`);
   const again = Date.now(); await office('prefetch', 'https://onlyoffice.cozy.tdesk.dev.sonadresse.com');
@@ -389,6 +392,54 @@ async function scSwitch(div) {
 // the service from replacing the file under the editor; a server change meanwhile → at our next save, our version
 // goes into the conflict copy (made by the service), the original keeps the server version, and the window goes on
 // with our version.
+// Free font pack: a docx in Calibri, Cambria, Arial, Times New Roman, Courier New, opened online (platform's
+// Document Server, its own fonts) then offline (the app's pack): substitutes used, same page count.
+async function scFonts() {
+  cur = 'fonts';
+  const name = 'Polices.docx', id = fid(name);
+  const pages = async winId => { const page = await pageOf(winId);
+    for (let i = 0; i < 40; i++) {
+      const n = await page.frameLocator('iframe[name="frameEditor"]').locator('body').evaluate(() => { const e = window.editor || (window.Asc && Asc.editor); return e && e.getCountPages ? e.getCountPages() : 0; }).catch(() => 0);
+      if (n > 0) return n;
+      await sleep(500);
+    }
+    return 0; };
+  await launch('fonts-online');
+  await waitFor(() => office('online'), 15000);
+  fs.readFileSync(mp(name));
+  await office('open', { path: mp(name) });
+  const so = await waitMode(id, 'online', 90000);
+  await sleep(4000);
+  const pOnline = await pages(so.winId);
+  await shot(so.winId, '08-13-polices-en-ligne.png');
+  await closeApp();
+  await launch('fonts-local');
+  await waitFor(() => office('online'), 15000);
+  cutNetwork();
+  await waitFor(async () => !(await office('online')), 10000);
+  await office('open', { path: mp(name) });
+  const sl = await waitMode(id, 'local', 60000);
+  await sleep(4000);
+  const pLocal = await pages(sl.winId);
+  await shot(sl.winId, '08-14-polices-libres-hors-ligne.png');
+  // Font files the local editor loaded (from the pack), named through the pack's AllFonts.js.
+  const fp = await office('fonts');
+  const all = fs.readFileSync(path.join(fp.dir, 'sdkjs/common/AllFonts.js'), 'utf8');
+  const files = JSON.parse(/__fonts_files"\]\s*=\s*(\[[^\]]*\])/.exec(all)[1]);
+  const infos = JSON.parse(/__fonts_infos"\]\s*=\s*(\[[\s\S]*?\]\s*\]);/.exec(all)[1]);
+  const used = new Set();
+  for (const e of appLog().filter(x => x.event === 'office-font')) {
+    const idx = files.indexOf(e.file);
+    for (const i of infos) if ([i[1], i[3], i[5], i[7]].includes(idx)) used.add(i[0]);
+  }
+  const want = ['Carlito', 'Caladea', 'Liberation Sans', 'Liberation Serif', 'Liberation Mono'];
+  check('hors ligne : Calibri, Cambria, Arial, Times New Roman, Courier New affichées avec Carlito, Caladea, Liberation Sans / Serif / Mono (jeu libre)',
+    want.every(f => used.has(f)), `polices chargées : ${[...used].sort().join(', ')}`);
+  check('mise en page gardée : même nombre de pages qu\'en ligne (polices du Document Server)', pLocal > 0 && pLocal === pOnline, `${pOnline} page(s) en ligne, ${pLocal} hors ligne`);
+  restoreNetwork();
+  await closeApp();
+}
+
 async function scLock() {
   const name = 'Verrou.docx', id = fid(name);
   const cfgFile = '/tmp/office-ud/config.json';
@@ -479,7 +530,7 @@ async function scCrash() {
   await closeApp();
 }
 
-const SC = { assets: scAssets, online: scOnline, offline: scOffline, switch: () => scSwitch(false), div: () => scSwitch(true), lock: scLock, crash: scCrash };
+const SC = { assets: scAssets, online: scOnline, offline: scOffline, switch: () => scSwitch(false), div: () => scSwitch(true), lock: scLock, crash: scCrash, fonts: scFonts };
 if (setup) {
   for (const name of ONLY) {
     cur = name;
