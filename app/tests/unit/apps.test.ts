@@ -5,12 +5,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DocsIndex, ResponseCache, scrubAppToken } from '../../src/apps/cache';
-import { DriveOffline, isWrite, mountFiles, resourceOf, ROOT_ID, statusOfFsError, validName, WRITE_REFUSED } from '../../src/apps/drive-offline';
-import type { Notice, PlainRequest, ServiceItem } from '../../src/apps/drive-offline';
+import { Readable } from 'node:stream';
+import zlib from 'node:zlib';
+import { bufferSource, DriveOffline, fileSource, isWrite, mountFiles, parseRange, resourceOf, ROOT_ID, statusOfFsError, validName, viewOfQuery,
+  WRITE_REFUSED } from '../../src/apps/drive-offline';
+import type { Notice, PlainRequest, PlainResponse, ServiceItem, ServiceQuery } from '../../src/apps/drive-offline';
+import { appFilesOf, contentTypeOf, isAppAsset, readTar } from '../../src/apps/prefetch';
 import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, spaceHosts } from '../../src/apps/hosts';
 import { matchSelector, runQuery, selectorDirId, UnsupportedQuery } from '../../src/apps/mango';
 
 const S = spaceHosts('https://alice.twake.app');
+/** Body of a local answer (buffer, text or stream). */
+const bodyOf = async (r: PlainResponse): Promise<Buffer> => {
+  if (r.body instanceof Readable) { const parts: Buffer[] = []; for await (const c of r.body) parts.push(Buffer.from(c)); return Buffer.concat(parts); }
+  return Buffer.from(r.body);
+};
 
 describe('hosts', () => {
   it('maps hosts to applications of the space (flat sub-domains)', () => {
@@ -78,12 +87,24 @@ describe('Drive offline answers', () => {
     { id: 'f1', path: '/Documents/Rapport.pdf', name: 'Rapport.pdf', type: 'file', dir_id: 'd1', rev: '2-f', size: 4, md5: 'x==', mime: 'application/pdf', mtime: 1797300100, available: true },
     { id: 'f2', path: '/Documents/Gros.mp4', name: 'Gros.mp4', type: 'file', dir_id: 'd1', rev: '1-g', size: 9e9, mime: 'video/mp4', mtime: 1797300200, available: false },
     { id: 'local.shared-drives-dir', path: '/Drives partagés', name: 'Drives partagés', type: 'directory', dir_id: ROOT_ID },
+    { id: 'p1', path: '/Photos/Photo été — 日本.png', name: 'Photo été — 日本.png', type: 'file', dir_id: 'd9', rev: '3-p', size: 10, mime: 'image/png',
+      mtime: 1797300300, available: true, local_path: '/mnt/Twake/Photos/Photo été — 日本.png', favorite: true,
+      referenced_by: [{ type: 'io.cozy.sharings', id: 's1' }] },
   ];
+  // What files.query gives (already in the view's order, like twake-sync).
+  const views: Record<ServiceQuery['view'], ServiceItem[]> = {
+    recent: [items[5], items[3], items[2]],
+    favorites: [items[5], { ...items[1], favorite: true }],
+    referenced: [items[5], { ...items[1], referenced_by: [{ type: 'io.cozy.apps', id: 'io.cozy.apps/downloads' }] }],
+  };
   const req = (method: string, p: string, body = '', host = 'alice.twake.app'): PlainRequest => ({ method, url: `https://${host}${p}`, headers: { origin: 'https://alice-drive.twake.app' }, body });
-  const json = (b: Buffer | string) => JSON.parse(String(b));
+  const json = (b: PlainResponse['body']) => JSON.parse(String(b));
+  let queries: ServiceQuery[];
+  let thumbs: string[];
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apps-test-'));
+    queries = []; thumbs = [];
     notices = [];
     cache = new ResponseCache(path.join(dir, 'c'));
     drive = new DriveOffline({
@@ -91,8 +112,10 @@ describe('Drive offline answers', () => {
       service: {
         children: async id => items.filter(i => i.dir_id === id),
         item: async q => items.find(i => (q.id && i.id === q.id) || (q.path && i.path === q.path)) ?? null,
-        content: async () => Buffer.from('%PDF'),
+        content: async () => bufferSource(Buffer.from('%PDF-1.7 0123456789')),
+        query: async q => { queries.push(q); return views[q.view].filter(i => !q.ref_type || i.referenced_by?.some(r => r.type === q.ref_type)).slice(q.offset ?? 0, (q.offset ?? 0) + (q.limit ?? 50)); },
       },
+      thumbnail: async (p, width) => { thumbs.push(`${p}@${width}`); return Buffer.from('JPEG'); },
       notice: n => notices.push(n), log: () => {},
     });
   });
@@ -135,7 +158,8 @@ describe('Drive offline answers', () => {
     const link = json((await drive.respond(req('POST', '/files/downloads?Id=f1&Filename=Rapport.pdf'))).body);
     const r = await drive.respond(req('GET', link.links.related));
     expect(r.status).toBe(200);
-    expect(String(r.body)).toBe('%PDF');
+    expect(String(await bodyOf(r))).toBe('%PDF-1.7 0123456789');
+    expect(r.headers['accept-ranges']).toBe('bytes');
     expect(r.headers['content-type']).toBe('application/pdf');
     const no = await drive.respond(req('GET', '/files/download/f2'));
     expect(no.status).toBe(503);
@@ -176,6 +200,84 @@ describe('Drive offline answers', () => {
     expect(r.headers['access-control-allow-headers']).toBe('authorization,content-type');
   });
 
+  it('answers the recent files, favourites and references views from the service (files.query + Mango)', async () => {
+    // Drive's recent files query (selector and partial filter merged by cozy-client).
+    const recent = { selector: { updated_at: { $gt: null }, type: 'file', trashed: false, dir_id: { $nin: ['io.cozy.files.trash-dir'] } },
+      sort: [{ updated_at: 'desc' as const }], limit: 2, skip: 0 };
+    expect(viewOfQuery(recent)).toEqual({ view: 'recent' });
+    const r = json((await drive.respond(req('POST', '/files/_find', JSON.stringify(recent)))).body);
+    expect(r.data.map((d: { id: string }) => d.id)).toEqual(['p1', 'f2']);
+    expect(r.links.next).toBe('/files/_find');
+    expect(queries.at(-1)).toEqual({ view: 'recent', limit: 3 });
+    const page2 = json((await drive.respond(req('POST', '/files/_find', JSON.stringify({ ...recent, skip: 2 })))).body);
+    expect(page2.data.map((d: { id: string }) => d.id)).toEqual(['f1']);
+    expect(page2.links.next).toBeUndefined();
+    // Favourites (Drive: sorted by name, path not in the trash, not in a shared drive).
+    const fav = { selector: { name: { $gt: null }, 'cozyMetadata.favorite': true, path: { $or: [{ $exists: false }, { $regex: '^(?!\\x2F\\.cozy_trash(\\x2F|$))' }] },
+      trashed: { $or: [{ $exists: false }, { $eq: false }] }, driveId: { $exists: false } }, sort: [{ name: 'desc' as const }] };
+    expect(viewOfQuery(fav)).toEqual({ view: 'favorites' });
+    const f = json((await drive.respond(req('POST', '/files/_find', JSON.stringify(fav)))).body);
+    expect(f.data.map((d: { attributes: { name: string } }) => d.attributes.name)).toEqual(['Photo été — 日本.png', 'Documents']);
+    expect(f.data[0].attributes.cozyMetadata).toEqual({ favorite: true });
+    // References (the Downloads folder query of Drive), of one type.
+    const dl = { selector: { type: 'directory', referenced_by: { $elemMatch: { type: 'io.cozy.apps', id: 'io.cozy.apps/downloads' } } } };
+    expect(viewOfQuery(dl)).toEqual({ view: 'referenced', ref_type: 'io.cozy.apps' });
+    const d = json((await drive.respond(req('POST', '/files/_find', JSON.stringify(dl)))).body);
+    expect(d.data.map((x: { id: string }) => x.id)).toEqual(['d1']);
+    // Not covered by a view: the answer kept online, else an empty list.
+    expect(viewOfQuery({ selector: { name: { $gt: null }, 'cozyMetadata.createdByApp': 'nextcloud' } })).toBeNull();
+    expect(viewOfQuery({ selector: { updated_at: { $gt: null }, type: 'directory' } })).toBeNull();
+  });
+
+  it('fills favourite and references from the service, fresher than the last online answer', () => {
+    const seen = { type: 'io.cozy.files' as const, id: 'p1', attributes: { name: 'x', cozyMetadata: { favorite: true, createdAt: 'c' } }, meta: { rev: '3-p' },
+      relationships: { referenced_by: { data: [{ type: 'io.cozy.sharings', id: 'old' }] } } };
+    const r = resourceOf({ ...items[5], favorite: false, referenced_by: [] }, seen);
+    expect(r.attributes.cozyMetadata).toEqual({ createdAt: 'c' });
+    expect(r.attributes.referenced_by).toBeUndefined();
+    expect(r.relationships?.referenced_by).toBeUndefined();
+    const r2 = resourceOf(items[5]);
+    expect(r2.attributes.referenced_by).toEqual([{ type: 'io.cozy.sharings', id: 's1' }]);
+    expect((r2.relationships?.referenced_by as { data: unknown[] }).data).toHaveLength(1);
+    // A service without these fields (older twake-vfs): the last online answer stays.
+    const r3 = resourceOf({ ...items[5], favorite: undefined, referenced_by: undefined }, seen);
+    expect(r3.attributes.cozyMetadata).toEqual({ favorite: true, createdAt: 'c' });
+  });
+
+  it('serves byte ranges of a content (206, suffix, 416, HEAD)', async () => {
+    expect(parseRange(undefined, 10)).toBeNull();
+    expect(parseRange('bytes=2-5', 10)).toEqual([2, 5]);
+    expect(parseRange('bytes=8-', 10)).toEqual([8, 9]);
+    expect(parseRange('bytes=-3', 10)).toEqual([7, 9]);
+    expect(parseRange('bytes=5-100', 10)).toEqual([5, 9]);
+    expect(parseRange('bytes=10-', 10)).toBe('invalid');
+    expect(parseRange('bytes=0-1,4-5', 10)).toBeNull();
+    const r = await drive.respond({ ...req('GET', '/files/download/f1'), headers: { range: 'bytes=9-12' } });
+    expect(r.status).toBe(206);
+    expect(r.headers['content-range']).toBe('bytes 9-12/19');
+    expect(r.headers['content-length']).toBe('4');
+    expect(String(await bodyOf(r))).toBe('0123');
+    const bad = await drive.respond({ ...req('GET', '/files/download/f1'), headers: { range: 'bytes=50-' } });
+    expect(bad.status).toBe(416);
+    expect(bad.headers['content-range']).toBe('bytes */19');
+    const head = await drive.respond(req('HEAD', '/files/download/f1'));
+    expect([head.status, head.headers['content-length'], String(head.body)]).toEqual([200, '19', '']);
+  });
+
+  it('thumbnails: kept server ones, else made from an image available on this device', async () => {
+    const r = resourceOf(items[5]);
+    expect(r.links?.tiny).toBe('/files/p1/thumbnails/local-3-p/tiny');
+    expect(resourceOf(items[2]).links?.tiny).toBeUndefined(); // a PDF: no local thumbnail
+    expect(resourceOf({ ...items[5], available: false }).links?.small).toBeUndefined();
+    const t = await drive.respond(req('GET', r.links!.small));
+    expect([t.status, t.headers['content-type'], String(t.body)]).toEqual([200, 'image/jpeg', 'JPEG']);
+    expect(thumbs).toEqual(['/mnt/Twake/Photos/Photo été — 日本.png@640']);
+    // A server thumbnail kept online is preferred.
+    drive.record(req('GET', '/files/p1/thumbnails/abc/small'), { status: 200, headers: { 'content-type': 'image/jpeg' } }, Buffer.from('SERVER'));
+    expect(String((await drive.respond(req('GET', '/files/p1/thumbnails/abc/small'))).body)).toBe('SERVER');
+    expect((await drive.respond(req('GET', '/files/f1/thumbnails/x/small'))).status).toBe(404);
+  });
+
   it('scrubs the application token from kept pages', () => {
     expect(scrubAppToken('{"token":"abc","x":1}')).toBe('{"token":"offline","x":1}');
   });
@@ -207,7 +309,7 @@ describe('Drive offline writes (through the Twake Drive folder)', () => {
   };
   const req = (method: string, p: string, body: string | Buffer = '', headers: Record<string, string> = {}): PlainRequest =>
     ({ method, url: `https://alice.twake.app${p}`, headers: { origin: 'https://alice-drive.twake.app', ...headers }, body: String(body), raw: Buffer.isBuffer(body) ? body : undefined });
-  const json = (b: Buffer | string) => JSON.parse(String(b));
+  const json = (b: PlainResponse['body']) => JSON.parse(String(b));
   const patch = (id: string, attributes: Record<string, unknown>) => req('PATCH', `/files/${id}`, JSON.stringify({ data: { type: 'io.cozy.files', id, attributes } }));
   const find = async (dirId: string) => json((await drive.respond(req('POST', '/files/_find', JSON.stringify({ selector: { dir_id: dirId }, sort: [{ name: 'asc' }] })))).body)
     .data.map((d: { attributes: { name: string } }) => d.attributes.name);
@@ -230,7 +332,7 @@ describe('Drive offline writes (through the Twake Drive folder)', () => {
       service: {
         children: async id => { const p = byId(id); return p ? fs.readdirSync(p).map(c => info(path.join(p, c))) : null; },
         item: async q => { const p = q.local_path ?? (q.id ? byId(q.id) : q.path ? path.join(mnt, q.path) : undefined); return p && fs.existsSync(p) ? info(p) : null; },
-        content: async it => fs.readFileSync(it.local_path!),
+        content: async it => fileSource(it.local_path!),
       },
       // Read-only shared folder: the mount answers EACCES (twake-sync's check_writable).
       files: { ...files, mkdir: async p => { if (p.includes('Partagé (lecture)')) throw Object.assign(new Error('ro'), { code: 'EACCES' }); return files.mkdir(p); } },
@@ -271,6 +373,24 @@ describe('Drive offline writes (through the Twake Drive folder)', () => {
     expect(json(u.body).data).toMatchObject({ id: 'f1', attributes: { size: '11' } });
     expect(fs.readFileSync(path.join(mnt, 'Documents', 'Note.txt'), 'utf8')).toBe('hello world');
     expect((await drive.respond(req('PUT', '/files/f1?Name=Note.txt&Type=file', Buffer.from('x'), { 'if-match': '9-old' }))).status).toBe(412);
+  });
+
+  it('streams an upload to the Twake Drive folder (no buffer), removes a new file cut short', async () => {
+    const chunk = Buffer.alloc(1 << 20, 7);
+    const body = Readable.from((function* () { for (let i = 0; i < 8; i++) yield chunk; })());
+    const r = await drive.respond({ ...req('POST', '/files/d1?Name=gros.bin&Type=file', '', { 'content-length': String(8 << 20) }), stream: body });
+    expect(r.status).toBe(201);
+    const want = crypto.createHash('md5'); for (let i = 0; i < 8; i++) want.update(chunk);
+    expect(json(r.body).data.attributes).toMatchObject({ size: String(8 << 20), md5sum: want.digest('base64') });
+    expect(fs.statSync(path.join(mnt, 'Documents', 'gros.bin')).size).toBe(8 << 20);
+    // The page went away: fewer bytes than announced, nothing left behind.
+    const cut = await drive.respond({ ...req('POST', '/files/d1?Name=coupé.bin&Type=file', '', { 'content-length': '100' }), stream: Readable.from([Buffer.from('abc')]) });
+    expect(cut.status).toBe(503);
+    expect(fs.existsSync(path.join(mnt, 'Documents', 'coupé.bin'))).toBe(false);
+    // Very long and non-ASCII names, an empty file.
+    const long = `${'é'.repeat(60)} — 日本語 ${'x'.repeat(40)}.txt`;
+    const e = await drive.respond({ ...req('POST', `/files/d1?Name=${encodeURIComponent(long)}&Type=file`), stream: Readable.from([]) });
+    expect([e.status, json(e.body).data.attributes.size, json(e.body).data.attributes.name]).toEqual([201, '0', long]);
   });
 
   it('renames and moves (same id), refuses to replace an item or to move a folder into itself', async () => {
@@ -328,5 +448,58 @@ describe('Drive offline writes (through the Twake Drive folder)', () => {
     await expect(files.mkdir(path.join(dir, 'outside'))).rejects.toMatchObject({ code: 'EACCES' });
     await expect(files.remove(mnt)).rejects.toMatchObject({ code: 'EACCES' });
     await expect(files.write(path.join(mnt, '..', 'x'), Buffer.from('x'), true)).rejects.toMatchObject({ code: 'EACCES' });
+  });
+});
+
+describe('Drive prefetch (application package)', () => {
+  /** A tar archive (ustar headers, plus one GNU long name). */
+  const tar = (files: Record<string, string>) => {
+    const blocks: Buffer[] = [];
+    const header = (name: string, size: number, type = '0') => {
+      const h = Buffer.alloc(512);
+      h.write(name.slice(0, 99), 0); h.write('0000644\0', 100); h.write(size.toString(8).padStart(11, '0') + '\0', 124);
+      h.write(type, 156); h.write('ustar\0', 257); h.write('00', 263);
+      h.fill(' ', 148, 156);
+      let sum = 0; for (const b of h) sum += b;
+      h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+      return h;
+    };
+    const pad = (b: Buffer) => Buffer.concat([b, Buffer.alloc((512 - (b.length % 512)) % 512)]);
+    for (const [name, content] of Object.entries(files)) {
+      const data = Buffer.from(content);
+      if (name.length > 99) { const n = Buffer.from(name); blocks.push(header('././@LongLink', n.length, 'L'), pad(n)); }
+      blocks.push(header(name, data.length), pad(data));
+    }
+    return Buffer.concat([...blocks, Buffer.alloc(1024)]);
+  };
+
+  it('reads the package and keeps only the files the page loads, within a bound', () => {
+    const longName = `static/js/async/${'a'.repeat(120)}.js`;
+    const pkg = zlib.gzipSync(tar({ 'index.html': '<html>{{.Token}}', 'static/js/main.1.js': 'main()', 'static/css/x.css': 'a{}', [longName]: 'chunk()',
+      'static/js/main.1.js.LICENSE.txt': 'MIT', 'static/pdfium.wasm': 'W'.repeat(1000), 'services/x.js': 's', 'manifest.webapp': '{}', 'assets/icon.svg': '<svg/>' }));
+    expect(readTar(zlib.gunzipSync(pkg)).map(e => e.path)).toContain(longName);
+    const r = appFilesOf(pkg);
+    expect(r.files.map(f => f.path).sort()).toEqual(['assets/icon.svg', 'static/css/x.css', longName, 'static/js/main.1.js', 'static/pdfium.wasm'].sort());
+    // Bounded: scripts and styles first, a file that does not fit is skipped.
+    const small = appFilesOf(pkg, 100);
+    expect(small.files.map(f => f.path)).not.toContain('static/pdfium.wasm');
+    expect(small.skipped).toBeGreaterThan(0);
+    expect([isAppAsset('static/js/a.js.map'), isAppAsset('favicon.ico'), contentTypeOf('x.wasm'), contentTypeOf('a.woff2')]).toEqual([false, true, 'application/wasm', 'font/woff2']);
+  });
+
+  it('serves prefetched files without their query string, prunes an older version', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apps-prefetch-'));
+    try {
+      const cache = new ResponseCache(dir);
+      const drive = new DriveOffline({ space: S, driveOrigin: 'https://alice-drive.twake.app', cache, docs: new DocsIndex(path.join(dir, 'docs.json')),
+        service: { children: async () => null, item: async () => null, content: async () => bufferSource(Buffer.alloc(0)) }, notice: () => {}, log: () => {} });
+      cache.put('GET', 'https://alice-drive.twake.app/static/css/main.abc.css', '', { status: 200, headers: { 'content-type': 'text/css' } }, Buffer.from('a{}'));
+      cache.put('GET', 'https://alice-drive.twake.app/static/js/old.js', '', { status: 200, headers: { 'content-type': 'text/javascript' } }, Buffer.from('old'));
+      const r = await drive.respond({ method: 'GET', url: 'https://alice-drive.twake.app/static/css/main.abc.css?2cc21b99', headers: {}, body: '' });
+      expect([r.status, String(r.body)]).toEqual([200, 'a{}']);
+      expect(cache.prune(u => u.endsWith('old.js'))).toBe(1);
+      expect(cache.get('GET', 'https://alice-drive.twake.app/static/js/old.js')).toBeNull();
+      expect(cache.usage().entries).toBe(1);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

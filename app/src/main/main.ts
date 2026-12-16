@@ -541,6 +541,8 @@ async function finishAuth(res: { code: string } | { error: string }) {
     config.set({ account });
     log('oauth-done', { url: flow.url, client_id: flow.client.client_id, scope: tokens.scope, keyring: secrets.backend() });
     sendWizard({ type: 'auth-done', account });
+    // The web session of the wizard's login page opens Drive: prefetched for offline use right away.
+    if (!TEST) setTimeout(() => void appWindows?.prefetchDrive('login'), 5000).unref();
     updateTray();
   } catch (e) {
     log('oauth-error', { error: String(e) });
@@ -621,6 +623,21 @@ function appName(slug: string): string {
   if (slug === 'drive') return 'Twake Drive';
   return appsCache?.list.find(a => a.slug === slug)?.name ?? APP_NAMES_FR[slug] ?? slug.charAt(0).toUpperCase() + slug.slice(1);
 }
+/** A request to the space with the device's OAuth token (scope of the wizard), for the main process only (the Drive
+ *  window's prefetch: `/apps/drive`, its package). An expired token is read again once from the secret store (the
+ *  sync service refreshes it). */
+async function deviceFetch(p: string, init: RequestInit = {}): Promise<Response> {
+  const acc = config.get().account;
+  if (!acc) throw new Error('no account');
+  let sec = await secrets.load().catch(() => null);
+  if (!sec && TEST && process.env.TDESK_TEST_TOKEN_FILE) sec = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8'));
+  if (!sec) throw new Error('account not found in the secret store');
+  const go = (token: string) => fetch(`${acc.url}${p}`, { ...init, headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: init.signal ?? AbortSignal.timeout(30_000) });
+  let r = await go(sec.access_token);
+  if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); sec = (await secrets.load().catch(() => null)) ?? sec; r = await go(sec.access_token); }
+  return r;
+}
+
 /** Installed web apps of the space (GET /apps/, scope io.cozy.apps:GET), icons inlined as data URLs. All of them
  *  (Ben, 2026-12-15), except "onboarding" (technical: first-run flow of the space) and apps being installed. */
 async function listApps(): Promise<AppsList> {
@@ -700,7 +717,7 @@ app.whenReady().then(async () => {
   await office.start().catch(e => log('office-start-failed', { error: String(e) }));
   appWindows = new AppWindows({
     accountUrl: () => config.get().account?.url ?? null, userData: USER_DATA, distMain: __dirname,
-    rpc: (method, params) => client.call(method, params as never), serviceConnected: () => client.connected,
+    rpc: (method, params) => client.call(method, params as never), serviceConnected: () => client.connected, apiFetch: deviceFetch,
     mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint,
     openOffice: t => { office?.open(t).catch(e => { log('office-open-failed', { id: t.id, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir le document : ${(e as Error).message}`); }); },
     openExternal: u => void openUrl(u), openMain: () => void openMain(), appName,
@@ -709,6 +726,12 @@ app.whenReady().then(async () => {
   // The interception is in place before any page of the partition loads (wizard login page included).
   appWindows.install();
   void listApps(); // window titles and the launcher, kept for offline use
+  // Drive usable offline even if its window was never opened online here: prefetched in the background (lot 8),
+  // a while after the start, then every 6 hours (one light request when the version did not change).
+  if (!TEST) {
+    setTimeout(() => void appWindows?.prefetchDrive('start'), 20_000).unref();
+    setInterval(() => void appWindows?.prefetchDrive('periodic'), 6 * 3600_000).unref();
+  }
   const openedFiles = filesToOpen(argv);
   openedFiles.forEach(openOffice);
   await startMock();

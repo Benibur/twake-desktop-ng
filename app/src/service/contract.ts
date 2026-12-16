@@ -178,6 +178,18 @@ export interface ServiceMethods {
   // twake-sync only: new server versions of a recently edited document are downloaded into the cache at once
   // (Document Server saves), until the mark expires (duration_s, default 7 days; 0 removes it).
   'cache.keep_fresh': [ItemRef & { duration_s?: number }, { id: string; until: number | null }];
+  // Drive window offline (lot 8, twake-sync since 2026-12-16; twake-vfs: to add): the views of Twake Drive that are
+  // not a folder. recent: files of the personal drive, most recently modified first; favorites; referenced: items
+  // with `referenced_by` (ref_type: of one type, e.g. io.cozy.sharings). Entries: the descriptive fields of item.info,
+  // with `favorite` and `referenced_by` (also given by tree.list and item.info).
+  'files.query': [{ view: 'recent' | 'favorites' | 'referenced'; limit?: number; offset?: number; ref_type?: string }, FilesQueryEntry[]];
+}
+
+/** Entry of `files.query`. */
+export interface FilesQueryEntry {
+  id: string; path: string; name: string; type: 'directory' | 'file'; size?: number; dir_id?: string | null; rev?: string;
+  md5?: string | null; mime?: string | null; mtime?: number; pinned?: boolean; available?: boolean; favorite?: boolean;
+  referenced_by?: { type: string; id: string }[];
 }
 
 export interface ItemRef { path?: string; local_path?: string; id?: string }

@@ -51,6 +51,25 @@ export class ResponseCache {
     return true;
   }
 
+  /** Removes the entries whose address matches `drop` (files of an older version of the application). */
+  prune(drop: (url: string) => boolean): number {
+    let n = 0;
+    let names: string[] = [];
+    try { names = fs.readdirSync(this.dir); } catch { return 0; }
+    for (const f of names) {
+      if (!f.endsWith('.json') || f === 'docs.json' || f === 'prefetch.json') continue;
+      try {
+        const meta = JSON.parse(fs.readFileSync(path.join(this.dir, f), 'utf8')) as { url?: string };
+        if (meta.url && drop(meta.url)) {
+          fs.rmSync(path.join(this.dir, f), { force: true });
+          fs.rmSync(path.join(this.dir, f.replace(/\.json$/, '.bin')), { force: true });
+          n++;
+        }
+      } catch { /* being written */ }
+    }
+    return n;
+  }
+
   /** Bytes and entries on disk (documentation, tests). */
   usage(): { entries: number; bytes: number } {
     let entries = 0, bytes = 0;
@@ -58,7 +77,7 @@ export class ResponseCache {
       for (const f of fs.readdirSync(this.dir)) {
         const st = fs.statSync(path.join(this.dir, f));
         bytes += st.size;
-        if (f.endsWith('.json') && f !== 'docs.json') entries++;
+        if (f.endsWith('.json') && f !== 'docs.json' && f !== 'prefetch.json') entries++;
       }
     } catch { /* empty */ }
     return { entries, bytes };
