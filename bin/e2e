@@ -15,8 +15,10 @@
 #                                 screenshots 08-* copied to app/screenshots/ (default out: /tmp/tdesk-e2e-office)
 #        bin/e2e apps [outdir]    Twake applications in windows (lot 8): launcher, shared web session, links, Drive window
 #                                 online then offline (real network cut) answered from the REAL twake-sync mounting the
-#                                 Drive of instance alice (read-only), network return, office documents, error reports
-#                                 blocked; ONLY=launcher,online,offline,back (default: all); screenshots 12-* copied
+#                                 Drive of instance alice, offline writes from Drive's interface (in a folder created
+#                                 for the run, then deleted), network return (server state checked), office documents,
+#                                 error reports blocked; ONLY=launcher,online,offline,writes,back (default: all);
+#                                 screenshots 12-* copied
 #                                 to app/screenshots/ (default out: /tmp/tdesk-e2e-apps)
 #        bin/e2e shell            interactive shell in the container (session started)
 # The repository root is mounted at /repo (pnpm workspace: node_modules symlinks point to /repo/node_modules).
@@ -114,5 +116,5 @@ case "${1:-help}" in
     exit "$rc"
     ;;
   shell) OUT=/tmp/tdesk-e2e; mkdir -p "$OUT"; ensure_deps; run -it "$IMG" bash ;;
-  *) sed -n '2,22p' "$0" ;;
+  *) sed -n '2,23p' "$0" ;;
 esac

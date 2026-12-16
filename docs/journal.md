@@ -617,3 +617,29 @@ aussi après application des changements retenus. Vérifié sur main fusionnée 
 l'app (77), `bin/e2e app-real`, `apps`, `office`, `app` : tout vert. CI verte après deux corrections (SC2155 dans
 `bin/e2e`, attente dans le test A.2). VM Ubuntu : paquet 0.1.2612151817 (17/17) ; VM Windows : 0.1.2612151811
 (13/13). Nouvelles questions G.1 à G.7 dans `questions-en-attente.md`.
+
+## 2026-12-16 — Lot 8, deuxième étape : écritures hors ligne dans la fenêtre Drive
+
+- Fait (décision de Ben du 2026-12-15) : hors ligne, dans la fenêtre Drive inchangée, « Créer » → « Dossier »,
+  « Importer » (et « Remplacer » après un nom déjà pris), « Renommer », « Déplacer vers… », « Supprimer » (corbeille)
+  fonctionnent. Détail : `architecture/applications-pwa.md` § 9 quater.
+- Décision : **par le montage**, pas par de nouvelles méthodes JSON-RPC. Chaque écriture devient `mkdir`, `rename`,
+  `rm -r` ou une écriture de fichier dans le dossier Twake Drive, comme depuis l'Explorateur : un seul chemin pour les
+  modifications locales (SQLite tout de suite, file, `tmp-…`, `rm -r` regroupé, lecture seule des partages, règles
+  de conflit), aucun code Rust ajouté, même principe sous Windows. Le service reste le seul envoyeur (ADR 016).
+  Prix : le contenu passe par FUSE, taille/md5 calculés sur les octets écrits (FUSE enregistre à la fermeture,
+  de façon asynchrone), envoi gardé en mémoire, « ne pas remplacer » vérifié par `lstat` avant `rename`.
+- Constat : Drive envoie le **document entier** dans `PATCH` (cozy-client `save`) ; on applique `name`/`dir_id` et on
+  refuse si autre chose change (favori…), plutôt que de le perdre en silence.
+- Impasse : après un renommage, Drive relit les éléments par `POST /files/_all_docs` ; la route manquait (503) et
+  l'interface se figeait (plus aucun menu). Route ajoutée.
+- Retour du réseau : si la fenêtre a écrit hors ligne, le rechargement attend que la file du service soit vide
+  (`pending_ops = 0`, 60 s au plus) : la page rechargée a les identifiants serveur. Une écriture partie au serveur
+  qui échoue pour cause de réseau n'est pas rejouée localement (pas de doublon possible).
+- G.5 : bannière « Installez Twake Drive pour ordinateur » masquée (`insertCSS`) ; G.6 : boutons de Drive laissés.
+- Vérifié : `bin/e2e apps` 59/59 (toutes les suites, instance `alice`, vrai `twake-sync`, vraie
+  coupure) : six écritures par l'interface de Drive, nouvel état après rechargement à froid hors ligne, file de
+  6 opérations ; au retour, serveur == attendu, mêmes identifiants pour renommé, déplacé, mis à la corbeille, un seul
+  exemplaire des éléments créés, contenu identique, nouveau dossier ouvert sous son identifiant serveur. Tests unitaires
+  de l'app (dont 6 nouveaux sur les écritures). Non vérifié : Windows, macOS, conflits réels déclenchés depuis la
+  fenêtre Drive, gros fichiers.
