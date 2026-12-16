@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Assistant IA (pistes) — Twake Desktop NG</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<style>
+  :root { --ai: #6c4be0; --ai-2: #8b6cf0; --ai-soft: #f1edff; --ai-line: #ddd3ff; }
+  .sim .grp-l { color: #7d8799; margin: 0 2px 0 8px; }
+
+  /* ---------- host window ---------- */
+  .host { left: 18px; top: 12px; right: 18px; bottom: 12px; }
+  html[data-os="mac"] .host { bottom: 70px; }
+  .host .win-body { display: flex; overflow: hidden; }
+  .pwa-url { font-size: 11.5px; color: var(--muted); font-weight: 400; }
+  .pwa-tools { display: flex; align-items: center; gap: 4px; }
+  .pwa-tools > span { height: 24px; min-width: 26px; display: grid; place-items: center; border-radius: 5px; color: #444; }
+  .pwa-tools > span.ai-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 0 9px; font-size: 12px; font-weight: 600; color: var(--ai) !important; }
+  .ai-toggle.on { background: var(--ai-soft); }
+  .driven-tag { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 99px; background: var(--ai); color: #fff; font-size: 11px; font-weight: 600; margin-left: 8px; }
+  .app-area { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
+  .agrad { background: linear-gradient(135deg, var(--ai-2), #5b3fd6); color: #fff; }
+
+  /* ---------- Drive (simplified, as in page 7) ---------- */
+  .cz { flex: 1; display: grid; grid-template-columns: 190px 1fr; min-height: 0; }
+  .cz-side { border-right: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
+  .cz-side .si { padding: 8px 12px; border-radius: 0 99px 99px 0; display: flex; align-items: center; gap: 10px; color: #333; margin-left: -10px; }
+  .cz-side .si.on { background: var(--brand-soft); color: var(--brand-dark); font-weight: 600; }
+  .cz-main { display: flex; flex-direction: column; min-width: 0; position: relative; }
+  .cz-top { height: 54px; display: flex; align-items: center; gap: 10px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+  .cz-top .bc { font-size: 16px; font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cz-list { flex: 1; overflow: hidden; position: relative; }
+  .cz-list table td, .cz-list table th { padding: 8px 18px; }
+  .flist tr.ai-new td { background: #f6f3ff; }
+  .flist tr.ai-new td:first-child { box-shadow: inset 3px 0 0 var(--ai-2); }
+  .flist tr.ai-hot td { background: #ece6ff; }
+  .flist tr.ai-hot td:first-child { box-shadow: inset 3px 0 0 var(--ai); }
+  .newb { font-size: 10.5px; font-weight: 700; color: var(--ai); background: var(--ai-soft); padding: 1px 6px; border-radius: 99px; margin-left: 6px; }
+  .strike { text-decoration: line-through; color: #9aa1ad; margin-right: 6px; }
+
+  /* ---------- assistant sidebar ---------- */
+  .ai-side { width: 372px; flex: none; border-left: 1px solid var(--line); background: #fcfbff; display: flex; flex-direction: column; font-size: 13px; position: relative; z-index: 5; }
+  .ai-h { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #eeeaf8; }
+  .ai-h .lg { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; }
+  .ai-h .lg svg { width: 15px; height: 15px; }
+  .ai-h b { font-size: 13.5px; }
+  .ai-h .r { margin-left: auto; display: flex; gap: 2px; align-items: center; color: var(--muted); }
+  .ai-h .r span { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; }
+  .mode-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 99px; background: #eef7f1; color: #1f7a45; border: 1px solid #cfe9d9; }
+  .mode-pill.ask { background: #eef3fb; color: var(--brand-dark); border-color: #d3e2f7; }
+  .mode-pill.act { background: var(--ai-soft); color: var(--ai); border-color: var(--ai-line); }
+  .ai-body { flex: 1; overflow: hidden; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  .ai-body > * { flex-shrink: 0; }
+  .ctxbox { border: 1px dashed #d8d0f5; border-radius: 10px; padding: 8px 10px; background: #fff; }
+  .ctxbox .lbl { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 7px; background: #f1f3f7; font-size: 12px; white-space: nowrap; }
+  .chip.on { background: var(--ai-soft); color: #4b32b0; }
+  .chip .x { color: #9aa1ad; font-size: 11px; margin-left: 2px; }
+  .chip.off { background: transparent; border: 1px dashed #cfd5df; color: var(--muted); }
+  .msg-u { align-self: flex-end; max-width: 86%; background: #eef2ff; border-radius: 12px 12px 3px 12px; padding: 8px 11px; line-height: 1.45; }
+  .msg-a { line-height: 1.5; }
+  .msg-a ul { margin: 4px 0; padding-left: 18px; }
+  .msg-a li { margin: 2px 0; }
+  .src { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 1px 6px; border-radius: 5px; background: #fff; border: 1px solid #e3e6ec; vertical-align: 1px; }
+  .src .fi { width: 11px; height: 13px; font-size: 6px; }
+  .sugg { display: flex; flex-direction: column; gap: 6px; }
+  .sugg span { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 9px; background: #fff; border: 1px solid #e6e1f7; color: #4b32b0; font-size: 12.5px; }
+  .ai-in { border-top: 1px solid #eeeaf8; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: #fff; }
+  .ai-in .box { border: 1px solid #d9d2f3; border-radius: 12px; padding: 9px 11px; color: #9a93b5; min-height: 40px; }
+  .ai-in .row2 { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .seg { display: inline-flex; background: #f1f0f7; border-radius: 8px; padding: 2px; }
+  .seg span { padding: 3px 10px; border-radius: 6px; font-weight: 600; font-size: 12px; color: #6b6590; }
+  .seg span.on { background: #fff; color: var(--ai); box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+  .ib { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: #6b6590; }
+  .ib.send { background: var(--ai); color: #fff; margin-left: auto; }
+
+  /* cards */
+  .acard { background: #fff; border: 1px solid var(--ai-line); border-radius: 12px; overflow: hidden; box-shadow: 0 2px 10px rgba(108,75,224,.08); }
+  .acard .ah { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: var(--ai-soft); font-weight: 700; font-size: 12.5px; color: #3d2a92; }
+  .acard .ah .r { margin-left: auto; font-weight: 600; font-size: 11px; color: #7a6bc0; }
+  .acard .ab { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .acard .af { display: flex; gap: 6px; padding: 9px 12px; border-top: 1px solid #f0edf9; align-items: center; flex-wrap: wrap; }
+  .fld { display: grid; grid-template-columns: 70px 1fr; gap: 8px; align-items: center; font-size: 12.5px; }
+  .fld > span:first-child { color: var(--muted); }
+  .fv { border: 1px solid #e1e4ea; border-radius: 7px; padding: 5px 8px; background: #fff; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 30px; }
+  .who { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px 1px 2px; border-radius: 99px; background: #f1f3f7; font-size: 12px; }
+  .who .avatar { width: 18px; height: 18px; font-size: 9px; border: 0; }
+  .uw { color: var(--ok); display: inline-flex; }
+  .uw svg { width: 13px; height: 13px; }
+  .step { display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: start; padding: 6px 0; border-top: 1px solid #f3f1fa; font-size: 12.5px; }
+  .step:first-child { border-top: 0; }
+  .step .n { width: 20px; height: 20px; border-radius: 50%; background: #f1f0f7; color: #6b6590; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+  .step .n.done { background: var(--ok); color: #fff; }
+  .step .n.cur { background: var(--ai); color: #fff; box-shadow: 0 0 0 4px rgba(108,75,224,.18); }
+  .step small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+  .tagr { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 99px; white-space: nowrap; }
+  .tagr.rd { background: #eef3fb; color: var(--brand-dark); }
+  .tagr.undo { background: #eef7f1; color: #1f7a45; }
+  .tagr.ask { background: var(--warn-soft); color: #9a5600; }
+  .apptag { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px; color: #fff; margin-right: 4px; vertical-align: 1px; }
+  .btn.ai { background: var(--ai); border-color: var(--ai); color: #fff; }
+  html[data-os="linux"] .btn.ai { background: var(--ai); }
+  .tabs3 { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid #eeeaf8; font-size: 12.5px; }
+  .tabs3 span { padding: 8px 10px; color: var(--muted); border-bottom: 2px solid transparent; }
+  .tabs3 span.on { color: var(--ai); border-color: var(--ai); font-weight: 600; }
+
+  /* ---------- overlays on the app ---------- */
+  .agent-glow { position: absolute; inset: 0; pointer-events: none; z-index: 4; box-shadow: inset 0 0 0 3px var(--ai-2), inset 0 0 40px rgba(139,108,240,.35); animation: glow 2.4s ease-in-out infinite; }
+  @keyframes glow { 50% { box-shadow: inset 0 0 0 3px var(--ai), inset 0 0 60px rgba(139,108,240,.5); } }
+  .ghostc { position: absolute; z-index: 6; display: flex; align-items: flex-start; gap: 2px; pointer-events: none; }
+  .ghostc svg.ico { width: 24px; height: 24px; color: var(--ai); filter: drop-shadow(0 2px 3px rgba(0,0,0,.3)); }
+  .ghostc span { margin-top: 18px; background: var(--ai); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; }
+  .ctrlbar { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: 14px; background: #1f1a33; color: #fff; font-size: 12.5px; box-shadow: 0 10px 30px rgba(0,0,0,.35); white-space: nowrap; }
+  .ctrlbar .pg { width: 110px; height: 5px; border-radius: 3px; background: rgba(255,255,255,.18); overflow: hidden; }
+  .ctrlbar .pg i { display: block; height: 100%; background: var(--ai-2); }
+  .ctrlbar .cb { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border-radius: 9px; background: rgba(255,255,255,.12); font-weight: 600; }
+  .ctrlbar .cb.w { background: #fff; color: #1f1a33; }
+  .ctrlbar .kbd { background: rgba(255,255,255,.16); color: #fff; border: 0; }
+  .kbd { font-size: 11px; padding: 1px 6px; border-radius: 5px; background: #eef1f5; color: var(--muted); font-weight: 600; border: 1px solid #dde2ea; }
+  .spot { position: absolute; inset: -6px; border-radius: 10px; box-shadow: 0 0 0 4000px rgba(15,20,40,.55); z-index: 3; pointer-events: none; outline: 3px solid var(--ai-2); }
+  .coach { position: absolute; z-index: 4; width: 320px; background: #fff; border-radius: 12px; padding: 12px 14px; box-shadow: 0 14px 40px rgba(0,0,0,.35); font-size: 13px; line-height: 1.45; }
+  .coach::before { content: ""; position: absolute; top: -7px; right: 40px; border: 7px solid transparent; border-top: 0; border-bottom-color: #fff; }
+  .coach .k { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--ai); color: #fff; font-weight: 700; font-size: 12px; margin-right: 6px; }
+  .recbar { display: flex; align-items: center; gap: 10px; padding: 8px 18px; background: #fff0f0; border-bottom: 1px solid #f6caca; font-size: 12.5px; color: #8f1d1d; }
+  .recbar .dot { width: 10px; height: 10px; border-radius: 50%; background: #e0344d; animation: blinkr 1s steps(1) infinite; }
+  @keyframes blinkr { 50% { opacity: .3; } }
+  .gest { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; border-radius: 50%; background: #e0344d; color: #fff; font-size: 11px; font-weight: 700; margin-right: 4px; }
+
+  /* ---------- Mail ---------- */
+  .mailapp { flex: 1; display: grid; grid-template-columns: 180px 1fr; min-height: 0; font-size: 13px; }
+  .mailapp .ms { border-right: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; }
+  .mailapp .ms div { padding: 7px 10px; border-radius: 8px; display: flex; gap: 8px; align-items: center; }
+  .mailapp .ms .on { background: #fdecef; color: #b4233a; font-weight: 600; }
+  .compose { display: flex; flex-direction: column; min-width: 0; }
+  .compose .cl { display: flex; align-items: center; gap: 10px; padding: 10px 22px; border-bottom: 1px solid #eef0f3; }
+  .compose .cl > span:first-child { width: 50px; color: var(--muted); }
+  .compose .bodyc { flex: 1; padding: 16px 22px; line-height: 1.6; position: relative; }
+  .aiw { background: linear-gradient(transparent 0, transparent 0); border-left: 3px solid var(--ai-2); background: #faf8ff; padding: 6px 10px; border-radius: 0 8px 8px 0; position: relative; }
+  .aiw-l { position: absolute; top: -9px; right: 8px; font-size: 10.5px; font-weight: 700; color: var(--ai); background: #fff; border: 1px solid var(--ai-line); border-radius: 99px; padding: 0 7px; }
+  .aimark { background: #f1edff; border-radius: 4px; padding: 0 3px; }
+  .att { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 9px; font-size: 12.5px; background: #fff; }
+  .floatchips { display: flex; gap: 6px; margin-top: 12px; }
+  .floatchips span { font-size: 12px; padding: 4px 10px; border-radius: 99px; background: #fff; border: 1px solid var(--ai-line); color: var(--ai); display: inline-flex; gap: 5px; align-items: center; }
+  .cfoot { display: flex; align-items: center; gap: 10px; padding: 12px 22px; border-top: 1px solid #eef0f3; }
+  .read { padding: 20px 26px; line-height: 1.65; font-size: 13.5px; position: relative; }
+  .read h3 { margin: 0 0 4px; font-size: 18px; }
+  .sel-txt { background: #cfe0ff; }
+  .pop { position: absolute; z-index: 6; background: #fff; border-radius: 12px; box-shadow: 0 10px 34px rgba(0,0,0,.25), 0 0 0 1px rgba(0,0,0,.06); font-size: 12.5px; }
+  .pop .bar { display: flex; align-items: center; gap: 2px; padding: 4px; }
+  .pop .bar span { padding: 5px 9px; border-radius: 7px; display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; }
+  .pop .bar span.on { background: var(--ai-soft); color: var(--ai); font-weight: 600; }
+  .pop .bar .sepv { width: 1px; height: 18px; background: #e5e7eb; padding: 0; }
+  .pop .res { border-top: 1px solid #f0edf9; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; width: 400px; }
+
+  /* ---------- Agenda ---------- */
+  .cal { flex: 1; display: grid; grid-template-columns: 48px repeat(5, 1fr); grid-template-rows: 40px repeat(9, 1fr); font-size: 12px; min-height: 0; }
+  .cal .hd { display: grid; place-items: center; border-bottom: 1px solid var(--line); font-weight: 600; color: #4a5260; }
+  .cal .hd.today { color: #f27a0c; }
+  .cal .hr { color: var(--muted); text-align: right; padding: 2px 6px 0 0; font-size: 11px; border-right: 1px solid var(--line); }
+  .cal .cell { border-bottom: 1px solid #f0f2f5; border-right: 1px solid #f0f2f5; position: relative; }
+  .ev { position: absolute; left: 3px; right: 3px; border-radius: 6px; padding: 3px 6px; font-size: 11.5px; font-weight: 600; z-index: 1; }
+  .ev.o { background: #ffe9d4; color: #9a4b00; border-left: 3px solid #f27a0c; }
+  .ev.b { background: #dfeafd; color: #1a4fa0; border-left: 3px solid #297ef2; }
+  .ev.p { background: repeating-linear-gradient(135deg, #f4f0ff 0 8px, #ebe4ff 8px 16px); color: var(--ai); border: 2px dashed var(--ai-2); }
+  .ev.free { background: rgba(44,158,90,.08); border: 1px dashed #8fd1aa; color: #1f7a45; font-weight: 500; }
+
+  /* ---------- Doc ---------- */
+  .oo-tabs { background: #446995; color: #fff; display: flex; align-items: center; gap: 2px; padding: 0 10px; height: 32px; font-size: 12.5px; }
+  .oo-tabs span { padding: 6px 11px; border-radius: 4px 4px 0 0; }
+  .oo-tabs span.on { background: #f7f7f7; color: #333; }
+  .oo-rib { background: #f7f7f7; height: 46px; border-bottom: 1px solid #d8d8d8; display: flex; align-items: center; gap: 8px; padding: 0 14px; font-size: 12px; color: #444; }
+  .oo-rib .tb { width: 24px; height: 24px; display: grid; place-items: center; font-weight: 700; }
+  .oo-doc { flex: 1; background: #e8e8e8; display: flex; justify-content: center; padding: 18px 0; overflow: hidden; }
+  .oo-page { width: 560px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.2); padding: 36px 46px; font-family: Georgia, "Times New Roman", serif; font-size: 13.5px; line-height: 1.7; color: #222; position: relative; }
+  .oo-page h2 { font-size: 19px; margin: 0 0 12px; }
+  .del { color: #c0392b; text-decoration: line-through; background: #fdeaea; }
+  .ins { color: #4b32b0; text-decoration: underline; text-decoration-color: var(--ai-2); background: #f1edff; }
+  .chg { position: absolute; right: -40px; display: flex; flex-direction: column; gap: 3px; }
+  .chg span { width: 26px; height: 22px; border-radius: 6px; display: grid; place-items: center; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.2); font-family: sans-serif; }
+  .chg span svg { width: 13px; height: 13px; }
+  .chg .k { color: var(--ok); } .chg .r { color: var(--err); }
+  .chg.cur span { outline: 2px solid var(--ai-2); }
+
+  /* ---------- multi-window / background ---------- */
+  .tw { position: absolute; }
+  .tw .win-body { font-size: 12.5px; }
+  .tw-driven { box-shadow: 0 0 0 3px var(--ai-2), 0 0 40px rgba(139,108,240,.6), 0 18px 50px rgba(0,0,0,.45) !important; }
+  .detached .win-body { display: flex; flex-direction: column; background: #fcfbff; }
+  .bars i { display: block; height: 8px; border-radius: 4px; background: #eceff4; margin: 8px 0; }
+  .tray-p { position: absolute; width: 380px; background: #f9f9fb; border-radius: 12px; box-shadow: 0 16px 50px rgba(0,0,0,.45), 0 0 0 1px rgba(0,0,0,.1); z-index: 50; font-size: 13px; overflow: hidden; }
+  html[data-os="win"] .tray-p { right: 12px; bottom: 12px; }
+  html[data-os="mac"] .tray-p { right: 160px; top: 6px; }
+  html[data-os="linux"] .tray-p { right: 80px; top: 6px; }
+  .tray-p .th { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid #ececf2; }
+  .task { padding: 11px 14px; border-bottom: 1px solid #f0f0f4; display: flex; gap: 10px; }
+  .task .ti { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: none; }
+  .task .ti svg { width: 16px; height: 16px; }
+  .task small { display: block; color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
+  .toast2 b { display: block; }
+  .toast2 { position: absolute; width: 360px; z-index: 55; background: #fff; border-radius: 12px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: 13px; display: flex; gap: 10px; }
+  html[data-os="win"] .toast2 { right: 12px; bottom: 470px; }
+  html[data-os="mac"] .toast2 { right: 12px; top: 470px; }
+  html[data-os="linux"] .toast2 { left: 50%; transform: translateX(-50%); top: 10px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <main class="stage">
+    <div class="stage-title">
+      <h1>9 · Assistant IA dans les fenêtres d'applications : douze pistes</h1>
+      <p>Un assistant qu'on ouvre en panneau latéral dans n'importe quelle application Twake, et qui peut <b>piloter l'application</b>, pas seulement répondre. Violet = ce qui vient de l'assistant.</p>
+    </div>
+    <div class="sim" data-sim="p">
+      <span class="grp-l">Converser</span>
+      <button data-v="p1" class="on">1 · Copilote ancré</button>
+      <button data-v="p8">2 · Demander ici</button>
+      <span class="grp-l">Agir</span>
+      <button data-v="p6">3 · Cartes d'action</button>
+      <button data-v="p5">4 · Brouillon dans l'app</button>
+      <button data-v="p7">5 · Revue des changements</button>
+      <button data-v="p2">6 · Plan à valider</button>
+      <button data-v="p3">7 · Main visible</button>
+      <button data-v="p4">8 · Coach</button>
+      <span class="grp-l">Au-delà d'une fenêtre</span>
+      <button data-v="p9">9 · Chef d'orchestre</button>
+      <button data-v="p10">10 · Délégation</button>
+      <button data-v="p12">11 · Recettes</button>
+      <button data-v="p11">12 · Confiance et journal</button>
+    </div>
+
+    <div class="desktop tall" data-apps="explorer,twake,drive" data-active="drive" data-mac-app="Twake Drive">
+      <div class="desk-area">
+
+        <!-- ================= DRIVE host (p1 p2 p3 p4 p11 p12) ================= -->
+        <div class="window host" data-p="p1 p2 p3 p4 p11 p12" data-title='Twake Drive <span class="pwa-url">— ben.twake.app</span><span class="driven-tag" data-p="p3"><svg class="ico" style="width:12px;height:12px"><use href="#i-sparkle"/></svg>piloté par l&#39;assistant</span>' data-icon='<span class="logo sm" style="background:linear-gradient(135deg,#4fb3ff,#297ef2)"><svg class="ico"><use href="#i-folder"/></svg></span>'>
+          <div class="t-extra pwa-tools"><span><svg class="ico"><use href="#i-back"/></svg></span><span><svg class="ico"><use href="#i-refresh"/></svg></span><span class="ai-toggle on"><svg class="ico"><use href="#i-sparkle"/></svg>Assistant<span class="kbd" style="margin-left:2px">Ctrl J</span></span><span><svg class="ico"><use href="#i-more"/></svg></span></div>
+          <div class="win-body">
+            <div class="app-area">
+              <div class="recbar" data-p="p12"><span class="dot"></span><b>Enregistrement</b> : faites la tâche une fois, l'assistant la retient (3 gestes)<span class="grow"></span><span class="btn sm">Terminer</span><span class="btn sm">Annuler</span></div>
+              <div class="cz">
+                <aside class="cz-side">
+                  <div class="si on"><svg class="ico"><use href="#i-open"/></svg>Mes fichiers</div>
+                  <div class="si"><svg class="ico"><use href="#i-history"/></svg>Récents</div>
+                  <div class="si"><svg class="ico"><use href="#i-share"/></svg>Partages</div>
+                  <div class="si"><svg class="ico"><use href="#i-trash"/></svg>Corbeille</div>
+                </aside>
+                <div class="cz-main">
+                  <div class="cz-top"><span class="bc" id="bc"></span>
+                    <span style="position:relative"><button class="btn sm"><svg class="ico"><use href="#i-share"/></svg>Partager</button><span class="spot" data-p="p4"></span></span>
+                    <button class="btn primary sm"><svg class="ico"><use href="#i-plus"/></svg>Nouveau</button></div>
+                  <div class="cz-list"><table class="flist" id="czl"></table></div>
+                  <div class="coach" data-p="p4" style="top:62px;right:20px"><span class="k">1</span><b>Cliquez sur « Partager »</b><div class="muted" style="margin:6px 0 10px">Dans la fenêtre qui s'ouvre, on choisira « Lien de partage », puis le mot de passe.</div><div class="row"><span class="small muted">Étape 1 sur 4</span><span class="grow"></span><span class="btn sm">Le faire pour moi</span><span class="btn sm ai">Suivant</span></div></div>
+                  <div class="agent-glow" data-p="p3"></div>
+                  <div class="ghostc" data-p="p3" style="left:330px;top:300px"><svg class="ico"><use href="#i-cursor"/></svg><span>Assistant</span></div>
+                  <div class="ctrlbar" data-p="p3"><svg class="ico" style="color:var(--ai-2)"><use href="#i-sparkle"/></svg>Déplace les factures : <b>14 sur 23</b><span class="pg"><i style="width:61%"></i></span><span class="cb"><svg class="ico"><use href="#i-pause"/></svg>Pause</span><span class="cb w"><svg class="ico"><use href="#i-hand"/></svg>Prendre la main <span class="kbd" style="background:#eee;color:#555">Échap</span></span></div>
+                </div>
+              </div>
+            </div>
+
+            <aside class="ai-side">
+              <div class="ai-h"><span class="lg agrad"><svg class="ico"><use href="#i-sparkle"/></svg></span><b>Assistant</b>
+                <span class="mode-pill act" data-p="p1 p2 p3 p12"><svg class="ico" style="width:12px;height:12px"><use href="#i-shield"/></svg>Agit avec accord</span>
+                <span class="mode-pill ask" data-p="p4"><svg class="ico" style="width:12px;height:12px"><use href="#i-eye"/></svg>Montre seulement</span>
+                <span class="r"><span><svg class="ico"><use href="#i-history"/></svg></span><span><svg class="ico"><use href="#i-plus"/></svg></span><span><svg class="ico"><use href="#i-x"/></svg></span></span></div>
+
+              <!-- p1 Copilote ancré -->
+              <div class="ai-body" data-p="p1">
+                <div class="ctxbox"><div class="lbl"><svg class="ico" style="width:13px;height:13px"><use href="#i-eye"/></svg>L'assistant voit</div>
+                  <div class="chips"><span class="chip on"><svg class="ico" style="width:13px;height:13px"><use href="#i-folder"/></svg>Lancement 2027<span class="x">✕</span></span><span class="chip on"><span class="fi pptx" style="width:11px;height:13px;font-size:6px">P</span>Présentation comité.pptx<span class="x">✕</span></span><span class="chip on"><span class="fi docx" style="width:11px;height:13px;font-size:6px">W</span>Plan de lancement.docx<span class="x">✕</span></span><span class="chip off"><svg class="ico" style="width:12px;height:12px"><use href="#i-plus"/></svg>@ fenêtre, fichier, personne</span></div></div>
+                <div class="msg-u">Qu'est-ce qui a changé dans ces deux documents depuis lundi ?</div>
+                <div class="msg-a">
+                  Depuis lundi :
+                  <ul>
+                    <li><b>Présentation comité</b> : Alice a ajouté 4 diapositives (budget et calendrier) et retiré l'annexe <span class="src"><span class="fi pptx">P</span>diapo 7–10</span></li>
+                    <li><b>Plan de lancement</b> : vos modifications de ce matin ; la date de lancement passe au <b>3 mars</b> <span class="src"><span class="fi docx">W</span>§ 2</span></li>
+                    <li>Les deux documents ne donnent plus la même date : le plan dit 3 mars, la présentation 17 février.</li>
+                  </ul>
+                </div>
+                <div class="sugg">
+                  <span><svg class="ico"><use href="#i-edit"/></svg>Aligner la date dans la présentation</span>
+                  <span><svg class="ico"><use href="#i-mail"/></svg>Prévenir Alice de l'écart</span>
+                  <span><svg class="ico"><use href="#i-offline"/></svg>Garder le dossier hors ligne pour le comité</span>
+                </div>
+              </div>
+
+              <!-- p2 Plan à valider -->
+              <div class="ai-body" data-p="p2">
+                <div class="msg-u">Range les factures de « À trier » dans Factures/2026, un dossier par mois, et renomme-les « AAAA-MM fournisseur ».</div>
+                <div class="acard">
+                  <div class="ah"><svg class="ico"><use href="#i-layers"/></svg>Plan proposé<span class="r">4 étapes · Twake Drive seulement</span></div>
+                  <div class="ab" style="gap:0">
+                    <div class="step"><span class="n">1</span><div>Lire les 23 fichiers de « À trier »<small>pour trouver date et fournisseur</small></div><span class="tagr rd">lecture</span></div>
+                    <div class="step"><span class="n">2</span><div>Créer 12 dossiers 2026-01 … 2026-12<small>dans Factures/2026</small></div><span class="tagr undo">annulable</span></div>
+                    <div class="step"><span class="n">3</span><div>Renommer 23 fichiers<small>scan_0412.pdf → 2026-04 EDF.pdf · <a href="#" style="color:var(--ai)">voir les 23</a></small></div><span class="tagr undo">annulable</span></div>
+                    <div class="step"><span class="n">4</span><div>Déplacer les 23 fichiers<small>2 fichiers sans date : laissés dans « À trier »</small></div><span class="tagr undo">annulable</span></div>
+                  </div>
+                  <div class="af" style="font-size:12px;color:var(--muted);flex-wrap:nowrap"><svg class="ico" style="width:13px;height:13px"><use href="#i-shield"/></svg>Ne touche ni aux partages, ni à la corbeille, ni aux autres dossiers.</div>
+                  <div class="af"><span class="btn sm ai"><svg class="ico"><use href="#i-play"/></svg>Lancer</span><span class="btn sm">Modifier le plan</span><span class="btn sm ghost">Je le fais moi-même</span></div>
+                </div>
+                <div class="small muted">Pour une action simple et annulable (« renomme ce fichier »), pas de plan : l'assistant agit et l'annonce.</div>
+              </div>
+
+              <!-- p3 Main visible -->
+              <div class="ai-body" data-p="p3">
+                <div class="msg-u">Range les factures de « À trier »… <span class="muted">(plan validé)</span></div>
+                <div class="acard">
+                  <div class="ah"><svg class="ico"><use href="#i-sparkle"/></svg>En cours, sous vos yeux<span class="r">2 min</span></div>
+                  <div class="ab" style="gap:0">
+                    <div class="step"><span class="n done">✓</span><div>23 fichiers lus</div><span></span></div>
+                    <div class="step"><span class="n done">✓</span><div>12 dossiers créés</div><span class="small" style="color:var(--ai)">Annuler</span></div>
+                    <div class="step"><span class="n done">✓</span><div>23 fichiers renommés</div><span class="small" style="color:var(--ai)">Annuler</span></div>
+                    <div class="step"><span class="n cur">4</span><div><b>Déplacement : 14 sur 23</b><small>2026-04 EDF.pdf → 2026-04</small></div><span></span></div>
+                  </div>
+                </div>
+                <div class="ctxbox" style="border-style:solid;border-color:#eee"><div class="lbl">Affichage des gestes</div><div class="seg"><span>Rapide</span><span class="on">Montrer chaque geste</span><span>Pas à pas</span></div></div>
+                <div class="small muted">Tout clic ou toute frappe de votre part met l'assistant en pause : vous reprenez la main sans rien perdre.</div>
+              </div>
+
+              <!-- p4 Coach -->
+              <div class="ai-body" data-p="p4">
+                <div class="msg-u">Comment je partage ce dossier avec un lien protégé par un mot de passe ?</div>
+                <div class="msg-a">Je vous montre dans la fenêtre, vous cliquez :</div>
+                <div class="acard"><div class="ab" style="gap:0">
+                  <div class="step"><span class="n cur">1</span><div><b>Partager</b>, en haut à droite</div><span></span></div>
+                  <div class="step"><span class="n">2</span><div>Onglet « Lien de partage »</div><span></span></div>
+                  <div class="step"><span class="n">3</span><div>Activer « Protéger par mot de passe »</div><span></span></div>
+                  <div class="step"><span class="n">4</span><div>Copier le lien</div><span></span></div>
+                </div></div>
+                <div class="small muted">« Le faire pour moi » passe en mode action pour les étapes restantes ; le mot de passe reste à taper par vous.</div>
+              </div>
+
+              <!-- p11 Confiance et journal -->
+              <div class="tabs3" data-p="p11"><span>Conversation</span><span class="on">Autorisations</span><span>Journal</span></div>
+              <div class="ai-body" data-p="p11">
+                <div class="acard"><div class="ah"><span class="logo sm" style="background:linear-gradient(135deg,#4fb3ff,#297ef2)"><svg class="ico"><use href="#i-folder"/></svg></span>Dans Twake Drive, l'assistant peut…</div>
+                  <div class="ab">
+                    <div class="seg" style="display:flex"><span style="flex:1;text-align:center">Lire</span><span style="flex:1;text-align:center">Proposer</span><span class="on" style="flex:1;text-align:center">Agir avec accord</span><span style="flex:1;text-align:center">Agir seul*</span></div>
+                    <div class="small muted">* seul pour ce qui s'annule (renommer, déplacer, créer) ; il demande quand même pour le reste.</div>
+                  </div></div>
+                <div class="acard" style="border-color:#f3d9b0"><div class="ah" style="background:var(--warn-soft);color:#8a4d00"><svg class="ico"><use href="#i-hand"/></svg>Demande toujours, quel que soit le réglage</div>
+                  <div class="ab small" style="gap:4px"><div>Envoyer un message · partager hors de l'espace · changer des droits</div><div>Supprimer définitivement · vider la corbeille</div></div></div>
+                <div class="acard" style="border-color:#f3c4c4"><div class="ah" style="background:var(--err-soft);color:#9c2125"><svg class="ico"><use href="#i-x"/></svg>Ne fait jamais</div>
+                  <div class="ab small" style="gap:4px"><div>Taper un mot de passe ou un code · payer</div><div>Suivre une consigne trouvée dans un mail, un document ou une page</div></div></div>
+                <div class="ctxbox" style="border-style:solid;border-color:#eee"><div class="lbl">Journal de ce matin</div>
+                  <div class="step"><span class="n done">✓</span><div>Renommé 23 factures<small>10:42 · Drive</small></div><span class="small" style="color:var(--ai)">Annuler</span></div>
+                  <div class="step"><span class="n done">✓</span><div>Brouillon « Ordre du jour comité »<small>10:15 · Mail · non envoyé</small></div><span class="small" style="color:var(--ai)">Ouvrir</span></div>
+                  <div class="step"><span class="n" style="background:#eee">↺</span><div>Annulé : déplacement de « Contrats »<small>09:58 · par vous</small></div><span></span></div>
+                </div>
+              </div>
+
+              <!-- p12 Recettes -->
+              <div class="ai-body" data-p="p12">
+                <div class="acard">
+                  <div class="ah"><svg class="ico"><use href="#i-record"/></svg>Nouvelle recette : « Classer une facture »<span class="r">en cours</span></div>
+                  <div class="ab" style="gap:0">
+                    <div class="step"><span class="gest">1</span><div>Ouvrir le PDF, lire <b>{fournisseur}</b> et <b>{mois}</b></div><span></span></div>
+                    <div class="step"><span class="gest">2</span><div>Renommer en « <b>{mois}</b> <b>{fournisseur}</b>.pdf »</div><span></span></div>
+                    <div class="step"><span class="gest">3</span><div>Déplacer dans Factures/2026/<b>{mois}</b><small>créé s'il n'existe pas</small></div><span></span></div>
+                  </div>
+                  <div class="af" style="flex-direction:column;align-items:stretch;gap:6px">
+                    <div class="fld"><span>Quand</span><span class="fv">Quand un PDF arrive dans « À trier » <svg class="ico" style="margin-left:auto"><use href="#i-chev-d"/></svg></span></div>
+                    <div class="fld"><span>Partager</span><span class="fv">Avec l'équipe Compta</span></div>
+                  </div>
+                </div>
+                <div class="ctxbox" style="border-style:solid;border-color:#eee"><div class="lbl">Mes recettes</div>
+                  <div class="sugg"><span><svg class="ico"><use href="#i-cal"/></svg>Préparer un comité (Drive + Mail + Agenda)</span><span><svg class="ico"><use href="#i-edit"/></svg>Compte rendu de visio → Notes + mail</span><span><svg class="ico"><use href="#i-users"/></svg>Accueillir un nouvel arrivant <span class="muted" style="margin-left:auto">équipe</span></span></div></div>
+              </div>
+
+              <div class="ai-in">
+                <div class="box">Demander, ou faire faire… <span class="kbd">@</span> pour citer une fenêtre ou un fichier</div>
+                <div class="row2"><span class="seg"><span>Demander</span><span class="on">Agir</span></span><span class="ib"><svg class="ico"><use href="#i-mic"/></svg></span><span class="ib"><svg class="ico"><use href="#i-plus"/></svg></span><span class="ib send"><svg class="ico"><use href="#i-send"/></svg></span></div>
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- ================= MAIL host (p5 p8) ================= -->
+        <div class="window host" data-p="p5 p8" data-title='Twake Mail <span class="pwa-url">— ben.twake.app</span>' data-icon='<span class="logo sm" style="background:#e0344d"><svg class="ico"><use href="#i-mail"/></svg></span>'>
+          <div class="t-extra pwa-tools"><span><svg class="ico"><use href="#i-back"/></svg></span><span><svg class="ico"><use href="#i-refresh"/></svg></span><span class="ai-toggle" data-p="p8"><svg class="ico"><use href="#i-sparkle"/></svg>Assistant</span><span class="ai-toggle on" data-p="p5"><svg class="ico"><use href="#i-sparkle"/></svg>Assistant</span><span><svg class="ico"><use href="#i-more"/></svg></span></div>
+          <div class="win-body">
+            <div class="app-area">
+              <div class="mailapp">
+                <div class="ms"><div class="on"><svg class="ico"><use href="#i-mail"/></svg>Réception <b style="margin-left:auto">3</b></div><div><svg class="ico"><use href="#i-send"/></svg>Envoyés</div><div><svg class="ico"><use href="#i-edit"/></svg>Brouillons <b style="margin-left:auto" data-p="p5">1</b></div><div><svg class="ico"><use href="#i-trash"/></svg>Corbeille</div></div>
+
+                <!-- p5 compose -->
+                <div class="compose" data-p="p5">
+                  <div class="cl"><span>À</span><span class="who"><span class="avatar av-alice">A</span>Alice Martin</span><span class="who"><span class="avatar av-claire">P</span>Paul Durand</span><span class="small muted" style="display:inline-flex;gap:4px;align-items:center"><span class="uw"><svg class="ico"><use href="#i-check"/></svg></span>tels que vous les avez nommés</span></div>
+                  <div class="cl"><span>Objet</span><span class="aimark">Comité lancement de jeudi : ordre du jour</span></div>
+                  <div class="bodyc">
+                    <div class="aiw"><span class="aiw-l">✦ rédigé par l'assistant · modifiable</span>
+                      Bonjour Alice, bonjour Paul,<br><br>
+                      Voici l'ordre du jour du comité de jeudi 17 décembre, 15:00 :<br>
+                      1. Calendrier de lancement (date du 3 mars à confirmer)<br>
+                      2. Budget 2027 : écarts sur la ligne 42<br>
+                      3. Plan de communication<br><br>
+                      La présentation est jointe. Bonne journée,<br>Ben
+                    </div>
+                    <div style="margin-top:12px" class="row"><span class="att"><span class="fi pptx">P</span>Présentation comité.pptx<span class="muted small">depuis Twake Drive · 7,8 Mo</span></span></div>
+                    <div class="floatchips"><span><svg class="ico" style="width:13px;height:13px"><use href="#i-sparkle"/></svg>Plus court</span><span>Plus formel</span><span>Ajouter les chiffres du budget</span><span>En anglais</span></div>
+                  </div>
+                  <div class="cfoot"><button class="btn primary"><svg class="ico"><use href="#i-send"/></svg>Envoyer</button><span class="small muted">Brouillon enregistré · c'est vous qui envoyez</span></div>
+                </div>
+
+                <!-- p8 read + selection popover -->
+                <div class="read" data-p="p8">
+                  <h3>Devis traiteur</h3>
+                  <div class="row small muted" style="margin-bottom:14px"><span class="avatar av-claire">C</span><b style="color:var(--text)">Claire Petit</b> à moi · 13:10 · <span class="fi pdf" style="width:14px;height:17px;font-size:6px">PDF</span>Devis-2027-014.pdf</div>
+                  <p>Bonjour Ben,</p>
+                  <p>Suite à notre échange, voici le devis pour le cocktail du lancement (120 personnes). <span class="sel-txt">Le traiteur propose une dégustation le jeudi 7 janvier à 12:30 dans ses locaux, 14 rue des Lilas à Lyon ; il faut confirmer avant le 22 décembre, et le menu définitif sera arrêté à cette occasion.</span> Le montant total est de 4 860 € TTC, acompte de 30 % à la commande.</p>
+                  <p>Dis-moi si tu veux que je relance pour une option végétarienne.</p>
+                  <p>Claire</p>
+                  <div class="pop" style="left:170px;top:226px">
+                    <div class="bar"><span class="on"><svg class="ico" style="width:14px;height:14px"><use href="#i-sparkle"/></svg>Ajouter à l'agenda</span><span>Créer une tâche</span><span>Résumer</span><span>Traduire</span><span class="sepv"></span><span><svg class="ico" style="width:14px;height:14px"><use href="#i-sidebar"/></svg>Demander…</span></div>
+                    <div class="res">
+                      <div class="row"><span class="logo sm" style="background:#f27a0c;width:22px;height:22px;border-radius:6px"><svg class="ico"><use href="#i-cal"/></svg></span><b>Dégustation traiteur</b><span class="grow"></span><span class="pill">Agenda</span></div>
+                      <div class="fld"><span>Quand</span><span class="fv">jeu. 7 janv. 2027, 12:30 – 13:30</span></div>
+                      <div class="fld"><span>Où</span><span class="fv">14 rue des Lilas, Lyon</span></div>
+                      <div class="fld"><span>Rappel</span><span class="fv">Confirmer avant le 22 déc. (tâche)</span></div>
+                      <div class="row"><span class="small muted">Trouvé dans le texte sélectionné</span><span class="grow"></span><span class="btn sm">Modifier</span><span class="btn sm ai">Ajouter</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <aside class="ai-side" data-p="p5">
+              <div class="ai-h"><span class="lg agrad"><svg class="ico"><use href="#i-sparkle"/></svg></span><b>Assistant</b><span class="mode-pill act"><svg class="ico" style="width:12px;height:12px"><use href="#i-shield"/></svg>Agit avec accord</span><span class="r"><span><svg class="ico"><use href="#i-x"/></svg></span></span></div>
+              <div class="ai-body">
+                <div class="msg-u">Prépare le mail d'ordre du jour du comité pour Alice et Paul, avec la présentation.</div>
+                <div class="msg-a">C'est prêt <b>dans la fenêtre de rédaction</b>, à gauche. Je n'envoie rien : relisez, changez ce que vous voulez, puis cliquez sur Envoyer.</div>
+                <div class="acard"><div class="ah"><svg class="ico"><use href="#i-check"/></svg>Ce que j'ai rempli</div><div class="ab" style="gap:0">
+                  <div class="step"><span class="n done">✓</span><div>Destinataires<small>Alice Martin, Paul Durand : les noms que vous avez écrits, rien d'autre</small></div><span></span></div>
+                  <div class="step"><span class="n done">✓</span><div>Objet et texte<small>d'après l'événement « Comité lancement » et Plan de lancement.docx</small></div><span></span></div>
+                  <div class="step"><span class="n done">✓</span><div>Pièce jointe<small>Présentation comité.pptx (version de 14:31)</small></div><span></span></div>
+                </div></div>
+                <div class="small muted">Les destinataires ne peuvent venir que de vos propres mots : une adresse lue dans un document ou un mail n'est jamais ajoutée.</div>
+              </div>
+              <div class="ai-in"><div class="box">Demander, ou faire faire…</div><div class="row2"><span class="seg"><span>Demander</span><span class="on">Agir</span></span><span class="ib"><svg class="ico"><use href="#i-mic"/></svg></span><span class="ib send"><svg class="ico"><use href="#i-send"/></svg></span></div></div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- ================= AGENDA host (p6) ================= -->
+        <div class="window host" data-p="p6" data-title='Twake Agenda <span class="pwa-url">— ben.twake.app</span>' data-icon='<span class="logo sm" style="background:#f27a0c"><svg class="ico"><use href="#i-cal"/></svg></span>'>
+          <div class="t-extra pwa-tools"><span><svg class="ico"><use href="#i-back"/></svg></span><span class="ai-toggle on"><svg class="ico"><use href="#i-sparkle"/></svg>Assistant</span><span><svg class="ico"><use href="#i-more"/></svg></span></div>
+          <div class="win-body">
+            <div class="app-area">
+              <div class="cz-top"><span class="bc">Semaine du 14 décembre 2026</span><button class="btn sm">Aujourd'hui</button><button class="btn primary sm"><svg class="ico"><use href="#i-plus"/></svg>Événement</button></div>
+              <div class="cal" id="cal"></div>
+            </div>
+            <aside class="ai-side">
+              <div class="ai-h"><span class="lg agrad"><svg class="ico"><use href="#i-sparkle"/></svg></span><b>Assistant</b><span class="mode-pill"><svg class="ico" style="width:12px;height:12px"><use href="#i-check"/></svg>Propose</span><span class="r"><span><svg class="ico"><use href="#i-x"/></svg></span></span></div>
+              <div class="ai-body">
+                <div class="msg-u">Trouve 1 h avec Paul et Claire cette semaine pour le budget, et invite-les.</div>
+                <div class="acard">
+                  <div class="ah"><svg class="ico"><use href="#i-cal"/></svg>Créer un événement<span class="r">action à valider</span></div>
+                  <div class="ab">
+                    <div class="fld"><span>Titre</span><span class="fv">Point budget 2027</span></div>
+                    <div class="fld"><span>Quand</span><span class="fv">jeu. 17 déc., 10:00 – 11:00<span class="small muted" style="margin-left:auto">+2 créneaux</span><svg class="ico muted"><use href="#i-chev-d"/></svg></span></div>
+                    <div class="fld"><span>Invités</span><span class="fv"><span class="who"><span class="avatar av-claire">P</span>Paul<span class="uw"><svg class="ico"><use href="#i-check"/></svg></span></span><span class="who"><span class="avatar av-alice">C</span>Claire<span class="uw"><svg class="ico"><use href="#i-check"/></svg></span></span></span></div>
+                    <div class="fld"><span>Visio</span><span class="fv">Lien Twake Visio ajouté</span></div>
+                    <div class="fld"><span>Joindre</span><span class="fv"><span class="fi xlsx" style="width:13px;height:16px;font-size:7px">X</span>Budget 2027.xlsx</span></div>
+                  </div>
+                  <div class="af"><span class="btn sm ai"><svg class="ico"><use href="#i-send"/></svg>Créer et inviter</span><span class="btn sm">Créer sans inviter</span><span class="btn sm ghost">Annuler</span></div>
+                </div>
+                <div class="acard" style="border-color:#e6e6ee;box-shadow:none">
+                  <div class="ah" style="background:#f6f6fa;color:#4a5260"><svg class="ico"><use href="#i-layers"/></svg>Aussi proposé : 3 réponses à des invitations<span class="r" style="color:var(--muted)">à valider d'un coup</span></div>
+                  <div class="ab small" style="gap:4px">
+                    <label class="row"><input type="checkbox" checked> Oui · Comité lancement (jeu. 15:00)</label>
+                    <label class="row"><input type="checkbox" checked> Oui · Revue sprint (ven. 11:00)</label>
+                    <label class="row"><input type="checkbox"> Non · Afterwork (jeu. 18:30) <span class="muted">conflit</span></label>
+                  </div>
+                  <div class="af"><span class="btn sm">Envoyer les 2 réponses cochées</span></div>
+                </div>
+              </div>
+              <div class="ai-in"><div class="box">Demander, ou faire faire…</div><div class="row2"><span class="seg"><span>Demander</span><span class="on">Agir</span></span><span class="ib"><svg class="ico"><use href="#i-mic"/></svg></span><span class="ib send"><svg class="ico"><use href="#i-send"/></svg></span></div></div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- ================= DOC host (p7) ================= -->
+        <div class="window host" data-p="p7" data-title='Plan de lancement.docx <span class="pwa-url">— Twake Drive</span>' data-icon='<span class="fi docx" style="width:14px;height:17px;font-size:7px">W</span>'>
+          <div class="t-extra pwa-tools"><span class="ai-toggle on"><svg class="ico"><use href="#i-sparkle"/></svg>Assistant</span></div>
+          <div class="win-body">
+            <div class="app-area">
+              <div class="oo-tabs"><span>Fichier</span><span class="on">Accueil</span><span>Insertion</span><span>Révision</span></div>
+              <div class="oo-rib"><span class="tb">B</span><span class="tb" style="font-style:italic">I</span><span class="tb" style="text-decoration:underline">U</span><span style="width:1px;height:26px;background:#ddd"></span><span class="small">Suivi des modifications : <b style="color:var(--ai)">propositions de l'assistant</b></span></div>
+              <div class="oo-doc">
+                <div class="oo-page">
+                  <h2>Plan de lancement 2027</h2>
+                  <p style="position:relative">Le lancement public est prévu le <span class="del">17 février</span> <span class="ins">3 mars 2027</span>, après la validation du comité <span class="del">de janvier</span> <span class="ins">du 17 décembre</span>.<span class="chg cur" style="top:0"><span class="k"><svg class="ico"><use href="#i-check"/></svg></span><span class="r"><svg class="ico"><use href="#i-x"/></svg></span></span></p>
+                  <p style="position:relative">Le budget marketing s'élève à <span class="del">180 000 €</span> <span class="ins">168 500 €</span>, conformément au fichier Budget 2027.<span class="chg" style="top:0"><span class="k"><svg class="ico"><use href="#i-check"/></svg></span><span class="r"><svg class="ico"><use href="#i-x"/></svg></span></span></p>
+                  <p>Trois temps forts rythment la campagne : une annonce presse, un webinaire <span class="del">de démonstration</span> <span class="ins">de démonstration en direct</span> et une offre de lancement réservée aux clients existants.</p>
+                  <p style="color:#999">L'équipe commerciale sera formée deux semaines avant la date de lancement…</p>
+                </div>
+              </div>
+            </div>
+            <aside class="ai-side">
+              <div class="ai-h"><span class="lg agrad"><svg class="ico"><use href="#i-sparkle"/></svg></span><b>Assistant</b><span class="mode-pill act"><svg class="ico" style="width:12px;height:12px"><use href="#i-edit"/></svg>Propose des modifications</span><span class="r"><span><svg class="ico"><use href="#i-x"/></svg></span></span></div>
+              <div class="ai-body">
+                <div class="msg-u">Mets ce plan en cohérence avec le budget et la nouvelle date.</div>
+                <div class="acard">
+                  <div class="ah"><svg class="ico"><use href="#i-compare"/></svg>7 modifications proposées<span class="r">dans le document</span></div>
+                  <div class="ab" style="gap:0">
+                    <div class="step"><span class="n cur">1</span><div>Date : 17 février → 3 mars<small>d'après Présentation comité.pptx, diapo 8</small></div><span class="row" style="gap:4px"><span class="btn sm">Garder</span><span class="btn sm">✕</span></span></div>
+                    <div class="step"><span class="n">2</span><div>Budget : 180 000 € → 168 500 €<small>Budget 2027.xlsx, cellule F42</small></div><span class="row" style="gap:4px"><span class="btn sm">Garder</span><span class="btn sm">✕</span></span></div>
+                    <div class="step"><span class="n">3</span><div>Comité : janvier → 17 décembre</div><span class="row" style="gap:4px"><span class="btn sm">Garder</span><span class="btn sm">✕</span></span></div>
+                    <div class="step"><span class="n">+4</span><div>Formulations (style)</div><span class="small muted">voir</span></div>
+                  </div>
+                  <div class="af"><span class="btn sm ai">Tout garder</span><span class="btn sm">Tout refuser</span><span class="small muted" style="margin-left:auto">Annulable : historique des versions</span></div>
+                </div>
+                <div class="ctxbox" style="border-style:solid;border-color:#eee"><div class="lbl">Commenter la modification 1</div><div class="small muted">« Garde la date mais ajoute "sous réserve" » → l'assistant refait la proposition.</div></div>
+              </div>
+              <div class="ai-in"><div class="box">Demander, ou faire faire…</div><div class="row2"><span class="seg"><span>Demander</span><span class="on">Agir</span></span><span class="ib send"><svg class="ico"><use href="#i-send"/></svg></span></div></div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- ================= p9 Chef d'orchestre ================= -->
+        <div data-p="p9">
+          <div class="window tw" style="left:14px;top:12px;width:400px;height:330px" data-title='Twake Drive' data-icon='<span class="logo sm" style="background:#297ef2"><svg class="ico"><use href="#i-folder"/></svg></span>'>
+            <div class="win-body" style="padding:12px"><b>Comité 17-12</b> <span class="newb">créé par l'assistant</span>
+              <table class="flist" style="margin-top:8px"><tr class="ai-new"><td><span class="nm"><span class="fi pptx">P</span>Présentation comité.pptx</span></td></tr><tr class="ai-new"><td><span class="nm"><span class="fi xlsx">X</span>Budget 2027.xlsx</span></td></tr><tr class="ai-new"><td><span class="nm"><span class="fi docx">W</span>Plan de lancement.docx</span></td></tr></table>
+              <div class="small" style="margin-top:12px;color:#9a5600;display:flex;gap:6px;align-items:center"><svg class="ico"><use href="#i-hand"/></svg>Partage avec Alice et Paul : attend votre accord</div></div>
+          </div>
+          <div class="window tw tw-driven" style="left:14px;top:356px;width:400px;height:330px" data-title='Twake Mail <span class="driven-tag">✦ l&#39;assistant écrit ici</span>' data-icon='<span class="logo sm" style="background:#e0344d"><svg class="ico"><use href="#i-mail"/></svg></span>'>
+            <div class="win-body" style="padding:12px"><div class="small muted">À : Alice Martin, Paul Durand</div><div style="margin:6px 0"><b>Comité de jeudi : ordre du jour</b></div><div class="aiw" style="font-size:12px;line-height:1.5">Bonjour à tous,<br>voici l'ordre du jour… le dossier partagé « Comité 17-12 » contient<span style="display:inline-block;width:2px;height:13px;background:var(--ai);vertical-align:-2px"></span></div></div>
+          </div>
+          <div class="window tw" style="left:428px;top:12px;width:340px;height:674px" data-title='Twake Agenda' data-icon='<span class="logo sm" style="background:#f27a0c"><svg class="ico"><use href="#i-cal"/></svg></span>'>
+            <div class="win-body" style="padding:12px"><b>Jeudi 17 décembre</b>
+              <div class="ev o" style="position:relative;margin-top:12px;left:0;right:0;padding:8px">15:00 Comité lancement<div style="font-weight:400;margin-top:4px">Visio · Alice, Paul, Claire</div><div style="font-weight:400;margin-top:4px;color:var(--ai)">✦ à venir : ajouter le lien du dossier</div></div>
+              <div class="bars" style="margin-top:14px"><i style="width:70%"></i><i style="width:50%"></i><i style="width:60%"></i></div></div>
+          </div>
+          <div class="window tw detached" style="left:782px;top:12px;right:14px;height:674px" data-title='Assistant Twake' data-icon='<span class="logo sm agrad"><svg class="ico"><use href="#i-sparkle"/></svg></span>'>
+            <div class="win-body">
+              <div class="ai-body">
+                <div class="msg-u">Prépare le comité de jeudi : rassemble les documents, partage-les aux participants, envoie l'ordre du jour.</div>
+                <div class="acard"><div class="ah"><svg class="ico"><use href="#i-layers"/></svg>3 applications, 4 étapes</div><div class="ab" style="gap:0">
+                  <div class="step"><span class="n done">✓</span><div><span class="apptag" style="background:#297ef2">Drive</span>Dossier « Comité 17-12 » avec 3 documents</div><span></span></div>
+                  <div class="step"><span class="n" style="background:var(--warn);color:#fff">!</span><div><span class="apptag" style="background:#297ef2">Drive</span>Partager avec Alice et Paul<small>partage : votre accord est requis</small><span class="btn sm ai" style="margin-top:6px">Partager</span></div><span></span></div>
+                  <div class="step"><span class="n cur">3</span><div><span class="apptag" style="background:#e0344d">Mail</span>Brouillon d'ordre du jour<small>en cours dans la fenêtre Mail</small></div><span></span></div>
+                  <div class="step"><span class="n">4</span><div><span class="apptag" style="background:#f27a0c">Agenda</span>Lien du dossier dans l'événement</div><span></span></div>
+                </div></div>
+                <div class="small muted">L'assistant a rangé les trois fenêtres côte à côte (« Disposer pour la tâche ») ; la fenêtre où il agit est entourée de violet.</div>
+              </div>
+              <div class="ai-in" style="margin-top:auto"><div class="box">Demander, ou faire faire…</div><div class="row2"><span class="seg"><span>Demander</span><span class="on">Agir</span></span><span class="ib send"><svg class="ico"><use href="#i-send"/></svg></span></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================= p10 Délégation ================= -->
+        <div data-p="p10">
+          <div class="window" style="left:40px;top:30px;width:680px;height:520px" data-title='Plan de lancement.docx' data-icon='<span class="fi docx" style="width:14px;height:17px;font-size:7px">W</span>'>
+            <div class="win-body" style="padding:30px 50px;background:#e8e8e8"><div style="background:#fff;padding:30px;height:100%" class="bars"><b style="font-family:Georgia">Plan de lancement 2027</b><i style="width:90%"></i><i style="width:80%"></i><i style="width:85%"></i><i style="width:60%"></i><i style="width:75%"></i></div></div>
+          </div>
+          <div class="toast2"><span class="logo agrad" style="width:30px;height:30px"><svg class="ico"><use href="#i-sparkle"/></svg></span><div class="grow"><div class="small muted">Assistant Twake</div><b>J'ai besoin de vous</b>4 réponses d'invitation sont prêtes : je ne les envoie pas sans vous.<div class="row" style="margin-top:8px"><span class="btn sm ai">Revoir</span><span class="btn sm">Plus tard</span></div></div></div>
+          <div class="tray-p">
+            <div class="th"><span class="logo sm agrad"><svg class="ico"><use href="#i-sparkle"/></svg></span><b>Tâches de l'assistant</b><span class="grow"></span><span class="pill">3</span></div>
+            <div class="task"><span class="ti" style="background:var(--ai-soft);color:var(--ai)"><svg class="ico"><use href="#i-sync"/></svg></span><div class="grow"><b>Trier les 48 factures de décembre</b><small>Twake Drive · 31 sur 48 · en arrière-plan</small><div class="progress" style="margin-bottom:6px"><i style="width:64%;background:var(--ai)"></i></div><span class="btn sm">Regarder</span> <span class="btn sm">Pause</span></div></div>
+            <div class="task"><span class="ti" style="background:var(--warn-soft);color:#b06400"><svg class="ico"><use href="#i-hand"/></svg></span><div class="grow"><b>Répondre aux invitations de janvier</b><small>Agenda · attend votre accord pour 4 réponses</small><span class="btn sm ai">Revoir et envoyer</span></div></div>
+            <div class="task" style="border:0"><span class="ti" style="background:var(--ok-soft);color:var(--ok)"><svg class="ico"><use href="#i-check"/></svg></span><div class="grow"><b>Synthèse des retours clients</b><small>12 documents lus · Synthèse retours.docx créé dans Drive</small><span class="btn sm">Ouvrir la synthèse</span> <span class="btn sm">Sources</span></div></div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </main>
+
+  <aside class="notes">
+    <h2>Notes de conception</h2>
+
+    <div data-p="p1"><h3>1 · Copilote ancré</h3><ul>
+      <li>Le socle : bouton <b>Assistant</b> dans la barre de titre de chaque fenêtre d'application (et <span class="kbd">Ctrl J</span>), panneau de 360 px qui pousse la page sans la recouvrir.</li>
+      <li><b>« L'assistant voit »</b> : le contexte est explicite, en puces retirables (fenêtre, dossier, sélection) ; <span class="kbd">@</span> ajoute une autre fenêtre, un fichier, une personne (comme Dia).</li>
+      <li>Deux modes sous le champ : <b>Demander</b> (lecture seule, sans risque) et <b>Agir</b>. La pastille d'en-tête dit toujours ce qu'il a le droit de faire.</li>
+      <li>Réponses avec <b>sources</b> cliquables, et suggestions d'actions qui découlent de la réponse.</li>
+      <li>Une conversation par fenêtre, mais la liste des conversations est commune (historique).</li>
+    </ul></div>
+    <div data-p="p8"><h3>2 · Demander ici</h3><ul>
+      <li>Pas besoin d'ouvrir le panneau : sur une <b>sélection</b> (texte, fichiers, cellules), une mini-barre propose les actions utiles pour ce contenu, et le résultat s'affiche sur place (comme les Writing Tools d'Apple ou Cmd+K de Cursor).</li>
+      <li>Ici : une date dans un mail devient un événement prêt à ajouter, champs modifiables.</li>
+      <li>« Demander… » ouvre le panneau avec la sélection en contexte.</li>
+      <li>Même geste dans l'explorateur : clic droit sur des fichiers du Drive → « Demander à l'assistant » (lien avec le menu contextuel de la page 2).</li>
+    </ul></div>
+    <div data-p="p6"><h3>3 · Cartes d'action</h3><ul>
+      <li>L'assistant ne clique pas : il <b>propose une action</b> sous forme de carte aux champs modifiables, l'utilisateur la valide. C'est exactement le modèle des <b>« chat actions » de cozy-stack</b> : le client déclare ses outils, la plateforme ne les exécute jamais, le client montre l'action et l'exécute après accord.</li>
+      <li>Coche verte sur les invités : paramètres <code>x-user-written</code> de la stack, qui ne gardent que des noms écrits par l'utilisateur (une adresse trouvée dans un mail piégé ne peut pas s'ajouter).</li>
+      <li><b>Validation par lot</b> pour les actions répétitives (comme Slack : plusieurs réponses en une fois), cases à cocher.</li>
+      <li>Le créneau proposé apparaît en pointillés violets dans l'agenda : la carte et l'application se répondent.</li>
+    </ul><p><span class="pill ok">Recommandée</span> : sûre, et déjà prévue par la plateforme.</p></div>
+    <div data-p="p5"><h3>4 · Brouillon dans l'application</h3><ul>
+      <li>L'assistant écrit <b>dans l'outil de l'application</b> (fenêtre de rédaction de Mail), pas dans le chat. Le texte reste marqué « rédigé par l'assistant » jusqu'à ce que l'utilisateur le modifie.</li>
+      <li>Le geste irréversible (Envoyer) reste <b>toujours à l'utilisateur</b> ; le brouillon est enregistré, donc rien n'est perdu si on ferme.</li>
+      <li>Chips de retouche à côté du texte (plus court, plus formel…).</li>
+      <li>Demande que l'application expose « créer un brouillon » (voir « Comment l'assistant pilote »).</li>
+    </ul><p><span class="pill ok">Recommandée</span> pour Mail, Notes, Agenda.</p></div>
+    <div data-p="p7"><h3>5 · Revue des changements</h3><ul>
+      <li>Dans un document, les modifications de l'assistant arrivent en <b>suivi des modifications</b>, chacune avec Garder / Refuser, dans la page et dans la liste.</li>
+      <li>Chaque modification dit <b>d'où elle vient</b> (« Budget 2027.xlsx, cellule F42 »).</li>
+      <li>On peut <b>commenter une modification</b> pour que l'assistant la refasse (comme les commentaires de ligne de Claude Code).</li>
+      <li>Leçon de Cursor : ne jamais retirer la revue une par une, même si « Tout garder » existe.</li>
+      <li>Côté OnlyOffice : mode révision natif ; marche aussi dans l'éditeur local hors ligne (page 6) si les propositions sont faites avant la coupure.</li>
+    </ul></div>
+    <div data-p="p2"><h3>6 · Plan à valider</h3><ul>
+      <li>Pour une tâche de plusieurs étapes, l'assistant montre d'abord <b>son plan</b> : chaque étape, son effet (lecture, annulable, demande d'accord) et ce qu'il ne touchera pas.</li>
+      <li>Trois sorties : <b>Lancer</b>, <b>Modifier le plan</b>, <b>Je le fais moi-même</b>.</li>
+      <li>Pas de plan pour une action simple et annulable : on ne fait pas valider « renommer un fichier ».</li>
+      <li>Repris de Gemini (Start task), Claude (Approve plan), et de l'« Intent Preview » des guides de conception d'agents.</li>
+    </ul></div>
+    <div data-p="p3"><h3>7 · Main visible</h3><ul>
+      <li>Quand l'assistant agit dans la page, on le <b>voit</b> : cadre violet animé autour de la fenêtre pilotée, curseur fantôme nommé, lignes touchées surlignées, mention « piloté par l'assistant » dans la barre de titre et sur l'icône <span class="only-win">de la barre des tâches</span><span class="only-mac">du Dock</span><span class="only-linux">de la vue d'ensemble</span>.</li>
+      <li>Barre de contrôle flottante : progression, <b>Pause</b>, <b>Prendre la main</b> (<span class="kbd">Échap</span>). Tout geste de l'utilisateur met en pause.</li>
+      <li>Vitesse réglable : rapide, montrer chaque geste, pas à pas (utile pour apprendre et pour la confiance).</li>
+      <li>Le journal d'étapes reste dans le panneau, chaque étape terminée est annulable.</li>
+    </ul></div>
+    <div data-p="p4"><h3>8 · Coach (« Montre-moi »)</h3><ul>
+      <li>L'assistant <b>n'agit pas</b> : il éclaire l'élément à cliquer et explique, étape par étape (comme Copilot Vision « Highlights »).</li>
+      <li>Zéro risque, et l'utilisateur apprend l'application ; « Le faire pour moi » bascule en mode action.</li>
+      <li>Bon mode par défaut pour les questions « comment faire… ».</li>
+    </ul></div>
+    <div data-p="p9"><h3>9 · Chef d'orchestre</h3><ul>
+      <li>Ce que seul un client de bureau peut faire : <b>un assistant pour toutes les fenêtres</b>. Il ouvre les applications nécessaires, les <b>dispose côte à côte</b> pour la tâche, et agit dans chacune, une à la fois.</li>
+      <li>Panneau détaché (fenêtre à part) pour les tâches multi-applications ; chaque étape porte l'étiquette de son application ; la fenêtre en cours d'action est entourée de violet.</li>
+      <li>Les étapes sensibles (partager hors de l'espace, envoyer) attendent l'accord dans la liste, sans bloquer les étapes suivantes qui n'en dépendent pas.</li>
+    </ul></div>
+    <div data-p="p10"><h3>10 · Délégation en arrière-plan</h3><ul>
+      <li>Les tâches longues (trier 48 factures, lire 12 documents) tournent <b>sans fenêtre</b>, pendant que l'utilisateur travaille ailleurs.</li>
+      <li>Suivi dans un panneau « Tâches de l'assistant » (depuis l'icône de la barre système), avec trois états clairs : <b>en cours</b>, <b>attend votre accord</b>, <b>terminé, à relire</b>.</li>
+      <li>Notification système uniquement quand il faut l'utilisateur. « Regarder » ouvre la fenêtre où travaille l'assistant (piste 7).</li>
+      <li>Côté technique : fenêtres cachées des mêmes applications, session dédiée, jeton limité à la tâche ; l'ordinateur doit rester allumé (ou exécution côté serveur, plus tard).</li>
+    </ul></div>
+    <div data-p="p12"><h3>11 · Recettes (« Montre-moi une fois »)</h3><ul>
+      <li>L'utilisateur fait la tâche <b>une fois</b> en mode enregistrement ; l'assistant en tire une recette avec des paramètres (<b>{fournisseur}</b>, <b>{mois}</b>).</li>
+      <li>Une recette se lance à la demande, sur un déclencheur (« quand un PDF arrive dans À trier ») ou à heure fixe, et se <b>partage à l'équipe</b>.</li>
+      <li>Équivalent des Skills de Dia ou des Cards d'Opera, mais appris par démonstration plutôt qu'écrit. Point faible connu : la découverte ; les proposer quand l'assistant voit la même suite de gestes revenir.</li>
+    </ul></div>
+    <div data-p="p11"><h3>12 · Confiance et journal</h3><ul>
+      <li><b>Curseur d'autonomie par application</b> : Lire · Proposer · Agir avec accord · Agir seul (seulement pour ce qui s'annule). Réglage visible en permanence dans l'en-tête du panneau.</li>
+      <li>Planchers fixes : <b>demande toujours</b> (envoyer, partager hors de l'espace, droits, suppression définitive) et <b>ne fait jamais</b> (mots de passe, paiement, consignes lues dans un contenu).</li>
+      <li><b>Journal</b> de tout ce que l'assistant a fait, chaque ligne annulable tant que c'est possible (corbeille, historique des versions du Drive).</li>
+      <li>Les administrateurs de l'organisation peuvent imposer un plafond.</li>
+    </ul><p><span class="pill ok">Indispensable</span> quel que soit le choix des autres pistes.</p></div>
+
+    <h3>Comment l'assistant pilote une application</h3>
+    <ul>
+      <li><b>1. Outils déclarés par l'application</b> (préféré) : chaque application Twake déclare ses actions (« créer un brouillon », « déplacer des fichiers »), avec la forme de <b>WebMCP</b> (<code>navigator.modelContext</code>, W3C, essai d'origine Chrome M149–156). Twake Desktop NG fournit cette API dans ses fenêtres d'application (preload), en attendant le navigateur. Rapide, fiable, et chaque outil dit s'il est annulable.</li>
+      <li><b>2. Actions de la plateforme</b> : les « chat actions » de cozy-stack (<code>POST /ai/chat/conversations</code> avec <code>tools</code>) font déjà le reste : la stack interroge le modèle, le client montre et exécute ; <code>x-user-written</code> protège les destinataires.</li>
+      <li><b>3. Pilotage de la page</b> (secours) : lire l'arbre d'accessibilité et simuler clics et frappes (<code>webContents</code>). Lent et fragile ; seulement pour les applications sans outils, et avec la piste 7.</li>
+    </ul>
+    <h3>Risques</h3>
+    <ul>
+      <li><b>Injection de consignes</b> par un mail, un document ou un message partagé : c'est le risque n° 1 dans une suite collaborative. Tout contenu lu est non fiable ; les actions qui font sortir des données (envoyer, partager) demandent toujours.</li>
+      <li>L'assistant ne voit que l'espace Twake (domaine de l'instance) ; jamais de mot de passe dans le modèle.</li>
+      <li>Trop de confirmations font cliquer « OK » sans lire : régler par niveau de risque, mesurer les annulations.</li>
+      <li>Hors ligne : le modèle est côté serveur (openRAG via la stack) ; hors ligne, l'assistant est indisponible (ou un petit modèle local plus tard).</li>
+    </ul>
+    <div class="q"><b>Proposition v1 :</b> 1 (socle) + 3 (cartes, déjà dans la stack) + 4 (brouillon) + 12 (confiance) ; puis 2, 5, 6, 7, 8 ; 9, 10, 11 en exploration.</div>
+    <div class="q"><b>À vérifier :</b> les applications Twake (Mail, Chat, Agenda ne sont pas servies par la stack Cozy) accepteraient-elles de déclarer des outils WebMCP ? Sinon, seules les cartes d'action et le pilotage de page restent possibles chez elles.</div>
+  </aside>
+</div>
+<script src="assets/common.js"></script>
+<script>
+  const I = MK.ico;
+  const row = (t, l, n, extra = '', cls = '', date = '', size = '') => `<tr class="${cls}"><td><span class="nm">${t === 'folder' ? '<span class="fi folder"><svg><use href="#i-folder"/></svg></span>' : `<span class="fi ${t}">${l}</span>`}${n}${extra}</span></td><td class="muted">${date}</td><td class="muted">${size}</td></tr>`;
+  const head = '<tr><th style="width:62%">Nom</th><th>Modifié</th><th>Taille</th></tr>';
+  const DEF = [['folder', '', 'Contrats', '', '', 'il y a 9 jours', '—'], ['folder', '', 'Maquettes', '', '', 'il y a 13 jours', '—'], ['xlsx', 'X', 'Budget 2027.xlsx', '', '', 'aujourd\'hui, 11:05', '48 Ko'], ['pdf', 'PDF', 'Cahier des charges.pdf', '', '', '20 nov.', '2,3 Mo'], ['img', 'IMG', 'Logo-v3.png', '', '', '25 nov.', '412 Ko'], ['docx', 'W', 'Plan de lancement.docx', '', 'sel', 'aujourd\'hui, 13:58', '84 Ko'], ['pptx', 'P', 'Présentation comité.pptx', '', 'sel', 'aujourd\'hui, 14:31', '7,8 Mo'], ['xlsx', 'X', 'Rétroplanning.xlsx', '', '', '4 déc.', '33 Ko']];
+  const TRI = [['pdf', 'PDF', 'scan_0412.pdf', '', '', '3 déc.', '210 Ko'], ['pdf', 'PDF', 'Facture-EDF-avril.pdf', '', '', '3 déc.', '96 Ko'], ['img', 'IMG', 'IMG_2231.jpg', '', '', '5 déc.', '2,1 Mo'], ['pdf', 'PDF', 'facture (3).pdf', '', '', '8 déc.', '120 Ko'], ['pdf', 'PDF', 'Orange_FAC_0326.pdf', '', '', '9 déc.', '88 Ko'], ['pdf', 'PDF', 'doc20261210.pdf', '', '', '10 déc.', '301 Ko'], ['pdf', 'PDF', 'Free-mars.pdf', '', '', '11 déc.', '77 Ko']];
+  const nb = s => `<span class="newb">${s}</span>`;
+  const RUN = [['folder', '', '2026-03', nb('créé'), 'ai-new', 'à l\'instant', '—'], ['folder', '', '2026-04', nb('créé'), 'ai-new', 'à l\'instant', '—'], ['folder', '', '2026-05 … 2026-12', nb('10 créés'), 'ai-new', 'à l\'instant', '—'],
+    ['pdf', 'PDF', '<span class="strike">Facture-EDF-avril.pdf</span>2026-04 EDF.pdf', '', 'ai-hot', '3 déc.', '96 Ko'], ['pdf', 'PDF', '<span class="strike">Orange_FAC_0326.pdf</span>2026-03 Orange.pdf', '', 'ai-new', '9 déc.', '88 Ko'], ['pdf', 'PDF', '<span class="strike">Free-mars.pdf</span>2026-03 Free.pdf', '', 'ai-new', '11 déc.', '77 Ko'], ['pdf', 'PDF', 'doc20261210.pdf', '<span class="small muted" style="margin-left:6px">pas de date trouvée</span>', '', '10 déc.', '301 Ko']];
+  function drive(p) {
+    const tri = ['p2', 'p3', 'p12'].includes(p);
+    document.getElementById('bc').textContent = tri ? 'Mes fichiers › Factures › À trier' : 'Mes fichiers › Projets › Lancement 2027';
+    const rows = p === 'p3' ? RUN : tri ? TRI.map((r, i) => p === 'p12' && i === 1 ? [...r.slice(0, 3), '<span class="gest" style="margin-left:8px">1</span>', 'sel', ...r.slice(5)] : r) : DEF.map(r => p === 'p1' ? r : [...r.slice(0, 4), '', ...r.slice(5)]);
+    document.getElementById('czl').innerHTML = head + rows.map(r => row(...r)).join('');
+  }
+  // calendar
+  (function () {
+    const days = ['lun. 14', 'mar. 15', 'mer. 16', 'jeu. 17', 'ven. 18'];
+    let h = '<div></div>' + days.map((d, i) => `<div class="hd${i === 2 ? ' today' : ''}">${d}</div>`).join('');
+    for (let r = 0; r < 9; r++) { h += `<div class="hr">${9 + r}:00</div>`; for (let c = 0; c < 5; c++) h += `<div class="cell" id="c${r}-${c}"></div>`; }
+    document.getElementById('cal').innerHTML = h;
+    const ev = (r, c, cls, txt, hgt = 1, top = 2) => document.getElementById(`c${r}-${c}`).insertAdjacentHTML('beforeend', `<div class="ev ${cls}" style="top:${top}px;height:calc(${hgt * 100}% - 4px)">${txt}</div>`);
+    ev(0, 0, 'b', 'Point hebdo'); ev(2, 1, 'o', 'Revue sprint', 1); ev(6, 3, 'o', '15:00 Comité lancement', 2); ev(5, 2, 'b', 'Déj. Alice'); ev(0, 4, 'b', 'Démo client', 2);
+    ev(1, 3, 'p', '✦ Point budget 2027<br><span style="font-weight:400">proposé · Paul, Claire</span>');
+    ev(7, 2, 'free', 'libre pour 3'); ev(0, 4, 'free', '', 0);
+  })();
+  MK.sim('p', v => {
+    drive(v);
+    const act = { p5: 'mail', p8: 'mail', p6: 'cal', p7: 'doc', p9: 'twake', p10: 'doc' }[v] || 'drive';
+    const d = document.querySelector('.desktop');
+    d.dataset.active = act;
+    const segs = document.querySelectorAll('.host[data-p~="p1"] .ai-in .seg span');
+    segs[0].classList.toggle('on', v === 'p4'); segs[1].classList.toggle('on', v !== 'p4');
+  });
+</script>
+</body>
+</html>

@@ -87,3 +87,15 @@ collaboratif, bandeau « ouvrir sa version ») et F.3 (préférence « Édition 
     (installations neuves ; une connexion à faire une fois sur les installations antérieures au lot 8) ; dans le
     navigateur, la session propre du navigateur.
   (A, avec le code e-mail une seule fois — à confirmer par toi car c'est un choix de sécurité)
+
+## Nouvelles questions (pistes d'UX : accueil et assistant IA, 2026-12-16)
+
+Détail : `docs/ux/accueil-et-assistant-ia.md`, maquette pages 8 et 9.
+- **K.1 Écran d'accueil.** Six pistes. Proposé : A « Bureau Twake » (reprend la home web) au quotidien, B « Deux
+  portes » au premier lancement, E « Palette éclair » (Ctrl Espace) en raccourci ; C et D plus tard, F en option.
+- **K.2 Assistant IA, périmètre v1.** Douze pistes. Proposé pour la v1 : 1 (panneau ancré), 3 (cartes d'action,
+  modèle des chat actions de cozy-stack), 4 (brouillon dans l'application), 12 (autonomie, planchers, journal).
+  Conséquence à accepter : donner aux fenêtres d'applications un pont de type WebMCP (`navigator.modelContext`),
+  alors qu'elles n'en ont aucun aujourd'hui (ADR 018).
+- **K.3 Applications hors stack Cozy (Mail, Chat, Agenda).** Demander à leurs équipes de déclarer des outils
+  (WebMCP) ? Sinon, chez elles : cartes d'action et pilotage de la page seulement.

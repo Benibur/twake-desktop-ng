@@ -690,3 +690,17 @@ Objectif : combler les écarts Windows (service `twake-vfs`, éditeur Office, fe
 - CI : test du cycle de vie du service instable sur GitHub (ETXTBSY probable) → lancement du service réessayé ; fausse
   alerte « jeton » dans la vérification Windows (liste des appareils connectés de Drive) → la vérification cherche des
   valeurs de jeton. Toutes les suites e2e vertes sur main ; VM Ubuntu 0.1.2612160036 (17/17), Windows 0.1.2612160030.
+
+## 2026-12-16 — Pistes d'UX : écran d'accueil et assistant IA
+
+- Demande de Ben : un accueil moins austère qui fasse comprendre les deux usages (synchro et applications), et une
+  dizaine de pistes pour un assistant IA en panneau latéral qui pilote les applications.
+- Maquette : page 8 `accueil.html` (6 pistes, × 4 états de synchro) et page 9 `assistant-ia.html` (12 pistes) ;
+  synthèse et recherche dans `docs/ux/accueil-et-assistant-ia.md` ; questions K.1-K.3.
+- Recherche faite sur les produits de décembre 2026 (Copilot, Gemini dans Chrome, Claude in Chrome, Atlas, Comet,
+  Dia, Notion, Slack, Linear, Cursor…) et WebMCP. Points saillants : Atlas déprécié, aperçu agentique d'Edge repris
+  par Copilot Cowork ; WebMCP en essai d'origine dans Chrome (M149-156), API encore mouvante.
+- Trouvaille côté plateforme : cozy-stack a déjà des « chat actions » (`docs/ai.md`) — le client déclare des outils,
+  la stack ne les exécute jamais, `x-user-written` protège les destinataires. C'est la base proposée pour la v1.
+- Vérifié : captures headless des 2 pages (pistes et états, 3 OS sur un échantillon), aucune erreur JS. Pas vérifié :
+  lecture du fond d'écran et des raccourcis de la home web avec nos jetons.

@@ -9,6 +9,8 @@
     ['conflit.html', '5 · Conflit'],
     ['onlyoffice.html', '6 · OnlyOffice'],
     ['applications.html', '7 · Applications'],
+    ['accueil.html', '8 · Accueil (pistes)'],
+    ['assistant-ia.html', '9 · Assistant IA (pistes)'],
   ];
   const OSES = [['win', 'Windows'], ['mac', 'macOS'], ['linux', 'Linux']];
 
@@ -80,6 +82,23 @@
  <symbol id="i-explorer" viewBox="0 0 22 20"><path fill="#f7c948" d="M1 4a2 2 0 0 1 2-2h5l2 2.2h9a2 2 0 0 1 2 2V16a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2Z"/><path fill="#e0a82e" d="M1 7.5h20V16a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2Z"/></symbol>
  <symbol id="i-finder" viewBox="0 0 16 16"><rect width="16" height="16" rx="3.5" fill="#3d9bf5"/><path d="M8 0h4.5A3.5 3.5 0 0 1 16 3.5v9a3.5 3.5 0 0 1-3.5 3.5H8Z" fill="#e8f3ff"/><path d="M8 0c-1 4-1.3 8-.2 16" stroke="#123" stroke-width=".7" fill="none"/><circle cx="4.5" cy="6" r=".8" fill="#123"/><circle cx="11.5" cy="6" r=".8" fill="#123"/><path d="M4 11c2.5 1.6 5.5 1.6 8 0" stroke="#123" stroke-width=".8" fill="none" stroke-linecap="round"/></symbol>
  <symbol id="i-nautilus" viewBox="0 0 16 16"><rect x="1" y="2" width="14" height="12" rx="2.5" fill="#62a0ea"/><rect x="1" y="5" width="14" height="9" rx="2" fill="#a4c8f4"/><rect x="5.5" y="7.5" width="5" height="1.4" rx=".7" fill="#1c71d8"/></symbol>
+ <symbol id="i-mail" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="1.8" y="3.3" width="12.4" height="9.4" rx="1.5"/><path d="m2.3 4.2 5.7 4.6 5.7-4.6"/></g></symbol>
+ <symbol id="i-cal" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="11" rx="1.6"/><path d="M2 6.6h12M5.3 1.6v2.8M10.7 1.6v2.8" stroke-linecap="round"/></g><rect x="4.4" y="8.6" width="2.4" height="2.2" rx=".4" fill="currentColor"/></symbol>
+ <symbol id="i-chat" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M2.2 3.8a1.6 1.6 0 0 1 1.6-1.6h8.4a1.6 1.6 0 0 1 1.6 1.6v5.6a1.6 1.6 0 0 1-1.6 1.6H7l-3.2 2.8V11h0a1.6 1.6 0 0 1-1.6-1.6Z"/></symbol>
+ <symbol id="i-sparkle" viewBox="0 0 16 16"><path fill="currentColor" d="M6.5 1.5 7.7 5a2 2 0 0 0 1.3 1.3l3.5 1.2-3.5 1.2a2 2 0 0 0-1.3 1.3L6.5 13.5 5.3 10a2 2 0 0 0-1.3-1.3L.5 7.5 4 6.3A2 2 0 0 0 5.3 5Z"/><path fill="currentColor" d="m12.5 9.5.6 1.6a1 1 0 0 0 .6.6l1.6.6-1.6.6a1 1 0 0 0-.6.6l-.6 1.6-.6-1.6a1 1 0 0 0-.6-.6l-1.6-.6 1.6-.6a1 1 0 0 0 .6-.6Z" opacity=".75"/></symbol>
+ <symbol id="i-send" viewBox="0 0 16 16"><path fill="currentColor" d="M1.6 2.2a.6.6 0 0 1 .8-.7l12 5.9a.7.7 0 0 1 0 1.2l-12 5.9a.6.6 0 0 1-.8-.7L3 8.6l6-.6-6-.6Z"/></symbol>
+ <symbol id="i-mic" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="5.6" y="1.6" width="4.8" height="8" rx="2.4"/><path d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.2"/></g></symbol>
+ <symbol id="i-cursor" viewBox="0 0 16 16"><path fill="currentColor" stroke="#fff" stroke-width="1" stroke-linejoin="round" d="M2.5 1.5 13 7.2l-4.6 1.2L6.2 13Z"/></symbol>
+ <symbol id="i-undo" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M5 3.2 2 6.2l3 3M2.4 6.2h7.1a4 4 0 0 1 0 8H6.5"/></symbol>
+ <symbol id="i-shield" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" d="M8 1.6 13.2 3.5v4c0 3.2-2.2 5.7-5.2 6.9-3-1.2-5.2-3.7-5.2-6.9v-4Z"/></symbol>
+ <symbol id="i-video" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="1.5" y="4" width="9" height="8" rx="1.5"/><path d="m10.5 7 4-2.2v6.4l-4-2.2"/></g></symbol>
+ <symbol id="i-image" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="1.8" y="2.5" width="12.4" height="11" rx="1.5"/><path d="m2.5 12 3.8-4 3 3 1.8-1.8 2.4 2.6"/></g><circle cx="10.8" cy="5.8" r="1.2" fill="currentColor"/></symbol>
+ <symbol id="i-eye" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.2 8s2.5-4.8 6.8-4.8S14.8 8 14.8 8s-2.5 4.8-6.8 4.8S1.2 8 1.2 8Z"/><circle cx="8" cy="8" r="2.2"/></g></symbol>
+ <symbol id="i-bolt" viewBox="0 0 16 16"><path fill="currentColor" d="M9.2 1 3 9h4.2L6.6 15 13 6.8H8.8Z"/></symbol>
+ <symbol id="i-layers" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 1.8 14.5 5 8 8.2 1.5 5Z"/><path d="m1.5 8 6.5 3.2L14.5 8M1.5 11l6.5 3.2 6.5-3.2"/></g></symbol>
+ <symbol id="i-sidebar" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="1.6"/><path d="M10 2.5v11"/></g></symbol>
+ <symbol id="i-record" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="3" fill="currentColor"/></symbol>
+ <symbol id="i-hand" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" d="M5.3 8V3.2a1 1 0 0 1 2 0V7M7.3 6.6V2.4a1 1 0 0 1 2 0V7M9.3 6.8V3.4a1 1 0 0 1 2 0V9c0 3-1.8 5.2-4.3 5.2-1.7 0-2.6-.8-3.6-2.3L2.2 9.8a1 1 0 0 1 1.6-1.1L5.3 10"/></symbol>
 </svg>`;
 
   function ico(id, cls = '') { return `<svg class="ico ${cls}"><use href="#i-${id}"/></svg>`; }
