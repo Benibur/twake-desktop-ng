@@ -1,0 +1,498 @@
+x2t-wasm: changes to ONLYOFFICE/core v10.0.0.169 (AGPL-3.0-only, Ascensio System SIA) to compile x2t to
+WebAssembly with emscripten. Applied by infra/x2t-wasm/build.sh with `patch -p1` on a clean checkout.
+Ported from CryptPad's onlyoffice-x2t-wasm v9.3.0+0 (commit 96886ff1, the last release built from
+ONLYOFFICE/core, v9.3.0.140; later CryptPad releases are built from Euro-Office), reduced to what 10.0 needs:
+  - project files: zlib, UnicodeConverter and CryptoPP are not linked twice, no minizip programs (main()),
+    no ICU .so (emscripten's ICU port), no boost_regex library, CssCalculator without Qt, text shaper kept;
+  - emscripten linker: no --disable-new-dtags, no --exclude-libs (CONFIG+=x2t_wasm);
+  - no HEIF (libheif/x265/libde265 are not built for wasm), no Fb2File in x2t (CryptPad), no local IPC (asio)
+    in kernel_network;
+  - htmlfile2.cpp: replace_all/EncodeXmlString renamed (duplicate symbols in a single wasm module);
+  - katana include (selector.h), pdf.bin read from the working directory, no process memory limit,
+    <cfloat> for DBL_MAX (libc++).
+The JS engine (doctrenderer) is replaced by infra/x2t-wasm/stubs/ (not part of this patch).
+
+diff -ruN a/Common/3dParty/boost/boost.pri b/Common/3dParty/boost/boost.pri
+--- a/Common/3dParty/boost/boost.pri	2026-10-11 14:54:04.000000000 +0000
++++ b/Common/3dParty/boost/boost.pri	2026-12-15 23:39:37.627049266 +0000
+@@ -48,6 +48,7 @@
+     core_boost_date_time:LIBS += -L$$CORE_BOOST_LIBS -llibboost_date_time$$BOOST_POSTFIX
+ } else {
+     core_boost_libs:LIBS += -L$$CORE_BOOST_LIBS -lboost_system -lboost_filesystem
+-    core_boost_regex:LIBS += -L$$CORE_BOOST_LIBS -lboost_regex
++    # CryptPad: Do not link boost_regex. It does not need to be linked.
++    core_boost_regex:LIBS += -L$$CORE_BOOST_LIBS #-lboost_regex
+     core_boost_date_time:LIBS += -L$$CORE_BOOST_LIBS -lboost_date_time
+ }
+diff -ruN a/Common/3dParty/html/css/CssCalculator.pri b/Common/3dParty/html/css/CssCalculator.pri
+--- a/Common/3dParty/html/css/CssCalculator.pri	2026-10-11 14:54:04.000000000 +0000
++++ b/Common/3dParty/html/css/CssCalculator.pri	2026-12-15 23:39:37.631049344 +0000
+@@ -1,3 +1,5 @@
++QT       -= core gui #  CryptPad: Build this without UI
++
+ INCLUDEPATH += $$PWD
+ DEPENDPATH += $$PWD
+ 
+diff -ruN a/Common/3dParty/html/css/src/CCssCalculator_Private.h b/Common/3dParty/html/css/src/CCssCalculator_Private.h
+--- a/Common/3dParty/html/css/src/CCssCalculator_Private.h	2026-10-11 14:54:04.000000000 +0000
++++ b/Common/3dParty/html/css/src/CCssCalculator_Private.h	2026-12-15 23:39:40.555104685 +0000
+@@ -7,7 +7,7 @@
+ #include <unordered_map>
+ #include "CElement.h"
+ #include "StyleProperties.h"
+-#include "../../katana-parser/src/katana.h"
++#include "../../katana-parser/src/selector.h"
+ 
+ #ifdef CSS_CALCULATOR_WITH_XHTML
+ #include "CCompiledStyle.h"
+diff -ruN a/Common/3dParty/icu/icu.pri b/Common/3dParty/icu/icu.pri
+--- a/Common/3dParty/icu/icu.pri	2026-10-11 14:54:04.000000000 +0000
++++ b/Common/3dParty/icu/icu.pri	2026-12-15 23:39:37.631049344 +0000
+@@ -21,8 +21,9 @@
+ core_linux {
+     INCLUDEPATH += $$PWD/$$CORE_BUILDS_PLATFORM_PREFIX/build/include
+ 
+-    LIBS        += $$PWD/$$CORE_BUILDS_PLATFORM_PREFIX/build/libicuuc.so.$$ICU_MAJOR_VER
+-    LIBS        += $$PWD/$$CORE_BUILDS_PLATFORM_PREFIX/build/libicudata.so.$$ICU_MAJOR_VER
++# CryptPad: Remove icu from dependencies, emscripten has a buildin libicu
++#    LIBS        += $$PWD/$$CORE_BUILDS_PLATFORM_PREFIX/build/libicuuc.so.$$ICU_MAJOR_VER
++#    LIBS        += $$PWD/$$CORE_BUILDS_PLATFORM_PREFIX/build/libicudata.so.$$ICU_MAJOR_VER
+ }
+ 
+ core_mac {
+diff -ruN a/Common/Network/network.pro b/Common/Network/network.pro
+--- a/Common/Network/network.pro	2026-10-11 14:54:04.000000000 +0000
++++ b/Common/Network/network.pro	2026-12-15 23:49:55.190739667 +0000
+@@ -52,10 +52,13 @@
+ }
+ 
+ # LOCAL IPC (loopback request-response).
+-INCLUDEPATH += $$PWD/../3dParty/socketio/socket.io-client-cpp/lib/asio/asio/include
+-HEADERS += $$PWD/WebSocket/include/localipc.h
+-SOURCES += $$PWD/WebSocket/src/localipc/localipc.cpp
+-core_linux:LIBS += -lpthread   # asio/std::thread (idempotent if websocket also added it)
++# x2t-wasm: no local IPC (asio, threads) in the WebAssembly converter
++!x2t_wasm {
++    INCLUDEPATH += $$PWD/../3dParty/socketio/socket.io-client-cpp/lib/asio/asio/include
++    HEADERS += $$PWD/WebSocket/include/localipc.h
++    SOURCES += $$PWD/WebSocket/src/localipc/localipc.cpp
++    core_linux:LIBS += -lpthread   # asio/std::thread (idempotent if websocket also added it)
++}
+ 
+ # DOWNLOAD/UPLOAD
+ include(./FileTransporter/filetransporter.pri)
+diff -ruN a/Common/base.pri b/Common/base.pri
+--- a/Common/base.pri	2026-10-11 14:54:04.000000000 +0000
++++ b/Common/base.pri	2026-12-15 23:39:57.467424771 +0000
+@@ -370,7 +370,8 @@
+ 	equals(TEMPLATE, app) {
+ 		QMAKE_LFLAGS += "-Wl,-rpath,\'\$$ORIGIN\'"
+ 		QMAKE_LFLAGS += "-Wl,-rpath,\'\$$ORIGIN/system\'"
+-		QMAKE_LFLAGS += -Wl,--disable-new-dtags
++		# x2t-wasm: --disable-new-dtags does not exist in the emscripten linker (wasm-ld)
++		!x2t_wasm:QMAKE_LFLAGS += -Wl,--disable-new-dtags
+ 
+ 		!disable_rpath_addon {
+ 			RUN_PATH_ADDON = $$(RUN_PATH_ADDON)
+@@ -592,6 +593,8 @@
+ 
+ 	core_mac:CONFIG += clang_no_exclude_libs
+ 	core_ios:CONFIG += clang_no_exclude_libs
++	# x2t-wasm: wasm-ld has no --exclude-libs
++	x2t_wasm:CONFIG += clang_no_exclude_libs
+ 
+ 	!clang_no_exclude_libs {
+ 		plugin:QMAKE_LFLAGS += -Wl,--exclude-libs,ALL
+diff -ruN a/Common/kernel.pro b/Common/kernel.pro
+--- a/Common/kernel.pro	2026-10-11 14:54:04.000000000 +0000
++++ b/Common/kernel.pro	2026-12-15 23:39:47.831242394 +0000
+@@ -50,12 +50,14 @@
+ PWD_ROOT_DIR = $$PWD
+ include(../Common/base.pri)
+ 
+-CONFIG += build_all_zlib build_zlib_as_sources
++# x2t-wasm (CryptPad): zlib is built once, in OfficeUtils, to avoid duplicate symbols when linking x2t
++# CONFIG += build_all_zlib build_zlib_as_sources
+ include(../OfficeUtils/OfficeUtils.pri)
+ 
+ include(../DesktopEditor/xml/xml.pri)
+ 
+-ADD_DEPENDENCY(UnicodeConverter)
++# x2t-wasm (CryptPad): UnicodeConverter is linked into x2t at the end, not here
++# ADD_DEPENDENCY(UnicodeConverter)
+ 
+ # CONFIG
+ HEADERS += ./kernel_config.h
+diff -ruN a/DesktopEditor/graphics/pro/freetype.pri b/DesktopEditor/graphics/pro/freetype.pri
+--- a/DesktopEditor/graphics/pro/freetype.pri	2026-10-11 14:54:04.000000000 +0000
++++ b/DesktopEditor/graphics/pro/freetype.pri	2026-12-15 23:39:37.631049344 +0000
+@@ -14,18 +14,19 @@
+ 	    $$OFFICEUTILS_PATH/src/zlib-1.2.11 \
+ 		$$OFFICEUTILS_PATH/src
+ 
+-    SOURCES += \
+-	    $$OFFICEUTILS_PATH/src/zlib-1.2.11/crc32.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/adler32.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/deflate.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inffast.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inflate.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inftrees.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/trees.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/zutil.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/uncompr.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/compress.c \
+-		$$OFFICEUTILS_PATH/src/zlib_addon.c
++# CryptPad: remove here to prevent duplicate symbols while linking
++#    SOURCES += \
++#	    $$OFFICEUTILS_PATH/src/zlib-1.2.11/crc32.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/adler32.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/deflate.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inffast.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inflate.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inftrees.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/trees.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/zutil.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/uncompr.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/compress.c \
++#		$$OFFICEUTILS_PATH/src/zlib_addon.c
+ 
+     CONFIG += config_zlip_image
+ }
+diff -ruN a/DesktopEditor/graphics/pro/raster.pri b/DesktopEditor/graphics/pro/raster.pri
+--- a/DesktopEditor/graphics/pro/raster.pri	2026-10-11 14:54:04.000000000 +0000
++++ b/DesktopEditor/graphics/pro/raster.pri	2026-12-15 23:41:33.669245608 +0000
+@@ -318,7 +318,8 @@
+ SOURCES += \
+ 	$$LIB_GRAPHICS_PRI_PATH/raster/PICT/PICFile.cpp
+ 
+-!build_xp {
++# x2t-wasm: no HEIF (libheif/x265/libde265 are not built for WebAssembly)
++!build_xp:!x2t_wasm {
+ 	CONFIG += support_heif
+ }
+ 
+@@ -391,18 +392,19 @@
+ 		$$OFFICEUTILS_PATH/src/zlib-1.2.11 \
+ 		$$OFFICEUTILS_PATH/src
+ 
+-	SOURCES += \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/crc32.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/adler32.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/deflate.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inffast.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inflate.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inftrees.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/trees.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/zutil.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/uncompr.c \
+-		$$OFFICEUTILS_PATH/src/zlib-1.2.11/compress.c \
+-		$$OFFICEUTILS_PATH/src/zlib_addon.c
++# CryptPad: Do not include zlib here, it is already included in the common module.
++#	SOURCES += \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/crc32.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/adler32.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/deflate.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inffast.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inflate.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/inftrees.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/trees.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/zutil.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/uncompr.c \
++#		$$OFFICEUTILS_PATH/src/zlib-1.2.11/compress.c \
++#		$$OFFICEUTILS_PATH/src/zlib_addon.c
+ 
+ 	CONFIG += config_zlip_image
+ }
+diff -ruN a/DesktopEditor/graphics/pro/textshaper.pri b/DesktopEditor/graphics/pro/textshaper.pri
+--- a/DesktopEditor/graphics/pro/textshaper.pri	2026-10-11 14:54:04.000000000 +0000
++++ b/DesktopEditor/graphics/pro/textshaper.pri	2026-12-15 23:39:40.563104834 +0000
+@@ -42,7 +42,8 @@
+ }
+ 
+ core_linux {
+-    build_gcc_less_5:CONFIG -= enable_support_shaper
++    # CryptPad: We want this to be enabled (TODO do we need this change?)
++    # build_gcc_less_5:CONFIG -= enable_support_shaper
+ }
+ 
+ enable_support_shaper {
+diff -ruN a/Fb2File/Fb2File.pro b/Fb2File/Fb2File.pro
+--- a/Fb2File/Fb2File.pro	2026-10-11 14:54:04.000000000 +0000
++++ b/Fb2File/Fb2File.pro	2026-12-15 23:39:40.563104834 +0000
+@@ -49,7 +49,9 @@
+ 
+ include($$CORE_ROOT_DIR/Common/3dParty/html/gumbo.pri)
+ 
+-ADD_DEPENDENCY(kernel, UnicodeConverter, graphics)
++# CryptPad: UnicodeConverter is linked in a later step. Do not link here.
++# ADD_DEPENDENCY(kernel, UnicodeConverter, graphics)
++ADD_DEPENDENCY(kernel, graphics)
+ 
+ CONFIG += core_boost_regex
+ include($$CORE_ROOT_DIR/Common/3dParty/boost/boost.pri)
+diff -ruN a/HtmlFile2/htmlfile2.cpp b/HtmlFile2/htmlfile2.cpp
+--- a/HtmlFile2/htmlfile2.cpp	2026-10-11 14:54:04.000000000 +0000
++++ b/HtmlFile2/htmlfile2.cpp	2026-12-15 23:39:40.567104912 +0000
+@@ -1411,7 +1411,7 @@
+ 	UpperRoman
+ };
+ 
+-void replace_all(std::wstring& s, const std::wstring& s1, const std::wstring& s2)
++void htmlfile2replace_all(std::wstring& s, const std::wstring& s1, const std::wstring& s2)
+ {
+ 	size_t pos = s.find(s1);
+ 	size_t l = s2.length();
+@@ -1558,18 +1558,18 @@
+ 	return false;
+ }
+ 
+-std::wstring EncodeXmlString(const std::wstring& s)
++std::wstring HtmlFile2EncodeXmlString(const std::wstring& s)
+ {
+ 	std::wstring sRes = s;
+ 
+-	replace_all(sRes, L"&", L"&amp;");
+-	replace_all(sRes, L"<", L"&lt;");
+-	replace_all(sRes, L">", L"&gt;");
+-	replace_all(sRes, L"\"", L"&quot;");
+-	replace_all(sRes, L"\'", L"&#39;");
+-	replace_all(sRes, L"\n", L"&#xA;");
+-	replace_all(sRes, L"\r", L"&#xD;");
+-	replace_all(sRes, L"\t", L"&#x9;");
++	htmlfile2replace_all(sRes, L"&", L"&amp;");
++	htmlfile2replace_all(sRes, L"<", L"&lt;");
++	htmlfile2replace_all(sRes, L">", L"&gt;");
++	htmlfile2replace_all(sRes, L"\"", L"&quot;");
++	htmlfile2replace_all(sRes, L"\'", L"&#39;");
++	htmlfile2replace_all(sRes, L"\n", L"&#xA;");
++	htmlfile2replace_all(sRes, L"\r", L"&#xD;");
++	htmlfile2replace_all(sRes, L"\t", L"&#x9;");
+ 
+ 	return sRes;
+ }
+@@ -1796,31 +1796,31 @@
+ 			if(!oParams->m_sBookTitle.empty())
+ 			{
+ 				sCore += L"<dc:title>";
+-				sCore += EncodeXmlString(oParams->m_sBookTitle);
++				sCore += HtmlFile2EncodeXmlString(oParams->m_sBookTitle);
+ 				sCore += L"</dc:title>";
+ 			}
+ 			if(!oParams->m_sAuthors.empty())
+ 			{
+ 				sCore += L"<dc:creator>";
+-				sCore += EncodeXmlString(oParams->m_sAuthors);
++				sCore += HtmlFile2EncodeXmlString(oParams->m_sAuthors);
+ 				sCore += L"</dc:creator>";
+ 			}
+ 			if(!oParams->m_sGenres.empty())
+ 			{
+ 				sCore += L"<dc:subject>";
+-				sCore += EncodeXmlString(oParams->m_sGenres);
++				sCore += HtmlFile2EncodeXmlString(oParams->m_sGenres);
+ 				sCore += L"</dc:subject>";
+ 			}
+ 			if(!oParams->m_sDate.empty())
+ 			{
+ 				sCore += L"<dcterms:created xsi:type=\"dcterms:W3CDTF\">";
+-				sCore += EncodeXmlString(oParams->m_sDate);
++				sCore += HtmlFile2EncodeXmlString(oParams->m_sDate);
+ 				sCore += L"</dcterms:created>";
+ 			}
+ 			if(!oParams->m_sDescription.empty())
+ 			{
+ 				sCore += L"<dc:description>";
+-				sCore += EncodeXmlString(oParams->m_sDescription);
++				sCore += HtmlFile2EncodeXmlString(oParams->m_sDescription);
+ 				sCore += L"</dc:description>";
+ 			}
+ 			if (!oParams->m_sLanguage.empty())
+@@ -2467,7 +2467,7 @@
+ 		{
+ 			std::wstring sName  = m_oLightReader.GetName();
+ 			if(sName == L"class")
+-				oNode.m_wsClass  = EncodeXmlString(m_oLightReader.GetText());
++				oNode.m_wsClass  = HtmlFile2EncodeXmlString(m_oLightReader.GetText());
+ 			else if(sName == L"id")
+ 			{
+ 				oNode.m_wsId = EncodeXmlString(m_oLightReader.GetText());
+diff -ruN a/OOXML/XlsxFormat/Worksheets/SheetData.cpp b/OOXML/XlsxFormat/Worksheets/SheetData.cpp
+--- a/OOXML/XlsxFormat/Worksheets/SheetData.cpp	2026-10-11 14:54:04.000000000 +0000
++++ b/OOXML/XlsxFormat/Worksheets/SheetData.cpp	2026-12-15 23:54:22.820078908 +0000
+@@ -33,6 +33,7 @@
+  * SPDX-License-Identifier: AGPL-3.0-only
+  */
+ 
++#include <cfloat> // x2t-wasm: DBL_MAX (not included transitively by libc++)
+ #include "../Workbook/Workbook.h"
+ 
+ #include "../Common.h"
+diff -ruN a/OfficeUtils/OfficeUtils.pri b/OfficeUtils/OfficeUtils.pri
+--- a/OfficeUtils/OfficeUtils.pri	2026-10-11 14:54:04.000000000 +0000
++++ b/OfficeUtils/OfficeUtils.pri	2026-12-15 23:39:40.571104985 +0000
+@@ -48,14 +48,13 @@
+     $$PWD/src/zlib-1.2.11 \
+     $$PWD/src
+ 
++# CryptPad: Remove c-files with a main() from the build to avoid duplicate symbols
+ SOURCES +=  \
+     $$PWD/src/OfficeUtils.cpp \
+     $$PWD/src/ZipBuffer.cpp \
+     $$PWD/src/ZipUtilsCP.cpp \
+     $$PWD/src/zlib_addon.c \
+     $$PWD/src/zlib-1.2.11/contrib/minizip/ioapi.c \
+-    $$PWD/src/zlib-1.2.11/contrib/minizip/miniunz.c \
+-    $$PWD/src/zlib-1.2.11/contrib/minizip/minizip.c \
+     $$PWD/src/zlib-1.2.11/contrib/minizip/mztools.c \
+     $$PWD/src/zlib-1.2.11/contrib/minizip/unzip.c \
+     $$PWD/src/zlib-1.2.11/contrib/minizip/zip.c \
+diff -ruN a/PdfFile/PdfFile.pro b/PdfFile/PdfFile.pro
+--- a/PdfFile/PdfFile.pro	2026-10-11 14:54:04.000000000 +0000
++++ b/PdfFile/PdfFile.pro	2026-12-15 23:39:40.575105062 +0000
+@@ -47,7 +47,8 @@
+ 
+ DEFINES += PDFFILE_USE_DYNAMIC_LIBRARY
+ 
+-ADD_DEPENDENCY(graphics, kernel, UnicodeConverter, kernel_network)
++# CryptPad: kernel & UnicodeConverter is linked in a later step. Do not link here.
++# ADD_DEPENDENCY(graphics, kernel, UnicodeConverter, kernel_network)
+ 
+ #CONFIG += use_openssl_hash
+ use_openssl_hash {
+@@ -145,7 +146,9 @@
+ # PdfWriter
+ DEFINES += CRYPTOPP_DISABLE_ASM \
+            NOMINMAX
+-LIBS += -L$$CORE_BUILDS_LIBRARIES_PATH -lCryptoPPLib
++# CryptPad: Do not link CryptoPPLib when building PdfFile. It is linked later.
++# This prevents duplicate symbol errors.
++LIBS += -L$$CORE_BUILDS_LIBRARIES_PATH # -lCryptoPPLib
+ 
+ core_linux {
+     DEFINES += HAVE_UNISTD_H \
+diff -ruN a/UnicodeConverter/UnicodeConverter.pro b/UnicodeConverter/UnicodeConverter.pro
+--- a/UnicodeConverter/UnicodeConverter.pro	2026-10-11 14:54:04.000000000 +0000
++++ b/UnicodeConverter/UnicodeConverter.pro	2026-12-15 23:39:40.575105062 +0000
+@@ -48,7 +48,8 @@
+ 
+ core_linux {    
+     QMAKE_LFLAGS += "-Wl,-rpath,\'\$$ORIGIN\'"
+-    QMAKE_LFLAGS += -Wl,--disable-new-dtags
++    # CryptPad: --disable-new-dtags does not exist in emscripten linker
++    # QMAKE_LFLAGS += -Wl,--disable-new-dtags
+ }
+ 
+ core_ios {
+diff -ruN a/X2tConverter/build/Qt/X2tConverter.pri b/X2tConverter/build/Qt/X2tConverter.pri
+--- a/X2tConverter/build/Qt/X2tConverter.pri	2026-10-11 14:54:04.000000000 +0000
++++ b/X2tConverter/build/Qt/X2tConverter.pri	2026-12-16 01:11:07.779504487 +0000
+@@ -160,7 +160,12 @@
+ 
+ #All dynamic libs
+ 
++x2t_wasm {
++    # x2t-wasm: no Fb2File (CryptPad); ooxmlsignature is passed on the link line
++    ADD_DEPENDENCY(graphics, kernel, UnicodeConverter, kernel_network, PdfFile, HtmlFile2, EpubFile, XpsFile, OFDFile, DjVuFile, doctrenderer, DocxRenderer, IWorkFile, HWPFile, StarMathConverter)
++} else {
+ ADD_DEPENDENCY(graphics, kernel, UnicodeConverter, kernel_network, Fb2File, PdfFile, HtmlFile2, EpubFile, XpsFile, OFDFile, DjVuFile, doctrenderer, DocxRenderer, IWorkFile, HWPFile, StarMathConverter, ooxmlsignature)
++}
+ 
+ #####################################################
+ # внешнее подключение сторонних библиотек
+diff -ruN a/X2tConverter/src/lib/html.h b/X2tConverter/src/lib/html.h
+--- a/X2tConverter/src/lib/html.h	2026-10-11 14:54:04.000000000 +0000
++++ b/X2tConverter/src/lib/html.h	2026-12-15 23:39:40.579105139 +0000
+@@ -36,7 +36,7 @@
+ 
+ #include "../../../Common/3dParty/pole/pole.h"
+ #include "../../../EpubFile/CEpubFile.h"
+-#include "../../../Fb2File/Fb2File.h"
++// #include "../../../Fb2File/Fb2File.h"
+ #include "../../../HtmlFile2/htmlfile2.h"
+ #include "../../../Common/3dParty/md/md2html.h"
+ #include "common.h"
+@@ -150,13 +150,15 @@
+ 	}
+ 	_UINT32 fb2docx_dir(const std::wstring& sFrom, const std::wstring& sTo, InputParams& params, ConvertParams& convertParams)
+ 	{
+-		CFb2File fb2File;
+-		fb2File.SetTmpDirectory(convertParams.m_sTempDir);
+-		return S_OK == fb2File.Open(sFrom, sTo) ? S_OK : AVS_FILEUTILS_ERROR_CONVERT;
++		// CFb2File fb2File;
++		// fb2File.SetTmpDirectory(convertParams.m_sTempDir);
++		// return S_OK == fb2File.Open(sFrom, sTo) ? S_OK : AVS_FILEUTILS_ERROR_CONVERT;
++		return 0;
+ 	}
+ 	_UINT32 fb2docx(const std::wstring& sFrom, const std::wstring& sTo, InputParams& params, ConvertParams& convertParams)
+ 	{
+-		return NSCommon::format2ooxml(sFrom, sTo, params, convertParams, L"docx", fb2docx_dir);
++		// return NSCommon::format2ooxml(sFrom, sTo, params, convertParams, L"docx", fb2docx_dir);
++		return 0;
+ 	}
+ 
+ 	// doct_bin => html
+@@ -222,18 +224,19 @@
+ 	// doct_bin -> fb2
+ 	_UINT32 doct_bin2fb(const std::wstring& sFrom, const std::wstring& sTo, InputParams& params, ConvertParams& convertParams)
+ 	{
+-		_UINT32 nRes = doct_bin2html_internal(sFrom, sTo, params, convertParams);
+-		if (0 != nRes)
+-			return nRes;
+-
+-		std::wstring sHtmlFile = combinePath(convertParams.m_sTempDir, L"index.html");
+-
+-		CFb2File fb2File;
+-		fb2File.SetTmpDirectory(convertParams.m_sTempDir);
+-		if (S_FALSE == fb2File.FromHtml(sHtmlFile, sTo, params.m_sTitle ? *params.m_sTitle : L""))
+-			nRes = AVS_FILEUTILS_ERROR_CONVERT;
++		// _UINT32 nRes = doct_bin2html_internal(sFrom, sTo, params, convertParams);
++		// if (0 != nRes)
++		// 	return nRes;
++
++		// std::wstring sHtmlFile = combinePath(convertParams.m_sTempDir, L"index.html");
++
++		// CFb2File fb2File;
++		// fb2File.SetTmpDirectory(convertParams.m_sTempDir);
++		// if (S_FALSE == fb2File.FromHtml(sHtmlFile, sTo, params.m_sTitle ? *params.m_sTitle : L""))
++		// 	nRes = AVS_FILEUTILS_ERROR_CONVERT;
+ 
+-		return nRes;
++		// return nRes;
++		return 0;
+ 	}
+ 	// doct_bin -> html
+ 	_UINT32 doct_bin2html(const std::wstring& sFrom, const std::wstring& sTo, InputParams& params, ConvertParams& convertParams)
+diff -ruN a/X2tConverter/src/lib/pdf_image.h b/X2tConverter/src/lib/pdf_image.h
+--- a/X2tConverter/src/lib/pdf_image.h	2026-10-11 14:54:04.000000000 +0000
++++ b/X2tConverter/src/lib/pdf_image.h	2026-12-15 23:39:40.583105212 +0000
+@@ -352,7 +352,7 @@
+ 
+ 		std::wstring sFileDir         = NSDirectory::GetFolderPath(sFrom);
+ 		std::wstring sImagesDirectory = combinePath(sFileDir, L"media");
+-		std::wstring sPdfBinFile      = combinePath(convertParams.m_sTempDir, L"pdf.bin");
++		std::wstring sPdfBinFile      = combinePath(sFileDir, L"pdf.bin");  // CryptPad: Load pdf.bin from from the workdir instead of tmp dir
+ 
+ 		NSDoctRenderer::CDoctrenderer oDoctRenderer(NULL != params.m_sAllFontsPath ? *params.m_sAllFontsPath : L"");
+ 		convertParams.InitDoctRenderer(&oDoctRenderer);
+diff -ruN a/X2tConverter/src/main.cpp b/X2tConverter/src/main.cpp
+--- a/X2tConverter/src/main.cpp	2026-10-11 14:54:04.000000000 +0000
++++ b/X2tConverter/src/main.cpp	2026-12-15 23:41:03.744679205 +0000
+@@ -33,7 +33,9 @@
+  * SPDX-License-Identifier: AGPL-3.0-only
+  */
+ 
++#ifndef __EMSCRIPTEN__ // x2t-wasm: no process limits in WebAssembly
+ #include "../../Common/3dParty/misc/proclimits.h"
++#endif
+ #include "../../DesktopEditor/common/StringExt.h"
+ #include "../../DesktopEditor/common/SystemUtils.h"
+ #include "ASCConverters.h"
+@@ -102,7 +104,7 @@
+ 	if (sMemoryLimit.empty())
+ 		sMemoryLimit = NSSystemUtils::gc_EnvMemoryLimitDefault;
+ 
+-#if !defined(_DEBUG) && !defined(__ANDROID__) && !defined(_IOS)
++#if !defined(_DEBUG) && !defined(__ANDROID__) && !defined(_IOS) && !defined(__EMSCRIPTEN__)
+ 	long long nMemoryLimit = 0;
+ 	if (!NSStringExt::FromHumanReadableByteCount(sMemoryLimit, nMemoryLimit) || nMemoryLimit <= 0)
+ 	{
