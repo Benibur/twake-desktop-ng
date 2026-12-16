@@ -35,6 +35,27 @@ Le sélecteur « État de la synchro » montre chaque piste dans quatre états :
 - L'état de la synchro est toujours visible et discret ; il ne prend de la place que quand il demande une action.
 - Le fond d'écran, les raccourcis et l'ordre des applications viennent de la home web : on personnalise une seule fois pour le web et le bureau.
 
+### Pistes orientées agents (page 8b, `maquette/accueil-agents.html`)
+
+Demande de Ben : avec l'IA, la workplace n'est plus un portail vers des applications mais **le moyen de collaborer
+avec des agents** ; les applications deviennent les outils des agents pour présenter et manipuler documents et
+informations. L'unité de travail devient la **mission**, l'utilisateur **confie, arbitre et relit**.
+
+| Piste | Idée | Ce qui existe déjà / ce qu'il faut |
+|---|---|---|
+| **G. Missions** | Tableau des missions : à cadrer (l'agent pose une question), en cours (ce qu'il fait, avec quels outils), à relire (des documents), terminées (y compris récurrentes). Une entrée unique « Que faut-il faire avancer ? ». | Exécution de tâches longues côté agent ; doctype « mission » à créer |
+| **H. Mon équipe, humains et agents** | Les agents présentés comme des collègues : rôle, périmètre, état, autonomie. On confie en **glissant un fichier, même depuis l'explorateur**, sur un agent. « Recruter un agent » remplace le Store. | Assistants cozy-stack (nom, `prompt`, dossier) ; glisser-déposer natif d'Electron |
+| **I. La Une** | Un journal du matin écrit par l'assistant : titre, données vivantes (graphique du tableur), ce que les agents ont fait cette nuit (annulable), décisions en attente, version audio. | RAG + agrégation des activités |
+| **J. Le parapheur** | Si les agents font, l'humain décide : file de ce qui attend un accord, avec aperçu, « pourquoi » (sources), « ce qui se passera », Approuver / Corriger / Refuser au clavier. Risques explicites (envoi externe, partage). | Chat actions de la stack (`x-user-written` signale l'adresse lue dans un mail) |
+| **K. Dossiers qui travaillent** | Un dossier du Drive reçoit un agent ; ce qu'on y dépose, **même depuis l'explorateur**, est lu, rangé, transformé en tâches ; les résultats reviennent en fichiers sur l'ordinateur. Consignes = fichier `Consignes.md` du dossier. | Assistant cozy-stack avec dossier comme base de connaissance (indexé par le RAG) ; manque l'exécution sur événement et les actions |
+| **L. Vues générées** | Une question fabrique un écran avec des blocs empruntés aux applications (cellules du tableur, fil de mails, agenda), chacun ouvrable dans son application ; une vue utile s'épingle et reste à jour. | Composants exposés par les applications (MCP Apps ou déclarations WebMCP) |
+
+Idées non dessinées : table de projet (canevas partagé humains + agents), machine à remonter le temps d'un projet,
+mode réunion (l'agent écoute la visio et alimente le parapheur).
+
+**Proposition :** K comme colonne vertébrale (c'est là que la synchro et les agents se rejoignent, et la stack a
+déjà l'essentiel), J et G comme vues de l'accueil, I en option ; H et L plus tard.
+
 ## 2. L'assistant IA en panneau latéral
 
 ### Ce qu'on a regardé (décembre 2026)
@@ -168,4 +189,5 @@ Trois niveaux, du plus fiable au moins fiable :
 - **K.2 Assistant.**
   - D'accord sur le périmètre v1 (pistes 1, 3, 4 et 12) ?
   - D'accord pour donner un pont WebMCP aux fenêtres d'applications ? Cela revient sur « aucun pont » de l'ADR 018.
+- **K.4 Accueil orienté agents.** K (dossiers qui travaillent) + J (parapheur) + G (missions) comme cible, à la place ou à la suite de A ?
 - **K.3 Applications hors stack (Mail, Chat, Agenda).** Faut-il demander à leurs équipes de déclarer des outils ? Sans cela, chez elles, il ne reste que les cartes d'action et le pilotage de page.

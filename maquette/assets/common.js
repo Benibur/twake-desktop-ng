@@ -10,6 +10,7 @@
     ['onlyoffice.html', '6 · OnlyOffice'],
     ['applications.html', '7 · Applications'],
     ['accueil.html', '8 · Accueil (pistes)'],
+    ['accueil-agents.html', '8b · Accueil agents'],
     ['assistant-ia.html', '9 · Assistant IA (pistes)'],
   ];
   const OSES = [['win', 'Windows'], ['mac', 'macOS'], ['linux', 'Linux']];

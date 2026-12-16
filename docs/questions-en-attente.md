@@ -124,3 +124,6 @@ Détail : `docs/ux/accueil-et-assistant-ia.md`, maquette pages 8 et 9.
   « Réessayer » (le service sait déjà le faire). (oui)
 - **L.3 Échange de deux noms** (a↔b) : le service passe par un nom temporaire `nom.twake-swap-<n>.ext`, visible une
   fraction de seconde par les autres appareils. (oui)
+- **K.4 Accueil orienté agents** (page 8b). Six pistes où l'on collabore avec des agents. Proposé : K « Dossiers qui
+  travaillent » (un dossier du Drive reçoit un agent, nourri même depuis l'explorateur) comme colonne vertébrale,
+  avec J « Parapheur » et G « Missions » comme vues de l'accueil ; I « La Une » en option. Remplace A à terme ?

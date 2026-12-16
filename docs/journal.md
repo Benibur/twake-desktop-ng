@@ -864,3 +864,7 @@ ordinaires (plus aucune marque) et chacun a aussi un test unitaire. Détail (cau
   au bout d'un certain temps (24 h ?) ; (2) l'interface affiche `failed_ops` mais n'a pas encore de bouton
   « Réessayer » (`ops.retry` existe côté service) ni de liste des modifications refusées ; (3) le nom temporaire
   `*.twake-swap-<n>.*` des échanges de noms convient-il ?
+- Second passage, à la demande de Ben (« la workplace devient le moyen de collaborer avec des agents ») : page 8b
+  `accueil-agents.html`, six pistes (missions, équipe humains + agents, La Une, parapheur, dossiers qui
+  travaillent, vues générées). Piste recommandée : les **dossiers qui travaillent**, qui s'appuient sur les
+  assistants de cozy-stack (prompt + dossier comme base de connaissance) et sur le Drive synchronisé. Question K.4.
