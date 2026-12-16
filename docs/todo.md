@@ -20,7 +20,12 @@ en parle.
 - [ ] **Polices libres** pour l'éditeur OnlyOffice embarqué (celles du Document Server incluent des
   polices Microsoft non redistribuables) ; régénérer l'index avec `allfontsgen`. Bloquant pour diffuser.
   → `prototypes/onlyoffice-local/NOTES.md`.
-- [ ] **x2t en WebAssembly compilé par nous** depuis ONLYOFFICE/core (celui de CryptPad dérive d'Euro-Office).
+- [x] **x2t en WebAssembly compilé par nous** depuis ONLYOFFICE/core (celui de CryptPad dérive d'Euro-Office) :
+  fait le 2026-12-16, x2t 10.0.0.169 (`bin/build x2t`, `infra/x2t-wasm/`). → `app/README-office.md` § 4 bis.
+- [ ] **Publier notre x2t.zip** (par ex. une release GitHub du dépôt) et renseigner `X2T.url` dans
+  `app/src/office/x2t.ts`, **avant de fusionner** le passage à notre x2t dans main : sans cela `fetch-x2t` (donc
+  la CI et `bin/build linux` sur une autre machine) ne trouve pas le zip. Recompiler à chaque montée de version du
+  Document Server de production. → `app/README-office.md` § 4 bis.
 - [ ] **Projet indépendant : API des sessions OnlyOffice dans cozy-stack** (état de session, clôture
   synchrone, provenance des versions, envoi qui reprend la session). Attentes spécifiées dans
   `specs/api-sessions-onlyoffice.md` ; à proposer à l'équipe cozy-stack.

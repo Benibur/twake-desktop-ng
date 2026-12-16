@@ -133,8 +133,8 @@ describe('helpers', () => {
     }
   });
   it('x2t version-matching rule', () => {
-    expect(x2tCompat('10.0.0-169', 'DOCY;v5')).toEqual({ ok: true, level: 'format' });
-    expect(x2tCompat('9.3.1', 'XLSY;v2')).toEqual({ ok: true, level: 'exact' });
+    expect(x2tCompat('10.0.0-169', 'DOCY;v5')).toEqual({ ok: true, level: 'exact' });
+    expect(x2tCompat('9.3.1', 'XLSY;v2')).toEqual({ ok: true, level: 'format' });
     expect(x2tCompat('10.0.0', 'DOCY;v6').ok).toBe(false);
     expect(x2tCompat('10.0.0', null).ok).toBe(false);
   });

@@ -617,3 +617,33 @@ aussi après application des changements retenus. Vérifié sur main fusionnée 
 l'app (77), `bin/e2e app-real`, `apps`, `office`, `app` : tout vert. CI verte après deux corrections (SC2155 dans
 `bin/e2e`, attente dans le test A.2). VM Ubuntu : paquet 0.1.2612151817 (17/17) ; VM Windows : 0.1.2612151811
 (13/13). Nouvelles questions G.1 à G.7 dans `questions-en-attente.md`.
+
+## 2026-12-16 (nuit) — x2t compilé par nous en WebAssembly (décision B.5)
+
+- Fait : `infra/x2t-wasm/` (image de la chaîne, `build.sh`, `versions.env`, `patches/core-wasm.patch`, `stubs/`,
+  `compare.mjs`) et `bin/build x2t`. x2t **10.0.0.169** compilé depuis ONLYOFFICE/core (même build que le Document
+  Server de la stack), ressource de l'appli `10.0.0.169+tdesk1` à la place du x2t 9.3.2+4 de CryptPad.
+  Compilation propre (volume vide) : 23 min 30 s sur 10 cœurs ; x2t.wasm 54,6 Mo (8,1 Mo en brotli), x2t.js 113 Ko.
+  Détail : `app/README-office.md` § 4 bis.
+- Méthode reprise de CryptPad **v9.3.0+0**, leur dernière version construite depuis ONLYOFFICE/core (9.3.0.140) ;
+  leurs versions 9.3.2 partent d'Euro-Office (CMake + vcpkg), inutilisables pour nous. Leur correctif a été
+  relu fichier par fichier et réduit : une partie de leur `base.pri` était un vieux fichier 8.3 gardé par erreur de
+  fusion, et leur ajout de sources à `DocxFormatLib.pro` les compilerait deux fois en 10.0.
+- Impasses : (1) core 10.0 a sorti libxml2 de l'arbre (`fetch.py`) et ajouté une IPC locale (asio) à
+  `kernel_network` → exclue pour wasm ; (2) OpenSSL : `./config` + `emmake make` (CryptPad) compile en fait avec
+  gcc (seuls les en-têtes servaient) → `emconfigure ./Configure linux-generic32` et `CROSS_COMPILE` vidé ;
+  (3) `wasm-opt -Os` : la passe `inlining-optimizing` a tourné plus d'1 h 20 sur une seule fonction sans finir
+  (trouvé avec `BINARYEN_PASS_DEBUG`) → `--one-caller-inline-max-function-size=200`, l'optimisation prend 1 à
+  2 min ; (4) qmake ajoute `-fPIC` aux bibliothèques statiques → retiré.
+- Vérifié : `infra/x2t-wasm/compare.mjs` sur 18 documents (jeu `small`, fixtures du prototype, fichiers de test de
+  core, docx avec image webp de CryptPad ; docx, xlsx, pptx, odt, odp, xls, ppt) : 17 convertis par les deux x2t,
+  format interne lu par l'autre build dans les deux sens, texte identique entre les deux et à l'original ;
+  `Example.docx` (formules, tests de core) échoue avec les deux (débordement de pile chez nous, accès mémoire hors
+  limites chez CryptPad). `bin/e2e office` avec notre x2t : 55/55 (125 conversions docx, xlsx, pptx dans les deux sens, la plus
+  longue 113 ms ; initialisation du module 0,3 s contre ~0,13 s pour celui de CryptPad). `pnpm test` : 77/77, `pnpm typecheck` propre.
+- Non vérifié : Windows (x2t pas encore dans l'installateur), conversions vers PDF/images (impossibles sans moteur
+  JS, comme chez CryptPad), rendu des polices (x2t ne reçoit toujours pas de polices).
+- Ouvert : **publier le zip** et renseigner `X2T.url` avant de fusionner dans main (sinon `fetch-x2t` échoue en CI)
+  → `docs/todo.md` ; recompiler à chaque montée de version du Document Server de production.
+- Place : image `tdesk-x2t-wasm:emsdk-4.0.11` 3,4 Go, volumes `tdesk-x2t-work` 3,2 Go et `tdesk-x2t-emcache`
+  0,8 Go (gardés pour les recompilations ; `docker volume rm` pour les libérer).

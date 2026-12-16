@@ -197,7 +197,8 @@ async function scAssets() {
     `build ${r.build.id} (api.js), ${r.files} fichiers, ${(r.bytes / 1e6).toFixed(0)} Mo dont ${r.fonts} polices, ${r.missing} absents, ${metrics.prefetchMs} ms → ${r.dir}`);
   check('polices venues du serveur (AllFonts.js), aucune police livrée avec l\'application', r.fonts > 50 && !sh('find', ['dist', 'vendor', '-iname', '*.ttf', '-o', '-iname', '*.otf']).length, `${r.fonts} polices dans le cache`);
   const x = await office('x2t');
-  check('x2t-wasm : ressource versionnée de l\'application', x.version === '9.3.2+4' && fs.existsSync(path.join(x.dir, 'x2t.wasm')), `${x.version}, formats ${x.formats.join(' ')}, ${x.dir}`);
+  const pinned = fs.readFileSync('src/office/x2t.ts', 'utf8').match(/version: '([^']+)'/)[1];
+  check('x2t-wasm : ressource versionnée de l\'application', x.version === pinned && fs.existsSync(path.join(x.dir, 'x2t.wasm')), `${x.version}, formats ${x.formats.join(' ')}, ${x.dir}`);
   const again = Date.now(); await office('prefetch', 'https://onlyoffice.cozy.tdesk.dev.sonadresse.com');
   check('2e passage : rien à retélécharger (cache par version)', Date.now() - again < 3000, `${Date.now() - again} ms`);
   await closeApp();
