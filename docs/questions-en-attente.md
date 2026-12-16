@@ -114,3 +114,13 @@ Détail : `docs/ux/accueil-et-assistant-ia.md`, maquette pages 8 et 9.
   vignette faite sur le poste). (oui)
 - **K.4 Mise à jour de la base locale (v4)** : les flux sont relus une fois depuis le début à la migration (quelques
   minutes pour 100 000 éléments), pour connaître favoris et références. (oui)
+
+## Nouvelles questions (corrections des bugs de synchro, 2026-12-16)
+
+- **L.1 Erreur serveur qui ne cesse pas** (5xx, 429) : la modification reste en attente et est réessayée indéfiniment
+  (au plus toutes les 10 min), état « Serveur Twake indisponible ». Proposition : au bout de **24 h**, la classer
+  « refusée par le serveur » (visible, avec « Réessayer »). (oui, 24 h)
+- **L.2 Écran des modifications refusées** : l'application affiche leur nombre ; ajouter la liste avec un bouton
+  « Réessayer » (le service sait déjà le faire). (oui)
+- **L.3 Échange de deux noms** (a↔b) : le service passe par un nom temporaire `nom.twake-swap-<n>.ext`, visible une
+  fraction de seconde par les autres appareils. (oui)
