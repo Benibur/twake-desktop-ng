@@ -69,6 +69,9 @@ collaboratif, bandeau « ouvrir sa version ») et F.3 (préférence « Édition 
   GitHub** du dépôt public `Benibur/twake-desktop-ng` (binaire AGPL, sources = `infra/x2t-wasm` + étiquettes ONLYOFFICE
   citées), adresse et empreinte sha512 inscrites dans `app/scripts/fetch-x2t.mjs`. Tant que ce n'est pas fait,
   l'application garde le x2t de CryptPad. (oui, release GitHub)
+  **Même question pour le paquet de polices libres** (`twake-fonts.zip`, 16 Mo, `bin/build fonts`, 2026-12-16) : tant
+  qu'il n'est pas publié, l'installateur Windows de la CI n'a pas les polices libres et l'éditeur hors ligne reprend
+  celles du serveur OnlyOffice (les paquets Linux construits sur le serveur les ont). (oui, même release GitHub)
 
 ## Nouvelle question (connexion automatique des applications, 2026-12-16)
 
