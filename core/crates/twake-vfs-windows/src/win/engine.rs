@@ -1060,7 +1060,8 @@ impl Engine {
         for round in 0..6 {
             // Edit locks of the office editor: hold back server changes to the files open in
             // the local editor; apply those held for files unlocked or edited since.
-            self.store.set_edit_locked(self.shared.edit_locks.locked().0);
+            self.store
+                .set_edit_locked(self.shared.edit_locks.locked().0);
             let (released, obsolete) = self.store.release_held()?;
             pulled += released.upserts + released.deletes;
             Self::remove_files(obsolete);
@@ -1159,7 +1160,10 @@ impl Engine {
             let copy_rel = join(dir_rel, &copy.name);
             let (from, to) = (self.abs(&orig.rel), self.abs(&copy_rel));
             if std::fs::symlink_metadata(&to).is_ok() {
-                tracing::warn!(path = copy_rel, "conflict copy: name taken on disk, retried later");
+                tracing::warn!(
+                    path = copy_rel,
+                    "conflict copy: name taken on disk, retried later"
+                );
                 continue;
             }
             let attrs = std::fs::symlink_metadata(&from)
@@ -1182,11 +1186,17 @@ impl Engine {
                 if ph.is_some()
                     && let Err(e) = cf::set_identity(&from, copy.ino)
                 {
-                    tracing::debug!(path = orig.rel, "conflict copy: relabel failed (in use?): {e:#}");
+                    tracing::debug!(
+                        path = orig.rel,
+                        "conflict copy: relabel failed (in use?): {e:#}"
+                    );
                     continue;
                 }
                 if let Err(e) = std::fs::rename(&from, &to) {
-                    tracing::debug!(path = orig.rel, "conflict copy: rename failed (in use?): {e}");
+                    tracing::debug!(
+                        path = orig.rel,
+                        "conflict copy: rename failed (in use?): {e}"
+                    );
                     if ph.is_some() {
                         let _ = cf::set_identity(&from, c.orig_ino);
                     }

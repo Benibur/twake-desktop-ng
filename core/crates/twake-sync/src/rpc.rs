@@ -215,10 +215,7 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
             json!(store.conflicts(true).map(|c| c.len()).unwrap_or(0)),
         );
         o.insert("paused".into(), json!(paused));
-        o.insert(
-            "edit_locks".into(),
-            json!(shared.edit_locks.len()),
-        );
+        o.insert("edit_locks".into(), json!(shared.edit_locks.len()));
         o.insert("offline".into(), json!(shared.net.recently_offline()));
         o.insert("metered".into(), json!(shared.net.metered()));
         o.insert(

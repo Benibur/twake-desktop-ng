@@ -59,8 +59,8 @@ pub struct Shared {
     tx: Mutex<Option<Sender<Wake>>>,
 }
 
-pub use twake_core::editlock::{EDIT_LEASE_S, EditLock};
 use twake_core::editlock::EditLocks;
+pub use twake_core::editlock::{EDIT_LEASE_S, EditLock};
 
 impl Shared {
     pub fn new(
