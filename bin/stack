@@ -9,6 +9,8 @@
 #                           (read-write) and claire (read-only), invitations accepted via Mailpit
 #   reset large             only (re)create the dedicated instance "large" and load 100 000 elements into it
 #                           (alice, bob and claire are left untouched)
+#   reset edge              only (re)create the dedicated, EMPTY instance "edge" (sync edge-case suite,
+#                           tests/core/edge.py: throwaway, never shared with another suite)
 #   reset win | ui | winui  only (re)create the dedicated instance "win" (Windows VM tests, lot 4), "ui"
 #                           (Electron UI e2e tests, lot 6: OAuth wizard) or "winui" (Windows product: installed
 #                           app, OAuth wizard in the Windows VM) and load the full "small" tree into
@@ -21,7 +23,8 @@
 #   cli <args…>             run `cozy-stack <args…>` inside the stack container
 # Instances: alice, bob, claire -> https://<name>.cozy.tdesk.dev.sonadresse.com (outside the SSO).
 # Extra instances: large (performance tests, dataset "large"), win (Windows VM, dataset "small"),
-# ui (UI e2e tests, dataset "small"), winui (Windows app in the VM, dataset "small"), created by `reset <name>` only.
+# ui (UI e2e tests, dataset "small"), winui (Windows app in the VM, dataset "small"), edge (sync edge cases, empty),
+# created by `reset <name>` only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
@@ -30,7 +33,7 @@ CONF_DIR="$HOME/.config/tdesk"
 ENV_FILE="$CONF_DIR/stack.env"
 DOMAIN_SUFFIX="cozy.tdesk.dev.sonadresse.com"
 INSTANCES=(alice bob claire)
-EXTRA_INSTANCES=(large win ui winui)  # created on demand by `reset <name>`, never by a plain `reset`
+EXTRA_INSTANCES=(large win ui winui edge)  # created on demand by `reset <name>`, never by a plain `reset`
 dc() { docker compose -f infra/stack/compose.yml --env-file "$ENV_FILE" "$@"; }
 rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
 need_env() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/stack init' first." >&2; exit 1; }; }
@@ -78,7 +81,7 @@ case "$cmd" in
   reset)
     need_env
     dataset="${1:-small}"
-    if [ "$dataset" = win ] || [ "$dataset" = ui ] || [ "$dataset" = winui ]; then
+    if [ "$dataset" = win ] || [ "$dataset" = ui ] || [ "$dataset" = winui ] || [ "$dataset" = edge ]; then
       # Dedicated instance for the Windows VM (lot 4) or the UI tests (lot 6): only this one is
       # destroyed and recreated.
       wait_stack
@@ -90,6 +93,7 @@ case "$cmd" in
         --email "$dataset@example.invalid" --public-name "$name" --passphrase "$(envval "PASSWORD_$dataset")" >/dev/null
       cli features flags --domain "$d" '{"drive.office.enabled": true, "drive.office.write": true}' >/dev/null
       echo "instance $d recreated"
+      [ "$dataset" != edge ] || exit 0   # empty: the edge-case suite creates what it needs
       cli files import --domain "$d" --from /datasets/small/tree --to /
       echo "dataset small loaded into $d"
       exit 0
@@ -145,5 +149,5 @@ print(json.dumps({"version": 1, "instance": sys.argv[1], "client_id": c["client_
   "registration_access_token": c.get("registration_access_token", ""), "access_token": sys.argv[3], "refresh_token": sys.argv[4],
   "scope": sys.argv[5], "updated_at": time.time()}))' "https://$d" "$client" "$tok" "$ref" "$*"
     ;;
-  *) sed -n '2,23p' "$0" ;;
+  *) sed -n '2,26p' "$0" ;;
 esac

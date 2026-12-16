@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Twake Desktop NG — umbrella test runner (docs/tests/conventions.md, catalogue: docs/tests/catalogue.md).
+# Usage: bin/test fast              lint + unit tests (Rust cargo test + clippy, app typecheck + Vitest); ~3 min
+#        bin/test core              sync engine against the test stack (tests/core/run.sh groups + edge cases)
+#        bin/test e2e               Electron end-to-end suites (bin/e2e app, app-real, office, apps)
+#        bin/test all               fast + core + e2e (about 25-40 min)
+#        bin/test <suite>...        named suites (see `bin/test list`), e.g. bin/test rust-unit core-edge
+#        bin/test list              suites, group, what they need
+# Heavy suites (test stack, FUSE containers, network cuts) take `flock /tmp/tdesk-e2e.lock` one by one, so
+# parallel agents / sessions queue instead of fighting over the stack and the CPU. TDESK_TEST_NO_LOCK=1 when
+# the caller already holds the lock.
+# Logs: $TDESK_TEST_OUT (default /tmp/tdesk-test-$USER)/<suite>.log ; suite outputs in <suite>.out/.
+# A summary table (suite, result, duration, log) is printed at the end; exit code = number of failed suites.
+# Never in `all` (by name only): core-revoke (destructive: `bin/stack reset sharing` after), core-bigfile
+# (2 GiB), core-keyring, e2e-temoin. Not here at all: VM suites (bin/deploy-vms, bin/deploy-windows --checks,
+# tests/windows/run_tests.py) and the Nautilus suite: see the catalogue.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 2
+ROOT="$PWD"
+[ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
+OUTDIR="${TDESK_TEST_OUT:-/tmp/tdesk-test-$(id -un)}"
+mkdir -p "$OUTDIR"; chmod 700 "$OUTDIR"   # suite outputs hold OAuth tokens
+LOCK=/tmp/tdesk-e2e.lock
+
+# name | group | heavy (needs the lock) | description
+SUITES="
+lint|fast|0|shellcheck of the scripts, Python syntax of the test helpers, JSON validity
+rust-unit|fast|0|cargo test (twake-core, twake-sync) in tdesk-rust:22.04
+rust-clippy|fast|0|cargo clippy -D warnings (Linux) in tdesk-rust:22.04
+app-unit|fast|0|app: tsc typecheck + Vitest unit tests
+core|core|1|tests/core/run.sh: read (alice), write, tree, conflicts, cache, sharing (claire, bob)
+core-names|core|1|ONLY=names: Unicode, case, Windows-only names (claire)
+core-recovery|core|1|ONLY=recovery: crash leftovers, Récupérés (claire)
+core-editlock|core|1|ONLY=editlock: item.info, edit lock, keep fresh (claire)
+core-nm|core|1|ONLY=nm: NetworkManager offline / metered (claire)
+core-inval|core|1|ONLY=inval: kernel cache invalidation measure (claire)
+core-drives|core|1|ONLY=drives: moves across shared drives (dataset sharing)
+core-edge|core|1|ONLY=edge: sync edge cases EDGE-* (instance edge, bin/stack reset edge)
+e2e-app|e2e|1|bin/e2e app: wizard (instance ui), tray, panel, prefs, conflicts, first run
+e2e-app-real|e2e|1|bin/e2e app-real: UI + client on the real twake-sync (instance ui)
+e2e-office|e2e|1|bin/e2e office: embedded editor online/offline/switch (claire)
+e2e-apps|e2e|1|bin/e2e apps: Twake apps in windows, Drive offline (alice)
+core-keyring|extra|1|ONLY=keyring: account in the Secret Service + refresh (instance ui)
+core-bigfile|extra|1|ONLY=bigfile: streamed 2 GiB upload (SIZE_MB to change; disk-backed output)
+core-revoke|extra|1|ONLY=revoke: DESTRUCTIVE for dataset sharing (bin/stack reset sharing after)
+e2e-temoin|extra|1|bin/e2e temoin: harness self-test
+"
+
+field() { echo "$SUITES" | awk -F'|' -v n="$1" -v f="$2" '$1 == n { print $f }'; }
+names_of() { echo "$SUITES" | awk -F'|' -v g="$1" 'NF > 1 && ($2 == g || g == "*") { print $1 }'; }
+
+rust() { docker run --rm -v "$ROOT:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core tdesk-rust:22.04 "$@"; }
+deps() { [ -d node_modules/.pnpm ] && [ -d app/node_modules ] || pnpm install --frozen-lockfile; }
+core() { CORE_TEST_NAME="tdesk-test-$1-$$" ONLY="${2:-}" tests/core/run.sh "$OUTDIR/$1.out"; }
+
+run_suite() {
+  case "$1" in
+    lint)
+      docker run --rm -v "$ROOT:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm \
+        bin/vm-windows bin/build bin/publish bin/deploy-vms bin/deploy-windows bin/test infra/datasets/small/load.sh \
+        infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh tests/core/run.sh \
+        tests/core/edge-in-container.sh || return 1
+      # Syntax only (compile() writes no __pycache__ into the tree).
+      python3 -c 'import glob; [compile(open(f, encoding="utf-8").read(), f, "exec") for f in glob.glob("tests/**/*.py", recursive=True) + glob.glob("app/tests/**/*.py", recursive=True)]' || return 1
+      python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('**/*.json', recursive=True) if 'node_modules' not in f and '/target/' not in f]"
+      ;;
+    rust-unit) rust cargo test ;;
+    rust-clippy) rust cargo clippy --release -p twake-core -p twake-sync -- -D warnings ;;
+    app-unit) deps && pnpm --filter twake-desktop-ng-app typecheck && pnpm --filter twake-desktop-ng-app test ;;
+    core) core core ;;
+    core-names|core-recovery|core-editlock|core-nm|core-inval|core-drives|core-edge|core-keyring|core-bigfile|core-revoke)
+      core "$1" "${1#core-}" ;;
+    e2e-app) bin/e2e app "$OUTDIR/$1.out" ;;
+    e2e-app-real) bin/e2e app-real "$OUTDIR/$1.out" ;;
+    e2e-office) bin/e2e office "$OUTDIR/$1.out" ;;
+    e2e-apps) bin/e2e apps "$OUTDIR/$1.out" ;;
+    e2e-temoin) bin/e2e temoin "$OUTDIR/$1.out" ;;
+    *) echo "unknown suite: $1" >&2; return 2 ;;
+  esac
+}
+
+case "${1:-help}" in
+  list)
+    printf '%-14s %-6s %-5s %s\n' suite group lock description
+    echo "$SUITES" | awk -F'|' 'NF > 1 { printf "%-14s %-6s %-5s %s\n", $1, $2, ($3 == 1 ? "yes" : "no"), $4 }'
+    exit 0 ;;
+  fast|core|e2e) mapfile -t TODO < <(names_of "$1") ;;
+  all) mapfile -t TODO < <(names_of fast; names_of core; names_of e2e) ;;
+  help|-h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+  *) TODO=("$@") ;;
+esac
+for s in "${TODO[@]}"; do [ -n "$(field "$s" 1)" ] || { echo "unknown suite: $s (bin/test list)" >&2; exit 2; }; done
+
+declare -a RES=()
+fails=0
+for s in "${TODO[@]}"; do
+  log="$OUTDIR/$s.log"
+  echo "▶ $s — $(field "$s" 4)"
+  t0=$(date +%s)
+  if [ "$(field "$s" 3)" = 1 ] && [ "${TDESK_TEST_NO_LOCK:-0}" != 1 ]; then
+    [ -e "$LOCK" ] || : > "$LOCK"
+    # The lock is held for this suite only: other sessions can slip in between two suites.
+    ( flock 9; run_suite "$s" ) 9>>"$LOCK" > "$log" 2>&1; rc=$?
+  else
+    run_suite "$s" > "$log" 2>&1; rc=$?
+  fi
+  dt=$(( $(date +%s) - t0 ))
+  # Counts from the suites' own summaries, when they print one.
+  detail=$(
+    grep -hoE '=== edge: .*===|=== [0-9]+ failure\(s\) ===|Tests +[0-9]+ (passed|failed).*' "$log" | tail -3 | tr '\n' ' '
+    grep -hoE 'test result: [a-zA-Z]+\. [0-9]+ passed; [0-9]+ failed' "$log" |
+      awk '{ p += $4; f += $6 } END { if (NR) printf "cargo: %d passed, %d failed", p, f }'
+  )
+  if [ "$rc" = 0 ]; then st=PASS; else st="FAIL($rc)"; fails=$((fails + 1)); fi
+  echo "  $st in ${dt}s — $log"
+  RES+=("$s|$st|${dt}s|${detail:-}|$log")
+done
+
+echo
+echo "| suite | result | duration | details | log |"
+echo "|---|---|---|---|---|"
+for r in "${RES[@]}"; do IFS='|' read -r a b c d e <<<"$r"; echo "| $a | $b | $c | $d | $e |"; done
+echo
+echo "$fails failed suite(s) out of ${#TODO[@]}"
+exit "$fails"
