@@ -10,6 +10,13 @@
 #                              so deb/rpm/electron-updater order builds correctly; the commit is in build-info.json).
 #                              The update feed token (docs/decisions/015) is embedded when
 #                              ~/.config/dev-hub/tdesk-updates.env exists, unless --no-token (CI: never).
+#   windows [--version V] [--out DIR]
+#                              twake-vfs.exe (cross-compiled, infra/rust-windows) + Electron app -> NSIS installer,
+#                              blockmap, test.yml, SHA256SUMS, build-info.json in DIR (default
+#                              .tdesk-out/packages/windows/<version>, where bin/deploy-windows looks). NSIS runs under
+#                              wine in electronuserland/builder:wine. Built from the WORKING TREE (app/node_modules,
+#                              core/target), never with the feed token. The CI job windows-packages stays the reference
+#                              (MSVC, static CRT); this one is for testing a branch that is not pushed.
 # The build works on a snapshot of the working tree (tracked + untracked, not ignored files): the host's
 # node_modules and core/target are never used nor touched. Caches in Docker volumes: tdesk-cargo (crates),
 # tdesk-build-target (cargo target dir), tdesk-build-pnpm (pnpm store), tdesk-build-cache (Electron and
@@ -95,9 +102,57 @@ linux() {
   echo "== done: $out"
 }
 
+windows() {
+  local version="${TDESK_VERSION:-}" out=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --version) version="$2"; shift 2 ;;
+      --out) out="$2"; shift 2 ;;
+      *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  [ -n "$version" ] || version="0.1.$(date -u +%y%m%d%H%M)"
+  out="${out:-.tdesk-out/packages/windows/$version}"
+  mkdir -p "$out"; out="$(cd "$out" && pwd)"
+  local ev edist
+  ev="$(node -p "require('./app/node_modules/electron/package.json').version")"
+  edist=".tdesk-out/cache/electron-v$ev-win32-x64"
+  echo "== twake-vfs.exe (x86_64-pc-windows-gnu, infra/rust-windows)"
+  docker image inspect tdesk-rust-windows:1 >/dev/null 2>&1 || docker build -t tdesk-rust-windows:1 infra/rust-windows
+  docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core tdesk-rust-windows:1 \
+    cargo build --release --locked --target x86_64-pc-windows-gnu -p twake-vfs-windows 2>&1 | tail -1
+  echo "== Electron $ev win32-x64, app, icons, x2t"
+  if [ ! -f "$edist/electron.exe" ]; then
+    mkdir -p "$edist"
+    curl -fsSL -o "$edist.zip" "https://github.com/electron/electron/releases/download/v$ev/electron-v$ev-win32-x64.zip"
+    python3 -I -m zipfile -e "$edist.zip" "$edist"; rm -f "$edist.zip"
+  fi
+  node app/scripts/fetch-x2t.mjs | tail -1
+  (cd app && pnpm build >/dev/null 2>&1 && node scripts/make-icons.mjs >/dev/null)
+  echo '{"feed":"https://updates.tdesk.dev.sonadresse.com"}' > .tdesk-out/cache/update-windows.json   # never the token
+  echo "== electron-builder --win (NSIS, wine: electronuserland/builder:wine)"
+  rm -rf app/release
+  docker run --rm -v "$PWD:/repo" -v "$PWD/$edist:/edist:ro" -w /repo/app \
+    -e TDESK_TWAKE_VFS=/repo/core/target/x86_64-pc-windows-gnu/release/twake-vfs.exe \
+    -e TDESK_UPDATE_CONFIG=/repo/.tdesk-out/cache/update-windows.json -e ELECTRON_BUILDER_CACHE=/repo/.tdesk-out/cache/electron-builder \
+    electronuserland/builder:wine node node_modules/electron-builder/cli.js --win --x64 --config electron-builder.config.cjs \
+    --publish never -c.electronDist=/edist -c.extraMetadata.version="$version" 2>&1 | grep -E 'building|error|Error' || true
+  cp app/release/*-setup-x64.exe app/release/*-setup-x64.exe.blockmap app/release/test.yml "$out/"
+  (cd "$out" && sha256sum ./*.exe ./*.blockmap ./test.yml | sed -E 's#^([0-9a-f]{64}) [ *]?\./#\1  #' > SHA256SUMS)
+  VERSION="$version" COMMIT="$(git rev-parse HEAD)" DIRTY="$(git status --porcelain | wc -l)" ELECTRON="$ev" node -e '
+    const fs = require("fs"), d = process.argv[1];
+    const files = fs.readdirSync(d).filter(f => f.endsWith(".exe")).map(f => ({ name: f, size: fs.statSync(d + "/" + f).size }));
+    fs.writeFileSync(d + "/build-info.json", JSON.stringify({ version: process.env.VERSION, commit: process.env.COMMIT,
+      dirty: Number(process.env.DIRTY) > 0, feedToken: false, date: new Date().toISOString(), os: "windows", arch: "x64",
+      electron: process.env.ELECTRON, files, local: "bin/build windows (wine)" }, null, 2) + "\n");' "$out"
+  ls -l "$out"
+  echo "== done: $out"
+}
+
 cmd="${1:-help}"; shift || true
 case "$cmd" in
   image) image ;;
   linux) linux "$@" ;;
+  windows) windows "$@" ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac
