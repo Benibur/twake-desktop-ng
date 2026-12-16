@@ -32,7 +32,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS nodes (
   feed       TEXT NOT NULL DEFAULT 'personal',
   -- local overrides (NULL = same as remote)
   l_parent_id TEXT, l_name TEXT, l_size INTEGER, l_md5 TEXT, l_mtime INTEGER, l_trashed INTEGER,
+  l_executable INTEGER,                     -- local chmod +x / -x (NULL = same as remote)
   -- base = last synchronized state (NULL = clean node)
   b_rev TEXT, b_parent_id TEXT, b_name TEXT, b_md5 TEXT,
   pinned     INTEGER NOT NULL DEFAULT 0,    -- "always available" (inherited by children)
@@ -164,9 +165,10 @@ CREATE INDEX IF NOT EXISTS nodes_visible ON nodes (vis_parent, vis_name);
 CREATE INDEX IF NOT EXISTS nodes_dirty ON nodes (ino) WHERE b_rev IS NOT NULL;
 CREATE INDEX IF NOT EXISTS nodes_pinned ON nodes (ino) WHERE pinned = 1;
 CREATE INDEX IF NOT EXISTS nodes_tmp ON nodes (id) WHERE id LIKE 'tmp-%';
+CREATE INDEX IF NOT EXISTS nodes_remote ON nodes (parent_id, name);
 "#;
 
-/// Columns added by schema v3 (migration of older databases).
+/// Columns added by schema v3 (migration of older databases), and `l_executable` (v5).
 const V3_NODE_COLUMNS: &[(&str, &str)] = &[
     ("l_parent_id", "TEXT"),
     ("l_name", "TEXT"),
@@ -179,6 +181,7 @@ const V3_NODE_COLUMNS: &[(&str, &str)] = &[
     ("b_name", "TEXT"),
     ("b_md5", "TEXT"),
     ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+    ("l_executable", "INTEGER"),
     (
         "vis_parent",
         "TEXT GENERATED ALWAYS AS (coalesce(l_parent_id, parent_id)) VIRTUAL",
@@ -458,7 +461,8 @@ pub(crate) fn hidden_sql(a: &str) -> String {
 
 pub(crate) const NODE_COLS: &str = "ino, id, coalesce(l_parent_id, parent_id) AS v_parent_id, \
     coalesce(l_name, name) AS v_name, kind, coalesce(l_size, size) AS v_size, \
-    coalesce(l_md5, md5) AS v_md5, mime, executable, rev, coalesce(l_mtime, mtime) AS v_mtime, \
+    coalesce(l_md5, md5) AS v_md5, mime, coalesce(l_executable, executable) AS executable, rev, \
+    coalesce(l_mtime, mtime) AS v_mtime, \
     coalesce(l_trashed, trashed) AS v_trashed, remote_seq, local_seq, parent_id, name, size, md5, \
     trashed, b_rev, b_parent_id, b_name, b_md5, l_md5, l_parent_id, l_name, l_trashed, pinned, feed";
 
@@ -928,6 +932,18 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    /// Node `id` followed by its visible ancestors (bounded: a cycle stops after 4096).
+    pub fn ancestors_by_id(&self, id: &str) -> Result<Vec<Node>> {
+        match self.node_by_id(id)? {
+            Some(n) => {
+                let mut v = self.ancestors(&n)?;
+                v.insert(0, n);
+                Ok(v)
+            }
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Resolves a "/a/b/c" path from the root, through visible nodes only.
@@ -1586,7 +1602,7 @@ impl Store {
         let not_before = now_f() + hold_s;
         if id.starts_with(TMP_ID_PREFIX) && !keep_upload {
             let mut st = tx.prepare(
-                "DELETE FROM ops WHERE ino = ?1 AND state IN ('pending', 'conflict') RETURNING path",
+                "DELETE FROM ops WHERE ino = ?1 AND state IN ('pending', 'conflict', 'failed') RETURNING path",
             )?;
             obsolete.extend(
                 st.query_map(params![ino as i64], |r| r.get::<_, String>(0))?
@@ -1796,7 +1812,7 @@ impl Store {
     pub fn pending_upload(&self, ino: u64) -> Result<Option<Op>> {
         let sql = format!(
             "SELECT {OP_COLS} FROM ops WHERE ino = ?1 AND kind = 'upload' \
-             AND state IN ('pending', 'conflict') ORDER BY id DESC LIMIT 1"
+             AND state IN ('pending', 'conflict', 'failed') ORDER BY id DESC LIMIT 1"
         );
         Ok(self
             .conn
@@ -2046,6 +2062,16 @@ impl Store {
                 params![ino as i64],
             )?;
         }
+        // Executable bit as the server has it now (absent = false); a local chmod equal to it
+        // is no longer an override.
+        tx.execute(
+            "UPDATE nodes SET executable = ?2 WHERE ino = ?1 AND kind = 'file'",
+            params![ino as i64, doc.executable],
+        )?;
+        tx.execute(
+            "UPDATE nodes SET l_executable = NULL WHERE ino = ?1 AND l_executable = executable",
+            params![ino as i64],
+        )?;
         tx.execute(
             "UPDATE cache SET rev = ?2 WHERE id = ?1",
             params![doc.id, doc.rev],
@@ -2083,14 +2109,14 @@ impl Store {
         let existing: Option<(i64, String)> = self
             .conn
             .query_row(
-                "SELECT id, path FROM ops WHERE ino = ?1 AND kind = 'upload' AND state = 'pending'",
+                "SELECT id, path FROM ops WHERE ino = ?1 AND kind = 'upload' AND state IN ('pending', 'failed') ORDER BY id DESC LIMIT 1",
                 params![ino as i64],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
         if let Some((id, old_path)) = existing {
             self.conn.execute(
-                "UPDATE ops SET path = ?2, md5 = ?3, size = ?4, attempts = 0, last_error = NULL WHERE id = ?1",
+                "UPDATE ops SET path = ?2, md5 = ?3, size = ?4, state = 'pending', attempts = 0, last_error = NULL, not_before = 0 WHERE id = ?1",
                 params![id, path, md5, size as i64],
             )?;
             return Ok(Some(old_path).filter(|p| p != path));
@@ -2181,6 +2207,111 @@ impl Store {
         Ok(())
     }
 
+    /// Number of ops parked `failed` (permanent errors: the status reports them).
+    pub fn failed_ops(&self) -> Result<u64> {
+        Ok(self
+            .conn
+            .query_row("SELECT count(*) FROM ops WHERE state = 'failed'", [], |r| {
+                r.get::<_, i64>(0)
+            })? as u64)
+    }
+
+    /// Ops waiting for a retry after a transient server error (pending, held, with a failed
+    /// attempt): how many, the earliest retry time and the last error.
+    pub fn retrying_ops(&self) -> Result<(u64, Option<f64>, Option<String>)> {
+        Ok(self.conn.query_row(
+            "SELECT count(*), min(not_before), \
+               (SELECT last_error FROM ops WHERE state = 'pending' AND attempts > 0 AND last_error LIKE ?2 \
+                  AND not_before > ?1 ORDER BY id DESC LIMIT 1) \
+             FROM ops WHERE state = 'pending' AND attempts > 0 AND not_before > ?1 AND last_error LIKE ?2",
+            params![now_f(), "%(server unavailable, retried later)%"],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?)),
+        )?)
+    }
+
+    /// Puts the `failed` ops (or the one `id`) back in the queue, retried at once
+    /// (`ops.retry`). Returns how many.
+    pub fn retry_failed_ops(&self, id: Option<i64>) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE ops SET state = 'pending', attempts = 0, not_before = 0 \
+             WHERE state = 'failed' AND (?1 IS NULL OR id = ?1)",
+            params![id],
+        )?)
+    }
+
+    /// Local `chmod` of a file: records the wanted executable bit and queues a `meta` op
+    /// (BUG-EDGE-1). Nothing queued when it equals the current visible value.
+    pub fn set_local_executable(&mut self, ino: u64, executable: bool) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let (remote, kind): (bool, String) = tx.query_row(
+            "SELECT executable, kind FROM nodes WHERE ino = ?1",
+            params![ino as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if kind != "file" {
+            return Ok(());
+        }
+        snapshot_base(&tx, ino)?;
+        let seq = bump_seq(&tx)?;
+        tx.execute(
+            "UPDATE nodes SET l_executable = CASE WHEN ?2 = ?3 THEN NULL ELSE ?2 END, \
+             local_seq = ?4 WHERE ino = ?1",
+            params![ino as i64, executable, remote, seq],
+        )?;
+        let queued: i64 = tx.query_row(
+            "SELECT count(*) FROM ops WHERE ino = ?1 AND kind = 'meta' AND state = 'pending'",
+            params![ino as i64],
+            |r| r.get(0),
+        )?;
+        if executable == remote {
+            // Back to the server's value before it was sent: nothing to send.
+            tx.execute(
+                "DELETE FROM ops WHERE ino = ?1 AND kind = 'meta' AND state = 'pending'",
+                params![ino as i64],
+            )?;
+        } else if queued == 0 {
+            tx.execute(
+                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
+                 SELECT 'meta', ino, coalesce(b_rev, rev), '', '', 0, ?2 FROM nodes WHERE ino = ?1",
+                params![ino as i64, now()],
+            )?;
+        }
+        clean_if_synced(&tx, ino)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// `(local, remote)` executable bits of a file with a local override, None without.
+    pub fn executable_override(&self, ino: u64) -> Result<Option<(bool, bool)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT l_executable, executable FROM nodes WHERE ino = ?1 AND l_executable IS NOT NULL",
+                params![ino as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// The item that holds name `name` in folder `parent_id` **on the server** (remote
+    /// columns), other than `except_ino`: who a move to that name would collide with.
+    pub fn remote_occupant(
+        &self,
+        parent_id: &str,
+        name: &str,
+        except_ino: u64,
+    ) -> Result<Option<Node>> {
+        let sql = format!(
+            "SELECT {NODE_COLS} FROM nodes WHERE parent_id = ?1 AND name = ?2 AND trashed = 0 \
+             AND ino != ?3 AND id NOT LIKE '{TMP_ID_PREFIX}%' LIMIT 1"
+        );
+        Ok(self
+            .conn
+            .prepare_cached(&sql)?
+            .query_row(params![parent_id, name, except_ino as i64], Node::from_row)
+            .optional()?)
+    }
+
     /// Clears the local and base column sets of `ino` when nothing is left to sync.
     pub fn clean_if_synced(&mut self, ino: u64) -> Result<()> {
         let tx = self.conn.transaction()?;
@@ -2226,7 +2357,7 @@ pub(crate) fn clean_if_synced(tx: &rusqlite::Transaction<'_>, ino: u64) -> Resul
     tx.execute(
         "UPDATE nodes SET b_rev = NULL, b_parent_id = NULL, b_name = NULL, b_md5 = NULL \
          WHERE ino = ?1 AND l_parent_id IS NULL AND l_name IS NULL AND l_md5 IS NULL \
-           AND l_trashed IS NULL \
+           AND l_trashed IS NULL AND l_executable IS NULL \
            AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND state IN ('pending', 'conflict'))",
         params![ino as i64],
     )?;

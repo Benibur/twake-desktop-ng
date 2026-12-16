@@ -123,9 +123,145 @@ impl Store {
             stats.examined += 1;
             self.plan_node(&n, who, &mut stats, &mut obsolete)?;
         }
+        self.fix_move_cycles(&mut stats)?;
         self.restore_trashed_ancestors(&mut stats)?;
         self.fix_name_clashes(who, &mut stats)?;
         Ok((stats, obsolete))
+    }
+
+    /// Crossed moves (A into B here, B into A on the server): the local tree would hold a
+    /// cycle, both folders would vanish from the mount and the server refuses the move (412).
+    /// The server's arrangement wins: the local moves of the cycle are undone (a local rename
+    /// is kept), logged as `move_cancelled` (BUG-EDGE-3). Nothing disappears.
+    fn fix_move_cycles(&mut self, stats: &mut PlanStats) -> Result<()> {
+        let moved: Vec<i64> = {
+            let mut st = self.conn.prepare(
+                "SELECT ino FROM nodes WHERE l_parent_id IS NOT NULL AND coalesce(l_trashed, trashed) = 0",
+            )?;
+            st.query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for ino in moved {
+            let Some(n) = self.node_by_ino(ino as u64)? else {
+                continue;
+            };
+            // Walk up the visible parents: back to `n` = a cycle through it.
+            let mut chain: Vec<Node> = Vec::new();
+            let mut pid = n.parent_id.clone();
+            let mut cycle = false;
+            while let Some(p) = pid {
+                if p == crate::ROOT_DIR_ID || chain.len() > 4096 {
+                    break;
+                }
+                if p == n.id {
+                    cycle = true;
+                    break;
+                }
+                match self.node_by_id(&p)? {
+                    Some(a) => {
+                        pid = a.parent_id.clone();
+                        chain.push(a);
+                    }
+                    None => break,
+                }
+            }
+            if !cycle {
+                continue;
+            }
+            chain.push(n);
+            for m in chain.into_iter().filter(|m| m.local_moved) {
+                let still: bool = self.conn.query_row(
+                    "SELECT l_parent_id IS NOT NULL FROM nodes WHERE ino = ?1",
+                    params![m.ino as i64],
+                    |r| r.get(0),
+                )?;
+                if !still {
+                    continue;
+                }
+                let local_parent = m.parent_id.clone();
+                let tx = self.conn.unchecked_transaction()?;
+                let seq = crate::store::bump_seq(&tx)?;
+                tx.execute(
+                    "UPDATE nodes SET l_parent_id = NULL, local_seq = ?2 WHERE ino = ?1",
+                    params![m.ino as i64, seq],
+                )?;
+                // Nothing left to send without a local rename.
+                tx.execute(
+                    "DELETE FROM ops WHERE ino = ?1 AND kind = 'move' AND state IN ('pending', 'conflict') \
+                     AND (SELECT l_name FROM nodes WHERE ino = ?1) IS NULL",
+                    params![m.ino as i64],
+                )?;
+                crate::store::clean_if_synced(&tx, m.ino)?;
+                tx.commit()?;
+                let path = self
+                    .node_by_ino(m.ino)?
+                    .map(|x| self.path_of(&x))
+                    .transpose()?;
+                let local_dest = local_parent
+                    .as_deref()
+                    .map(|p| self.node_by_id(p))
+                    .transpose()?
+                    .flatten()
+                    .map(|p| self.path_of(&p))
+                    .transpose()?;
+                tracing::warn!(id = %m.id, path = ?path, "crossed moves: local move undone (the server's tree wins)");
+                self.log_activity(
+                    "move_cancelled",
+                    serde_json::json!({"path": path, "id": m.id, "local_destination": local_dest,
+                        "reason": "moved here into a folder that was moved into it on the server: the server's arrangement is kept"}),
+                )?;
+                stats.server_wins += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// An item brought back (deleted locally, modified on the server) below folders deleted
+    /// locally too (`rm -r`): those folders come back (their trash op dropped), so that the
+    /// server version is not trashed with them; their other locally deleted children keep
+    /// their deletion with an op of their own (they were covered by the folder's). Same
+    /// rule as for the item itself: deleted vs modified → the server version stays, in place
+    /// (BUG-EDGE-4, ADR 021 « rien n'est perdu »).
+    fn untrash_ancestors(&mut self, n: &Node) -> Result<()> {
+        let mut keep_id = n.id.clone();
+        let mut pid = n.parent_id.clone();
+        while let Some(p) = pid {
+            let Some(a) = self.node_by_id(&p)? else {
+                break;
+            };
+            if a.local_trashed != Some(true) {
+                break;
+            }
+            let tx = self.conn.unchecked_transaction()?;
+            let seq = crate::store::bump_seq(&tx)?;
+            tx.execute(
+                "DELETE FROM ops WHERE ino = ?1 AND kind = 'trash' AND state IN ('pending', 'conflict')",
+                params![a.ino as i64],
+            )?;
+            tx.execute(
+                "UPDATE nodes SET l_trashed = NULL, local_seq = ?2 WHERE ino = ?1",
+                params![a.ino as i64, seq],
+            )?;
+            tx.execute(
+                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
+                 SELECT 'trash', c.ino, coalesce(c.b_rev, c.rev), '', '', 0, ?3 FROM nodes c \
+                 WHERE c.vis_parent = ?1 AND c.l_trashed = 1 AND c.id != ?2 \
+                   AND NOT EXISTS (SELECT 1 FROM ops o WHERE o.ino = c.ino AND o.kind = 'trash' \
+                                   AND o.state = 'pending')",
+                params![a.id, keep_id, now()],
+            )?;
+            crate::store::clean_if_synced(&tx, a.ino)?;
+            tx.commit()?;
+            let path = self.path_of(&a)?;
+            self.log_activity(
+                "redownload",
+                serde_json::json!({"path": path, "id": a.id,
+                    "reason": "deleted locally but content inside was modified on the server: folder kept"}),
+            )?;
+            keep_id = a.id.clone();
+            pid = a.parent_id.clone();
+        }
+        Ok(())
     }
 
     fn plan_node(
@@ -167,6 +303,7 @@ impl Store {
                     params![ino],
                 )?;
                 self.untrash_subtree(n)?;
+                self.untrash_ancestors(n)?;
                 self.log_activity(
                     "redownload",
                     serde_json::json!({"path": path, "id": n.id,
@@ -949,5 +1086,87 @@ mod tests {
         let d1 = s.node_by_id("d1").unwrap().unwrap();
         assert!(d1.base.is_none() && d1.local_trashed.is_none() && !d1.trashed);
         assert!(s.resolve("/Docs/new.txt").unwrap().is_some());
+    }
+
+    /// BUG-EDGE-3 (EDGE-MV-09): A moved into B here, B moved into A on the server: the local
+    /// tree would hold a cycle (both folders unreachable). The server's tree wins, the local
+    /// move is undone and logged; both folders stay reachable.
+    #[test]
+    fn crossed_moves_keep_the_server_tree() {
+        use crate::store::tests::dir;
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                dir("d2", "1-b", crate::ROOT_DIR_ID, "B", "/B", "6-a")
+            )),
+        )
+        .unwrap();
+        let a = s.node_by_id("d1").unwrap().unwrap();
+        s.local_move(a.ino, "d2", "Docs").unwrap();
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"7-a","results":[{}]}}"#,
+                dir("d2", "2-b", "d1", "B", "/Docs/B", "7-a")
+            )),
+        )
+        .unwrap();
+        assert!(s.resolve("/Docs").unwrap().is_none(), "cycle: unreachable");
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.server_wins, 1);
+        assert_eq!(s.resolve("/Docs/B").unwrap().unwrap().id, "d2");
+        assert_eq!(s.resolve("/Docs/a.txt").unwrap().unwrap().id, "f1");
+        let a = s.node_by_id("d1").unwrap().unwrap();
+        assert!(!a.local_moved && a.base.is_none(), "{a:?}");
+        assert!(s.ops(false).unwrap().is_empty());
+        assert_eq!(s.activity_recent(1).unwrap()[0].kind, "move_cancelled");
+    }
+
+    /// BUG-EDGE-4 (EDGE-DL-01): `rm -r Docs` here while Docs/a.txt is modified on the server:
+    /// the server version comes back in place with its folder (not trashed with it); the
+    /// other deleted file keeps its deletion, with its own trash op.
+    #[test]
+    fn rm_r_of_a_folder_keeps_the_remotely_modified_file() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file("f2", "1-g", "d1", "b.txt", "6-a")
+            )),
+        )
+        .unwrap();
+        for id in ["f1", "f2", "d1"] {
+            let n = s.node_by_id(id).unwrap().unwrap();
+            s.local_trash(n.ino, 30.0, false).unwrap();
+        }
+        let ops = s.ops(true).unwrap();
+        assert_eq!(ops.len(), 1, "collapsed into the folder's trash: {ops:?}");
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"7-a","results":[{}]}}"#,
+                file_md5("f1", "2-f", "d1", "a.txt", "7-a", "v2")
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.redownloads, 1);
+        let x = s
+            .resolve("/Docs/a.txt")
+            .unwrap()
+            .expect("server version back");
+        assert_eq!(x.md5.as_deref(), Some("v2"));
+        assert!(s.resolve("/Docs/b.txt").unwrap().is_none(), "still deleted");
+        let ops = s.ops(true).unwrap();
+        let f2 = s.node_by_id("f2").unwrap().unwrap();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert_eq!((ops[0].kind.as_str(), ops[0].ino), ("trash", f2.ino));
+        let d1 = s.node_by_id("d1").unwrap().unwrap();
+        assert!(d1.local_trashed.is_none() && d1.base.is_none(), "{d1:?}");
     }
 }

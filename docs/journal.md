@@ -821,3 +821,46 @@ Branche d'agent (worktree), non fusionnée, non poussée.
   de la barre système visibles (décision 5.2) ; les deux dans le cloud-init (images non reconstruites). Après le
   redémarrage, la VM Ubuntu a redemandé le trousseau de connexion (déverrouillé à la main, reviendra au prochain
   démarrage : correction durable déjà listée pour Ben dans `arbitrages.md`). VM Ubuntu et Fedora laissées allumées.
+
+## 2026-12-16 (nuit) — Correction des bogues de synchro trouvés par les cas particuliers (BUG-EDGE-1 à 6)
+
+Les six bogues laissés « échec connu » par la suite `edge` sont corrigés ; leurs scénarios sont redevenus des tests
+ordinaires (plus aucune marque) et chacun a aussi un test unitaire. Détail (cause, correction, tests) dans
+`docs/tests/catalogue.md` § 4 ; règles mises à jour dans l'architecture § 4.4, 4.6, 4.7.
+- **BUG-EDGE-5 (erreurs serveur)** : nouvelle classe d'erreur `Unavailable` (5xx, 429, 408, `Retry-After` lu).
+  L'opération reste en attente, retenue avec un délai croissant (2 s, 4 s… 10 min, +25 % d'aléa ; `Retry-After`
+  l'emporte, plafonné à 1 h), les autres continuent ; activité `sync_retry` à la première erreur ; état `error` /
+  `server_unavailable` avec `retry_at` (jamais « à jour » pendant l'attente). Un cycle entier en erreur (flux des
+  changements) est réessayé seul avec le même délai, même en `--poll 0`. Erreurs définitives (4xx qui ne peuvent pas
+  réussir) : `failed`, activité `sync_error`, compteur `failed_ops` dans l'état, méthode `ops.retry`. Le contenu
+  local reste lisible dans tous les cas, et un nouvel enregistrement relance un envoi refusé. Au passage : un 5xx
+  au renouvellement du jeton n'est plus pris pour une révocation (« reconnectez-vous »). Interface : textes
+  « Serveur Twake indisponible » et « N modifications refusées par le serveur » (`present.ts`), champs ajoutés au
+  contrat.
+- **Banc d'injection de pannes** : pas de Toxiproxy (prévu par l'ADR 009, jamais installé, et il travaille au
+  niveau TCP : en https il ne peut pas répondre 503). À la place, un petit mandataire HTTP en Python dans le
+  conteneur de test (`FaultProxy`, `edge.py`) devant l'instance, qui répond 5xx / 429 aux requêtes choisies. Le
+  service refuse une autre adresse d'instance sur sa base : les scénarios EDGE-ER-02/03 démarrent un second service
+  (données à part, même montage) branché sur le mandataire. La stack n'est pas modifiée.
+- **BUG-EDGE-3 (déplacements croisés)** : le planificateur annule le déplacement local qui crée un cycle
+  (l'arborescence du serveur l'emporte, comme pour « renommé des deux côtés ») ; activité `move_cancelled` avec la
+  destination voulue. Rien ne disparaît.
+- **BUG-EDGE-2 (échange de noms)** : un déplacement attend l'élément qui tient encore son nom sur le serveur s'il
+  part lui-même ; un cycle (a↔b) passe d'abord par un nom temporaire `a.twake-swap-<n>.txt` (extension gardée pour
+  que le serveur ne change pas le type), visible une fraction de seconde par les autres clients.
+- **BUG-EDGE-6** : une restauration attend celle d'un dossier parent (restaurer le dossier ramène le fichier).
+- **BUG-EDGE-4** (`rm -r` vs modification serveur) : choix **« laissé en place »**, pas « Récupérés » : c'est la
+  règle existante « supprimé ici, modifié là-bas → la version du serveur revient », étendue aux dossiers au-dessus
+  (ils reviennent aussi) ; les autres éléments supprimés gardent leur suppression (une opération chacun).
+  « Récupérés » (ADR 021) reste pour un contenu qui n'a plus de destination ; ici la destination existe encore.
+- **BUG-EDGE-1** : `chmod +x` / `-x` envoyé (`PATCH executable` avec `If-Match`), colonne `l_executable`
+  (schéma v5, migration automatique). Et le disque plein répond maintenant **ENOSPC** et non EIO.
+- Vérifié : `ONLY=edge tests/core/run.sh` complet, **37 réussis, 0 échec, 0 échec connu** (dont EDGE-ER-02/03
+  nouveaux) ; suite `tests/core/run.sh` par défaut (voir le rapport de fin) ; `bin/test fast` (lint, `cargo test`
+  77, clippy, typecheck + 91 tests Vitest) ; clippy Windows `x86_64-pc-windows-gnu -D warnings` (twake-core et
+  twake-vfs-windows) et `cargo fmt --check`. Non vérifié : VM (Windows, Fedora, Ubuntu), suites e2e de l'appli.
+- Questions pour Ben : (1) une erreur 5xx qui dure (cas de EDGE-ER-01 : nom refusé par la stack de test) est
+  réessayée sans fin, au plus toutes les 10 min, état « serveur indisponible » : faut-il la passer en « refusée »
+  au bout d'un certain temps (24 h ?) ; (2) l'interface affiche `failed_ops` mais n'a pas encore de bouton
+  « Réessayer » (`ops.retry` existe côté service) ni de liste des modifications refusées ; (3) le nom temporaire
+  `*.twake-swap-<n>.*` des échanges de noms convient-il ?

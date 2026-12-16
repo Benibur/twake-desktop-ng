@@ -5,12 +5,12 @@ couvrir les risques de régression et explorer tous les cas particuliers »). Co
 ajouter un test, `bin/test`) : [conventions.md](conventions.md). À tenir à jour à chaque test ajouté ou bogue trouvé._
 
 **En bref.** 20 suites, de quelques secondes (tests unitaires) à 45 minutes (tout `bin/test all`), plus les suites
-des VM. Le moteur de synchro a maintenant une batterie de **cas particuliers** (`tests/core/edge.py`, 35 scénarios
-`EDGE-*`, instance jetable `edge`) : elle a trouvé **7 bogues** (§ 4) ; un est corrigé (BUG-EDGE-7, verrou SQLite :
-un `rm` pouvait répondre EIO pendant que le moteur écrivait), les 6 autres sont marqués « échec connu » en attendant
-d'être triés. Les manques les plus risqués restants : erreurs serveur transitoires (5xx, 429), arrêt pendant la synchro
-initiale, gros arbres côté Windows, cas Windows/macOS insensibles à la casse, notes Twake, partage de *dossier*
-retiré, mises à jour interrompues (§ 3).
+des VM. Le moteur de synchro a maintenant une batterie de **cas particuliers** (`tests/core/edge.py`, 37 scénarios
+`EDGE-*`, instance jetable `edge`) : elle a trouvé **7 bogues** (§ 4), **tous corrigés** le 2026-12-16 (BUG-EDGE-7
+le matin, BUG-EDGE-1 à 6 l'après-midi), chacun avec son scénario devenu test de non-régression et des tests
+unitaires. Les erreurs serveur (5xx, 429) ont maintenant un banc d'injection (mandataire Python dans le conteneur,
+EDGE-ER-02/03). Les manques les plus risqués restants : arrêt pendant la synchro initiale, gros arbres côté Windows,
+cas Windows/macOS insensibles à la casse, notes Twake, partage de *dossier* retiré, mises à jour interrompues (§ 3).
 
 ## 1. Les suites
 
@@ -73,7 +73,14 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 
 Chaque scénario travaille dans `/<exécution>/<id>` de l'instance `edge` ; le service tourne en
 `--poll 0 --no-realtime` et les deux côtés divergent par `pause` → changements → `resume`. Chaque scénario finit
-par la comparaison **base locale == montage == serveur** du dossier. Résultat du 2026-12-16 : voir la colonne.
+par la comparaison **base locale == montage == serveur** du dossier. Résultat du 2026-12-16 : voir la colonne
+(dernier passage complet : 37 réussis, 0 échec, 0 échec connu).
+
+Erreurs serveur provoquées (EDGE-ER-02/03) : un **mandataire HTTP** (`FaultProxy`, dans `edge.py`, bibliothèque
+standard) tourne dans le conteneur devant l'instance (https) et répond à certaines requêtes par 5xx / 429 (avec
+`Retry-After`) au lieu de les transmettre ; la stack n'est pas modifiée. Le service refuse de changer d'adresse
+d'instance sur sa base : ces scénarios lancent un second service (dossier de données à lui, même point de montage)
+dont le compte pointe sur le mandataire, puis remettent le service habituel (`proxied()`).
 
 | Id | Risque | Scénario | Résultat |
 |---|---|---|---|
@@ -82,12 +89,12 @@ par la comparaison **base locale == montage == serveur** du dossier. Résultat d
 | EDGE-MV-03 | déplacements | fichier modifié localement pendant que son dossier parent est déplacé sur le serveur | ✅ |
 | EDGE-MV-04 | déplacements | fichier renommé sur le serveur pendant une modification locale | ✅ |
 | EDGE-MV-05 | déplacements | a → b puis nouveau a | ✅ |
-| EDGE-MV-06 | déplacements | noms échangés par un nom temporaire (a→t, b→a, t→b) | ❌ **BUG-EDGE-2** |
+| EDGE-MV-06 | déplacements | noms échangés par un nom temporaire (a→t, b→a, t→b) | ✅ (BUG-EDGE-2 corrigé) |
 | EDGE-MV-07 | déplacements | dossier a → b → c → b : un seul déplacement, même identifiant | ✅ |
 | EDGE-MV-08 | déplacements | parent renommé puis enfant renommé | ✅ |
-| EDGE-MV-09 | déplacements | déplacements croisés (A dans B ici, B dans A sur le serveur) : cycle | ❌ **BUG-EDGE-3** |
-| EDGE-DL-01 | perte de données | `rm -r` local d'un dossier dont un fichier est modifié sur le serveur | ❌ **BUG-EDGE-4** |
-| EDGE-DL-02 | perte de données | fichier modifié localement, son dossier mis à la corbeille sur le serveur | ❌ **BUG-EDGE-6** |
+| EDGE-MV-09 | déplacements | déplacements croisés (A dans B ici, B dans A sur le serveur) : cycle | ✅ (BUG-EDGE-3 corrigé) |
+| EDGE-DL-01 | perte de données | `rm -r` local d'un dossier dont un fichier est modifié sur le serveur | ✅ (BUG-EDGE-4 corrigé) |
+| EDGE-DL-02 | perte de données | fichier modifié localement, son dossier mis à la corbeille sur le serveur | ✅ (BUG-EDGE-6 corrigé) |
 | EDGE-DL-03 | perte de données | fichier détruit sur le serveur (corbeille vidée) pendant une modification locale : recréé | ✅ |
 | EDGE-DL-04 | perte de données | créé puis supprimé avant envoi : rien n'est envoyé, rien dans la corbeille | ✅ |
 | EDGE-DL-05 | perte de données | modifié, supprimé sur le serveur, remodifié avant la synchro | ✅ |
@@ -99,15 +106,17 @@ par la comparaison **base locale == montage == serveur** du dossier. Résultat d
 | EDGE-NM-02 | noms | même nom créé en NFC ici et en NFD (Mac) sur le serveur | ✅ |
 | EDGE-NM-03 | noms | nom long (229 octets UTF-8, caractères multi-octets) | ✅ |
 | EDGE-NM-04 | noms | noms à encoder dans l'URL (`%#&?=+;`), espaces au début et à la fin, émoji, point final, tabulation | ✅ |
-| EDGE-ER-01 | erreurs serveur | le serveur refuse un envoi (HTTP 500 : nom de 255 octets sur la stack de test) | ❌ **BUG-EDGE-5** |
+| EDGE-ER-01 | erreurs serveur | le serveur refuse un envoi (HTTP 500 : nom de 255 octets sur la stack de test) : reste en attente, nouvel essai, visible, lisible | ✅ (BUG-EDGE-5 corrigé) |
+| EDGE-ER-02 | erreurs serveur | 503 + `Retry-After` sur deux envois (mandataire) : état « serveur indisponible », activité `sync_retry`, contenu lisible, envoyé une fois le serveur revenu | ✅ |
+| EDGE-ER-03 | erreurs serveur | 500 puis 429 sur le flux des changements : le moteur réessaie seul (sans action locale) et rattrape | ✅ |
 | EDGE-CR-01 | plantages | service tué (-9) au milieu d'un envoi de 6 Mo (réseau bridé), redémarré | ✅ |
 | EDGE-CR-02 | plantages | service tué (-9) avec une file de changements d'arborescence, redémarré | ✅ |
 | EDGE-OF-01 | hors ligne | dossier renommé hors ligne pendant que le serveur y ajoute un fichier | ✅ |
 | EDGE-OF-02 | hors ligne | réseau qui coupe trois fois pendant un envoi | ✅ (a révélé BUG-EDGE-7, corrigé) |
 | EDGE-DK-01 | disque | cache plein : la lecture échoue proprement (EIO immédiat), le service tient, repart une fois la place libérée | ✅ |
-| EDGE-DK-02 | disque | disque des données (en attente d'envoi, base) plein : écriture refusée, base intègre, repart ensuite | ✅ (EIO et non ENOSPC, voir § 4) |
+| EDGE-DK-02 | disque | disque des données (en attente d'envoi, base) plein : écriture refusée avec **ENOSPC**, base intègre, repart ensuite | ✅ |
 | EDGE-MT-01 | horloge | fichier daté de 2100 et de 1970 (décalage d'horloge) : envoyé normalement | ✅ |
-| EDGE-MT-02 | métadonnées | bit exécutable : serveur → poste ✅ ; `chmod +x` local → serveur | ❌ **BUG-EDGE-1** |
+| EDGE-MT-02 | métadonnées | bit exécutable : serveur → poste ; `chmod +x` / `-x` local → serveur | ✅ (BUG-EDGE-1 corrigé) |
 | EDGE-MT-03 | métadonnées | lien symbolique dans le dossier Twake Drive : refusé, rien envoyé | ✅ |
 | EDGE-TR-01 | gros arbres | arborescence de 60 niveaux créée localement | ✅ (3 s) |
 | EDGE-TR-02 | gros arbres | 1 000 fichiers écrits dans un dossier puis `rm -r` | ✅ (≈ 30 s d'envoi, `rm -r` = 1 opération) |
@@ -124,9 +133,12 @@ priorité).
   `store.rs::hard_delete_of_a_dirty_node_keeps_it`), conflits (`conflicts-in-container.sh` d.txt / e.txt),
   EDGE-DL-01…05, EDGE-MV-02, EDGE-AU-01 ; contenu en attente jamais évincé (`cache-in-container.sh`), arrêt brutal
   (`core-recovery`, EDGE-CR-01/02), partage retiré (`core-revoke`), disque plein (EDGE-DK-01/02).
-- Manques : ⚠ BUG-EDGE-4, BUG-EDGE-5 (fichier illisible et jamais envoyé sans avertissement) ; ⚠ erreurs serveur
-  **transitoires** (502/503/429 pendant un envoi : nouvelle tentative ?) — pas de banc d'injection de pannes
-  (Toxiproxy prévu, non installé) ; quota dépassé (413) en vrai (`quota_exceeded` n'est testé que côté interface) ;
+- Couvert aussi (2026-12-16) : erreurs serveur transitoires et définitives
+  (`ops.rs::server_error_is_retried_later_and_content_stays_readable`, `permanent_error_is_visible_and_content_kept`,
+  EDGE-ER-01/02/03), `rm -r` vs modification serveur (`planner.rs::rm_r_of_a_folder_keeps_the_remotely_modified_file`,
+  EDGE-DL-01).
+- Manques : erreur serveur pendant un **téléchargement** à la demande (5xx → EIO immédiat, pas de nouvel essai) ;
+  réponse coupée au milieu d'un corps ; quota dépassé (413) en vrai (`quota_exceeded` n'est testé que côté interface) ;
   fichier modifié pendant son envoi (le md5 vérifié avant envoi est testé en unitaire seulement).
 
 ### Conflits
@@ -139,7 +151,9 @@ priorité).
 
 ### Déplacements et renommages
 - Couvert : `store.rs::rename_and_move_keep_identity`, `tree-in-container.sh`, EDGE-MV-01…09, drives (`core-drives`).
-- Manques : ⚠ BUG-EDGE-2 (échange de noms) et BUG-EDGE-3 (cycle) ; déplacement d'un dossier **non téléchargé**
+- Couvert aussi (2026-12-16) : `ops.rs::swapped_names_are_moved_in_order_without_conflict`,
+  `planner.rs::crossed_moves_keep_the_server_tree`, `ops.rs::restore_of_a_folder_comes_before_its_content`.
+- Manques : cycle de trois noms ou plus (a→b→c→a : même code, seul l'échange à deux est testé) ; déplacement d'un dossier **non téléchargé**
   contenant des fichiers en cours d'envoi ; `move_and_trash_file_from_inside_move`, `trash_file_and_move_parent`,
   `move_overwriting_dir` (cozy-desktop, § 5) ; déplacement vers un dossier partagé en lecture seule en hors ligne.
 
@@ -219,7 +233,21 @@ priorité).
 - Manques : vraie horloge décalée du poste (pas de `faketime` dans l'image, et le conteneur ne peut pas changer
   l'heure) : à faire dans une VM ; dates de l'activité et des copies de conflit avec une horloge fausse.
 
-## 4. Bogues à trier (trouvés le 2026-12-16)
+## 4. Bogues trouvés le 2026-12-16 (tous corrigés le même jour)
+
+Corrections du 2026-12-16 (après-midi), chacune avec son scénario devenu test de non-régression :
+
+| Id | Cause | Correction | Tests |
+|---|---|---|---|
+| BUG-EDGE-5 | toute réponse ni réseau ni 4xx connue finissait en `failed` silencieux ; la lecture d'un fichier jamais envoyé ne cherchait le contenu local que dans les opérations « en attente » | nouvelle classe d'erreur `Unavailable` (5xx, 429, 408, avec `Retry-After`) : l'opération reste en attente, retenue avec un délai croissant (2 s … 10 min, ou `Retry-After`), activité `sync_retry`, état `error` / `server_unavailable` + `retry_at` ; un cycle entier en 5xx est réessayé seul ; les autres erreurs → `failed` + activité `sync_error` + `failed_ops` dans l'état, méthode `ops.retry` ; contenu lisible aussi pour un envoi `failed`, un nouvel enregistrement relance l'envoi ; un 5xx au renouvellement du jeton n'est plus pris pour une révocation ; textes de l'interface (`present.ts`) | EDGE-ER-01/02/03, `ops.rs` (3), `error.rs` (1), `present.test.ts` |
+| BUG-EDGE-3 | le planificateur ne regardait que les éléments modifiés des deux côtés ; le cycle vient d'un déplacement local (A) et d'un déplacement serveur d'un autre élément (B) | `planner.rs::fix_move_cycles` : un déplacement local qui crée un cycle est annulé (l'arborescence du serveur l'emporte), activité `move_cancelled` ; l'exécuteur n'envoie jamais un déplacement dans son propre sous-arbre | EDGE-MV-09, `planner.rs::crossed_moves_keep_the_server_tree` |
+| BUG-EDGE-2 | déplacements de fichiers envoyés en parallèle, sans ordre entre eux | un déplacement attend l'élément qui tient encore son nom sur le serveur s'il part lui-même ; un cycle passe d'abord par un nom temporaire `x.twake-swap-<n>.ext` (l'élément de plus petit inode du cycle) | EDGE-MV-06, `ops.rs::swapped_names_are_moved_in_order_without_conflict` |
+| BUG-EDGE-6 | restaurations dans l'ordre de la file, fichier avant dossier | une restauration attend celle d'un ancêtre lui aussi en attente de restauration (restaurer le dossier ramène le fichier) | EDGE-DL-02, `ops.rs::restore_of_a_folder_comes_before_its_content` |
+| BUG-EDGE-4 | « supprimé vs modifié → retélécharger » ne ramenait que le fichier, pas ses dossiers supprimés (`rm -r` = une seule opération « corbeille » sur le dossier) | les dossiers supprimés au-dessus reviennent (leur opération retirée), les autres éléments supprimés gardent leur suppression avec une opération chacun | EDGE-DL-01, `planner.rs::rm_r_of_a_folder_keeps_the_remotely_modified_file` |
+| BUG-EDGE-1 | `setattr` ignorait le mode | colonne `l_executable` (schéma v5), opération `meta` (`PATCH executable` avec `If-Match`) ; un aller-retour `chmod` avant envoi n'envoie rien | EDGE-MT-02 (+x et -x), `ops.rs::executable_bit_is_sent` |
+| (constat) ENOSPC | toute erreur d'écriture du service rendait EIO | `Error::is_disk_full` → ENOSPC dans le montage | EDGE-DK-02 (vérifie ENOSPC) |
+
+Tableau d'origine (comportement constaté avant correction) :
 
 | Id | Scénario | Ce qui se passe | Gravité |
 |---|---|---|---|
@@ -233,8 +261,8 @@ priorité).
 | BUG-EDGE-7 (**corrigé**) | EDGE-OF-02 | `rm` dans le montage juste après un envoi : **EIO** (« database is locked ») ; une transaction SQLite différée lisait puis écrivait après un commit du moteur, `SQLITE_BUSY` immédiat (le délai d'attente ne s'applique pas). Corrigé : transactions `IMMEDIATE` (`store.rs`, `Store::init`) ; test de non-régression `store.rs::concurrent_write_transactions_wait_instead_of_busy` (échoue sans la correction) | haute (intermittent) |
 
 Autres constats, non marqués comme bogues :
-- EDGE-DK-02 : disque des données plein → l'application reçoit **EIO** et non **ENOSPC** (elle ne peut pas dire
-  « disque plein ») ; l'état du service le dit (`error_kind: disk_full`) quand le cycle échoue.
+- EDGE-DK-02 : disque des données plein → l'application recevait **EIO** et non **ENOSPC** : corrigé le 2026-12-16
+  (ENOSPC, vérifié par le scénario).
 - EDGE-NM-03 / ER-01 : la stack de test (stockage sur disque, fichier temporaire « nom + nombre ») refuse les noms
   de plus de ~245 octets avec un HTTP 500 ; la production (Swift) n'a pas cette limite.
 - Le seuil d'espace libre du cache (1 Go) éviction le cache en continu sur un petit disque (constaté avec un tmpfs de
@@ -257,7 +285,7 @@ du disque côté Linux) ou notre modèle (identité = identifiant serveur).
 | dossier créé dans un dossier déplacé | `create_dir_into_moved_one` | non couvert |
 | a → b puis nouveau a (fichier) | `move_a_to_b_and_create_a` | couvert EDGE-MV-05 |
 | a → b puis nouveau a (dossier) | `move_dir_a_to_b_and_create_a` | non couvert |
-| a → c et b → a (échanges) | `move_files_a_to_c_and_b_to_a`, `move_a_to_c_and_b_to_a_dir_dir_delay` | couvert EDGE-MV-06 → **BUG-EDGE-2** |
+| a → c et b → a (échanges) | `move_files_a_to_c_and_b_to_a`, `move_a_to_c_and_b_to_a_dir_dir_delay` | couvert EDGE-MV-06 (BUG-EDGE-2 corrigé) |
 | déplacé puis remplacé, remplacé puis édité | `move_then_replace_file`, `move_replace_then_edit_moved_file`, `move_and_replace_file_with_update` | non couvert |
 | déplacé puis mis à la corbeille (fichier, dossier, depuis un déplacement) | `move_and_trash_*`, `move_and_trash_file_from_inside_move` | non couvert |
 | déplacé et modifié | `move_and_update_file` | couvert EDGE-MV-04 (renommage serveur + modification locale), `planner.rs::local_rename_and_remote_content_change_merge` |
@@ -278,29 +306,29 @@ du disque côté Linux) ou notre modèle (identité = identifiant serveur).
 | fichier mis à la corbeille et parent déplacé | `trash_file_and_move_parent` | non couvert |
 | modifié, supprimé, remplacé | `update_delete_then_replace_file` | partiel EDGE-DL-05 |
 | synchro interrompue puis reprise | `interrupted_sync` | partiel EDGE-CR-01/02 ; synchro initiale interrompue non |
-| bit exécutable | `executable` | couvert EDGE-MT-02 → **BUG-EDGE-1** |
+| bit exécutable | `executable` | couvert EDGE-MT-02 (BUG-EDGE-1 corrigé) |
 | date seule modifiée, dates anciennes (422) | `mtime-update`, `update` (older timestamp) | couvert EDGE-MT-01 (dates non synchronisées par choix) |
 | fichier local vs dossier distant du même nom | `conflict_resolution` | couvert EDGE-TY-03 ; l'inverse non |
 | conflit d'identité (deux noms égaux pour un système insensible à la casse) | `id_conflict` | non couvert (Windows/macOS) |
 | noms incompatibles avec la plateforme, renommages compatible ↔ incompatible | `platform_incompatibilities`, `user_alert_rename` | partiel `core-names` (Linux) ; Windows non |
 | synchro sélective (dossier exclu) | `differential_sync` | n/a (fichiers à la demande) ; épinglage couvert `cache` |
 | notes Twake (`.cozy-note`) modifiées, déplacées | `notes` | **non couvert** |
-| plusieurs erreurs de synchro, états d'erreur | `multiple_sync_problems`, `sync_state` | partiel EDGE-ER-01 → **BUG-EDGE-5** |
+| plusieurs erreurs de synchro, états d'erreur | `multiple_sync_problems`, `sync_state` | couvert EDGE-ER-01/02/03 (BUG-EDGE-5 corrigé : `sync_retry`, `sync_error`, `failed_ops`) ; plusieurs erreurs à la fois non |
 | ADR 016 : un seul envoyeur, verrou, bascules | ADR 016 | couvert `e2e-office`, `core-editlock`, `vm-windows.mjs` ; macOS non |
 | ADR 019 : déplacement entre drives, même / autre instance, dossier, hors ligne, rename-over → EXDEV | ADR 019 | couvert `core-drives`, `drives.rs` |
 | ADR 019 : déplacement vers un drive retiré entre-temps | ADR 019 | non couvert |
 | ADR 020 : NFC/NFD, casse, noms Windows, noms impossibles sous Linux | ADR 020 | couvert `core-names`, `names.rs`, EDGE-NM-* ; suffixe Windows/macOS non (pas fait) |
 | ADR 021 : arrêt brutal, « Récupérés », drive retiré | ADR 021 | couvert `core-recovery`, `core-revoke` ; dossier partagé retiré non |
 | ADR 022 : invalidation du cache du noyau | ADR 022 | couvert `core-inval` |
-| architecture § 4.6 : 409 → suffixe, 412 → replanifier, 413 quota, 403 lecture seule | architecture | 409 couvert (EDGE-TY-03, MV-06), 412 couvert (`write`, EDGE-MV-09), 403 couvert (`sharing`), **413 non**, 5xx → BUG-EDGE-5 |
+| architecture § 4.6 : 409 → suffixe, 412 → replanifier, 413 quota, 403 lecture seule | architecture | 409 couvert (EDGE-TY-03, MV-06), 412 couvert (`write`, EDGE-MV-09), 403 couvert (`sharing`), **413 non**, 5xx / 429 couverts (EDGE-ER-01/02/03) |
 | architecture § 4.7 : liens symboliques ignorés | architecture | couvert EDGE-MT-03 (refusés) |
 | architecture § 4.7 : reprise d'un gros envoi interrompu | architecture | partiel EDGE-CR-01 (repart de zéro, fichier complet, pas de doublon) |
 
 ## 6. Prochaines étapes proposées
 
-1. Trier les bogues de la § 4 (BUG-EDGE-5 et 3 d'abord) ; chaque correction enlève la marque « échec connu ».
-2. Banc d'injection de pannes HTTP (Toxiproxy ou petit mandataire Python dans le conteneur) : 500/502/503/429,
-   réponse coupée, latence, pour les envois, téléchargements et le flux.
+1. ~~Trier les bogues de la § 4~~ (fait le 2026-12-16 : tous corrigés).
+2. Banc d'injection de pannes HTTP : fait pour les envois et le flux (mandataire Python, EDGE-ER-02/03) ; reste :
+   téléchargements à la demande, réponse coupée, latence.
 3. Rejouer les scénarios `EDGE-*` contre le VFS Windows (même aide `Api`, pilotage par SSH dans la VM).
 4. Combler les « non couvert » de la § 5 par lots de 5-10 scénarios.
 5. Ajouter `bin/test core-edge` à une exécution nocturne sur le serveur (rapport publié derrière dev-hub).
