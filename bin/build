@@ -17,6 +17,13 @@
 #                              wine in electronuserland/builder:wine. Built from the WORKING TREE (app/node_modules,
 #                              core/target), never with the feed token. The CI job windows-packages stays the reference
 #                              (MSVC, static CRT); this one is for testing a branch that is not pushed.
+#   x2t [--out DIR] [--jobs N]
+#                              x2t (ONLYOFFICE's converter) compiled to WebAssembly from ONLYOFFICE/core
+#                              (infra/x2t-wasm: pinned versions, patch, toolchain image tdesk-x2t-wasm) ->
+#                              x2t.js, x2t.wasm, x2t.zip (+ .sha512), BUILD-INFO.txt in DIR (default
+#                              .tdesk-out/x2t/<version>). CPU-limited container (--cpus N, default 10); sources,
+#                              objects and emscripten cache in Docker volumes tdesk-x2t-work, tdesk-x2t-emcache
+#                              (incremental; `docker volume rm` them to start over). First build: about 1 h.
 # The build works on a snapshot of the working tree (tracked + untracked, not ignored files): the host's
 # node_modules and core/target are never used nor touched. Caches in Docker volumes: tdesk-cargo (crates),
 # tdesk-build-target (cargo target dir), tdesk-build-pnpm (pnpm store), tdesk-build-cache (Electron and
@@ -146,6 +153,27 @@ windows() {
       dirty: Number(process.env.DIRTY) > 0, feedToken: false, date: new Date().toISOString(), os: "windows", arch: "x64",
       electron: process.env.ELECTRON, files, local: "bin/build windows (wine)" }, null, 2) + "\n");' "$out"
   ls -l "$out"
+}
+
+X2T_IMG=tdesk-x2t-wasm:emsdk-4.0.11
+x2t() {
+  local out="" jobs=10 version
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --out) out="$2"; shift 2 ;;
+      --jobs) jobs="$2"; shift 2 ;;
+      *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  version="$(sed -n 's/^X2T_VERSION=//p' infra/x2t-wasm/versions.env)"
+  out="${out:-.tdesk-out/x2t/$version}"
+  mkdir -p "$out"; out="$(cd "$out" && pwd)"
+  docker image inspect "$X2T_IMG" >/dev/null 2>&1 || docker build -t "$X2T_IMG" infra/x2t-wasm
+  echo "== x2t-wasm $version -> $out (jobs $jobs)"
+  docker run --rm --cpus "$jobs" -e JOBS="$jobs" -e KEEP_GOING="${KEEP_GOING:-}" \
+    -v "$PWD/infra/x2t-wasm:/src:ro" -v tdesk-x2t-work:/work \
+    -v tdesk-x2t-emcache:/emsdk/upstream/emscripten/cache -v "$out:/out" \
+    "$X2T_IMG" bash /src/build.sh
   echo "== done: $out"
 }
 
@@ -154,5 +182,6 @@ case "$cmd" in
   image) image ;;
   linux) linux "$@" ;;
   windows) windows "$@" ;;
+  x2t) x2t "$@" ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -1,0 +1,2 @@
+# The patch keeps the CRLF line endings of some ONLYOFFICE/core files: never convert it.
+patches/*.patch -text
