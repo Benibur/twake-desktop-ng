@@ -49,3 +49,14 @@ collaboratif, bandeau « ouvrir sa version ») et F.3 (préférence « Édition 
   règle de style. (les laisser)
 - **G.7 Statistiques Matomo** (chargées par Drive seulement si l'espace les active) : les laisser passer, c'est le
   réglage de l'espace (contrairement aux rapports d'erreur, bloqués à ta demande). (laisser passer)
+
+## Nouvelles questions (écritures hors ligne dans la fenêtre Drive, nuit du 2026-12-16)
+
+- **H.1 Renommage hors ligne refusé par prudence** si Drive envoie, avec le nouveau nom, un attribut qu'on ne
+  peut pas comparer (jamais observé ; Drive envoie le document entier à chaque renommage). Mieux vaut refuser
+  (« disponible au retour du réseau ») que perdre silencieusement un changement. (oui)
+- **H.2 Taille des imports hors ligne** : aujourd'hui le fichier importé est gardé entier en mémoire avant d'être
+  écrit dans le dossier Twake Drive. Proposition : l'écrire au fil de l'eau (pas de limite de taille) ; en
+  attendant, refuser au-delà de 200 Mo avec « disponible au retour du réseau ». (oui)
+- **H.3 Retour du réseau** : la fenêtre Drive attend jusqu'à 60 s que le service ait tout envoyé avant de se
+  recharger (en pratique 1,7 s dans les tests). (oui)
