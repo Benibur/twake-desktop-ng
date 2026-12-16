@@ -155,7 +155,7 @@ describe('service lifecycle', () => {
     await new Promise(r => setTimeout(r, 200));
     expect(fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n')[0]).toBe(`mount ${dir}/Twake Drive`);
     fs.rmSync(dir, { recursive: true });
-  });
+  }, 20_000);
 });
 
 describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
@@ -201,7 +201,7 @@ describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
     const lines = readArgs();
     expect(lines).toEqual([`mount ${mp}`, `mount ${mp2}`, `mount ${mp2}`]);
     fs.rmSync(dir, { recursive: true });
-  });
+  }, 20_000);
 });
 
 describe('icons', () => {

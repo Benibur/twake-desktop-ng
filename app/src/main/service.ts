@@ -171,7 +171,7 @@ export class ServiceManager {
       return { mode, detail: this.pidFile };
     }
     await this.stopSpawned();
-    this.spawnService(mountPoint);
+    await this.spawnService(mountPoint);
     return { mode, detail: this.pidFile };
   }
 
@@ -209,7 +209,7 @@ export class ServiceManager {
       return;
     }
     await this.stopSpawned();
-    this.spawnService(mountPoint);
+    await this.spawnService(mountPoint);
   }
 
   /** Stops and disables the service (sign-out). */
@@ -239,20 +239,30 @@ export class ServiceManager {
     return null;
   }
 
-  private spawnService(mountPoint: string) {
+  private async spawnService(mountPoint: string) {
     fs.mkdirSync(path.dirname(this.pidFile), { recursive: true, mode: 0o700 });
     fs.mkdirSync(path.dirname(this.logFile), { recursive: true });
     // A previous crash may have left a dead FUSE mount ("Transport endpoint is not connected").
     try { fs.statSync(mountPoint); } catch { void run('fusermount3', ['-u', '-z', mountPoint]); }
-    const out = fs.openSync(this.logFile, 'a', 0o600);
     const args = this.spawnArgs(mountPoint);
-    const child = spawn(this.o.bin, args, { detached: true, stdio: ['ignore', out, out] });
-    fs.closeSync(out);
-    child.unref();
-    fs.writeFileSync(this.pidFile, String(child.pid), { mode: 0o600 });
-    fs.writeFileSync(this.spawnInfoFile, JSON.stringify({ pid: child.pid, bin: this.o.bin, binId: this.binIdentity(), args, mountPoint }), { mode: 0o600 });
-    this.log('service-spawn', { pid: child.pid, mountPoint, log: this.logFile });
+    // Right after the binary was rewritten (package update), exec may fail with ETXTBSY while another thread's
+    // fork still holds a write descriptor on it: retry a few times instead of leaving no service.
+    let pid: number | undefined;
+    for (let attempt = 0; attempt < 10 && !pid; attempt++) {
+      if (attempt) await new Promise(r => setTimeout(r, 100 * attempt));
+      const out = fs.openSync(this.logFile, 'a', 0o600);
+      const child = spawn(this.o.bin, args, { detached: true, stdio: ['ignore', out, out] });
+      fs.closeSync(out);
+      child.on('error', e => this.log('service-spawn-error', { attempt, error: String(e) }));
+      child.unref();
+      pid = child.pid;
+    }
+    if (!pid) throw new Error(`cannot start ${this.o.bin}`);
+    fs.writeFileSync(this.pidFile, String(pid), { mode: 0o600 });
+    fs.writeFileSync(this.spawnInfoFile, JSON.stringify({ pid, bin: this.o.bin, binId: this.binIdentity(), args, mountPoint }), { mode: 0o600 });
+    this.log('service-spawn', { pid, mountPoint, log: this.logFile });
   }
+
 
   private async stopSpawned() {
     const pid = this.spawnedPid();
