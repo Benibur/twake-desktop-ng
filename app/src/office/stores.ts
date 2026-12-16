@@ -47,7 +47,7 @@ export interface DocumentStore {
   /** Revision the local content is based on (cold open). */
   baseRev: string;
   /** Content to open offline, and when it was last saved. */
-  readOffline(): Promise<{ bytes: Uint8Array; rev: string; savedAt: Date | null }>;
+  readOffline(opts?: { offline?: boolean }): Promise<{ bytes: Uint8Array; rev: string; savedAt: Date | null }>;
   /** Called when opened online: remember the content as the offline fallback (ApiStore only). */
   rememberOnline?(bytes: Uint8Array, meta: FileMeta): Promise<void>;
   /** Save in local mode (Ctrl+S, close). */
@@ -94,15 +94,21 @@ export class MountStore implements DocumentStore {
   }
 
   /** The service's conflict copy of OUR content (`md5`), next to the original, if any. */
-  private findCopyWith(md5: string): string | null {
+  private async findCopyWith(md5: string): Promise<string | null> {
     const dir = path.dirname(this.mountPath), stem = this.name.replace(/\.[^.]+$/, '');
     for (const n of fs.readdirSync(dir).filter(x => x.startsWith(`${stem} (conflit `))) {
-      try { if (md5b64(new Uint8Array(fs.readFileSync(path.join(dir, n)))) === md5) return path.join(dir, n); } catch { /* not available */ }
+      const p = path.join(dir, n);
+      // Our copy is on this device; never download the others' copies to compare them (Windows: reading a
+      // placeholder hydrates it, and offline that waits for the network timeout).
+      if ((await mountItem(p))?.available === false) continue;
+      try { if (md5b64(new Uint8Array(fs.readFileSync(p))) === md5) return p; } catch { /* not available */ }
     }
     return null;
   }
 
-  async readOffline() {
+  async readOffline(opts: { offline?: boolean } = {}) {
+    // Offline and not on this device: say so at once (Windows would wait for the network timeout before refusing).
+    if (opts.offline && (await this.item())?.available === false) throw Object.assign(new Error('not available offline'), { code: 'EIO' });
     const bytes = await fs.promises.readFile(this.mountPath); // EIO if never downloaded (not available offline)
     const it = await this.item();
     if (it) this.baseRev = it.rev;
@@ -143,7 +149,7 @@ export class MountStore implements DocumentStore {
       else if (current !== md5b64(bytes)) {
         // Our previous save met a server change (edit lock: the service held it back, then made the conflict copy
         // of OUR version when we saved): we keep editing our version, i.e. that copy, never the original.
-        const ours = this.lastWritten ? this.findCopyWith(this.lastWritten) : null;
+        const ours = this.lastWritten ? await this.findCopyWith(this.lastWritten) : null;
         if (ours) {
           const orig = { id: this.id, path: this.mountPath };
           const ci = await mountItem(ours);
@@ -197,8 +203,8 @@ export class MountStore implements DocumentStore {
     const t0 = Date.now();
     const dir = path.dirname(this.mountPath), stem = this.name.replace(/\.[^.]+$/, '');
     // The service kept our content in a conflict copy (server changed meanwhile): it appears next to the original.
-    const newCopy = () => {
-      const withOurs = this.findCopyWith(ours);
+    const newCopy = async () => {
+      const withOurs = await this.findCopyWith(ours);
       if (withOurs) return path.basename(withOurs);
       return fs.readdirSync(dir).filter(n => n.startsWith(`${stem} (conflit `))
         .map(n => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs })).filter(c => c.t >= t0 - 120000).sort((a, b) => b.t - a.t)[0]?.n;
@@ -214,7 +220,7 @@ export class MountStore implements DocumentStore {
             return { result: 'uploaded', rev: meta.rev };
           }
         } catch (e) { log('meta-failed', { error: String(e) }); }
-        const copy = it.state === 'conflict' || Date.now() - t0 > 5000 ? newCopy() : undefined;
+        const copy = it.state === 'conflict' || Date.now() - t0 > 5000 ? await newCopy() : undefined;
         if (copy) { log('mount-upload-conflict', { copy, ms: Date.now() - t0 }); return { result: 'conflict', copyName: copy, copyPath: path.join(dir, copy) }; }
       }
       await new Promise(r => setTimeout(r, 1000));

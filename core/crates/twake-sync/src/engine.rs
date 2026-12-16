@@ -8,7 +8,7 @@
 //! file open in the local editor; **keep fresh** marks (`cache.keep_fresh`) make the engine
 //! download at once the new versions of recently edited documents (Document Server saves).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -52,28 +52,15 @@ pub struct Shared {
     pub kernel: crate::kcache::KernelCache,
     /// Background prefetch held because the connection is metered.
     pub prefetch_suspended: AtomicBool,
-    /// Edit locks of the office editor: server id -> lease.
-    pub edit_locks: Mutex<HashMap<String, EditLock>>,
+    /// Edit locks of the office editor (server id -> lease).
+    pub edit_locks: EditLocks,
     /// Mount point (absolute), for `item.info {local_path}`.
     pub mountpoint: Mutex<Option<PathBuf>>,
     tx: Mutex<Option<Sender<Wake>>>,
 }
 
-/// Default and maximum lease of an edit lock: the editor renews it (every lease / 3) while
-/// the document is open; a crashed editor loses it at the end of the lease, or at once when
-/// its RPC connection closes.
-pub const EDIT_LEASE_S: f64 = 60.0;
-pub const EDIT_LEASE_MAX_S: f64 = 600.0;
-
-#[derive(Debug, Clone)]
-pub struct EditLock {
-    pub expires: Instant,
-    /// RPC connection that holds it (released when the connection closes).
-    pub conn: u64,
-    /// Unix seconds.
-    pub since: f64,
-    pub until: f64,
-}
+pub use twake_core::editlock::{EDIT_LEASE_S, EditLock};
+use twake_core::editlock::EditLocks;
 
 impl Shared {
     pub fn new(
@@ -95,7 +82,7 @@ impl Shared {
             pause_gen: Default::default(),
             kernel: Default::default(),
             prefetch_suspended: AtomicBool::new(false),
-            edit_locks: Mutex::new(HashMap::new()),
+            edit_locks: EditLocks::default(),
             mountpoint: Mutex::new(None),
             tx: Mutex::new(None),
         }
@@ -130,24 +117,13 @@ impl Shared {
     /// Takes or renews the edit lock of `id` for `lease_s` seconds, on behalf of RPC
     /// connection `conn`. Returns the lock.
     pub fn lock_edit(&self, id: &str, conn: u64, lease_s: f64) -> EditLock {
-        let lease = lease_s.clamp(1.0, EDIT_LEASE_MAX_S);
-        let now = twake_core::util::now_s();
-        let mut m = self.edit_locks.lock().unwrap();
-        let since = m.get(id).map(|l| l.since).unwrap_or(now);
-        let l = EditLock {
-            expires: Instant::now() + Duration::from_secs_f64(lease),
-            conn,
-            since,
-            until: now + lease,
-        };
-        m.insert(id.to_owned(), l.clone());
-        l
+        self.edit_locks.lock(id, conn, lease_s)
     }
 
     /// Releases the edit lock of `id` (true if there was one); the engine then applies the
     /// server changes held back meanwhile.
     pub fn unlock_edit(&self, id: &str) -> bool {
-        let had = self.edit_locks.lock().unwrap().remove(id).is_some();
+        let had = self.edit_locks.unlock(id);
         if had {
             self.wake(Wake::Api);
         }
@@ -156,11 +132,7 @@ impl Shared {
 
     /// The RPC connection `conn` closed (editor gone): its locks go with it.
     pub fn unlock_conn(&self, conn: u64) -> usize {
-        let mut m = self.edit_locks.lock().unwrap();
-        let before = m.len();
-        m.retain(|_, l| l.conn != conn);
-        let n = before - m.len();
-        drop(m);
+        let n = self.edit_locks.unlock_conn(conn);
         if n > 0 {
             tracing::info!(
                 conn,
@@ -174,24 +146,13 @@ impl Shared {
 
     /// Current lock of `id`, if not expired.
     pub fn edit_lock(&self, id: &str) -> Option<EditLock> {
-        let m = self.edit_locks.lock().unwrap();
-        m.get(id).filter(|l| l.expires > Instant::now()).cloned()
+        self.edit_locks.get(id)
     }
 
     /// Ids under a valid edit lock (expired leases are dropped), and the time left before
     /// the next expiry (the engine wakes up then to apply what was held).
     pub fn edit_locked(&self) -> (HashSet<String>, Option<Duration>) {
-        let now = Instant::now();
-        let mut m = self.edit_locks.lock().unwrap();
-        m.retain(|id, l| {
-            let alive = l.expires > now;
-            if !alive {
-                tracing::info!(id, "edit lock expired (lease not renewed)");
-            }
-            alive
-        });
-        let next = m.values().map(|l| l.expires - now).min();
-        (m.keys().cloned().collect(), next)
+        self.edit_locks.locked()
     }
 }
 

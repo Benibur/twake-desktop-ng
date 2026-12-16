@@ -60,7 +60,8 @@ dans `~/.config/tdesk/` (hors dépôt)._
 ## Construire, tester, publier
 
 - Paquets Linux : `bin/build linux` ; publication sur le canal de test : `bin/publish linux` (Windows : construit
-  par la CI GitHub, publié par `bin/publish windows`).
+  par la CI GitHub, publié par `bin/publish windows` ; pour essayer une branche non poussée : `bin/build windows`, puis
+  `bin/deploy-windows --version <v> --no-publish [--checks]`).
 - Tests : `pnpm --filter twake-desktop-ng-app test` (interface), `bin/e2e app | app-real | office | temoin`,
   `tests/core/run.sh` (moteur de synchro, `ONLY=<groupe>`).
 - CI : https://github.com/Benibur/twake-desktop-ng/actions (6 tâches).

@@ -138,7 +138,7 @@ export class EditorSession {
       // Local editing of the file of the Twake Drive folder: lock it BEFORE reading it, so that the service never
       // replaces it under the editor (a server change meanwhile is held back, then becomes a conflict copy).
       await this.takeLock();
-      const { bytes, savedAt } = await this.store.readOffline();
+      const { bytes, savedAt } = await this.store.readOffline({ offline: !this.h.online() });
       const when = savedAt ? ` (version du ${savedAt.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} à ${savedAt.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })})` : '';
       await this.openLocal('cold', bytes, { cls: 'info', title: 'Ouvert depuis votre copie hors ligne', text: `${when}. Vos modifications seront envoyées au retour du réseau ; l'édition collaborative reprendra alors.` });
     } catch (e) {

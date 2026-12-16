@@ -322,7 +322,7 @@ JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. C
 | `edit.begin` | `{id \| path \| local_path, lease_s?: 60 (≤ 600)}` | `{id, rev, locked: true, since, until, lease_s}` — **verrou d'édition** de l'éditeur Office (ADR 016, `twake-sync`) : tant qu'il tient, un changement du serveur sur ce fichier n'est pas appliqué (le dossier Twake Drive garde la version ouverte dans l'éditeur ; la révision est notée dans `held_changes`). Bail renouvelé en rappelant `edit.begin` ; le verrou tombe à la fin du bail ou dès que la **connexion** qui l'a pris se ferme (éditeur arrêté ou planté). Si le fichier reçoit une modification locale (enregistrement de l'éditeur), le changement retenu est appliqué aussitôt : le planificateur fait la copie de conflit de notre version, l'original prend la version du serveur (rien n'est écrasé) |
 | `edit.end` | `{id \| path \| local_path}` | `{id, released, held_rev}` : fin du verrou ; le changement retenu est appliqué au cycle suivant |
 | `cache.keep_fresh` | `{id \| path \| local_path, duration_s?: 7 jours (≤ 90 j, 0 = retirer)}` | `{id, until}` : document modifié récemment dans l'éditeur ; ses nouvelles versions (sauvegardes du Document Server) sont téléchargées dans le cache aussitôt, et son contenu n'est pas évincé, jusqu'à `until`. `cache.evict` retire la marque |
-| `item.info` (Windows) | `{path \| local_path \| id}` | `twake-vfs` : `{id, rev, path, local_path, name, type, size, md5, state}`, `state` ∈ `online`, `cached`, `pinned`, `pending`, `syncing`, `conflict` (valeurs de l'attribut `user.twake.state` du montage Linux) ; `local_path` est résolu par l'identité du fichier fantôme |
+| `item.info` (Windows) | `{path \| local_path \| id}` | `twake-vfs` : mêmes champs que `twake-sync` (depuis le 2026-12-15, nuit), `available` = fichier fantôme hydraté ou fichier local ; `local_path` est résolu par l'identité du fichier fantôme. `edit.begin`, `edit.end`, `cache.keep_fresh` : mêmes contrats (verrou levé à la fermeture de la connexion au tube ; « garder à jour » = hydratation aussitôt de la nouvelle version) |
 
 **Windows (`twake-vfs run`, ADR 024)** : même contrat sur un **tube nommé** réservé à l'utilisateur (SID et SYSTEM ;
 clients distants refusés), `\\.\pipe\twake-desktop-ng.<SID>.<pid>` créé avec `FILE_FLAG_FIRST_PIPE_INSTANCE`, nom
@@ -330,7 +330,7 @@ publié dans `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe` (les clients le lisen
 conserver » est l'état d'épinglage du fichier fantôme (`pin`, `unpin`, `cache.evict` le posent, le moteur télécharge
 ou libère) ; `tree.list` et `cache.list` lisent les attributs des fichiers ; `settings.set` garde `cache_limit_bytes`
 sans l'appliquer (Windows gère l'espace des fichiers non épinglés) ; `status` donne en plus `pid`, `exe`, `root`,
-`version`, `parked_ops` (envois refusés par le serveur, pas encore de copie de conflit sous Windows). Client :
+`version`, `parked_ops` (envois refusés deux fois par le serveur ; les conflits de contenu donnent une copie de conflit, comme sous Linux). Client :
 `twake-vfs rpc <méthode> ['<params JSON>'] [--follow]`. Compte : `twake-vfs account save | show [--secrets] |
 delete | refresh` (même code que `twake-sync`, `twake_core::secrets::account_command`).
 | `subscribe` | `{after_id?}` | `{subscribed: true}`, puis des notifications `{"method": "event", "params": …}` jusqu'à la déconnexion |

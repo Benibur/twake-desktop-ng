@@ -1,7 +1,7 @@
 // Twake Drive folder (Linux FUSE: twake-sync; Windows: twake-vfs): a path in the folder → server id, revision and
 // sync state (online | cached | pinned | pending | syncing | conflict), asked to the sync service:
 //   item.info {local_path}            → {id, rev, state, held_rev, …}   (both services)
-//   edit.begin / edit.end {id}        edit lock while the file is open in the LOCAL editor (twake-sync): a server
+//   edit.begin / edit.end {id}        edit lock while the file is open in the LOCAL editor (both services): a server
 //                                     change is held back instead of replacing the file under the editor
 //   cache.keep_fresh {id}             new server versions of a recently edited document go into the cache at once
 // Fallback when the service does not answer item.info (older twake-sync, not connected): the extended attributes
@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export interface MountItem { id: string; rev: string; state: string; heldRev?: string | null }
+export interface MountItem { id: string; rev: string; state: string; heldRev?: string | null; /** content on this device (service only) */ available?: boolean }
 
 /** The sync service's JSON-RPC client (main process), as far as the editor needs it. */
 export interface SyncService {
@@ -38,7 +38,7 @@ export function parseGetfattr(out: string): Partial<MountItem> {
   return r;
 }
 
-interface ItemInfoResult { id: string; rev: string; state: string; local_path?: string | null; held_rev?: string | null }
+interface ItemInfoResult { id: string; rev: string; state: string; local_path?: string | null; held_rev?: string | null; available?: boolean }
 
 /** item.info through the service: the item, null (not in the Drive folder), or undefined (no answer: fall back). */
 async function itemInfo(params: Record<string, string>): Promise<ItemInfoResult | null | undefined> {
@@ -49,7 +49,7 @@ async function itemInfo(params: Record<string, string>): Promise<ItemInfoResult 
 
 export async function mountItem(p: string): Promise<MountItem | null> {
   const it = await itemInfo({ local_path: path.resolve(p) });
-  if (it) return { id: it.id, rev: it.rev, state: it.state, heldRev: it.held_rev ?? null };
+  if (it) return { id: it.id, rev: it.rev, state: it.state, heldRev: it.held_rev ?? null, ...(typeof it.available === 'boolean' ? { available: it.available } : {}) };
   if (it === null || process.platform === 'win32') return null;
   return xattrItem(p);
 }
@@ -95,7 +95,7 @@ export async function waitFor<T>(fn: () => Promise<T>, pred: (v: T) => boolean, 
 
 export const EDIT_LEASE_S = 60;
 
-/** Edit lock of a file of the Drive folder while it is open in the LOCAL editor (twake-sync `edit.begin`): the
+/** Edit lock of a file of the Drive folder while it is open in the LOCAL editor (`edit.begin` of twake-sync / twake-vfs): the
  *  service then never replaces its content with a server version (held back, applied after `end()`); a save made
  *  meanwhile is uploaded by the service with If-Match on the opened revision, so a server change gives a conflict
  *  copy, never an overwrite. A lease renewed every lease/3 on the client's persistent connection: if the app

@@ -180,16 +180,14 @@ envoyer) → envoyé en tâche de fond dès que la plateforme répond. Effacé u
 - Fichier du dossier Twake Drive dont la dernière version n'est **pas en cache** : pas d'ouverture hors ligne
   (message clair). Atténué par « garder à jour » (B.4) pour les documents édités récemment dont le contenu était en
   cache ; un document jamais lu sur ce poste reste en ligne seulement.
-- Copies de conflit faites par le **service** (édition locale, F.3) : la date du nom est encore en UTC dans
-  `twake-sync` (`today_utc`), celles de l'éditeur (F.2 après une bascule) en date locale ; décision 2.2 (heure
-  locale) à appliquer au service.
+- Copies de conflit faites par le **service** (édition locale, F.3) : date locale dans le nom (`today_local` de
+  `twake-core`, Linux et Windows), comme celles de l'éditeur (F.2).
 - Verrou d'édition : sur un fichier créé localement pas encore envoyé (identifiant `tmp-`), le verrou suit
-  l'identifiant serveur au renouvellement suivant (≤ 20 s). Pas de verrou sous Windows (`twake-vfs` n'a pas
-  `edit.begin` : l'éditeur garde alors sa vérification de révision avant d'écrire).
+  l'identifiant serveur au renouvellement suivant (≤ 20 s). Sous Windows depuis le 2026-12-16 : `twake-vfs` a
+  `edit.begin`/`edit.end` et `cache.keep_fresh` (même code, `twake_core::editlock`), voir § 12.
 - « Comparer » (maquette, divergence) : pas fait. « Forcer le mode local pour ce document » : pas fait (seulement la
   préférence globale).
-- Windows : ouverture d'un docx du Twake Drive vérifiée dans la VM (`bin/deploy-windows`, identifiant par
-  `item.info`) ; mode local hors ligne non essayé sous Windows (x2t n'est pas livré dans l'installateur). macOS : rien.
+- Windows : voir § 12 (parité vérifiée le 2026-12-16). macOS : rien.
 - Jetons : l'éditeur lit le jeton d'accès de l'application (`SecretStore`) ; pas de rafraîchissement sur 401 (lot
   « jetons » en cours sur une autre branche).
 
@@ -203,3 +201,29 @@ ONLY=assets,switch bin/e2e office                             # un sous-ensemble
 pnpm --filter twake-desktop-ng-app office-manifest            # régénérer le jeu élagué depuis le conteneur du DS
 pnpm start -- --open-file="$HOME/Twake Drive/Projets/Plan.docx"   # sur un poste avec écran et le service lancé
 ```
+
+## 12. Windows (2026-12-16)
+
+Le code de l'éditeur est le même ; ce qui manquait était côté service et paquet :
+
+| Écart constaté | Correction |
+|---|---|
+| **x2t absent de l'installateur** (le job CI ne le téléchargeait pas) : toute bascule ou ouverture hors ligne échouait (« x2t introuvable … app.asar\vendor\x2t », journal de la VM) | job `windows-packages` : `scripts/fetch-x2t.mjs` (rendu compatible Windows : `fileURLToPath`, `tar.exe` du système) ; `resources\x2t` dans l'installateur |
+| `twake-vfs` sans `edit.begin`/`edit.end` ni `cache.keep_fresh` : pas de verrou, le fichier pouvait être remplacé sous l'éditeur | même contrat que `twake-sync`, code commun `twake_core::editlock` (`core/crates/twake-vfs-windows/README.md`) |
+| `twake-vfs` sans planificateur : un envoi refusé (412) restait « mis de côté », **sans copie de conflit** | planificateur de `twake-core` après chaque `pull` ; la copie de conflit est posée sur le disque (le fichier qui porte notre version prend le nom et l'identité de la copie, l'original redevient fichier fantôme de la version du serveur) : `MountStore` la retrouve comme sous Linux |
+| Hors ligne, lire un fichier fantôme non hydraté attend le délai réseau (≈ 20 s) | `readOffline` refuse tout de suite si `item.info.available` est faux ; les copies de conflit des autres ne sont plus lues (hydratées) pour les comparer |
+
+Vérifié dans la VM Windows 11 (`bin/deploy-windows --checks`, `app/tests/e2e/vm-windows.mjs`, instance `winui`,
+installateur construit localement par `bin/build windows`, vraies coupures `bin/vm offline windows`) : docx ouvert
+en ligne (collaboratif), éditeurs de la plateforme en cache, **coupure → docx ouvert hors ligne dans l'éditeur local,
+verrou pris** (`item.info.edit_lock`), Ctrl+S → fichier du Twake Drive en attente d'envoi ; un 2e docx modifié aussi
+hors ligne **et** par un autre client sur la plateforme ; retour du réseau → 1er docx envoyé une fois par le service
+(contenu = notre modification), retour en collaboratif ; 2e docx → copie « Conflit (conflit <nom> <date locale>).docx »
+faite par le service, envoyée avec notre version, original = version de l'autre client (sur la plateforme et dans le
+dossier), **la fenêtre reste sur notre version (la copie) avec le bandeau « Modifié par … »**, puis la copie est rouverte
+en collaboratif ; rien en attente ni mis de côté ensuite. Captures `w01-office-hors-ligne.png`,
+`w02-office-conflit-copie.png` du rapport (`.tdesk-out/deploy/windows-<v>/report/`).
+
+Pas vérifié sous Windows : bascule en ligne → local en cours d'édition (même code que Linux, x2t désormais présent),
+xlsx/pptx hors ligne, « toujours en local » (F.3, chemin du verrou + copie du service : couvert côté service par le
+scénario `rpc`), journal anti-plantage.

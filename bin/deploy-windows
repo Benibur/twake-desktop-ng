@@ -2,11 +2,14 @@
 # Twake Desktop NG — deploy a Windows build (NSIS installer from the CI, `bin/publish windows --run ID`) into the
 # Windows 11 VM (bin/vm-windows, user tdesk), run the first-run wizard for real, smoke-test it, and optionally test
 # the update channel end to end. Details: docs/environnement/paquets-windows.md.
-# Usage: bin/deploy-windows [--version N] [--update-to M] [--no-wizard]
+# Usage: bin/deploy-windows [--version N] [--update-to M] [--no-wizard] [--no-publish] [--checks [LIST]]
 #   N  build to install (default: newest .tdesk-out/packages/windows/*); published on the "test" channel first
 #   M  newer build published during the run: the installed app (N) must download it, install it silently and
 #      relaunch as M, and the sync service must come back
 #   --no-wizard  keep the current account and settings (no clean state, no wizard): install over the current one
+#   --no-publish  do not publish N on the test channel (a local build, `bin/build windows`, of a branch not pushed)
+#   --checks LIST  then run app/tests/e2e/vm-windows.mjs (rpc,office,apps by default: twake-vfs API parity, Office
+#                offline + conflict copy, Twake apps windows and Drive offline), screenshots in the report
 # Steps: clean state (the lot 4 prototype, task "TwakeVfs", is removed with its sync root and data), silent
 # install (/S), update token in %APPDATA%\Twake Desktop NG\update-token, app started in tdesk's interactive session
 # (scheduled task, DevTools port tunnelled over SSH), wizard driven with real OAuth against instance winui
@@ -16,12 +19,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
-VERSION="" UPDATE_TO="" WIZARD=1
+VERSION="" UPDATE_TO="" WIZARD=1 PUBLISH=1 CHECKS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="$2"; shift 2 ;;
     --update-to) UPDATE_TO="$2"; shift 2 ;;
     --no-wizard) WIZARD=0; shift ;;
+    --no-publish) PUBLISH=0; shift ;;
+    --checks) if [ -n "${2:-}" ] && [ "${2#--}" = "$2" ]; then CHECKS="$2"; shift 2; else CHECKS=rpc,office,apps; shift; fi ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -95,8 +100,10 @@ updated() { [ "$(app_version)" = "$UPDATE_TO" ]; }
 
 bin/vm-windows ssh 'echo ok' >/dev/null 2>&1 || { echo "Windows VM unreachable: bin/vm-windows up" >&2; exit 1; }
 
-say "publish windows $VERSION on the test channel"
-bin/publish windows "$VERSION" --force --notes "Version de test $VERSION (bin/deploy-windows)." | tee -a "$RESULTS"
+if [ "$PUBLISH" = 1 ]; then
+  say "publish windows $VERSION on the test channel"
+  bin/publish windows "$VERSION" --force --notes "Version de test $VERSION (bin/deploy-windows)." | tee -a "$RESULTS"
+fi
 
 set_appdir
 if [ "$WIZARD" = 1 ]; then
@@ -248,6 +255,29 @@ if [ -n "$UPDATE_TO" ]; then
   check "API du service « à jour » après la mise à jour" "wait_for 180 up_to_date"
   sleep 5
   shot 06-apres-mise-a-jour "C:\\Users\\tdesk\\Twake Drive"
+fi
+
+if [ -n "$CHECKS" ]; then
+  say "Windows checks: $CHECKS (app/tests/e2e/vm-windows.mjs; real network cuts with bin/vm offline windows)"
+  if [ -n "$UPDATE_TO" ] || ! app_running; then
+    $PS 'Get-Process twake-desktop-ng -ErrorAction SilentlyContinue | Stop-Process -Force' >/dev/null || true
+    sleep 2
+    start_app TwakeDesktopNG-UI '--remote-debugging-port=9222'
+    wait_for 30 app_running || true
+  fi
+  ssh -q -i "$KEY" -p 8236 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ExitOnForwardFailure=yes \
+    -N -L "127.0.0.1:$CDP_PORT:127.0.0.1:9222" tdesk@127.0.0.1 &
+  ctunnel=$!
+  wait_for 60 curl -fs "http://127.0.0.1:$CDP_PORT/json/version" -o /dev/null || true
+  rc=0
+  ( cd app && ONLY="$CHECKS" CDP_PORT=$CDP_PORT TDESK_E2E_INSTANCE=$INSTANCE OUT="$PWD/../$OUT/checks" node tests/e2e/vm-windows.mjs ) \
+    > "$OUT/logs/checks.log" 2>&1 || rc=$?
+  kill $ctunnel 2>/dev/null || true
+  grep -E '^\s+(ok|FAIL)|^test folder' "$OUT/logs/checks.log" | tee -a "$RESULTS"
+  n_ok=$(grep -c '^  ok ' "$OUT/logs/checks.log" || true); n_fail=$(grep -c '^  FAIL' "$OUT/logs/checks.log" || true)
+  pass=$((pass + n_ok)); fail=$((fail + n_fail))
+  [ "$rc" = 0 ] || [ "$n_fail" -gt 0 ] || fail=$((fail + 1))
+  cp "$OUT"/checks/*.png "$OUT/report/" 2>/dev/null || true
 fi
 
 say "logs"

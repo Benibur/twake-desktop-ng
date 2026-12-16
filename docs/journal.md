@@ -643,3 +643,36 @@ l'app (77), `bin/e2e app-real`, `apps`, `office`, `app` : tout vert. CI verte ap
   exemplaire des éléments créés, contenu identique, nouveau dossier ouvert sous son identifiant serveur. Tests unitaires
   de l'app (dont 6 nouveaux sur les écritures). Non vérifié : Windows, macOS, conflits réels déclenchés depuis la
   fenêtre Drive, gros fichiers.
+
+## 2026-12-16 (nuit) — Windows au niveau de Linux pour l'éditeur Office et les applications Twake
+
+Objectif : combler les écarts Windows (service `twake-vfs`, éditeur Office, fenêtres d'applications du lot 8).
+- **Service** : parité de l'API locale avec `twake-sync` pour ce que l'application utilise : `edit.begin`/`edit.end`
+  (verrou d'édition : bail, levé quand la connexion au tube se ferme ; changement du serveur retenu), `cache.keep_fresh`
+  (nouvelle version hydratée aussitôt), champs de `tree.list`/`item.info` de la fenêtre Drive (`dir_id, rev, md5, mime,
+  mtime, pinned, available`). Code du verrou mis en commun dans `twake_core::editlock` (twake-sync l'utilise aussi).
+- **Décision** : le moteur Windows lance maintenant le **planificateur de `twake-core`** après chaque `pull` (avant :
+  un 412 restait « mis de côté », sans copie de conflit). La copie de conflit est posée sur le disque en renommant le
+  fichier qui porte notre version (identité changée d'abord, puis renommage ; l'original revient en fichier fantôme
+  de la version du serveur). Pourquoi renommer plutôt que recopier : l'éditeur continue sur notre version, il la
+  retrouve sous le nom de la copie, comme sous Linux.
+- **Constat** : l'installateur Windows de la CI **n'avait pas x2t** (journal de la VM : « x2t introuvable … ») : aucune
+  édition hors ligne possible. Le job `windows-packages` le télécharge maintenant (`fetch-x2t.mjs` adapté à Windows ;
+  pas encore vérifié sur la CI, rien n'a été poussé).
+- **Impasse levée** : « pas de construction locale sous Linux (wine) » ; l'image `electronuserland/builder:wine`
+  construit l'installateur NSIS : `bin/build windows` (3 min), installé par `bin/deploy-windows --no-publish`.
+  Aussi `tests/windows/deploy-dev.sh` (remplace asar, x2t et service de l'application installée).
+- Petits défauts trouvés : `--open=panel` passé à une 2e instance ouvrait la fenêtre principale (le contrôle de
+  `bin/deploy-windows` passait grâce à d'anciennes lignes du journal) ; une session d'éditeur dont la page avait disparu
+  était réutilisée ; hors ligne, un fichier non hydraté faisait attendre ≈ 20 s (refus immédiat par `available`) ;
+  trois tests de `twake-core` n'étaient pas portables (séparateur, base ouverte, `statvfs`).
+- Vérifié : clippy Windows (cible GNU) et Linux, `cargo test` Linux, tests unitaires Windows **exécutés dans la VM**
+  (twake-core 62, twake-vfs 2), `pnpm test` (77) ; VM Windows 11, installateur local, assistant réel sur `winui`,
+  `bin/deploy-windows --checks` : 47/47 vérifications Windows (API, Office hors ligne + conflit, applications et Drive
+  hors ligne), 62/62 avec les tests de fumée.
+- Non vérifié : la CI Windows avec ces changements (pas de poussée), bascule en ligne → local en cours d'édition sous
+  Windows, xlsx/pptx hors ligne, résolutions « la mienne » / « celle du serveur » sous Windows (« garder les deux » vérifiée
+  par `conflicts.resolve` dans la VM), `AppUserModelID`.
+- VM Windows laissée avec la version locale 0.1.2612160016 installée (assistant réel, `winui`), application lancée,
+  réseau rétabli ; dossiers de test `/WinCheck-*` laissés dans `winui`. Dernier passage : 62/62 (`bin/deploy-windows
+  --version 0.1.2612160016 --no-publish --checks`). La prochaine version de la CI publiée la remplacera par la mise à jour.

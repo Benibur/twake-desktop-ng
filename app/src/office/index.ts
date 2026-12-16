@@ -185,7 +185,8 @@ export class OfficeManager {
   async open(t: OpenTarget): Promise<EditorSession> {
     const store = await this.resolve(t);
     if (!t.newWindow) {
-      const existing = [...this.sessions].find(s => s.store.id === store.id);
+      // (A window whose page is gone, e.g. renderer crash, is not reused: a new session is opened.)
+      const existing = [...this.sessions].find(s => s.store.id === store.id && !s.win.isDestroyed() && !s.win.webContents.isDestroyed());
       if (existing) { existing.win.show(); existing.win.focus(); return existing; }
     }
     // "Édition collaborative" off only applies to the mount (the sync service sends the saves); without a mount the

@@ -673,7 +673,10 @@ app.on('second-instance', (_e, args) => {
   const files = filesToOpen(args.slice(1));
   if (files.length) { files.forEach(openOffice); return; }
   if (args.includes('--hidden')) return; // autostart entry while already running
-  log('second-instance');
+  // `--open=<view>` (e.g. panel) is forwarded like at first start; it used to open the main window.
+  const open = args.find(a => a.startsWith('--open='))?.slice('--open='.length);
+  log('second-instance', open ? { open } : {});
+  if (open && Object.hasOwn(SIZES, open)) return void openView(open as ViewName);
   openMain();
 });
 app.on('window-all-closed', () => { /* keep running in the tray */ });
