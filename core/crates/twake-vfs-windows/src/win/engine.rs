@@ -30,7 +30,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use twake_core::api::Client;
 use twake_core::editlock::{EditLock, EditLocks};
@@ -72,6 +72,10 @@ pub struct Shared {
     /// Edit locks of the office editor (server id -> lease).
     pub edit_locks: EditLocks,
     tx: Mutex<Option<Sender<Wake>>>,
+    /// Local scans (started, finished): lets an RPC wait for a scan that started after it
+    /// ([`Shared::wait_fresh_scan`]).
+    scans: Mutex<(u64, u64)>,
+    scans_cv: Condvar,
 }
 
 impl Shared {
@@ -93,7 +97,40 @@ impl Shared {
             hydrating: Arc::new(Mutex::new(HashSet::new())),
             edit_locks: EditLocks::default(),
             tx: Mutex::new(None),
+            scans: Mutex::new((0, 0)),
+            scans_cv: Condvar::new(),
         }
+    }
+
+    /// Called by the engine around each local scan.
+    fn scan_started(&self) -> u64 {
+        let mut g = self.scans.lock().unwrap();
+        g.0 += 1;
+        g.0
+    }
+
+    fn scan_finished(&self, n: u64) {
+        let mut g = self.scans.lock().unwrap();
+        g.1 = g.1.max(n);
+        self.scans_cv.notify_all();
+    }
+
+    /// Wakes the engine and waits (at most `timeout`) for a local scan that STARTED after
+    /// this call: what was just written in the sync root (Drive window offline, editor) is
+    /// then in the store. False on timeout.
+    pub fn wait_fresh_scan(&self, timeout: Duration) -> bool {
+        let target = self.scans.lock().unwrap().0 + 1;
+        self.wake(Wake::Api);
+        let deadline = Instant::now() + timeout;
+        let mut g = self.scans.lock().unwrap();
+        while g.1 < target {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            g = self.scans_cv.wait_timeout(g, left).unwrap().0;
+        }
+        true
     }
 
     pub fn set_sender(&self, tx: Sender<Wake>) {
@@ -756,6 +793,10 @@ impl Engine {
         let mut visible = HashSet::new();
         let mut queue = VecDeque::from([(ROOT_DIR_ID.to_owned(), String::new())]);
         while let Some((dir_id, dir_rel)) = queue.pop_front() {
+            // New remote items of this folder: created on disk in one call at the end of the
+            // folder (see `cf::create_placeholders`); names already on disk read once.
+            let mut to_create: Vec<(Node, String)> = Vec::new();
+            let mut on_disk: Option<HashSet<String>> = None;
             for node in self.store.children(&dir_id)? {
                 if !valid_windows_name(&node.name) {
                     if self.warned_names.insert(node.ino) {
@@ -776,32 +817,24 @@ impl Engine {
                         placed = None;
                     }
                     None => {
-                        let abs = self.abs(&rel);
-                        if std::fs::symlink_metadata(&abs).is_ok() {
+                        let names = on_disk.get_or_insert_with(|| {
+                            std::fs::read_dir(self.abs(&dir_rel))
+                                .map(|rd| {
+                                    rd.filter_map(|e| e.ok())
+                                        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        });
+                        if names.contains(&node.name.to_lowercase()) {
                             // A local item with this name the scan has not registered yet,
                             // or a case clash: leave it, the next cycles sort it out.
                             tracing::debug!(path = rel, "remote item: local name already taken");
                             placed = None;
                         } else {
-                            match cf::create_placeholder(&self.abs(&dir_rel), &node.name, &node) {
-                                Ok(()) => {
-                                    self.local.upsert(&Item {
-                                        ino: node.ino,
-                                        rel: rel.clone(),
-                                        is_dir: node.is_dir(),
-                                        md5: node.md5.clone(),
-                                        rev: node.rev.clone(),
-                                        missing_since: None,
-                                        dirty: false,
-                                    })?;
-                                    changed = true;
-                                    tracing::debug!(path = rel, "placeholder created");
-                                }
-                                Err(e) => {
-                                    tracing::warn!("{e:#}");
-                                    placed = None;
-                                }
-                            }
+                            // Created below with the other new items of the folder; its
+                            // sub-folder is walked after (breadth first).
+                            to_create.push((node.clone(), rel.clone()));
                         }
                     }
                     Some(it) => {
@@ -853,6 +886,41 @@ impl Engine {
                     && let Some(r) = placed
                 {
                     queue.push_back((node.id.clone(), r));
+                }
+            }
+            if !to_create.is_empty() {
+                let nodes: Vec<&Node> = to_create.iter().map(|(n, _)| n).collect();
+                let results = match cf::create_placeholders(&self.abs(&dir_rel), &nodes) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::warn!("{e:#}");
+                        nodes
+                            .iter()
+                            .map(|_| Err(anyhow::anyhow!("not created")))
+                            .collect()
+                    }
+                };
+                for ((node, rel), res) in to_create.iter().zip(results) {
+                    match res {
+                        Ok(()) => {
+                            self.local.upsert(&Item {
+                                ino: node.ino,
+                                rel: rel.clone(),
+                                is_dir: node.is_dir(),
+                                md5: node.md5.clone(),
+                                rev: node.rev.clone(),
+                                missing_since: None,
+                                dirty: false,
+                            })?;
+                            changed = true;
+                            tracing::debug!(path = rel, "placeholder created");
+                        }
+                        Err(e) => {
+                            tracing::warn!("{e:#}");
+                            // Not on disk: its contents are not walked this time.
+                            queue.retain(|(id, _)| id != &node.id);
+                        }
+                    }
                 }
             }
         }
@@ -1303,10 +1371,12 @@ impl Engine {
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
             let mut retry = false;
+            let scan_no = self.shared.scan_started();
             match self.scan() {
                 Ok((_, r)) => retry = r,
                 Err(e) => tracing::error!("local scan: {e:#}"),
             }
+            self.shared.scan_finished(scan_no);
             // Paused: local changes are still queued, nothing goes to or comes from the server.
             let paused = self.shared.paused.load(Ordering::Relaxed);
             let net = if paused {

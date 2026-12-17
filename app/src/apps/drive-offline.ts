@@ -71,7 +71,7 @@ export interface OfflineService {
   /** Children of a folder (files and folders), null when the service does not know the folder. */
   children(dirId: string): Promise<ServiceItem[] | null>;
   /** One item by id, Drive path or path in the Twake Drive folder, null when unknown. */
-  item(q: { id?: string; path?: string; local_path?: string }): Promise<ServiceItem | null>;
+  item(q: { id?: string; path?: string; local_path?: string; settle?: boolean }): Promise<ServiceItem | null>;
   /** Content of a file, from the service's cache (throws when it is not available on this device). */
   content(item: ServiceItem): Promise<ContentSource>;
   /** Recent files, favourites, items with references (`files.query`); null when the service cannot answer (not
@@ -370,6 +370,12 @@ const mangoDoc = (r: FileResource) => ({ _id: r.id, ...r.attributes });
 export class DriveOffline {
   /** Download secrets handed out offline (`POST /files/downloads` → `GET /files/downloads/<secret>/<name>`). */
   private secrets = new Map<string, string>();
+  /** Folder listings kept a few seconds: Drive asks for the same folder several times in a row (the folder document,
+   *  its folders, then one request per page of 100 files as the user scrolls), and `tree.list` of a folder of
+   *  10 000 files costs about 0.25 s with its JSON (tests/perf: scrolling to the end took 28 s, one listing per
+   *  page). Emptied by every write of the window; changes made meanwhile in the file manager show after the delay. */
+  private listings = new Map<string, { at: number; kids: FileResource[] }>();
+  static readonly LISTING_TTL_MS = 10_000;
   readonly stats = { local: 0, kept: 0, refused: 0, missing: 0, written: 0, writeErrors: 0 };
 
   constructor(private d: DriveOfflineDeps) {}
@@ -450,10 +456,15 @@ export class DriveOffline {
   }
 
   private async children(dirId: string): Promise<FileResource[] | null> {
+    const hit = this.listings.get(dirId);
+    if (hit && Date.now() - hit.at < DriveOffline.LISTING_TTL_MS) return hit.kids;
     const kids = await this.d.service.children(dirId);
     if (!kids) return null;
     // Local-only folders of the service (e.g. "Drives partagés") are not part of the Drive tree.
-    return kids.filter(k => !k.id.startsWith('local.')).map(k => this.res({ ...k, dir_id: k.dir_id ?? dirId }));
+    const res = kids.filter(k => !k.id.startsWith('local.')).map(k => this.res({ ...k, dir_id: k.dir_id ?? dirId }));
+    if (this.listings.size >= 20) this.listings.clear();
+    this.listings.set(dirId, { at: Date.now(), kids: res });
+    return res;
   }
 
   private async respondApi(method: string, u: URL, req: PlainRequest): Promise<PlainResponse> {
@@ -464,6 +475,7 @@ export class DriveOffline {
         'access-control-allow-headers': req.headers['access-control-request-headers'] || 'authorization, content-type, accept', 'access-control-max-age': '600' }, body: '' };
     }
     if (isWrite(method, p)) {
+      this.listings.clear();
       const w = this.d.files ? await this.write(method, u, req) : null;
       if (w) return w;
       this.stats.refused++;
@@ -796,6 +808,11 @@ export class DriveOffline {
       try { await this.d.files!.rename(cur.local_path, to); } catch (e) { return this.writeError(action, name, e); }
       this.d.log('drive-offline-write', { action, id, dir: dirId });
       this.d.notice({ kind: 'written', action, name });
+      const dirPath = 'path' in dir && dir.path ? dir.path : nodePath.posix.dirname(cur.path);
+      // `settle`: twake-vfs (Windows) records changes of its folder at its next scan, not at once like FUSE; the
+      // answer (and the listings that follow) must already show the new name. It describes what was done anyway.
+      const got = await this.d.service.item({ id, settle: true });
+      return this.done(200, this.res({ ...(got ?? cur), name, dir_id: dirId, path: nodePath.posix.join(dirPath, name), local_path: to }));
     }
     const it = (await this.d.service.item({ id })) ?? { ...cur, name, dir_id: dirId };
     return this.done(200, this.res(it));

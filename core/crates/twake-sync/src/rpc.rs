@@ -270,10 +270,15 @@ fn tree_list(store: &Store, params: &Value) -> Result<Value, RpcError> {
     let inherited = store.is_pinned(&dir)?;
     let base = store.path_of(&dir)?;
     let mut out = Vec::new();
-    for c in store.children(&dir.id)? {
-        if !c.is_dir() && !with_files {
-            continue;
-        }
+    let (children, cached) = if with_files {
+        (
+            store.children(&dir.id)?,
+            store.cached_md5_of_children(&dir.id)?,
+        )
+    } else {
+        (store.child_dirs(&dir.id)?, Default::default())
+    };
+    for c in children {
         let path = if base == "/" {
             format!("/{}", c.name)
         } else {
@@ -303,7 +308,7 @@ fn tree_list(store: &Store, params: &Value) -> Result<Value, RpcError> {
                 v["offline_state"] = json!("none");
             }
         } else {
-            let avail = store.is_available(&c)?;
+            let avail = Store::is_available_among(&c, &cached);
             v["size"] = json!(c.size);
             v["has_children"] = json!(false);
             v["offline_state"] = json!(match (pinned, avail) {

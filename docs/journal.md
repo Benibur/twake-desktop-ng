@@ -962,3 +962,53 @@ ordinaires (plus aucune marque) et chacun a aussi un test unitaire. Détail (cau
   bureau, presse-papiers réel du système (sous Playwright, le collage du système est simulé par un événement),
   Firefox.
 - Questions M.6 et M.7.
+
+## 2026-12-17 — Mesures de charge sur `large` (moteur actuel) et trois points chauds corrigés
+
+- Nouvelles mesures rejouables : `tests/perf/run.sh` (enveloppe `tests/core/bench_large.py`, 50 ms de latence ajoutée,
+  sérialisé par `flock`), méthode et résultats dans `docs/environnement/mesures-performances.md`. Le jeu généré n'a pas
+  de gros dossier (au plus ≈ 50 éléments) : `tests/perf/big_folders.py` ajoute une fois `/Perf gros dossiers`
+  (10 000 fichiers ; 1 000 sous-dossiers), l'instance compte maintenant ≈ 114 500 éléments.
+- Seuils de Ben tous tenus sous Linux : (a) 11,0 s (11,4 s par le service sur une base vide), (b) 0,70 s, (c) 22,4 s
+  avec arbre identique au serveur, (d) 0,37 s.
+- Points chauds corrigés : FUSE `readdir` quadratique sur un gros dossier (liste prise à l'`opendir` : `ls -R` du
+  montage 9-12 s → 1,7 s, mémoire 125 → 62 Mo) ; `tree.list` de la racine recalculait les tailles des 110 000 éléments
+  à chaque appel (mémo tant que la base ne change pas : 360 ms → 0,3 ms ensuite) ; fenêtre Drive hors ligne qui
+  redemandait toute la liste au service à chaque requête (liste gardée 10 s : dossier de 10 000 fichiers, défilement
+  jusqu'au bout 28 → 2,7 s).
+- Windows (`tests/perf/windows.sh`, VM, sans latence ajoutée) : synchro initiale de 114 715 fichiers fantômes
+  **149 s → 52 s** (seuil 60 s) : `vfs.db` passait chaque fichier fantôme créé dans une transaction vidée sur le disque
+  (`synchronous=FULL`) ; fichiers fantômes créés par dossier en un appel. `tree.list` de 10 000 fichiers 1,2 s → 0,25 s
+  (une énumération du dossier au lieu d'un `stat` par enfant). Redémarrage 0,7 s. Non mesurés sous Windows : (c), (d).
+- La fenêtre Drive est mesurée sur le vrai code d'interception branché sur le vrai service, pas dans la vraie
+  fenêtre Electron (rendu non compté).
+
+## 2026-12-17 — Windows : scénarios Office et écritures hors ligne de la fenêtre Drive
+
+Objectif : essayer sous Windows ce qui ne l'avait été que sous Linux, de façon scriptée et rejouable
+(`app/tests/e2e/vm-windows.mjs`, lancé par `bin/deploy-windows --checks`, qui joue maintenant tous les scénarios).
+- **Vérifié dans la VM** (vraies coupures `bin/vm offline windows`, instance `winui`, application installée) : bascule
+  en ligne → local **en cours d'édition** (extraction de la mémoire de l'éditeur, 5 à 6,5 s après la coupure ; retour
+  en collaboratif 14 à 31 s après le réseau, sans copie) ; xlsx et pptx hors ligne puis envoi par le service ;
+  « toujours en local » avec un changement du serveur pendant l'édition (retenu, copie de conflit de notre version,
+  rien d'écrasé) ; récupération après plantage (application tuée, « Récupérer », envoi au retour) ; écritures hors
+  ligne de la fenêtre Drive par le dossier Cloud Files (nouveau dossier, import, renommage, déplacement, corbeille ×2 ;
+  au retour : mêmes identifiants, aucun doublon).
+- **Défauts corrigés** : (1) `twake-vfs` ne connaissait un élément créé dans le dossier Cloud Files qu'à son parcours
+  suivant : la fenêtre Drive répondait 503 « created, but unknown to the service » à chaque nouveau dossier ou import
+  hors ligne → `item.info {local_path}` attend un parcours commencé après la requête (6 s au plus) ; (2) après un
+  renommage hors ligne, Drive gardait l'ancien nom → `item.info {settle: true}` et réponse construite d'après ce qui
+  a été fait ; (3) le bandeau de titre de l'éditeur gardait le nom de l'original quand la fenêtre continuait sur la
+  copie de conflit ; (4) performances de `twake-vfs` (entrée précédente).
+- **Impasses / pièges de test** : `window.close()` depuis la page n'a jamais fermé une fenêtre de l'éditeur (Chromium)
+  → les tests ferment par la case ✕ (UI Automation) ; le service lancé par l'application hérite de ses poignées, dont
+  le port DevTools d'une application tuée → l'application relancée prend un autre port ; Playwright ne voit pas les
+  fenêtres d'une partition Electron créée après sa connexion → reconnexion. La session web de Drive (cookie de session
+  de l'assistant) ne survit pas à un redémarrage de l'application si « Se souvenir de moi » n'est pas coché (S1).
+- Ouvert : sous Windows, un fichier importé hors ligne n'apparaît parfois dans la liste de Drive qu'après
+  rechargement (3 passages sur 6) ; une suppression n'est relevée par `twake-vfs` qu'après 3 s ; (c)/(d) de charge
+  non mesurés sous Windows ; le service hérite des poignées de l'application (sans effet connu hors DevTools).
+- Dernier passage (après fusion de main) : version locale 26.1217.910 installée par `bin/deploy-windows --no-publish
+  --no-wizard --checks` : **140/141** (le seul échec, « éditeurs en cache », venait du test : `build.json` est indenté ;
+  corrigé ensuite, non rejoué en entier). Pendant un premier passage, Windows a redémarré puis s'est éteint de
+  lui-même (mises à jour de la version d'évaluation, à 09:22) : VM relancée par `bin/vm-windows up`.

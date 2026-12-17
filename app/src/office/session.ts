@@ -108,11 +108,11 @@ export class EditorSession {
     this.ui = { ...this.ui, ...patch };
     if (!this.win.isDestroyed()) {
       this.win.setTitle(`${this.store.name} — ${this.ui.pill.text} — Twake Desktop NG`);
-      this.wc.send(OFFICE_IPC.ui, this.ui);
+      this.wc.send(OFFICE_IPC.ui, { ...this.ui, title: this.store.name });
     }
   }
   private setMode(m: Mode, d: Record<string, unknown> = {}) { this.mode = m; this.log('mode', d); }
-  info(): HostInfo | null { return this.hostInfo ? { ...this.hostInfo, ui: this.ui } : null; }
+  info(): HostInfo | null { return this.hostInfo ? { ...this.hostInfo, ui: { ...this.ui, title: this.store.name } } : null; }
   state() {
     return { mode: this.mode, origin: this.origin, fileId: this.store.id, name: this.store.name, store: this.store.kind, mountPath: this.store.mountPath,
       R0: this.R0, ooKeys: this.ooKeys, participants: this.participants, cut: this.cut, conflict: this.conflict, lastError: this.lastError,

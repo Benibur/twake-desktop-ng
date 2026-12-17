@@ -111,18 +111,33 @@ Pré-requis : VM démarrée (`bin/vm-windows up`), instance `bin/stack reset win
    attente de M installée, application et service revenus.
 
 Options ajoutées le 2026-12-16 : `--no-publish` (version construite localement par `bin/build windows`, pas mise sur le
-canal `test`) et `--checks [rpc,office,apps]` : à la fin, `app/tests/e2e/vm-windows.mjs` par le port DevTools tunnelé,
+canal `test`) et `--checks [liste]` (par défaut tous les scénarios : `rpc,office,switch,formats,lock,crash,apps,writes`) : à la fin, `app/tests/e2e/vm-windows.mjs` par le port DevTools tunnelé,
 avec de vraies coupures (`bin/vm offline windows on|off`) et l'API de la plateforme comme « autre client »
 (`bin/stack token winui`) :
 - `rpc` : champs de `tree.list`/`item.info`, verrou d'édition sur une connexion au tube gardée ouverte (changement du
   serveur retenu, `edit.end`, application), verrou levé à la fermeture de la connexion, `cache.keep_fresh` ;
 - `office` : docx ouvert hors ligne dans l'éditeur local, Ctrl+S, retour du réseau → envoi par le service ; cas de
   conflit → copie (date locale), original intact, fenêtre sur la copie avec le bandeau, puis collaboratif ;
-- `apps` : lanceur, Drive sans seconde connexion, Drive hors ligne (dossiers, métadonnées, contenu, refus), rechargement.
+- `switch` : docx ouvert en ligne, saisie, coupure **en cours d'édition** → bascule en local (extraction de la mémoire
+  de l'éditeur en ligne), Ctrl+S (journal privé), retour → notre version envoyée, collaboratif, aucune copie ;
+- `formats` : xlsx et pptx ouverts hors ligne, saisie, Ctrl+S, retour → envoyés par le service ;
+- `lock` : préférence « Édition collaborative » désactivée (`setConfig`), changement par un autre client pendant
+  l'édition → retenu, puis copie de conflit de notre version par le service, la fenêtre continue sur la copie ;
+- `crash` : édition hors ligne, application tuée (`Stop-Process -Force`), relance → « Récupérer » (cliqué par UI
+  Automation dans la session interactive), document récupéré du journal, envoyé au retour. Le service, lancé par
+  l'application tuée, a hérité de son port DevTools (9222) : l'application relancée prend le port 9223 (tunnel
+  127.0.0.1:8249), puis tout est relancé normalement à la fin du scénario ;
+- `apps` : lanceur, Drive (session de l'assistant, ou reconnexion avec « Se souvenir de moi » si elle a expiré au
+  redémarrage), Drive hors ligne (dossiers, métadonnées, contenu, refus d'un partage), rechargement ;
+- `writes` : écritures hors ligne depuis l'interface de Drive (nouveau dossier, import, renommage, déplacement,
+  suppression d'un fichier et d'un dossier non vide) dans le dossier Cloud Files, puis retour : serveur == attendu,
+  mêmes identifiants, aucun doublon.
 
-Chaque passage crée un dossier `/WinCheck-<horodatage>` dans l'espace `winui` (laissé en place, sans effet sur le
-reste). Résultat du 2026-12-16 : 47/47 vérifications (62/62 avec les tests de fumée, version locale 0.1.2612160016) (rapport `.tdesk-out/deploy/windows-<N>/report/`, captures
-`w01` à `w04`).
+Les fenêtres de l'éditeur sont fermées par la case ✕ (UI Automation, `WM_CLOSE`) : `window.close()` depuis la page est
+ignoré par Chromium. Chaque passage crée un dossier `/WinCheck-<horodatage>` dans l'espace `winui` (laissé en place,
+sans effet sur le reste). Résultat du 2026-12-16 : 47/47 vérifications (62/62 avec les tests de fumée, version locale
+0.1.2612160016) ; le soir, avec les nouveaux scénarios : voir `docs/journal.md` (captures `w01` à `w11` dans
+`.tdesk-out/deploy/windows-<N>/report/`).
 
 Sorties : `.tdesk-out/deploy/windows-<N>/report/` (`report.md`, captures) et `logs/` ; `bin/publish report <N> --os windows`
 les joint à la page.

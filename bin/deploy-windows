@@ -8,8 +8,10 @@
 #      relaunch as M, and the sync service must come back
 #   --no-wizard  keep the current account and settings (no clean state, no wizard): install over the current one
 #   --no-publish  do not publish N on the test channel (a local build, `bin/build windows`, of a branch not pushed)
-#   --checks LIST  then run app/tests/e2e/vm-windows.mjs (rpc,office,apps by default: twake-vfs API parity, Office
-#                offline + conflict copy, Twake apps windows and Drive offline), screenshots in the report
+#   --checks LIST  then run app/tests/e2e/vm-windows.mjs (all by default: rpc,office,switch,formats,lock,crash,apps,writes:
+#                twake-vfs API parity, Office offline + conflict copy, online → local switch in the middle of an edit,
+#                xlsx/pptx offline, « always local » + server change, crash recovery, Twake apps windows and Drive
+#                offline reads and writes), screenshots in the report
 # Steps: clean state (the lot 4 prototype, task "TwakeVfs", is removed with its sync root and data), silent
 # install (/S), update token in %APPDATA%\Twake Desktop NG\update-token, app started in tdesk's interactive session
 # (scheduled task, DevTools port tunnelled over SSH), wizard driven with real OAuth against instance winui
@@ -26,7 +28,7 @@ while [ $# -gt 0 ]; do
     --update-to) UPDATE_TO="$2"; shift 2 ;;
     --no-wizard) WIZARD=0; shift ;;
     --no-publish) PUBLISH=0; shift ;;
-    --checks) if [ -n "${2:-}" ] && [ "${2#--}" = "$2" ]; then CHECKS="$2"; shift 2; else CHECKS=rpc,office,apps; shift; fi ;;
+    --checks) if [ -n "${2:-}" ] && [ "${2#--}" = "$2" ]; then CHECKS="$2"; shift 2; else CHECKS=rpc,office,switch,formats,lock,crash,apps,writes; shift; fi ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done

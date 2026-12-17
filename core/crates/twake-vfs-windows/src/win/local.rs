@@ -64,6 +64,10 @@ impl LocalDb {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        // As twake.db (twake-core): WAL + NORMAL survives a crash of the process; FULL flushed
+        // the file at every commit: one per placeholder created, 1.2 ms each in the VM (a first
+        // sync of 115 000 items spent 2 min there).
+        conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
     }
