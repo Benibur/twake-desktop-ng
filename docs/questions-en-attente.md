@@ -127,3 +127,18 @@ Détail : `docs/ux/accueil-et-assistant-ia.md`, maquette pages 8 et 9.
 - **K.4 Accueil orienté agents** (page 8b). Six pistes où l'on collabore avec des agents. Proposé : K « Dossiers qui
   travaillent » (un dossier du Drive reçoit un agent, nourri même depuis l'explorateur) comme colonne vertébrale,
   avec J « Parapheur » et G « Missions » comme vues de l'accueil ; I « La Une » en option. Remplace A à terme ?
+
+## Nouvelles questions (Twake Drive web : explorateur simple et pro, 2026-12-17)
+
+Voir `docs/ux/drive-web.md` § 10 et la maquette interactive (page 10, `maquette/drive-web.html`).
+
+- **M.1 Modèle focus / sélection** : un clic simple sélectionne et la sélection suit les flèches ; dès qu'on
+  sélectionne explicitement (Ctrl+Espace, Ctrl+clic, cases), les flèches ne déplacent plus que le focus. Entrée
+  ouvre l'élément qui a le focus. Ce modèle mixte convient-il ?
+- **M.2 Panneaux en mode Simple** : Détails, Aperçu et Assistant sont des onglets déplaçables comme les dossiers.
+  Les laisser libres en mode Simple, ou les verrouiller à droite ?
+- **M.3 Raccourcis par défaut selon la plateforme** : Ctrl+Espace est pris sous macOS (source de saisie), Ctrl+Maj+P
+  et Ctrl+Maj+N sous Firefox (fenêtre privée). Défauts différents par plateforme, ou un seul jeu qui évite ces touches ?
+- **M.4 Versions nommées protégées de la purge** : la stack sait nommer (attribut `tags`), consulter, restaurer et
+  supprimer une version, mais purge les anciennes selon sa politique de rétention. À ajouter côté cozy-stack ?
+- **M.5 Corbeille par drive** (maquette) ou corbeille unifiée de tous les drives avec une colonne « drive » ?

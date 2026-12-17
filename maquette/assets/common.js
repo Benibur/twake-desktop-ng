@@ -12,6 +12,7 @@
     ['accueil.html', '8 · Accueil (pistes)'],
     ['accueil-agents.html', '8b · Accueil agents'],
     ['assistant-ia.html', '9 · Assistant IA (pistes)'],
+    ['drive-web.html', '10 · Drive web'],
   ];
   const OSES = [['win', 'Windows'], ['mac', 'macOS'], ['linux', 'Linux']];
 

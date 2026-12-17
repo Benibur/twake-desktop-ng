@@ -868,3 +868,39 @@ ordinaires (plus aucune marque) et chacun a aussi un test unitaire. Détail (cau
   `accueil-agents.html`, six pistes (missions, équipe humains + agents, La Une, parapheur, dossiers qui
   travaillent, vues générées). Piste recommandée : les **dossiers qui travaillent**, qui s'appuient sur les
   assistants de cozy-stack (prompt + dossier comme base de connaissance) et sur le Drive synchronisé. Question K.4.
+
+## 2026-12-17 — Pistes d'UX : Twake Drive web, simple par défaut, pro à la demande
+
+- Demande de Ben : explorer une nouvelle interface de Drive web, aussi simple qu'aujourd'hui par défaut, mais aussi
+  puissante qu'un explorateur avancé grâce aux réglages (5 modes d'affichage, filtre en tapant, clavier complet, fil
+  d'Ariane, panneaux et onglets, versions, corbeille, palette, configuration filtrable, assistant IA, mode RGAA,
+  état mémorisé).
+- Reformulation et suggestions dans `docs/ux/drive-web.md`, avec les arbitrages de Ben : **Espace = visionneuse,
+  Ctrl+Espace = sélection** ; **frappe = filtre** ; **état d'affichage global** (pour l'instant) ; tout raccourci
+  est modifiable.
+- **Une seule maquette, complète et interactive** (page 10, `maquette/drive-web.html` + `assets/dw-data.js`,
+  `assets/drive-web.js`, `assets/drive-web.css`, JS sans build), plutôt que des étapes : Ben itère plus vite sur une
+  version complète. Les options orthogonales y sont des réglages ou des dispositions (Simple / Pro / Accessible,
+  dispositions personnelles enregistrables).
+- Choix de conception :
+  - Le mode Simple n'est pas une autre interface : c'est la même avec moins de choses visibles.
+  - Détails, Aperçu et Assistant sont des onglets comme les autres (glisser sur un bord : nouveau panneau ; au
+    centre : empilé).
+  - Une version consultée est affichée dans un cadre orange avec un bandeau « consultation seule ».
+  - « Restaurer » crée une nouvelle version actuelle.
+  - L'assistant propose des cartes avant → après avec des cases à cocher, et ses actions sont annulables.
+- Modèle focus / sélection trouvé en construisant : avec « les flèches ne déplacent que le focus » pur, un clic puis
+  ↓ laissait la sélection sur la ligne cliquée, et Suppr agissait sur un autre élément que celui encadré.
+  D'où la sélection **implicite** (clic simple, elle suit les flèches) et la sélection **explicite** (Ctrl+Espace,
+  Ctrl+clic, cases : les flèches ne bougent plus que le focus). Entrée ouvre toujours l'élément qui a le focus.
+- Limites du navigateur notées : Ctrl+N/T/W/Tab réservés (onglets sur Alt+T/W), Ctrl+Maj+P réservé par Firefox,
+  `\` demande AltGr en AZERTY (raccourcis de secours Alt+Maj+V/H). Dans Electron, aucune limite.
+- Côté stack : cozy-stack sait déjà télécharger, restaurer, supprimer et étiqueter (`tags`, donc nommer) une
+  ancienne version. Il manque la protection des versions nommées contre la purge (question M.4).
+- Vérifié : deux scénarios Playwright headless (navigation et sélection au clavier, filtre, palette et lignes de
+  commande, versions avec comparaison et restauration, corbeille et restauration, renommer, nouveau dossier,
+  copier-coller, édition du chemin, division et F5, modification d'un raccourci, rangement et audit des partages par
+  l'assistant, dispositions, persistance après rechargement) : tous les contrôles passent, aucune erreur JS.
+  Non vérifié : glisser-déposer des onglets et des fichiers à la souris (codé, non testé en headless), Firefox,
+  Safari, lecteur d'écran réel.
+- Questions M.1 à M.5 (`questions-en-attente.md`).

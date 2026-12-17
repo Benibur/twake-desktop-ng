@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Twake Drive web (interactif) — Twake Desktop NG</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<link rel="stylesheet" href="assets/drive-web.css">
+</head>
+<body class="dw-page">
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <defs><style>.s{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}</style></defs>
+  <symbol id="dw-list" viewBox="0 0 24 24"><path class="s" d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></symbol>
+  <symbol id="dw-tree" viewBox="0 0 24 24"><path class="s" d="M3 5h7M6 5v13M6 11h5M6 18h5M14 11h7M14 18h7M14 5h7"/></symbol>
+  <symbol id="dw-icons" viewBox="0 0 24 24"><path class="s" d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></symbol>
+  <symbol id="dw-thumbs" viewBox="0 0 24 24"><path class="s" d="M3 4h8v7H3zM13 4h8v7h-8zM3 14h8M13 14h8M3 18h6M13 18h6"/></symbol>
+  <symbol id="dw-columns" viewBox="0 0 24 24"><path class="s" d="M3 4h18v16H3zM9 4v16M15 4v16"/></symbol>
+  <symbol id="dw-star" viewBox="0 0 24 24"><path class="s" d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/></symbol>
+  <symbol id="dw-star-f" viewBox="0 0 24 24"><path fill="currentColor" d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/></symbol>
+  <symbol id="dw-filter" viewBox="0 0 24 24"><path class="s" d="M4 5h16l-6 7.5V19l-4 1.5v-8z"/></symbol>
+  <symbol id="dw-sort" viewBox="0 0 24 24"><path class="s" d="M7 4v16M3.5 16.5 7 20l3.5-3.5M17 20V4M13.5 7.5 17 4l3.5 3.5"/></symbol>
+  <symbol id="dw-upload" viewBox="0 0 24 24"><path class="s" d="M12 16V4M6.5 9.5 12 4l5.5 5.5M4 20h16"/></symbol>
+  <symbol id="dw-link" viewBox="0 0 24 24"><path class="s" d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="dw-copy" viewBox="0 0 24 24"><path class="s" d="M9 9h11v11H9zM15 9V4H4v11h5"/></symbol>
+  <symbol id="dw-cut" viewBox="0 0 24 24"><path class="s" d="M6 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5M6 15.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5M8.2 7.2 20 19M8.2 16.8 20 5"/></symbol>
+  <symbol id="dw-paste" viewBox="0 0 24 24"><path class="s" d="M9 3h6v4H9zM7 5H5v16h14V5h-2"/></symbol>
+  <symbol id="dw-restore" viewBox="0 0 24 24"><path class="s" d="M4 12a8 8 0 1 0 2.3-5.7L4 8.5M4 4v4.5h4.5M12 8v4l3 2"/></symbol>
+  <symbol id="dw-split-r" viewBox="0 0 24 24"><path class="s" d="M3 4h18v16H3zM12 4v16"/></symbol>
+  <symbol id="dw-split-d" viewBox="0 0 24 24"><path class="s" d="M3 4h18v16H3zM3 12h18"/></symbol>
+  <symbol id="dw-cmd" viewBox="0 0 24 24"><path class="s" d="M3 5h18v14H3zM7 9.5l3 2.5-3 2.5M12.5 15h4.5"/></symbol>
+  <symbol id="dw-keyboard" viewBox="0 0 24 24"><path class="s" d="M2.5 6h19v12h-19zM6 9.5h.01M9 9.5h.01M12 9.5h.01M15 9.5h.01M18 9.5h.01M7 14.5h10"/></symbol>
+  <symbol id="dw-home" viewBox="0 0 24 24"><path class="s" d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></symbol>
+  <symbol id="dw-clock" viewBox="0 0 24 24"><path class="s" d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3.5 2"/></symbol>
+  <symbol id="dw-a11y" viewBox="0 0 24 24"><path class="s" d="M12 3.5a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2M5 9l7 1.2L19 9M12 10.2V14l-3 6M12 14l3 6"/></symbol>
+  <symbol id="dw-tag" viewBox="0 0 24 24"><path class="s" d="M3 12V3h9l9 9-9 9zM7.5 7.5h.01"/></symbol>
+  <symbol id="dw-move" viewBox="0 0 24 24"><path class="s" d="M3 6h7l2 2h9v11H3zM10 13.5h7M14 10.5l3 3-3 3"/></symbol>
+  <symbol id="dw-newfolder" viewBox="0 0 24 24"><path class="s" d="M3 6h7l2 2h9v11H3zM12 11v6M9 14h6"/></symbol>
+  <symbol id="dw-file" viewBox="0 0 24 24"><path class="s" d="M6 3h8l5 5v13H6zM14 3v5h5"/></symbol>
+  <symbol id="dw-sliders" viewBox="0 0 24 24"><path class="s" d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4"/></symbol>
+  <symbol id="dw-open-with" viewBox="0 0 24 24"><path class="s" d="M14 4h6v6M20 4l-8 8M18 14v6H4V6h6"/></symbol>
+  <symbol id="dw-eye2" viewBox="0 0 24 24"><path class="s" d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6"/></symbol>
+</svg>
+
+<div class="dw-strip">
+  <span><b>Maquette interactive</b> : cliquez dans le Drive puis pilotez au clavier. <kbd>?</kbd> raccourcis · <kbd>Ctrl+P</kbd> commandes · <kbd>Ctrl+Maj+P</kbd> configuration · <kbd>Ctrl+I</kbd> assistant · « Disposition » en haut à droite : Simple / Pro / Accessible.</span>
+  <span class="grow"></span>
+  <button id="mk-notes">Notes de conception</button>
+  <button id="mk-reset" title="Efface l'état mémorisé (disposition, données modifiées)">Réinitialiser la maquette</button>
+</div>
+
+<div class="dw-wrap">
+  <div id="dw" class="dw">
+    <header id="dw-head" class="dw-head"></header>
+    <div class="dw-body">
+      <aside id="dw-side" class="dw-side" aria-label="Navigation du Drive"></aside>
+      <main id="dw-ws" class="dw-ws"></main>
+    </div>
+    <div id="dw-status" class="dw-status" hidden></div>
+    <div id="dw-announce" class="dw-announce" hidden></div>
+    <div id="dw-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+    <div id="dw-toasts" class="dw-toasts" aria-live="polite"></div>
+  </div>
+
+  <aside class="notes dw-notes">
+    <h2>Twake Drive web : simple par défaut, pro à la demande</h2>
+    <p>Document de référence : <code>docs/ux/drive-web.md</code>. Tout est simulé (données fictives) ; l'état est mémorisé dans le navigateur : rechargez la page, vous retrouvez la même disposition.</p>
+
+    <h3>À essayer</h3>
+    <ul>
+      <li><b>Clavier</b> : flèches (focus), <kbd>Ctrl+Espace</kbd> sélectionne, <kbd>Maj+Espace</kbd> plage, <kbd>Espace</kbd> visionneuse, <kbd>Entrée</kbd> ouvrir, <kbd>Maj+Entrée</kbd> l'autre mode, <kbd>Menu</kbd> / <kbd>Maj+F10</kbd> menu contextuel, <kbd>F2</kbd>, <kbd>Suppr</kbd>, <kbd>Ctrl+Z</kbd>.</li>
+      <li><b>Filtre</b> : tapez directement des lettres (« fact », <code>.pdf</code>, <code>*2026*</code>) ; bouton « sous-dossiers » ou <kbd>Alt+R</kbd>.</li>
+      <li><b>Fil d'Ariane</b> : chevrons (dossiers voisins), clic dans le vide ou <kbd>Ctrl+L</kbd> pour saisir un chemin.</li>
+      <li><b>Palette</b> <kbd>Ctrl+P</kbd> : <code>cd site</code>, <code>mkdir Rapports</code>, <code>select *.pdf</code>, <code>mv archives</code>, <code>view vignettes</code>, <code>/</code> pour un dossier, <code>?</code> pour l'assistant.</li>
+      <li><b>Panneaux</b> : <kbd>Ctrl+\</kbd> (ou <kbd>Alt+Maj+V</kbd>) divise ; glissez un onglet sur un bord d'un panneau (ou au centre pour l'empiler) ; séparateurs redimensionnables.</li>
+      <li><b>Versions</b> : <code>Projets › Twake Desktop NG › Spécifications › Cahier des charges.docx</code>, <kbd>Ctrl+H</kbd>, consulter (œil), comparer, restaurer, nommer.</li>
+      <li><b>Corbeille</b> : restauration (y compris d'un fichier dont le dossier est aussi dans la corbeille : <code>Ancien site</code>), suppression définitive, corbeille par drive.</li>
+      <li><b>Assistant</b> <kbd>Ctrl+I</kbd> : dans <code>Administratif › Factures 2026</code> « Renomme ces factures », dans <code>Documents › En vrac</code> « Range ce dossier », « Qui a accès à mes fichiers ? », « Trouve les doublons ».</li>
+      <li><b>Accessibilité</b> : disposition « Accessible » ; les annonces du lecteur d'écran s'affichent en bas.</li>
+    </ul>
+
+    <h3>Choix de la maquette</h3>
+    <ul>
+      <li>Une seule interface, trois dispositions : le mode Simple n'est pas une autre application, c'est la même avec moins de choses visibles.</li>
+      <li>Focus (cadre) ≠ sélection (fond). Un clic simple sélectionne et la sélection suit les flèches ; dès qu'on sélectionne explicitement (<kbd>Ctrl+Espace</kbd>, Ctrl+clic, cases), les flèches ne déplacent plus que le focus. Entrée ouvre l'élément qui a le focus ; les autres actions portent sur la sélection.</li>
+      <li>Détails, Aperçu et Assistant sont des onglets comme les autres : on les place où l'on veut.</li>
+      <li>Une version consultée est encadrée en orange avec un bandeau « consultation seule » ; restaurer crée une nouvelle version, l'actuelle reste dans l'historique.</li>
+      <li>L'assistant propose des cartes (avant → après, cases à cocher), l'utilisateur valide ; tout est annulable et marqué « IA » dans la liste.</li>
+    </ul>
+
+    <h3>Questions</h3>
+    <div class="q"><b>M.1</b> Ce modèle mixte focus / sélection convient-il ? (réglage « Les flèches sélectionnent » pour le modèle Windows strict)</div>
+    <div class="q"><b>M.2</b> Panneaux libres en mode Simple, ou verrouillés à droite ?</div>
+    <div class="q"><b>M.3</b> Raccourcis par défaut sous macOS (Ctrl+Espace) et Firefox (Ctrl+Maj+P réservé).</div>
+    <div class="q"><b>M.4</b> Protéger les versions nommées de la purge (à ajouter côté stack).</div>
+    <div class="q"><b>M.5</b> Corbeille par drive (actuel) ou unifiée ?</div>
+  </aside>
+</div>
+
+<script src="assets/common.js"></script>
+<script src="assets/dw-data.js"></script>
+<script src="assets/drive-web.js"></script>
+</body>
+</html>
