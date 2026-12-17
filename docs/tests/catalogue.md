@@ -268,6 +268,17 @@ Autres constats, non marqués comme bogues :
 - Le seuil d'espace libre du cache (1 Go) éviction le cache en continu sur un petit disque (constaté avec un tmpfs de
   256 Mo) : à rendre proportionnel ou à documenter.
 
+## 4 bis. Tests instables à fiabiliser
+
+| Date | Suite / vérification | Symptôme | Relance |
+|---|---|---|---|
+| 2026-12-17 | `bin/e2e office`, `[switch]` réouverture en collaboratif, nouvelle clé de session | la clé de session du Document Server n'avait pas changé au moment de la vérification | verte (`ONLY=switch`) |
+| 2026-12-17 | `bin/e2e apps`, `[views]` import hors ligne de 200 Mo écrit en flux | vérification taille / md5 échouée alors que l'écriture a eu lieu | suite entière verte |
+| 2026-12-16 | `app/tests/unit/oauth.test.ts`, cycle de vie du service (A.2) | troisième faux service jamais lancé, sur GitHub seulement | `retry: 2` + pause |
+
+Règle : un test instable n'est pas ignoré ; il est listé ici avec son symptôme, puis fiabilisé (attente d'un état plutôt
+que d'une durée, journal de diagnostic en cas d'échec).
+
 ## 5. Cas particuliers recensés (cozy-desktop et ADR) : couverts ou non
 
 Sources : `~/dev/cozy-desktop/test/scenarios` (65 scénarios), `test/integration` (19 fichiers), ADR 016, 019-022.
