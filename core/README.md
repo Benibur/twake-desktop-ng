@@ -529,7 +529,7 @@ serveur conservé.
 ### Rien n'est perdu (ADR 021, `recovery.rs`)
 Au démarrage du montage, le dossier « en attente d'envoi » est rapproché de la file (nouveau fichier jamais fermé :
 gardé en place ; fichier existant modifié jamais fermé : « Récupérés » ; inchangé : supprimé ; envoi sans contenu :
-retiré, `upload_lost`). Drive partagé retiré (absent de la liste et refusé par son flux, ou flux en 403/404) : envois
+retiré, `upload_lost`). Drive partagé retiré (absent de la liste **et** refusé par son flux en 403/404 : les deux signaux sont exigés) : envois
 non faits dans « Récupérés/<drive> », puis lignes, flux et cache supprimés, `share_removed`. La découverte des
 partages a lieu aussi au retour du réseau.
 

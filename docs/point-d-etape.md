@@ -119,4 +119,30 @@ Réponse :
 
 ### 2.6 Analyse de l'ADR cozy-desktop sur les drives partagés
 
-_À compléter dès la fin de l'analyse (questions éventuelles P33 et suivantes)._
+Document complet : `analyses/adr-cozy-desktop-drives-partages.md` (comparaison point par point, 12 scénarios de test
+proposés EDGE-SD-01 à 12). Leur ADR (PR cozy-labs/cozy-desktop#2535, pas encore de code) a repéré des risques que
+notre moteur **ne couvre pas encore** (vérifié dans notre code, pas encore par des tests) :
+
+- **H1 — dossiers vides chez les membres** : quand un dossier est déplacé dans un drive, le flux du drive envoie les
+  dossiers mais pas les fichiers (côté cozy-stack) ; il faut relister le dossier par la route du drive, comme eux.
+- **H2 — déplacement entre deux drives du même propriétaire** : selon l'ordre de lecture des flux, l'élément est
+  supprimé puis recréé (cache, épinglage perdus). Correction : appliquer créations et mises à jour de tous les flux
+  avant les suppressions.
+- **H3 — perte possible** : un fichier en cache déplacé hors ligne hors d'un drive, puis drive retiré avant l'envoi :
+  le fichier disparaît sans passer par « Récupérés ».
+- **H4 — un drive injoignable bloque toute la synchro** (Drive personnel compris), sans dire lequel.
+- **H5 — déplacement entre instances interrompu** : la reprise crée un doublon.
+- Moyens : deux drives de même nom (le second inaccessible sous Linux), drive passé en lecture seule avec des
+  modifications en attente, drives imbriqués, coût de N flux pour une organisation.
+
+Là où notre conception est en avance (à partager plus tard avec leur équipe si tu le souhaites) : retrait d'un drive
+seulement sur deux signaux, identité par identifiant serveur, pas de nouvelle permission OAuth, écriture bloquée au
+niveau du système de fichiers dans un drive en lecture seule, et le 422 de la stack sur un `PATCH` qui traverse la
+frontière d'un drive possédé (leur ADR ne le traite pas).
+
+| # | Question | Recommandation | Réponse |
+|---|---|---|---|
+| P33 | Lancer un chantier « drives partagés : risques H1-H5 et moyens », avec les scénarios EDGE-SD (il faut un second compte propriétaire dans l'instance de test `edge`) | oui, en priorité (H3 est une perte de données possible) | |
+| P34 | Un drive injoignable : tout bloquer (leur choix) ou continuer les autres et **reporter seulement les suppressions**, en nommant le drive en cause dans l'état | continuer et reporter les suppressions | |
+| P35 | Drive passé en lecture seule avec des modifications en attente : comme eux (pas de copie de conflit dans le drive, réessai toutes les 10 min, une alerte par drive « Envoyer maintenant / Annuler »), mais notre version locale va dans « Récupérés » (ADR 021) plutôt qu'à la corbeille | oui | |
+| P36 | Partager plus tard nos constats avec l'équipe cozy-desktop (dans le cadre des contributions que tu veux préparer) | oui, plus tard, avec toi | |
