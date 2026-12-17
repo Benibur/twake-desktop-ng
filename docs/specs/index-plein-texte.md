@@ -1,0 +1,95 @@
+# Spécification — Index local plein texte des fichiers présents sur le poste
+
+_Version 0.1 — 2026-12-17 — Statut : proposé (à valider par Ben avant le lancement du chantier). Chantier prévu dans
+une discussion dédiée._
+
+## 1. But
+
+Retrouver un fichier par son **contenu** (et son nom), **instantanément et hors ligne**, parmi tous les fichiers dont
+le contenu est sur le poste, depuis Twake Desktop NG, la fenêtre Drive et, à terme, la recherche du système.
+
+## 2. Contexte
+
+- **Recherche du serveur.** cozy-stack offre `POST /files/search` (noms, et contenus si l'option
+  `search.content.enabled` est activée sur l'espace ; ADR 015 de cozy-stack). Elle ne marche qu'en ligne, dépend de
+  la configuration de la plateforme, ne voit pas les modifications **pas encore envoyées** et ne pourra pas lire les
+  fichiers **chiffrés côté client** (voir `chiffrement-e2e-perso.md`).
+- **Ce que sait le poste.** La base SQLite du service connaît **tous** les éléments (noms, chemins, dates, tailles,
+  favoris, références) ; seuls les contenus en cache, épinglés (« Toujours conserver ») ou en attente d'envoi sont
+  présents localement.
+- **Aujourd'hui.** La fenêtre Drive hors ligne ne sait pas chercher (dernière réponse vue en ligne, sinon rien).
+
+L'index local **complète** la recherche du serveur, il ne la remplace pas.
+
+## 3. Périmètre
+
+**Dans le périmètre (v1)**
+- Index des **noms et chemins de tous les éléments** connus du service (même non téléchargés).
+- Index du **texte** des fichiers dont le contenu est présent sur le poste : épinglés, en cache, en attente d'envoi.
+- Formats v1 : texte brut et code, Markdown, HTML, CSV, PDF (couche texte), docx / xlsx / pptx, odt / ods / odp,
+  rtf, eml. Notes Twake si leur format le permet.
+- Requêtes : mots (avec racinisation française et anglaise, insensible à la casse et aux accents), préfixe du
+  dernier mot, expression exacte entre guillemets, filtres (type, dossier, date, drive), extraits avec mots
+  surlignés.
+- Interfaces : méthode RPC du service, champ de recherche de la fenêtre principale, recherche de la **fenêtre Drive
+  hors ligne** (interception de `/files/search` et de la recherche de Drive).
+
+**Hors périmètre v1 (étapes suivantes)** : OCR des images et PDF scannés, intégration à la recherche du système
+(GNOME Shell, Windows Search, Spotlight), recherche sémantique, recherche dans les pièces jointes des courriels.
+
+## 4. Exigences
+
+| # | Exigence |
+|---|---|
+| F1 | Un fichier dont le contenu arrive sur le poste (téléchargement, épinglage, écriture locale) est indexé sans action de l'utilisateur. |
+| F2 | Renommage / déplacement : mis à jour sans réextraction. Suppression, mise à la corbeille, retrait d'un partage : retiré de l'index. |
+| F3 | Modification locale ou distante : réindexé (débit limité pour un fichier qui change sans cesse). |
+| F4 | **Éviction du cache** : choix de Ben (Q1) — garder le texte indexé (résultat marqué « contenu non disponible hors ligne ») ou le retirer. |
+| F5 | Les résultats ouvrent le fichier (dossier Twake Drive, éditeur Office, fenêtre Drive). |
+| F6 | En ligne et si la recherche du serveur est active : résultats fusionnés (serveur pour les contenus non téléchargés, local pour le reste), sans doublon. |
+| P1 | 100 000 éléments : recherche par nom < 50 ms ; recherche plein texte < 150 ms (95e centile). |
+| P2 | Indexation en tâche de fond à basse priorité : pause sur batterie faible et pendant les transferts gênés, reprise après redémarrage (file persistante). |
+| P3 | Taille de l'index ≤ environ 30 % du texte extrait ; plafond configurable ; aucun contenu brut copié. |
+| S1 | L'index ne quitte **jamais** le poste ; dossier de données de l'utilisateur en mode 700. |
+| S2 | L'extraction lit des fichiers non sûrs : processus séparé, limites de mémoire et de temps, aucun accès réseau ; un fichier qui fait planter l'extracteur est mis de côté. |
+| S3 | Fichiers chiffrés côté client : indexés seulement si le coffre est déverrouillé, et leur index est lui-même chiffré (ou exclu ; Q4). |
+| S4 | Déconnexion du compte : index supprimé avec les données locales (ou archivé avec elles, décision 3.3). |
+
+## 5. Architecture proposée
+
+- **Moteur** : recommandation **tantivy** (Rust, Apache-2.0, intégré au processus, racinisation française,
+  extraits, requêtes de phrase), dans une nouvelle crate `twake-index` partagée par Linux et Windows. Alternative :
+  SQLite FTS5 (déjà présent, plus simple, mais racinisation française et extraits plus faibles). Un petit prototype
+  comparatif (taille, vitesse, qualité en français) est la première tâche du chantier.
+- **Extraction** : sous-processus `twake-extract` (mêmes binaires), une file `index_queue` dans la base du service
+  (id, révision indexée, état, essais). Docx/xlsx/pptx/odf : lecture XML directe (zip) ; PDF : bibliothèque Rust
+  (`pdf-extract` / `lopdf`) ou pdfium ; plafonds : 50 Mo de fichier, 2 Mo de texte, 10 s par fichier (réglables).
+- **Déclencheurs** : événements du moteur de synchro déjà existants (contenu arrivé en cache, fichier fermé en
+  écriture, renommage, suppression, éviction, retrait de partage).
+- **API (JSON-RPC du service)** : `search.query {q, limit, cursor, filters}` → éléments + extraits + score ;
+  `search.status` (éléments indexés, en file, en erreur, taille) ; `search.reindex {id|all}`. Même contrat pour
+  `twake-vfs` (Windows).
+- **Interface** : champ de recherche de la fenêtre principale ; réponses locales à la recherche de la fenêtre Drive
+  hors ligne (format de `/files/search`) ; réglage « Index de recherche » dans les préférences (taille, pause,
+  reconstruction, exclusions de dossiers).
+
+## 6. Tests (à ajouter au catalogue, domaine « recherche »)
+
+Indexation à l'arrivée, renommage sans réextraction, suppression, éviction (selon Q1), modification concurrente,
+fichier corrompu ou piégé (PDF malformé, zip bombe), noms et textes non ASCII (NFC/NFD), redémarrage pendant
+l'indexation, fenêtre Drive hors ligne, fusion avec la recherche du serveur, mesures sur l'instance `large`.
+
+## 7. Étapes proposées
+
+1. Prototype tantivy / FTS5 et choix ; noms + texte brut + PDF + Office ; RPC ; champ de la fenêtre principale.
+2. Fenêtre Drive hors ligne, fusion avec la recherche du serveur, Windows (`twake-vfs`).
+3. Intégration au système (fournisseur de recherche GNOME Shell en D-Bus ; Windows Search plus tard), OCR en option.
+
+## 8. Questions pour Ben
+
+- **Q1** Après éviction du cache : garder le texte indexé (on retrouve le fichier, il faut le réseau pour l'ouvrir)
+  ou le retirer ? (garder, avec un plafond de taille)
+- **Q2** Indexer tout le cache, ou seulement les fichiers épinglés et en attente d'envoi ? (tout le cache)
+- **Q3** Intégration à la recherche du système dès la v1 sous GNOME ? (non, étape 3)
+- **Q4** Fichiers chiffrés côté client : index chiffré ou exclusion ? (index chiffré avec la clé du coffre)
+- **Q5** OCR (Tesseract, gros composant) : à prévoir en option téléchargeable ? (oui, plus tard)

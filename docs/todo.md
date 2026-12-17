@@ -31,3 +31,7 @@ en parle.
 - [ ] **Récupérer l'éditeur depuis la plateforme connectée** : télécharger (et mettre en cache) les
   éditeurs web et les polices depuis le serveur OnlyOffice de l'instance, pour avoir la bonne version et
   le bon moteur (OnlyOffice, Euro-Office, ElixirOffice). → `architecture/onlyoffice.md` § 9 ter.
+- [ ] **Index local plein texte** des fichiers présents sur le poste → `specs/index-plein-texte.md` (chantier dans
+  une discussion dédiée).
+- [ ] **Chiffrement de bout en bout « coffre personnel »** → `specs/chiffrement-e2e-perso.md` (chantier dans une
+  discussion dédiée).
