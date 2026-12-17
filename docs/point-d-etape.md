@@ -43,7 +43,7 @@ le 2026-12-15. Partie 2 : ce que j'attends de toi, **à remplir point par point*
 - En cours : analyse de l'ADR de l'équipe cozy-desktop sur les drives partagés (PR cozy-labs/cozy-desktop#2535),
   dans `analyses/adr-cozy-desktop-drives-partages.md` (§ 2.6 ci-dessous quand elle sera prête).
 
-**État des VM** : Ubuntu 26.12160036 (paquet), Windows 26.1217.910 (connectée à `winui`), Fedora à jour du
+**État des VM** : Ubuntu 0.1.2612160036 (paquet ; ancienne numérotation), Windows 26.1217.910 (connectée à `winui`), Fedora à jour du
 2026-12-15 ; toutes allumées, réseau rétabli.
 
 ## 2. Ce que j'attends de toi
