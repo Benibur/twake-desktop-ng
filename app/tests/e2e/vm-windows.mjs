@@ -345,7 +345,9 @@ async function scOffice() {
   // Editors of the platform cached (needed offline): an online open reveals the server, prefetch in the background.
   let { pg: ed, st } = await openDoc('Hors-ligne.docx', /Collaboratif/);
   check('docx ouvert en ligne (collaboratif)', st, await stateOf(ed));
-  const prefetched = await waitFor(() => appLogLines(2000).some(e => e.event === 'prefetch-done'), 240000, 5000);
+  // Done now (prefetch-done) or by an earlier run: the cache of a build already complete is not fetched again (build.json).
+  const prefetched = await waitFor(() => appLogLines(2000).some(e => e.event === 'prefetch-done')
+    || ps('Get-ChildItem -Recurse -Filter build.json "$env:APPDATA\\Twake Desktop NG\\office\\editors" -ErrorAction SilentlyContinue | Select-String -Pattern \'"complete": *true\' -Quiet').includes('True'), 240000, 5000);
   check('éditeurs de la plateforme en cache (préchargement terminé)', prefetched);
   await closeWindow(ed);
 
@@ -817,7 +819,11 @@ async function scWrites() {
   const lmd5 = await waitFor(() => { try { return localMd5(`${wpath}/${WN.upload}`); } catch { return null; } }, 15000, 1000);
   check('hors ligne : envoi d\'un fichier → écrit dans le dossier Cloud Files (même contenu), identifiant temporaire',
     k && k.id.startsWith('tmp-') && lmd5 === md5b64(Buffer.from(UPLOAD)), `${up} ; ${k?.id} ; md5 ${lmd5} ; ${lastWrite()}`);
-  check('… et affiché par Drive', await showsAll(drive, [WN.upload], 20000));
+  // Drive lists an upload once its own upload queue is done; its name may stay in the queue panel only: reload if needed.
+  let shownUp = await showsAll(drive, [WN.upload], 15000), upHow = 'aussitôt';
+  if (!shownUp) { upHow = 'après rechargement de la page seulement'; await drive.reload().catch(() => {}); shownUp = await showsAll(drive, [WN.upload], 30000); }
+  check('… et affiché par Drive', shownUp, upHow);
+  metrics.writes_uploadShown = upHow;
   await sleep(1500);
   await drive.keyboard.press('Escape').catch(() => {});
 
