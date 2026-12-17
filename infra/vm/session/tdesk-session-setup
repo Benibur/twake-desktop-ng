@@ -1,0 +1,68 @@
+#!/usr/bin/python3
+# Runs in the auto-login GNOME session of the test VMs, before GNOME Remote Desktop (systemd --user unit
+# tdesk-session-setup.service). The session starts without a password, so the "login" keyring is locked
+# (or missing on first boot), and GNOME Remote Desktop keeps its RDP credentials in that keyring:
+#   1. unlock the "login" keyring with the user's password, or create it (default collection) if missing;
+#   2. store the RDP credentials (grdctl rdp set-credentials).
+# Passwords: ~/.config/tdesk-vm/secrets (USER_PASSWORD=, RDP_PASSWORD=), written by setup-rdp.sh.
+# Uses gnome-keyring's internal *WithMasterPassword calls (no prompt); oo7 implements them too.
+import os, subprocess, sys, time
+from gi.repository import Gio, GLib
+
+SECRETS = os.path.expanduser("~/.config/tdesk-vm/secrets")
+BUS_NAME, SVC_PATH = "org.freedesktop.secrets", "/org/freedesktop/secrets"
+LOGIN = SVC_PATH + "/collection/login"
+INTERNAL = "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface"
+
+
+def log(msg):
+    print(f"tdesk-session-setup: {msg}", flush=True)
+
+
+def call(bus, path, iface, method, args, reply):
+    return bus.call_sync(BUS_NAME, path, iface, method, args, GLib.VariantType(reply),
+                         Gio.DBusCallFlags.NONE, 10000, None).unpack()
+
+
+def prop(bus, path, iface, name):
+    return call(bus, path, "org.freedesktop.DBus.Properties", "Get",
+                GLib.Variant("(ss)", (iface, name)), "(v)")[0]
+
+
+def main():
+    conf = dict(l.strip().split("=", 1) for l in open(SECRETS) if "=" in l)
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    for _ in range(30):  # the Secret Service is D-Bus activated; give it time at session start
+        try:
+            _, session = call(bus, SVC_PATH, "org.freedesktop.Secret.Service", "OpenSession",
+                              GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))), "(vo)")
+            break
+        except GLib.Error as e:
+            err = e
+            time.sleep(1)
+    else:
+        log(f"no Secret Service: {err.message}")
+        return 1
+    master = GLib.Variant("(oayays)", (session, b"", conf["USER_PASSWORD"].encode(), "text/plain"))
+    collections = prop(bus, SVC_PATH, "org.freedesktop.Secret.Service", "Collections")
+    if LOGIN not in collections:
+        path = call(bus, SVC_PATH, INTERNAL, "CreateWithMasterPassword",
+                    GLib.Variant("(a{sv}(oayays))",
+                                 ({"org.freedesktop.Secret.Collection.Label": GLib.Variant("s", "Login")},
+                                  master.unpack())), "(o)")[0]
+        call(bus, SVC_PATH, "org.freedesktop.Secret.Service", "SetAlias",
+             GLib.Variant("(so)", ("default", path)), "()")
+        log(f"login keyring created ({path}), set as default")
+    elif prop(bus, LOGIN, "org.freedesktop.Secret.Collection", "Locked"):
+        call(bus, SVC_PATH, INTERNAL, "UnlockWithMasterPassword",
+             GLib.Variant("(o(oayays))", (LOGIN, master.unpack())), "()")
+        log("login keyring unlocked")
+    else:
+        log("login keyring already unlocked")
+    subprocess.run(["grdctl", "rdp", "set-credentials", "tdesk", conf["RDP_PASSWORD"]], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    log("RDP credentials stored")
+    return 0
+
+
+sys.exit(main())

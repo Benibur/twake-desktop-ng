@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows bin/build bin/publish bin/deploy-vms bin/deploy-windows infra/datasets/small/load.sh infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh infra/fonts/build.sh
+        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows bin/build bin/publish bin/deploy-vms bin/deploy-windows infra/vm/session/setup-rdp.sh infra/datasets/small/load.sh infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh infra/fonts/build.sh
       - name: JSON and YAML are valid
         run: |
           python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('**/*.json', recursive=True) if 'node_modules' not in f]"

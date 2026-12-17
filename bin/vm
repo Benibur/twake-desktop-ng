@@ -14,6 +14,8 @@
 #   offline <vm> on|off  cut only the Twake platform (this server's public addresses) inside the VM, by a
 #                        firewall rule: SSH, RDP and the web viewer keep working. vm: ubuntu, fedora, windows
 #   rdp                  print how to reach the VMs over RDP from Ben's PC
+#   rdp-setup <vm>       (re)apply RDP desktop sharing on a running VM (infra/vm/session/, also run at build)
+#   rdp-check <vm> [dir] connect with FreeRDP from the server, screenshots in dir (default /tmp/tdesk-rdp-check)
 # VMs: ubuntu (Ubuntu 24.04 + GNOME), fedora (Fedora 45 Workstation). Windows 11: see bin/vm-windows.
 # Ports (127.0.0.1 only): ubuntu ssh 8230 / rdp 8231, fedora ssh 8232 / rdp 8233.
 # Web viewer (noVNC, behind Authelia): https://<vm>.tdesk.dev.sonadresse.com (needs dev-hub). Clipboard:
@@ -71,11 +73,16 @@ case "$cmd" in
     # cloud-init seed (NoCloud, volume label "cidata")
     seed="$VM_DIR/run/$vm/seed"; rm -rf "$seed"; mkdir -p "$seed"
     hash="$(openssl passwd -6 "$(envval VM_USER_PASSWORD)")"
-    python3 - "$vm" "$hash" "$(cat "$KEY.pub")" "$(envval VM_RDP_PASSWORD)" > "$seed/user-data" <<'PY'
-import sys
-vm, h, key, rdp = sys.argv[1:]
+    python3 - "$vm" "$hash" "$(cat "$KEY.pub")" "$(envval VM_RDP_PASSWORD)" "$(envval VM_USER_PASSWORD)" > "$seed/user-data" <<'PY'
+import base64, sys
+vm, h, key, rdp, upw = sys.argv[1:]
 tpl = open(f"infra/vm/cloud-init/{vm}.yaml").read()
-print(tpl.replace("@PASSWORD_HASH@", h).replace("@SSH_KEY@", key).replace("@RDP_PASSWORD@", rdp))
+b64 = lambda f: base64.b64encode(open(f"infra/vm/session/{f}", "rb").read()).decode()
+for k, v in {"@PASSWORD_HASH@": h, "@SSH_KEY@": key, "@RDP_PASSWORD@": rdp, "@USER_PASSWORD@": upw,
+             "@B64_SETUP_RDP@": b64("setup-rdp.sh"), "@B64_SESSION_SETUP@": b64("tdesk-session-setup"),
+             "@B64_SESSION_UNIT@": b64("tdesk-session-setup.service")}.items():
+    tpl = tpl.replace(k, v)
+print(tpl)
 PY
     printf 'instance-id: tdesk-%s\nlocal-hostname: tdesk-%s\n' "$vm" "$vm" > "$seed/meta-data"
     docker run --rm -v "$VM_DIR:/vm" "$IMG" genisoimage -quiet -output "/vm/run/$vm/seed.iso" -volid cidata -joliet -rock "/vm/run/$vm/seed/user-data" "/vm/run/$vm/seed/meta-data"
@@ -152,13 +159,34 @@ PY
   rdp)
     need
     cat <<EOF
-From Ben's PC, open an SSH tunnel to the server, then connect an RDP client to localhost:
-  ssh -N -L 3391:127.0.0.1:8231 -L 3393:127.0.0.1:8233 ben@<server>
-  Ubuntu : RDP localhost:3391   Fedora : RDP localhost:3393
-RDP login: tdesk / (password: bin/vm rdp-password), then the GNOME login screen: tdesk / (bin/vm user-password)
+RDP shows the auto-login desktop of user tdesk (GNOME desktop sharing). From Ben's PC, either:
+  - Remmina, SSH tunnel tab: server <server>:22, user ben; Basic tab: server 127.0.0.1:8231 (Ubuntu)
+    or 127.0.0.1:8233 (Fedora), resolved on the server side;
+  - or a manual tunnel: ssh -N -L 3391:127.0.0.1:8231 -L 3393:127.0.0.1:8233 ben@<server>, then RDP to
+    localhost:3391 (Ubuntu) / localhost:3393 (Fedora).
+RDP login: tdesk / (password: bin/vm rdp-password)
 EOF
+    ;;
+  rdp-setup)
+    need; vm="${1:?vm}"; vmok "$vm"
+    tar -C infra/vm/session -cf - . | "$0" ssh "$vm" 'rm -rf /tmp/tdesk-session && mkdir /tmp/tdesk-session && tar -C /tmp/tdesk-session -xf -'
+    printf '%s\n%s\n' "$(envval VM_USER_PASSWORD)" "$(envval VM_RDP_PASSWORD)" | "$0" ssh "$vm" '
+      { read -r u; read -r r; } && sudo TDESK_USER_PASSWORD="$u" TDESK_RDP_PASSWORD="$r" sh /tmp/tdesk-session/setup-rdp.sh
+      export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+      systemctl --user daemon-reload && systemctl --user restart tdesk-session-setup.service gnome-remote-desktop.service &&
+        journalctl --user -u tdesk-session-setup -n 4 --no-pager -o cat | grep tdesk-session-setup; grdctl status 2>/dev/null | grep -E "Status|View-only"'
+    ;;
+  rdp-check)
+    need; vm="${1:?vm}"; vmok "$vm"; out="${2:-/tmp/tdesk-rdp-check}"; mkdir -p "$out"
+    docker image inspect tdesk-rdpcheck:1 >/dev/null 2>&1 || printf 'FROM ubuntu:24.04\nRUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends freerdp3-x11 xvfb imagemagick && rm -rf /var/lib/apt/lists/*\n' | docker build -q -t tdesk-rdpcheck:1 - >/dev/null
+    envval VM_RDP_PASSWORD | timeout 90 docker run --rm -i --network "container:tdesk-vm-$vm" -v "$out:/out" tdesk-rdpcheck:1 sh -c '
+      read -r pw; Xvfb :9 -screen 0 1280x800x24 >/dev/null 2>&1 & sleep 2; export DISPLAY=:9
+      xfreerdp3 /v:127.0.0.1:3389 /u:tdesk /p:"$pw" /cert:ignore /size:1280x800 >/out/freerdp.log 2>&1 & c=$!
+      sleep 10; import -window root /out/rdp-10s.png; sleep 30; import -window root /out/rdp-40s.png
+      if kill -0 $c 2>/dev/null; then echo "rdp ok: session still open after 40 s"; kill $c; else echo "rdp FAILED: connection closed"; grep ERRINFO /out/freerdp.log | tail -2; exit 1; fi'
+    echo "screenshots: $out/rdp-10s.png $out/rdp-40s.png"
     ;;
   rdp-password) need; envval VM_RDP_PASSWORD ;;
   user-password) need; envval VM_USER_PASSWORD ;;
-  *) sed -n '2,20p' "$0" ;;
+  *) sed -n '2,22p' "$0" ;;
 esac

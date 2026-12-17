@@ -367,6 +367,10 @@ transmettant l'identité. Le RDP de chaque VM n'écoute que sur la boucle locale
 Exemple pour Ben : `ssh -L 3389:127.0.0.1:8230 ben@<serveur>`, puis connexion RDP à `localhost:3389`
 avec le compte de test (identifiants dans `~/.config/tdesk/vm.env`, lisibles par Ben).
 
+> **2026-12-17** : les VM Linux sont en **partage de bureau** GNOME (le RDP montre la session automatique `tdesk`),
+> pas en connexion à distance, qui ne marchait pas avec la session automatique (complément de l'ADR 010). Côté
+> PC, Remmina peut ouvrir le tunnel SSH lui-même (voir `acces-et-outils.md`).
+
 ---
 
 ## 10. Distribution des versions de test et mise à jour automatique

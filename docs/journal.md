@@ -915,3 +915,20 @@ ordinaires (plus aucune marque) et chacun a aussi un test unitaire. Détail (cau
 - Point technique relevé : sous Wayland, pas de raccourci global sans le portail `GlobalShortcuts` (ou un raccourci
   GNOME qui lance l'application) ; Alt Espace est déjà pris sous Windows.
 - Vérifié : captures des 11 états (Windows), échantillon macOS et Linux, aucune erreur JS.
+
+## 2026-12-17 — RDP des VM Linux : écran blanc, passage en partage de bureau
+- Constat de Ben : Remmina (tunnel SSH intégré) vers la VM Ubuntu donne un écran blanc, puis la fenêtre se ferme.
+  Reproduit depuis le serveur avec FreeRDP, sans tunnel : ni Remmina ni le tunnel ne sont en cause.
+- Cause : GNOME Remote Desktop en mode système (« connexion à distance ») ; le passage de la connexion de l'écran
+  de connexion GDM au client n'a jamais lieu avec la session automatique (`No connection waiting for handover`,
+  coupure à 30 s). Même échec sous Fedora, dont la session locale avait en plus été fermée (relancée par un
+  redémarrage). Le 14 décembre, seule l'authentification avait été testée (`/auth-only`) : leçon, vérifier
+  l'affichage (capture) et pas seulement le mot de passe.
+- Correctif : partage de bureau (démon utilisateur) sur la session `tdesk` ; service utilisateur
+  `tdesk-session-setup` qui déverrouille (ou crée) le trousseau « login » au démarrage de la session et enregistre
+  les identifiants RDP (complément de l'ADR 010). `infra/vm/session/`, cloud-init des deux VM, `bin/vm rdp-setup`,
+  `bin/vm rdp-check` (FreeRDP dans un conteneur `tdesk-rdpcheck`, sur le réseau du conteneur de la VM).
+- Vérifié : Ubuntu et Fedora, appliqué en direct puis **après redémarrage** de chaque VM : trousseau déverrouillé
+  au démarrage, bureau affiché, session encore ouverte à 40 s. Non vérifié : reconstruction des images de base
+  (`bin/vm build`) avec le nouveau cloud-init (rendu YAML et fichiers embarqués contrôlés seulement) ; d'ici là,
+  après un `bin/vm start <vm>` (état neuf), relancer `bin/vm rdp-setup <vm>`.

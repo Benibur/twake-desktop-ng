@@ -44,9 +44,16 @@ dans `~/.config/tdesk/` (hors dépôt)._
 
 - Mot de passe de session des VM : `bin/vm user-password` ; mot de passe RDP des VM Linux :
   `bin/vm rdp-password`.
-- RDP depuis ton PC : tunnel SSH, par exemple `ssh -N -L 3391:127.0.0.1:8231 ben@<serveur>` puis client RDP
-  sur `localhost:3391`. Sous Linux, deux connexions successives : identifiant RDP, puis l'écran de connexion
-  GNOME (`bin/vm rdp` affiche le mode d'emploi). Windows : `bin/vm-windows rdp`.
+- RDP depuis ton PC : le plus simple est **Remmina avec son tunnel SSH intégré**, sans tunnel à ouvrir à la main.
+  Onglet « Tunnel SSH » : activer, serveur personnalisé `<serveur>:22`, utilisateur `ben`, authentification par agent
+  SSH ou clé publique. Onglet « Basique » : serveur `127.0.0.1:8231` (Ubuntu), `127.0.0.1:8233` (Fedora) ou
+  `127.0.0.1:8234` (Windows), adresse résolue côté serveur ; utilisateur `tdesk`. Autre possibilité : tunnel manuel
+  (`ssh -N -L 3391:127.0.0.1:8231 ben@<serveur>`, puis client RDP sur `localhost:3391`). Remmina ne lit pas
+  `~/.ssh/config` : mettre la vraie adresse du serveur. `bin/vm rdp` et `bin/vm-windows rdp` affichent le mode d'emploi.
+- VM Linux : le RDP montre **directement le bureau de la session automatique `tdesk`** (partage de bureau GNOME),
+  le même que celui des tests de fumée, sans écran de connexion. Ce que tu fais en RDP se voit aussi sur l'écran web.
+  Vérification depuis le serveur : `bin/vm rdp-check <vm>` (FreeRDP, captures) ; réappliquer la configuration sur une
+  VM en marche : `bin/vm rdp-setup <vm>`.
 - **Presse-papiers de l'écran web** (Ubuntu, Fedora) : ouvrir le volet de noVNC (la petite poignée sur le bord
   gauche de l'écran), bouton **Presse-papiers**. Ce que tu colles dans la zone de texte arrive dans le
   presse-papiers de la VM (Ctrl+V dans une application) ; ce que tu copies dans la VM apparaît dans la zone, à

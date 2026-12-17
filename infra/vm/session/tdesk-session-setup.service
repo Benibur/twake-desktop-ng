@@ -1,0 +1,12 @@
+[Unit]
+Description=Twake test VM: unlock the login keyring and store the RDP credentials
+Before=gnome-remote-desktop.service
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/tdesk-session-setup
+
+[Install]
+WantedBy=gnome-session.target
