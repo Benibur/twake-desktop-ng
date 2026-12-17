@@ -1,0 +1,122 @@
+# Point d'étape — 2026-12-17
+
+_Fichier de travail entre Ben et Claude (session principale « twake-desktop »). Partie 1 : ce qui a été fait depuis
+le 2026-12-15. Partie 2 : ce que j'attends de toi, **à remplir point par point** sur les lignes « Réponse : »
+(« ok » valide ma recommandation). Les questions de pistes d'UX (accueil, assistant IA, lanceur, Drive web : K.1-K.5
+« UX » et M.* de `questions-en-attente.md`) viennent d'une autre discussion et n'y sont pas reprises._
+
+## 1. Ce qui a été fait (tout est dans `main`, poussé, CI verte sur ses 6 tâches)
+
+**Application et synchro**
+- Points décidés le 2026-12-15 : « Quitter (la synchronisation continue) », relance sans redémarrer le service, dates
+  locales des copies de conflit, « Partages reçus » et raccourcis « .url » masqués, nom de l'appareil, notification
+  de déplacement vers le drive d'une autre instance, docx/xlsx/pptx associés à l'application sous Windows.
+- **Synchro fiabilisée** : une batterie de 37 cas limites (`tests/core/edge.py`) a trouvé 7 bugs, **tous corrigés**
+  avec leur test : erreurs serveur (500, 503, 429) réessayées et visibles au lieu d'être perdues en silence,
+  déplacements croisés, échange de deux noms, dossier restauré en double, `rm -r` d'un dossier dont un fichier a
+  changé sur le serveur, bit exécutable, transaction SQLite « database is locked », « disque plein ».
+- **Tenue de charge** (100 000 éléments) : seuils tenus sous Linux (première synchro 11 s, redémarrage 0,7 s, 1 000
+  changements 22 s, changement visible en 0,4 s) ; Windows : première synchro 52 s (seuil 60 s), redémarrage 0,7 s.
+  Méthode et script : `environnement/mesures-performances.md`.
+
+**Éditeur Office**
+- Verrou d'édition dans le service, documents édités récemment tenus à jour dans le cache, retour du réseau avec
+  conflit : la fenêtre reste sur ta version (bandeau « Modifié par … »), mode « toujours en local ».
+- **Windows au niveau de Linux** : bascule en pleine édition, xlsx/pptx hors ligne, reprise après plantage, copies
+  de conflit (x2t manquait dans l'installateur : corrigé).
+- **x2t compilé par nous** depuis les sources officielles (10.0.0.169, `bin/build x2t`) et **polices libres**
+  (Liberation, Carlito, Caladea…, `bin/build fonts`, construction reproductible) : la publication attend ta
+  réponse (P2).
+
+**Applications Twake (PWA)**
+- Une fenêtre par application, lanceur de toutes les applications installées, session web de l'assistant gardée.
+- **Drive hors ligne** : lecture, puis **écritures** (créer, importer, renommer, déplacer, corbeille — envoyées par le
+  service au retour), Récents et Favoris depuis le service, premier démarrage hors ligne (préchargement), gros
+  fichiers en flux, vignettes ; Linux et Windows. Rapports d'erreur bloqués, bannière d'installation masquée.
+
+**Tests, outils, documentation**
+- Catalogue des tests et matrice des risques (`tests/catalogue.md`), conventions et commande unique `bin/test`.
+- Nouveaux numéros de version `aa.MMjj.HHmm` (ex. 26.1217.910).
+- VM : coupure de la seule plateforme Twake en gardant l'accès (`bin/vm offline <vm> on|off`), presse-papiers dans
+  la visionneuse web (panneau noVNC), icône de barre système sous Fedora ; page « Accès et outils ».
+- Spécifications des deux prochains chantiers : `specs/index-plein-texte.md`, `specs/chiffrement-e2e-perso.md`.
+- En cours : analyse de l'ADR de l'équipe cozy-desktop sur les drives partagés (PR cozy-labs/cozy-desktop#2535),
+  dans `analyses/adr-cozy-desktop-drives-partages.md` (§ 2.6 ci-dessous quand elle sera prête).
+
+**État des VM** : Ubuntu 26.12160036 (paquet), Windows 26.1217.910 (connectée à `winui`), Fedora à jour du
+2026-12-15 ; toutes allumées, réseau rétabli.
+
+## 2. Ce que j'attends de toi
+
+### 2.1 Décisions qui bloquent un chantier
+
+**P1. Ouvrir les applications Twake sans se reconnecter** (choix de sécurité ; ex-J.1)
+Aujourd'hui : les fenêtres d'applications utilisent la session web de l'assistant ; elle ne survit à un redémarrage
+que si « Se souvenir de moi » a été coché sur la page de connexion ; le navigateur garde sa propre session.
+Option A : l'assistant demande la portée complète (`*`), confirmée **une fois** par un code à 6 chiffres reçu par
+e-mail (mécanisme existant de cozy-stack, rien à changer côté serveur) ; ensuite chaque application s'ouvre déjà
+connectée, dans nos fenêtres **et dans le navigateur**, par un code de session à usage unique. Contrepartie : le
+jeton gardé dans le trousseau du système donne accès à tout l'espace (comme l'application mobile Twake).
+Option B : rester ainsi, et rendre la session de nos fenêtres persistante même sans « Se souvenir de moi ».
+Recommandation : **A**.
+Réponse :
+
+**P2. Publier notre x2t et le paquet de polices libres** (ex-I.1)
+Une « release » GitHub du dépôt public (binaires AGPL, sources : `infra/x2t-wasm`, `infra/fonts` et étiquettes
+ONLYOFFICE citées), adresses et empreintes inscrites dans l'application. Sans cela : x2t de CryptPad, et pas de
+polices libres dans l'installateur Windows de la CI. Recommandation : **oui**.
+Réponse :
+
+### 2.2 Validations rapides (ma recommandation : oui partout)
+
+| # | Sujet | Proposition | Réponse |
+|---|---|---|---|
+| P3 | Renommage hors ligne dans Drive (ex-H.1) | Refuser (« disponible au retour du réseau ») si Drive envoie un changement qu'on ne sait pas vérifier, plutôt que de le perdre | |
+| P4 | Imports hors ligne (ex-H.2) | Pas de limite de taille (désormais écrits en flux) | |
+| P5 | Retour du réseau (ex-H.3) | Drive attend jusqu'à 60 s que tout soit envoyé avant de se recharger (1,7 s en pratique) | |
+| P6 | Vue « Partages » hors ligne (ex-K.1 Drive) | Dernière liste vue en ligne | |
+| P7 | Préchargement de Drive (ex-K.2 Drive) | Paquet de Drive (~28 Mo, registre des applications) + visite cachée, seulement quand Drive change de version | |
+| P8 | Vignettes hors ligne (ex-K.3 Drive) | Icône du type pour les PDF et vidéos jamais vus en ligne | |
+| P9 | Base locale v4 (ex-K.4 Drive) | Relecture complète des flux une fois à la migration (quelques minutes pour 100 000 éléments) | |
+| P10 | Erreur serveur persistante (ex-L.1) | Au bout de 24 h, « refusée par le serveur » (visible, « Réessayer ») | |
+| P11 | Modifications refusées (ex-L.2) | Écran avec la liste et un bouton « Réessayer » | |
+| P12 | Échange de deux noms (ex-L.3) | Nom temporaire `…twake-swap-<n>…` visible une fraction de seconde | |
+| P13 | VM Ubuntu : trousseau | Elle redemande le mot de passe du trousseau « login » à chaque redémarrage : lui donner un mot de passe vide (VM de test seulement) | |
+
+### 2.3 Spécification « Index local plein texte » (`specs/index-plein-texte.md`)
+
+| # | Question | Recommandation | Réponse |
+|---|---|---|---|
+| P14 | Garder le texte indexé d'un fichier sorti du cache (retrouvé, réseau nécessaire pour l'ouvrir) | oui, avec plafond | |
+| P15 | Indexer tout le cache (pas seulement épinglés / en attente) | oui | |
+| P16 | Recherche du système GNOME dès la v1 | non, étape 3 | |
+| P17 | Fichiers du coffre : index chiffré plutôt qu'exclu | chiffré | |
+| P18 | OCR en option téléchargeable | oui, plus tard | |
+
+### 2.4 Spécification « Chiffrement de bout en bout, coffre personnel » (`specs/chiffrement-e2e-perso.md`)
+
+| # | Question | Recommandation | Réponse |
+|---|---|---|---|
+| P19 | Unité chiffrée : dossier « coffre » plutôt que tout le Drive | coffre | |
+| P20 | Noms chiffrés | oui | |
+| P21 | Format age (déchiffrable sans notre application) | oui | |
+| P22 | Verrouillage automatique par défaut, option « rester déverrouillé sur ce poste » | oui | |
+| P23 | Clé de secours obligatoire à la création | oui | |
+| P24 | Enveloppe de la clé aussi dans le gestionnaire de mots de passe Twake | plus tard | |
+| P25 | Préparer le format pour un futur partage (sans l'activer) | oui | |
+
+### 2.5 Prochaines étapes que je propose (dis lesquelles lancer)
+
+| # | Chantier | Réponse |
+|---|---|---|
+| P26 | Écran des modifications refusées avec « Réessayer » (si P11 ok) | |
+| P27 | Fiabiliser les 3 tests instables listés au catalogue (§ 4 bis) | |
+| P28 | Mesures Windows manquantes (1 000 changements, délai d'apparition) + délai de 3 s des suppressions sous Windows | |
+| P29 | Moteur Office interchangeable (OnlyOffice isolé derrière une interface ; Euro-Office / ElixirOffice plus tard) | |
+| P30 | Connexion automatique des applications (si P1 = A) | |
+| P31 | Passage de l'application à notre x2t et à nos polices (si P2 = oui) | |
+| P32 | Idées et risques retenus de l'analyse cozy-desktop (§ 2.6) | |
+
+### 2.6 Analyse de l'ADR cozy-desktop sur les drives partagés
+
+_À compléter dès la fin de l'analyse (questions éventuelles P33 et suivantes)._
