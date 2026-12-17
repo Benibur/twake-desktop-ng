@@ -694,9 +694,34 @@ hors du dossier).
   réseau ; un lien copié entre-temps ne sera plus valable.
 - Les fichiers `.txt` apparaissent avec l'icône « document texte » (classe `text`, comme sur la plateforme).
 
+### Windows (2026-12-16, soir)
+
+Même scénario dans la VM Windows 11 (`ONLY=writes app/tests/e2e/vm-windows.mjs`, instance `winui`, application
+installée, vraie coupure `bin/vm offline windows`), par l'interface de Drive (vrais clics par le port DevTools) :
+nouveau dossier, import, renommage, « Déplacer vers… », suppression d'un fichier puis d'un dossier non vide. Résultat
+**30/30** après deux corrections :
+
+| Défaut constaté | Cause | Correction |
+|---|---|---|
+| « Créer » → « Dossier » et « Importer » hors ligne : erreur 503 « created, but unknown to the service » | sous Windows les écritures dans le dossier Cloud Files sont de simples opérations NTFS, que `twake-vfs` relève à son **parcours suivant** (signal `ReadDirectoryChangesW` regroupé 500 ms, fichier écrit depuis moins d'1 s laissé au parcours d'après) ; FUSE les enregistre au moment même | `item.info {local_path}` d'un élément présent sur le disque mais pas encore dans la base attend un parcours **commencé après la requête** (6 s au plus, `Shared::wait_fresh_scan`) |
+| Après « Renommer » hors ligne, Drive gardait l'ancien nom | la réponse au `PATCH` était faite d'après `item.info`, encore à l'ancien nom | `item.info {…, settle: true}` (attend le parcours suivant ; ignoré par `twake-sync`) et la réponse décrit ce qui a été fait (nom, dossier, chemin) |
+
+Mesures : six écritures par l'interface en 44 à 58 s (clics et attentes du test compris) ; file du service :
+`mkdir, upload, move ×2, trash ×2` ; au retour du réseau, file vide puis rechargement de Drive en ≈ 3 s ; serveur
+exactement dans le nouvel état, **mêmes identifiants** pour le renommé, le déplacé et les deux mis à la corbeille, un
+seul exemplaire des éléments créés (identifiants `tmp-…` adoptés), contenu identique (md5), dossier Cloud Files
+identique au serveur ; le nouveau dossier s'ouvre sous son identifiant serveur. Limite propre à Windows : une
+suppression n'est enregistrée par `twake-vfs` qu'après 3 s d'absence (délai qui évite de prendre l'enregistrement
+« atomique » d'un éditeur pour une suppression) : pendant ce temps, une relecture du dossier par Drive montrerait
+encore l'élément (non observé dans le scénario).
+
+Note : la session web de la fenêtre Drive est celle de l'assistant, un cookie de session sauf si « Se souvenir de
+moi » est coché (question S1) ; après un redémarrage de l'application, Drive redemande le mot de passe. Le test se
+reconnecte alors en cochant « Se souvenir de moi ».
+
 ### Non vérifié
 
-Windows (opérations sur le dossier Cloud Files, `item.info` de `twake-vfs` sans `dir_id`) et macOS ; conflits
+macOS ; conflits
 réels au retour (même nom créé des deux côtés, élément modifié sur le serveur pendant la coupure : règles du moteur,
 vérifiées par `tests/core`, pas depuis la fenêtre Drive) ; « Remplacer » de Drive après un 409 à l'import (couvert
 par les tests unitaires seulement) ; dossier partagé en lecture seule depuis la fenêtre (403 couvert par les tests

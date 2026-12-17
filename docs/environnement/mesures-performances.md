@@ -1,6 +1,7 @@
 # Mesures de charge et de performances (instance `large`)
 
-_2026-12-16, agent Claude Code. Non relu par Ben. Client Linux (`twake-sync` + FUSE) ; Windows : voir la fin._
+_2026-12-16, agent Claude Code. Non relu par Ben. Client Linux (`twake-sync` + FUSE) ; Windows (`twake-vfs`, Cloud
+Files) : § « Windows »._
 
 ## En bref
 
@@ -13,7 +14,10 @@ Tous les seuils de Ben sont tenus avec le moteur actuel (lot 5 et suivants), 50 
 | (c) 1 000 changements (500 sur le poste hors ligne, 500 sur le serveur) → à jour des deux côtés | **22,4 s** (986 changements reçus, 486 opérations envoyées), arbre local identique au serveur, aucune opération mise de côté | 30 s | ✅ |
 | (d) en ligne : changement du serveur visible sur le poste | **0,37 s** (médiane, max 0,42 s) ; renommage 0,44 s | 2 s | ✅ |
 
-Trois **points chauds** trouvés et corrigés (détail plus bas) :
+Windows (`twake-vfs`, VM, sans latence ajoutée, § « Windows ») : (a) **52 s** pour 114 715 fichiers fantômes (149 s
+avant deux corrections), (b) **0,7 s** ; (c) et (d) pas mesurés.
+
+Trois **points chauds** trouvés et corrigés côté Linux et fenêtre Drive (détail plus bas) :
 
 | Point chaud | Avant | Après |
 |---|---|---|
@@ -119,13 +123,55 @@ de `twake-core`, dont un nouveau : le mémo suit les écritures d'une autre conn
 `ONLY=tree|inval|names|conflicts|cache tests/core/run.sh`, `pnpm test` (84, dont un nouveau sur le cache des listes),
 `pnpm typecheck`, puis le passage complet ci-dessus.
 
+## Windows (`twake-vfs`, VM Windows 11, 2026-12-16)
+
+```
+tests/perf/windows.sh [dossier]      # ≈ 2 min ; défaut /tmp/tdesk-perf-windows (results.json)
+```
+
+Le script arrête l'application installée et son service (un seul `twake-vfs` par session), lance le
+`twake-vfs.exe` **installé** sur l'instance `large` avec son propre dossier de données
+(`%LOCALAPPDATA%\TwakeDesktop-perf`, jeton de `large`, droits réservés à l'utilisateur) et sa propre racine de
+synchronisation (`C:\Users\tdesk\Twake Large`), dans la session interactive (tâche planifiée, `conhost --headless`,
+comme la clé Run), mesure, puis **retire tout** (racine désinscrite, dossiers supprimés) et relance l'application.
+Pas de latence ajoutée (la VM joint la stack par son NAT, sur le même serveur) ; VM de 4 processeurs virtuels.
+Mesures : (a) base vide → « à jour » avec la file vide (`status.json`), c'est-à-dire l'arbre **et tous les fichiers
+fantômes créés sur le disque** ; (b) redémarrage sans changement ; API locale par **une** connexion au tube nommé
+(comme l'application, script PowerShell) : premier appel, puis p50/p95 ; parcours du dossier Cloud Files
+(`Get-ChildItem -Recurse`, `Directory.EnumerateFileSystemEntries`), fichiers fantômes seulement (rien n'est
+téléchargé) ; mémoire (`WorkingSet64`, `PeakWorkingSet64`).
+
+| Mesure | Avant corrections | Après | Seuil |
+|---|---|---|---|
+| (a) synchro initiale : 115 681 changements, **114 715 fichiers fantômes** | 149 s | **52 s** (arbre 11,5 s, fichiers fantômes 40 s) | 60 s |
+| (b) redémarrage sans changement → « à jour » | 0,7 s | **0,7 s** | 5 s |
+| `tree.list` racine | 1er 593 ms, puis p50 1,7 ms | 1er 591 ms, puis p50 0,8 ms | |
+| `tree.list` 10 000 fichiers (avec fichiers) | p50 **1 204 ms** | p50 **252 ms**, p95 320 ms (3,9 Mo) | |
+| `tree.list` 10 000 fichiers (dossiers seulement) | 7 ms | 14 ms | |
+| `tree.list` 1 000 dossiers | p50 67 ms | p50 25 ms | |
+| `item.info` | p50 0,4 ms | p50 0,4 ms | |
+| `Get-ChildItem -Recurse` du dossier (114 715 entrées) | 5,0 s | 4,7 à 4,8 s (`EnumerateFileSystemEntries` : 1,3 s) | |
+| `Get-ChildItem` du dossier de 10 000 fichiers | 0,31 s | 0,28 s | |
+| Mémoire du service | 39 Mo après (a), pic 93 Mo | 46 Mo après (a) (pic 80 Mo), 48 Mo après les parcours (pic 108 Mo pendant les `tree.list` de 10 000 fichiers), 40 Mo après redémarrage | |
+| Bases | `twake.db` 55 Mo | 55 Mo | |
+
+Points chauds corrigés (`core/crates/twake-vfs-windows`) :
+1. `vfs.db` (base locale de l'adaptateur) était en `synchronous=FULL` : chaque fichier fantôme créé faisait une
+   transaction **vidée sur le disque** (≈ 1,2 ms dans la VM) ; passée en `NORMAL` comme `twake.db` (journal WAL : sûr
+   en cas de plantage du processus). 149 → 65 s.
+2. Fichiers fantômes d'un dossier créés en **un seul appel** `CfCreatePlaceholders` (au lieu d'un par élément), et
+   noms déjà présents lus une fois par dossier (au lieu d'un `stat` par élément). 65 → 52 s.
+3. `tree.list` : attributs des enfants (épinglé, disponible) lus en **une** énumération du dossier au lieu d'une
+   recherche dans `vfs.db` et d'un `stat` par enfant ; « dossiers seulement » ne lit plus les fichiers. 10 000
+   fichiers : 1,2 s → 0,25 s.
+
+Non mesuré sous Windows : (c) 1 000 changements et (d) délai d'un changement du serveur (même moteur
+`twake-core`, mais un parcours du disque à chaque signal local : à mesurer), latence réseau ajoutée, fenêtre Drive
+(même code d'interception que sous Linux).
+
 ## Pas mesuré, limites
 
-- **Windows** : pas de mesures de charge dans la VM (pas fait par cette tâche). À faire de la même façon : synchro
-  initiale de `large` par `twake-vfs` (temps jusqu'à `status.state = up_to_date`, mémoire du processus), redémarrage,
-  `tree.list` / `item.info` par le tube nommé (`twake-vfs rpc tree.list -` avec `{"id": "<id>", "files": true}`),
-  parcours de l'Explorateur / `Get-ChildItem -Recurse` sur le dossier Cloud Files (fichiers fantômes : pas de
-  téléchargement), création des 10 000 fichiers fantômes d'un gros dossier.
+- **Windows** : (c) et (d), voir ci-dessus.
 - Le rendu de la page Drive et le trajet Electron de l'interception (voir la méthode).
 - La vraie latence d'Internet (ici 50 ms simulées sur un serveur local) et un serveur chargé par d'autres
   utilisateurs ; les contenus (le scénario est « métadonnées seulement », comme décidé) ; le débit d'envoi de

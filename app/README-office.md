@@ -187,7 +187,8 @@ envoyer) → envoyé en tâche de fond dès que la plateforme répond. Effacé u
   `edit.begin`/`edit.end` et `cache.keep_fresh` (même code, `twake_core::editlock`), voir § 12.
 - « Comparer » (maquette, divergence) : pas fait. « Forcer le mode local pour ce document » : pas fait (seulement la
   préférence globale).
-- Windows : voir § 12 (parité vérifiée le 2026-12-16). macOS : rien.
+- Windows : voir § 12 (parité vérifiée le 2026-12-16 ; bascule, xlsx/pptx, « toujours en local », récupération après
+  plantage vérifiées le même jour au soir). macOS : rien.
 - Jetons : l'éditeur lit le jeton d'accès de l'application (`SecretStore`) ; pas de rafraîchissement sur 401 (lot
   « jetons » en cours sur une autre branche).
 
@@ -224,6 +225,21 @@ dossier), **la fenêtre reste sur notre version (la copie) avec le bandeau « Mo
 en collaboratif ; rien en attente ni mis de côté ensuite. Captures `w01-office-hors-ligne.png`,
 `w02-office-conflit-copie.png` du rapport (`.tdesk-out/deploy/windows-<v>/report/`).
 
-Pas vérifié sous Windows : bascule en ligne → local en cours d'édition (même code que Linux, x2t désormais présent),
-xlsx/pptx hors ligne, « toujours en local » (F.3, chemin du verrou + copie du service : couvert côté service par le
-scénario `rpc`), journal anti-plantage.
+**Vérifié aussi le 2026-12-16 (soir)**, mêmes conditions (`ONLY=switch,formats,lock,crash`, captures `w03` à `w07`) :
+
+| Scénario | Résultat dans la VM Windows 11 |
+|---|---|
+| `switch` : docx ouvert en ligne, saisie, **coupure en cours d'édition** | bascule en local 5 à 6,5 s après la coupure (délai de grâce 3 s compris), document **extrait de la mémoire de l'éditeur en ligne** (saisie non acquittée gardée) ; Ctrl+S → journal privé, pas le dossier Twake Drive (D2 bis) ; retour du réseau → les trois saisies sur la plateforme, réouverture en collaboratif 14 à 17 s après le retour, aucune copie de conflit, dossier Twake Drive à jour, rien en attente |
+| `formats` : xlsx et pptx ouverts **hors ligne** | saisie (cellule A13, titre de la diapositive 1), Ctrl+S → fichier du dossier Twake Drive en attente d'envoi, aucun accès réseau bloqué ; retour → envoyés par le service (contenu = notre saisie), retour en collaboratif, aucune copie |
+| `lock` : préférence « Édition collaborative » **désactivée**, changement sur le serveur pendant l'édition | ouvert en local en ligne, verrou pris ; Ctrl+S → envoyé aussitôt par le service ; l'autre client écrit : version **retenue** (`held_rev`), fichier non remplacé ; Ctrl+S suivant → **copie de conflit de notre version** par le service, original = version de l'autre (rien d'écrasé), la fenêtre continue en local sur la copie avec « Modifié par … pendant que vous l'éditiez », l'enregistrement suivant va dans la copie ; fenêtre fermée → plus de verrou |
+| `crash` : édition hors ligne, application **tuée** (`Stop-Process -Force`) avant tout Ctrl+S | instantané du journal écrit après la saisie, sans Ctrl+S ; verrou levé avec la connexion ; au redémarrage, boîte « … n'a pas été fermé correctement » → « Récupérer » (UI Automation) → document rouvert en local avec la saisie, bandeau « Document récupéré » ; retour du réseau → saisie envoyée, collaboratif, journal vidé |
+
+Défauts trouvés et corrigés : le bandeau de titre de la fenêtre gardait le nom de l'original quand l'éditeur
+continuait sur la copie de conflit (« toujours en local ») : il suit maintenant le document édité (`ChromeState.title`).
+Constats sans correction : (1) le service lancé par l'application hérite de ses poignées ; une application tuée
+laisse ainsi son port DevTools (tests seulement : l'application n'en ouvre pas sans `--remote-debugging-port`)
+ouvert dans le service ; le test relance l'application sur un autre port ; (2) « Modifié par quelqu'un d'autre » quand
+l'autre client est un client OAuth sans nom lisible (jeton `bin/stack token`), comme sous Linux. Côté tests :
+`window.close()` depuis la page n'a jamais fermé les fenêtres de l'éditeur (Chromium l'ignore pour une fenêtre
+qui n'a pas été ouverte par un script) : le test ferme maintenant par la case ✕ (UI Automation, `WM_CLOSE`), ce qui
+fait passer le vrai chemin de fermeture (dernier enregistrement, `edit.end`).

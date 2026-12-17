@@ -60,6 +60,14 @@ Installé par l'installateur Windows (`resources\bin\twake-vfs.exe`, voir `docs/
   donne la copie de conflit « Nom (conflit <nom> <date locale>).ext » de notre version ; sur le disque, le fichier
   qui la contient reçoit l'identité de la copie et son nom (`Engine::place_conflict_copies`), puis l'original revient
   en fichier fantôme de la version du serveur. Les envois refusés (412) sont replanifiés au lieu d'être mis de côté ;
+- **lire ses propres écritures** (2026-12-16, fenêtre Drive hors ligne) : les modifications du dossier Cloud Files
+  sont de simples opérations NTFS que le moteur relève à son parcours suivant (pas au moment même comme FUSE) ;
+  `item.info {local_path}` d'un élément présent sur le disque mais pas encore dans la base attend un parcours commencé
+  après la requête (6 s au plus, `Shared::wait_fresh_scan`), et `item.info {…, settle: true}` attend ce parcours dans
+  tous les cas (renommage, déplacement) ;
+- performances (2026-12-16, `tests/perf/windows.sh`, `docs/environnement/mesures-performances.md`) : `vfs.db` en
+  `synchronous=NORMAL`, fichiers fantômes d'un dossier créés en un appel `CfCreatePlaceholders`, `tree.list` qui lit
+  les attributs des enfants en une énumération du dossier : synchro initiale de 114 715 éléments en 52 s ;
 - `twake-vfs account save | show [--secrets] | delete | refresh` : ce que lance l'application ;
 - pause (`pause`, `resume`) : les modifications locales restent en file, rien ne part ni n'arrive ;
 - la base refuse un autre espace Twake que le sien (`meta.instance`, comme `twake-sync`) ;
