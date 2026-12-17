@@ -932,3 +932,33 @@ ordinaires (plus aucune marque) et chacun a aussi un test unitaire. Détail (cau
   au démarrage, bureau affiché, session encore ouverte à 40 s. Non vérifié : reconstruction des images de base
   (`bin/vm build`) avec le nouveau cloud-init (rendu YAML et fichiers embarqués contrôlés seulement) ; d'ici là,
   après un `bin/vm start <vm>` (état neuf), relancer `bin/vm rdp-setup <vm>`.
+
+## 2026-12-17 (suite) — Drive web : glisser-déposer et presse-papiers
+
+- Demande de Ben : prévoir le glisser-déposer et le copier-coller. La base existait déjà : glisser vers un dossier,
+  le fil d'Ariane, la barre latérale ou l'autre panneau ; Ctrl+C, X et V ; F5 et F6. Ajouts (doc § 4.13) :
+  - **Dépôt depuis le bureau**, dossiers compris (`webkitGetAsEntry`) : téléversement simulé avec les vrais noms.
+  - **Glisser vers le bureau** : téléchargement (`DownloadURL`, Chrome). Vers une autre application : le lien.
+  - **Ouverture automatique** des dossiers et onglets survolés pendant le glisser (0,9 s).
+  - **Étiquette** « Déplacer / Copier vers X · Ctrl : copier » qui suit le pointeur.
+  - **Conflits de noms** : Remplacer (l'existant part dans la corbeille), Garder les deux ou Ignorer.
+  - **Confirmation quand un déplacement change les accès** (drive d'équipe, dossier partagé), avec la proposition
+    « Copier plutôt ».
+  - **Presse-papiers du système** :
+    - Ctrl+C copie aussi les liens, et un format interne pour coller dans un autre onglet ;
+    - Ctrl+V téléverse les fichiers ou images collés (capture d'écran) ;
+    - barre « Coller ici ».
+- Bug trouvé par le test de glisser : un clic redessinait la liste, et la ligne saisie était remplacée par un nouvel
+  élément du DOM. Le glisser ne démarrait donc pas. Une fois corrigé, l'apparition de la barre de sélection
+  au-dessus de la liste décalait les lignes, et le glisser partait de la ligne voisine. Corrections :
+  - un clic met à jour la sélection sur place (`softRefresh`) ;
+  - la barre de sélection devient **flottante** en bas du panneau. Règle retenue : un clic ne décale jamais la
+    liste.
+- Page renumérotée **11** : une autre session a ajouté le lanceur en page 10 pendant ce travail.
+- Vérifié : nouveau scénario Playwright (glisser réel à la souris, dialogue d'accès, conflit « garder les deux »,
+  dépôt de fichiers simulé avec un conflit « remplacer », collage d'une image, ouverture automatique puis dépôt dans un
+  sous-dossier). Tous les contrôles passent, ainsi que les deux scénarios précédents, sans erreur JS.
+  Non vérifié : dépôt réel depuis le bureau (le test utilise un `DataTransfer` synthétique), glisser vers le
+  bureau, presse-papiers réel du système (sous Playwright, le collage du système est simulé par un événement),
+  Firefox.
+- Questions M.6 et M.7.

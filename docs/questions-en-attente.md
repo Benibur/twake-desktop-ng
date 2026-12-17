@@ -146,3 +146,7 @@ Voir `docs/ux/drive-web.md` § 10 et la maquette interactive (page 10, `maquette
   applications, commandes, assistant ; préfixes / # @ > ? combinables. À trancher : raccourci par défaut sous Windows
   (Alt Espace, déjà pris par le menu de fenêtre et PowerToys Run, ou Ctrl Alt Espace) ; recherche dans le contenu
   des fichiers en v1 ou plus tard.
+- **M.6 Glisser sans touche entre deux drives** (ou vers un dossier partagé) : déplacer avec confirmation de l'effet
+  sur les accès (maquette), ou copier par défaut comme le Finder entre deux volumes ?
+- **M.7 Ouverture automatique des dossiers survolés** pendant un glisser : délai de 0,9 s, réglage pour la
+  désactiver ?

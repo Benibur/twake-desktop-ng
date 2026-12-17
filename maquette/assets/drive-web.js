@@ -580,28 +580,91 @@
     if (!items.length) return toast('La corbeille est vide');
     destroy(items);
   }
-  function moveItems(ns, dest, copy) {
-    ns = ns.filter(n => !n.root); if (!ns.length) return;
+  function conflictDialog(names, dest, cb) {
+    const list = names.slice(0, 6).map(x => `<li>${esc(x)}</li>`).join('') + (names.length > 6 ? `<li class="muted">… et ${names.length - 6} autres</li>` : '');
+    const go = c => () => { setTimeout(() => cb(c), 0); };
+    dialog({ title: `${names.length > 1 ? names.length + ' éléments existent' : 'Un élément existe'} déjà dans « ${N[dest].name} »`,
+      body: `<ul class="dw-clist">${list}</ul><p class="small muted">« Remplacer » met l'élément existant dans la corbeille (récupérable). Le choix s'applique à tous les conflits.</p>`,
+      buttons: [{ label: 'Annuler' }, { label: 'Ignorer ceux-ci', run: go('skip') }, { label: 'Garder les deux', run: go('keep') }, { label: 'Remplacer', primary: true, run: go('replace') }] });
+  }
+  const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
+  function accessEffects(ns, dest) {
+    const out = []; const dRoot = rootOf(N[dest]);
+    if (ns.some(n => rootOf(n).id !== dRoot.id)) out.push(dRoot.id.startsWith('team-') ? `Les membres du drive d'équipe « ${dRoot.name} » y auront accès.` : `Les éléments quittent leur drive : seules les personnes qui ont accès à « ${N[dest].name} » les verront.`);
+    const sh = ancestors(dest).find(a => a.shared && a.shared.members.length);
+    if (sh && ns.some(n => !ancestors(n.parent).includes(sh))) out.push(`« ${sh.name} » est partagé avec ${sh.shared.members.join(', ')} : ${sh.shared.members.length > 1 ? 'ces personnes y auront' : 'cette personne y aura'} accès.`);
+    const left = new Set(); ns.forEach(n => ancestors(n.parent).forEach(a => { if (a.shared && a.shared.members.length && !ancestors(dest).includes(a)) left.add(a); }));
+    left.forEach(a => out.push(`Ils sortent de « ${a.name} » : ${a.shared.members.join(', ')} n'y ${a.shared.members.length > 1 ? 'auront' : 'aura'} plus accès.`));
+    return out;
+  }
+  function moveItems(ns, dest, copy, opts = {}) {
+    ns = ns.filter(n => n && !n.root); if (!ns.length) return;
     if (!canWrite(dest)) return toast('Impossible de déposer ici');
     if (!copy && ns.some(n => n.id === dest || isAncestor(n.id, dest))) return toast('Impossible de déplacer un dossier dans lui-même');
+    if (!copy) { ns = ns.filter(n => n.parent !== dest); if (!ns.length) return; }
+    const what = ns.length > 1 ? plural(ns.length, 'élément') : `« ${ns[0].name} »`;
+    if (!copy && !opts.confirmed) {
+      const fx = accessEffects(ns, dest);
+      if (fx.length) return dialog({ title: `Déplacer ${what} vers « ${N[dest].name} » ?`, body: `<p>Ce déplacement change qui a accès :</p><ul>${fx.map(x => `<li>${esc(x)}</li>`).join('')}</ul><p class="small muted">Pour laisser l'original en place, copiez plutôt (Ctrl en glissant, ou Ctrl+C puis Ctrl+V).</p>`,
+        buttons: [{ label: 'Annuler' }, { label: 'Copier plutôt', run: () => { setTimeout(() => moveItems(ns, dest, true, opts), 0); } }, { label: 'Déplacer', primary: true, run: () => { setTimeout(() => moveItems(ns, dest, false, { ...opts, confirmed: true }), 0); } }] });
+    }
+    const clashOf = n => kids(dest).find(k => k.id !== n.id && sameName(k.name, n.name));
+    if (!opts.conflict) {
+      const clash = ns.filter(n => clashOf(n));
+      if (clash.length) return conflictDialog(clash.map(n => n.name), dest, c => moveItems(ns, dest, copy, { ...opts, confirmed: true, conflict: c }));
+    }
+    if (opts.conflict === 'skip') { ns = ns.filter(n => !clashOf(n)); if (!ns.length) return toast('Rien à faire : tous les éléments existaient déjà'); }
+    const replaced = [];
+    const topName = n => { const ex = clashOf(n); if (!ex) return uniqueName(dest, n.name, n.id); if (opts.conflict === 'replace') { ex.trashed = { at: now(), by: ME }; replaced.push(ex); return n.name; } return uniqueName(dest, n.name, n.id); };
+    const replMsg = () => replaced.length ? ` (${replaced.length} remplacé${replaced.length > 1 ? 's' : ''} : ${replaced.length > 1 ? 'les anciens sont' : "l'ancien est"} dans la corbeille)` : '';
     if (copy) {
       const created = [];
-      const clone = (n, parent) => { const c = { ...JSON.parse(JSON.stringify(n)), id: 'x' + (++seqN) + Math.random().toString(36).slice(2, 6), parent, name: uniqueName(parent, n.name), mtime: now(), fav: false, shared: null, log: [] }; N[c.id] = c; created.push(c.id); if (isFolder(n)) kids(n.id).forEach(k => clone(k, c.id)); };
-      ns.forEach(n => clone(n, dest));
-      done('Copie', () => created.forEach(id => delete N[id]), `${ns.length > 1 ? plural(ns.length, 'élément copié', 'éléments copiés') : `« ${ns[0].name} » copié`} dans ${N[dest].name}`);
+      const clone = (n, parent, top) => { const c = { ...JSON.parse(JSON.stringify(n)), id: 'x' + (++seqN) + Math.random().toString(36).slice(2, 6), parent, name: top ? topName(n) : n.name, mtime: now(), fav: false, shared: null, log: [], ai: false }; N[c.id] = c; created.push(c.id); if (isFolder(n)) kids(n.id).forEach(k => clone(k, c.id, false)); };
+      ns.forEach(n => clone(n, dest, true));
+      done('Copie', () => { created.forEach(id => delete N[id]); replaced.forEach(x => { x.trashed = null; }); }, `${ns.length > 1 ? plural(ns.length, 'élément copié', 'éléments copiés') : `« ${ns[0].name} » copié`} dans ${N[dest].name}${replMsg()}`);
     } else {
       const prev = ns.map(n => ({ n, parent: n.parent, name: n.name }));
-      ns.forEach(n => { if (n.parent === dest) return; n.name = uniqueName(dest, n.name, n.id); n.parent = dest; logAct(n, `a déplacé vers ${N[dest].name}`); });
-      done('Déplacement', () => prev.forEach(p => { p.n.parent = p.parent; p.n.name = p.name; }), `${ns.length > 1 ? plural(ns.length, 'élément déplacé', 'éléments déplacés') : `« ${ns[0].name} » déplacé`} vers ${N[dest].name}`);
+      ns.forEach(n => { const nm = topName(n); n.parent = dest; n.name = nm; logAct(n, `a déplacé vers ${N[dest].name}`); });
+      if (S.clip && S.clip.mode === 'cut' && ns.every(n => S.clip.ids.includes(n.id))) S.clip = null;
+      done('Déplacement', () => { prev.forEach(p => { p.n.parent = p.parent; p.n.name = p.name; }); replaced.forEach(x => { x.trashed = null; }); }, `${ns.length > 1 ? plural(ns.length, 'élément déplacé', 'éléments déplacés') : `« ${ns[0].name} » déplacé`} vers ${N[dest].name}${replMsg()}`);
     }
   }
-  function clip(mode) { const ts = targets(ft()); if (!ts.length) return; S.clip = { mode, ids: ts.map(n => n.id) }; renderAll(); toast(`${plural(ts.length, 'élément')} ${mode === 'copy' ? 'copié' + (ts.length > 1 ? 's' : '') : 'coupé' + (ts.length > 1 ? 's' : '')} : Ctrl+V pour coller`); }
+  // Uploads (drop from the desktop, pasted files): entries = [{ name, size, kind, kids }]
+  function uploadEntries(dest, entries, opts = {}) {
+    if (!dest || !canWrite(dest)) return toast('Ouvrez un dossier où vous pouvez écrire pour y téléverser');
+    if (!entries.length) return;
+    const clashOf = e => kids(dest).find(k => sameName(k.name, e.name));
+    if (!opts.conflict) { const clash = entries.filter(clashOf); if (clash.length) return conflictDialog(clash.map(e => e.name), dest, c => uploadEntries(dest, entries, { conflict: c })); }
+    let list = opts.conflict === 'skip' ? entries.filter(e => !clashOf(e)) : entries;
+    if (!list.length) return toast('Rien à téléverser : tous les éléments existaient déjà');
+    const replaced = [];
+    if (opts.conflict === 'replace') list.forEach(e => { const ex = clashOf(e); if (ex) { ex.trashed = { at: now(), by: ME }; replaced.push(ex); } });
+    const created = []; let nfiles = 0;
+    const mk = (parent, e) => { const size = e.size || 1000; const n = newNode(parent, e.name, e.kind, e.kind === 'file' ? { size, versions: [{ id: 'v0', at: now(), by: ME, label: null, src: 0, size }] } : {}); if (e.kind === 'file') { nfiles++; if (!n.name.includes('.')) n.ext = 'txt'; } created.push(n.id); (e.kids || []).forEach(k => mk(n.id, k)); return n; };
+    const tops = list.map(e => mk(dest, e));
+    const t = ft(); if (t && t.loc === dest) { t.sel = tops.map(n => n.id); t.focus = tops[0].id; t.implicitSel = false; }
+    done('Téléversement', () => { created.forEach(id => delete N[id]); replaced.forEach(x => { x.trashed = null; }); },
+      `${list.length > 1 ? plural(list.length, 'élément téléversé', 'éléments téléversés') : `« ${list[0].name} » téléversé`}${nfiles > list.length ? ` (${plural(nfiles, 'fichier')})` : ''} dans ${N[dest].name}${replaced.length ? ` (${replaced.length} remplacé${replaced.length > 1 ? 's' : ''}, dans la corbeille)` : ''} · simulé`);
+  }
+  async function readDrop(dt) {
+    const entries = Array.from(dt.items || []).filter(i => i.kind === 'file').map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    const files = Array.from(dt.files || []);
+    if (!entries.length) return files.map(f => ({ name: f.name, size: f.size, kind: 'file' }));
+    const conv = async (en, depth) => {
+      if (en.isFile) { const f = await new Promise(r => en.file(r, () => r(null))); return { name: en.name, size: f ? f.size : 0, kind: 'file' }; }
+      const reader = en.createReader(); let got = [];
+      if (depth < 5) for (;;) { const batch = await new Promise(r => reader.readEntries(r, () => r([]))); if (!batch.length || got.length > 300) break; got = got.concat(batch); }
+      return { name: en.name, kind: 'folder', kids: await Promise.all(got.map(x => conv(x, depth + 1))) };
+    };
+    return Promise.all(entries.map(e => conv(e, 0)));
+  }
+  function clip(mode) { const ts = targets(ft()); if (!ts.length) return; S.clip = { mode, ids: ts.map(n => n.id) }; renderAll(); toast(`${plural(ts.length, 'élément')} ${mode === 'copy' ? 'copié' + (ts.length > 1 ? 's' : '') : 'coupé' + (ts.length > 1 ? 's' : '')} : Ctrl+V pour coller (${ts.length > 1 ? 'les liens sont aussi copiés' : 'le lien est aussi copié'} pour les autres applications)`); announce(`${plural(ts.length, 'élément')} dans le presse-papiers`); }
+  const linkOf = n => `https://ben-drive.twake.app/#/${encodeURI(pathStr(n.id))}`;
   function paste(t) {
     if (!S.clip) return toast('Le presse-papiers est vide');
     const dest = t.focus && isFolder(N[t.focus]) && t.sel.length === 1 && t.sel[0] === t.focus ? t.focus : t.loc;
-    const ns = S.clip.ids.map(id => N[id]).filter(Boolean); const copy = S.clip.mode === 'copy';
-    if (!copy) S.clip = null;
-    moveItems(ns, dest, copy);
+    const ns = S.clip.ids.map(id => N[id]).filter(Boolean); if (!ns.length) { S.clip = null; renderAll(); return toast('Les éléments du presse-papiers n\'existent plus'); }
+    moveItems(ns, dest, S.clip.mode === 'copy');
   }
   function toOther(copy) { const t = ft(); const o = otherFilesTab(t); if (!o) return toast('Ouvrez un second panneau (Ctrl+\\) pour copier ou déplacer vers lui'); moveItems(targets(t), o.loc, copy); }
   function toggleFav(ns) { if (!ns.length) return; const v = !ns[0].fav; ns.forEach(n => { n.fav = v; }); invalidate(); renderAll(); save(); toast(v ? `Ajouté aux favoris` : 'Retiré des favoris'); announce(v ? 'Ajouté aux favoris' : 'Retiré des favoris'); }
@@ -694,6 +757,19 @@
     if (lw) { const y = lw.scrollTop; const had = document.activeElement && document.activeElement.closest && document.activeElement.closest('#lw-' + t.id); lw.innerHTML = renderView(t); lw.scrollTop = y; const sb = document.getElementById('sb-' + t.id); if (sb) sb.outerHTML = renderSelbar(t); const fc = document.getElementById('fc-' + t.id); if (fc) fc.textContent = filterCount(t); if (had && !UI.renaming) focusList(t); scrollFocus(t); }
     S.lastFilesTab = t.id;
     renderAux(); renderStatus(); save();
+  }
+  // update selection/focus classes in place (keeps the DOM nodes, so a drag can start from them)
+  function softRefresh(t) {
+    const ls = document.getElementById('ls-' + t.id); if (!ls) return refresh(t);
+    $$('[data-id]', ls).forEach(el => {
+      const id = el.dataset.id;
+      const on = t.sel.includes(id); el.classList.toggle('sel', on); el.classList.toggle('focus', t.focus === id);
+      if (el.hasAttribute('aria-selected')) el.setAttribute('aria-selected', on);
+      const cb = el.querySelector('[data-cb]'); if (cb) cb.checked = on;
+    });
+    if (t.focus) ls.setAttribute('aria-activedescendant', `r-${t.id}-${t.focus}`);
+    const sb = document.getElementById('sb-' + t.id); if (sb) sb.outerHTML = renderSelbar(t);
+    S.lastFilesTab = t.id; renderAux(); renderStatus(); save();
   }
   function renderAux() {
     Object.values(S.tabs).forEach(t => {
@@ -833,6 +909,7 @@
       </div>
       ${trash ? renderTrashBar(t) : ''}
       ${renderSelbar(t)}
+      ${renderClipbar(t)}
       <div class="dw-listwrap" id="lw-${t.id}" data-drop="${canWrite(t.loc) ? t.loc : ''}">${renderView(t)}</div></div>`;
   }
   function renderToolbarZoom(t) { const z = $(`[data-zoom="${t.id}"]`); if (z) { z.value = zoomOf(t); $('#zv-' + t.id).textContent = Math.round(zoomOf(t) * 100) + '%'; } }
@@ -850,6 +927,13 @@
       ? b('restore', 'dw-restore', 'Restaurer') + b('restore-to', 'dw-move', 'Restaurer vers…') + b('destroy', 'trash', 'Supprimer définitivement', 'danger')
       : b('share', 'share', 'Partager') + b('download', 'download', 'Télécharger') + b('move-to', 'dw-move', 'Déplacer vers…') + (ns.length === 1 ? b('rename', 'edit', 'Renommer') : '') + b('trash', 'trash', 'Corbeille', 'danger') + b('ask-ai', 'sparkle', 'Assistant', 'ai');
     return `<div class="dw-selbar" id="sb-${t.id}" role="toolbar" aria-label="Actions sur la sélection"><b>${plural(ns.length, 'sélectionné', 'sélectionnés')}</b>${size ? `<span class="muted">${fmtSize(size)}</span>` : ''}<span class="sep"></span>${acts}<span class="grow"></span><button class="ib" data-act="sel-clear" aria-label="Vider la sélection" title="Vider la sélection (Échap)">${ico('x')}</button></div>`;
+  }
+  function renderClipbar(t) {
+    if (!S.clip || !canWrite(t.loc)) return '';
+    const ns = S.clip.ids.map(id => N[id]).filter(Boolean); if (!ns.length) return '';
+    const cutm = S.clip.mode === 'cut';
+    return `<div class="dw-clipbar" role="status">${ico(cutm ? 'dw-cut' : 'dw-copy')}<span><b>${plural(ns.length, 'élément')}</b> ${cutm ? (ns.length > 1 ? 'coupés' : 'coupé') : (ns.length > 1 ? 'copiés' : 'copié')} : ${esc(ns.slice(0, 3).map(n => n.name).join(', '))}${ns.length > 3 ? '…' : ''}</span><span class="grow"></span>
+      <button class="btn sm primary" data-act="paste-here">${ico('dw-paste')}${cutm ? 'Déplacer ici' : 'Coller ici'} <kbd>${esc(keyLabel('file.paste'))}</kbd></button><button class="ib" data-act="clip-clear" aria-label="Vider le presse-papiers" title="Vider le presse-papiers">${ico('x')}</button></div>`;
   }
   function renderCrumbs(t) {
     if (isVirtual(t.loc)) return `<span class="dw-crumb last"><button data-nav="${t.loc}">${ico(VLOC[t.loc][1])}<span>${VLOC[t.loc][0]}</span></button></span><span class="dw-bc-fill" data-act="edit-path" title="Cliquer pour saisir un chemin (Ctrl+L)"></span>`;
@@ -1139,7 +1223,7 @@
     items.push({ sep: 1 }, mi('file.share'), mi('file.link'), mi('file.fav', ts.every(x => x.fav) ? 'Retirer des favoris' : 'Ajouter aux favoris'), { sep: 1 },
       mi('file.rename', null, { disabled: multi }), { label: 'Déplacer vers…', icon: 'dw-move', run: () => openPalette('', 'file.moveTo') }, { label: 'Copier vers…', icon: 'dw-copy', run: () => openPalette('', 'file.copyTo') },
       mi('file.cut'), mi('file.copy'));
-    if (isFolder(n) && S.clip) items.push({ label: 'Coller dans ce dossier', icon: 'dw-paste', run: () => { const ns = S.clip.ids.map(id => N[id]).filter(Boolean); const c = S.clip.mode === 'copy'; if (!c) S.clip = null; moveItems(ns, n.id, c); } });
+    if (isFolder(n) && S.clip) items.push({ label: 'Coller dans ce dossier', icon: 'dw-paste', run: () => moveItems(S.clip.ids.map(id => N[id]).filter(Boolean), n.id, S.clip.mode === 'copy') });
     items.push({ sep: 1 });
     if (!isFolder(n)) items.push(mi('file.versions', 'Versions…'));
     items.push(mi('file.details', 'Détails'), { label: 'Demander à l\'assistant…', icon: 'sparkle', run: () => askAboutTargets() }, { sep: 1 }, mi('file.trash', null, { danger: true }));
@@ -1730,6 +1814,10 @@
     if (/^Alt\+[1-9]$/.test(combo)) { e.preventDefault(); activateTabN(+combo.slice(4) - 1); return; }
     const id = COMBOS[combo];
     const inList = listScope();
+    if (inList && id && ['file.copy', 'file.cut', 'file.paste'].includes(id) && ['Ctrl+C', 'Ctrl+X', 'Ctrl+V'].includes(combo)) {
+      // let the browser fire copy/cut/paste (system clipboard); fall back to the internal clipboard if it doesn't
+      UI.clipPending = id; setTimeout(() => { if (UI.clipPending === id) { UI.clipPending = null; run(id); } }, 60); return;
+    }
     if (id && (CMD[id].scope === G || inList)) {
       if (!inList && ['Space', 'Enter'].includes(combo) && a && a.tagName === 'BUTTON') return; // let buttons work
       e.preventDefault(); run(id); return;
@@ -1741,6 +1829,36 @@
       if (set('typing') === 'filter') focusFilter(t, e.key);
       else { clearTimeout(UI.typeT); UI.typeBuf += fold(e.key); UI.typeT = setTimeout(() => { UI.typeBuf = ''; }, 800); const r = rows(t); const hit = r.find(x => fold(x.n.name).startsWith(UI.typeBuf)); if (hit) { t.focus = hit.n.id; refresh(t); announce(hit.n.name); } }
     }
+  });
+
+  // ---- system clipboard
+  function onCopyCut(e, mode) {
+    if (UI.modal || isText(document.activeElement) || !listScope()) return;
+    const ts = targets(ft()); if (!ts.length) return;
+    UI.clipPending = null; e.preventDefault();
+    const links = ts.map(linkOf);
+    e.clipboardData.setData('text/plain', ts.length === 1 ? links[0] : ts.map((n, i) => `${n.name}\t${links[i]}`).join('\n'));
+    e.clipboardData.setData('text/uri-list', links.join('\r\n'));
+    e.clipboardData.setData('application/x-dw-items', JSON.stringify({ mode, ids: ts.map(n => n.id) }));
+    clip(mode);
+  }
+  document.addEventListener('copy', e => onCopyCut(e, 'copy'));
+  document.addEventListener('cut', e => onCopyCut(e, 'cut'));
+  document.addEventListener('paste', e => {
+    if (UI.modal || isText(document.activeElement) || !listScope()) return;
+    UI.clipPending = null; e.preventDefault();
+    const t = ft(); const cd = e.clipboardData;
+    const files = Array.from((cd && cd.files) || []);
+    if (files.length) {
+      const stamp = new Date(now()).toISOString().slice(0, 16).replace('T', ' ').replace(':', '.');
+      return uploadEntries(t.loc, files.map((f, i) => ({ name: /^image\.\w+$/.test(f.name) || !f.name ? `Image collée ${stamp}${i ? ' ' + (i + 1) : ''}.${(f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')}` : f.name, size: f.size, kind: 'file' })));
+    }
+    const ext = cd && cd.getData('application/x-dw-items');
+    if (ext) { try { const c = JSON.parse(ext); if (c.ids.some(id => N[id])) S.clip = c; } catch (err) { /* ignore */ } }
+    if (S.clip) return paste(t);
+    const txt = cd && cd.getData('text/plain');
+    if (txt && txt.trim()) return uploadEntries(t.loc, [{ name: 'Texte collé.txt', size: txt.length, kind: 'file' }]);
+    toast('Le presse-papiers est vide');
   });
 
   // mouse: activate group on interaction
@@ -1757,7 +1875,7 @@
       else if (e.ctrlKey || e.metaKey) { t.focus = id; t.implicitSel = false; t.sel = t.sel.includes(id) ? t.sel.filter(x => x !== id) : [...t.sel, id]; t.anchor = id; }
       else { t.focus = id; if (!t.sel.includes(id) || t.sel.length === 1) { t.sel = [id]; t.implicitSel = true; } t.anchor = id; }
       UI.pendingSingle = !e.shiftKey && !e.ctrlKey ? id : null;
-      refresh(t); deferFocus(t);
+      softRefresh(t); deferFocus(t);
       if (set('clickOpen') === 'single' && !e.shiftKey && !e.ctrlKey) { const n = N[id]; setTimeout(() => openItem(t, n, false), 0); }
     } else if (e.button === 0 && e.target.closest('.dw-listwrap') && !e.target.closest('.dw-row, .dw-card, .dw-ci, button, input')) {
       const t = S.tabs[e.target.closest('.dw-files').dataset.tab]; if (t.sel.length) { t.sel = []; t.implicitSel = false; refresh(t); } deferFocus(t);
@@ -1774,7 +1892,7 @@
   function rangeFromAnchor(t) { const r = rows(t); const a = r.findIndex(x => x.n.id === (t.anchor || t.focus)), b = r.findIndex(x => x.n.id === t.focus); const [lo, hi] = a < b ? [a, b] : [b, a]; t.sel = r.slice(Math.max(lo, 0), hi + 1).map(x => x.n.id); }
   root.addEventListener('mouseup', e => {
     const row = e.target.closest('.dw-row[data-id], .dw-card[data-id]');
-    if (row && UI.pendingSingle === row.dataset.id && e.button === 0) { const t = S.tabs[row.closest('.dw-files').dataset.tab]; if (t.sel.length > 1 && !UI.dragging) { t.sel = [row.dataset.id]; refresh(t); } }
+    if (row && UI.pendingSingle === row.dataset.id && e.button === 0) { const t = S.tabs[row.closest('.dw-files').dataset.tab]; if (t.sel.length > 1 && !UI.dragging) { t.sel = [row.dataset.id]; softRefresh(t); } }
     UI.pendingSingle = null;
   });
   root.addEventListener('dblclick', e => {
@@ -1835,6 +1953,7 @@
       'edit-path': () => editPath(t), 'sel-clear': () => { t.sel = []; refresh(t); },
       share: () => run('file.share'), download: () => run('file.download'), 'move-to': () => openPalette('', 'file.moveTo'), rename: () => run('file.rename'), trash: () => run('file.trash'),
       restore: () => run('trash.restore'), 'restore-to': () => openPalette('', 'trash.restoreTo'), destroy: () => run('file.destroy'), 'ask-ai': () => askAboutTargets(),
+      'paste-here': () => paste(t), 'clip-clear': () => { S.clip = null; renderAll(); },
       'trash-drive': () => { t.trashDrive = act.dataset.v; invalidate(); renderAll(); }, 'trash-empty': () => emptyTrash(),
       'd-view': () => { const n = auxTarget(); n && !isFolder(n) && previewItem(S.tabs[S.lastFilesTab], n); }, 'd-edit': () => { const n = auxTarget(); n && openEditor(n); },
       'd-share': () => { const n = auxTarget(); n && shareDialog(n); }, 'd-fav': () => { const n = auxTarget(); n && toggleFav([n]); },
@@ -1851,35 +1970,65 @@
     const z = e.target.closest('[data-zoom]'); if (z) { const t = S.tabs[z.dataset.zoom]; t.zoom[t.view] = +z.value; refresh(t); $('#zv-' + t.id).textContent = Math.round(+z.value * 100) + '%'; }
   });
 
-  // ---- drag & drop: files and tabs
+  // ---- drag & drop: files, tabs, files from the desktop
+  const dropInd = document.createElement('div'); dropInd.className = 'dw-dropind'; dropInd.hidden = true; document.body.appendChild(dropInd);
   root.addEventListener('dragstart', e => {
     const tab = e.target.closest('.dw-tab[data-tab]');
     if (tab) { e.dataTransfer.setData('application/x-dw-tab', tab.dataset.tab); e.dataTransfer.effectAllowed = 'move'; UI.dragTab = tab.dataset.tab; return; }
-    const row = e.target.closest('[data-id]'); if (!row) return;
+    const row = e.target.closest('[data-id]'); if (!row || !row.closest('.dw-files')) return;
     const t = S.tabs[row.closest('.dw-files').dataset.tab]; const id = row.dataset.id;
     const ids = t.sel.includes(id) ? t.sel.slice() : [id];
     e.dataTransfer.setData('application/x-dw-items', JSON.stringify(ids)); e.dataTransfer.effectAllowed = 'copyMove';
+    // to other applications: links; to the desktop (Chrome): a download of the file
+    const links = ids.map(x => linkOf(N[x])); e.dataTransfer.setData('text/uri-list', links.join('\r\n')); e.dataTransfer.setData('text/plain', links.join('\n'));
+    if (ids.length === 1 && !isFolder(N[id])) e.dataTransfer.setData('DownloadURL', `application/octet-stream:${N[id].name}:data:text/plain;base64,${btoa(unescape(encodeURIComponent('Contenu simulé de « ' + N[id].name + ' » (maquette Twake Drive)\n')))}`);
     UI.dragging = ids;
     const g = document.createElement('div'); g.className = 'dw-dragghost'; g.textContent = ids.length > 1 ? plural(ids.length, 'élément') : N[id].name; document.body.appendChild(g); e.dataTransfer.setDragImage(g, 10, 10); setTimeout(() => g.remove(), 0);
   });
-  root.addEventListener('dragend', () => { UI.dragging = null; UI.dragTab = null; clearDrop(); });
-  function clearDrop() { $$('.drop-hl', root).forEach(x => x.classList.remove('drop-hl')); $$('.dw-dz', root).forEach(x => x.remove()); }
+  function endDrag() { UI.dragging = null; UI.dragTab = null; clearDrop(); }
+  root.addEventListener('dragend', endDrag);
+  function clearDrop() { $$('.drop-hl, .springing', root).forEach(x => x.classList.remove('drop-hl', 'springing')); $$('.dw-dz', root).forEach(x => x.remove()); dropInd.hidden = true; clearTimeout(UI.springT); UI.springEl = null; }
   function zoneOf(g, e) { const r = g.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height; if (x < 0.22) return 'left'; if (x > 0.78) return 'right'; if (y < 0.22) return 'top'; if (y > 0.78) return 'bottom'; return 'center'; }
+  function showInd(e, html, bad) { dropInd.hidden = false; dropInd.classList.toggle('bad', !!bad); if (dropInd.innerHTML !== html) dropInd.innerHTML = html; dropInd.style.left = (e.clientX + 16) + 'px'; dropInd.style.top = (e.clientY + 18) + 'px'; }
+  // spring-loaded folders and tabs: hovering ~0.9 s during a drag opens them
+  function spring(e) {
+    const el = e.target.closest('.dw-row[data-drop], .dw-card[data-drop], .dw-ci[data-drop], .dw-tab[data-tab], .dw-si');
+    if (el === UI.springEl) return;
+    clearTimeout(UI.springT); if (UI.springEl) UI.springEl.classList.remove('springing'); UI.springEl = el; if (!el) return;
+    if (el.classList.contains('dw-si') && !el.querySelector('[data-sidetw]')) return;
+    el.classList.add('springing');
+    UI.springT = setTimeout(() => {
+      el.classList.remove('springing'); UI.springEl = null;
+      if (el.classList.contains('dw-tab')) { const g = groupOfTab(el.dataset.tab); if (g && g.active !== el.dataset.tab) { g.active = el.dataset.tab; S.activeGroup = g.id; renderAll(); } return; }
+      if (el.classList.contains('dw-si')) { const id = el.querySelector('[data-sidetw]').dataset.sidetw; if (!S.sideExpanded.includes(id)) { S.sideExpanded.push(id); $('#dw-side').innerHTML = renderSide(); } return; }
+      const files = el.closest('.dw-files'); const id = el.dataset.drop; if (!files || (UI.dragging && UI.dragging.includes(id))) return;
+      navigate(S.tabs[files.dataset.tab], id); announce('Dossier ouvert pendant le glisser : ' + N[id].name);
+    }, 900);
+  }
   root.addEventListener('dragover', e => {
     const types = Array.from(e.dataTransfer.types);
     if (types.includes('application/x-dw-tab')) {
       const g = e.target.closest('.dw-group'); if (!g) return; e.preventDefault();
       const z = zoneOf(g, e); let dz = g.querySelector('.dw-dz'); if (!dz) { dz = document.createElement('div'); dz.className = 'dw-dz'; g.appendChild(dz); }
       $$('.dw-dz', root).forEach(x => { if (x !== dz) x.remove(); });
-      const s = { left: 'left:0;top:0;bottom:0;width:50%', right: 'right:0;top:0;bottom:0;width:50%', top: 'left:0;right:0;top:0;height:50%', bottom: 'left:0;right:0;bottom:0;height:50%', center: 'inset:0' }[z];
-      dz.setAttribute('style', s); dz.dataset.label = { left: 'À gauche', right: 'À droite', top: 'En haut', bottom: 'En bas', center: 'Empiler en onglet' }[z]; return;
+      const st = { left: 'left:0;top:0;bottom:0;width:50%', right: 'right:0;top:0;bottom:0;width:50%', top: 'left:0;right:0;top:0;height:50%', bottom: 'left:0;right:0;bottom:0;height:50%', center: 'inset:0' }[z];
+      dz.setAttribute('style', st); dz.dataset.label = { left: 'À gauche', right: 'À droite', top: 'En haut', bottom: 'En bas', center: 'Empiler en onglet' }[z]; return;
     }
-    if (types.includes('application/x-dw-items')) {
-      const d = e.target.closest('[data-drop]'); $$('.drop-hl', root).forEach(x => { if (x !== d) x.classList.remove('drop-hl'); });
-      if (d && d.dataset.drop) { e.preventDefault(); e.dataTransfer.dropEffect = e.ctrlKey || e.altKey ? 'copy' : 'move'; d.classList.add('drop-hl'); }
-    }
+    const items = types.includes('application/x-dw-items'), osFiles = !items && types.includes('Files');
+    if (!items && !osFiles) return;
+    e.preventDefault(); spring(e);
+    const d = e.target.closest('[data-drop]'); $$('.drop-hl', root).forEach(x => { if (x !== d) x.classList.remove('drop-hl'); });
+    const dest = d && d.dataset.drop;
+    const n = UI.dragging ? UI.dragging.length : 0;
+    let bad = !dest;
+    if (items && dest && UI.dragging) bad = UI.dragging.includes(dest) || UI.dragging.some(id => isAncestor(id, dest)) || UI.dragging.every(id => N[id] && N[id].parent === dest) && !(e.ctrlKey || e.altKey);
+    if (bad) { e.dataTransfer.dropEffect = 'none'; if (e.target.closest('#dw-ws, #dw-side')) showInd(e, osFiles ? 'Déposez dans un dossier où vous pouvez écrire' : (dest ? 'Déjà dans ce dossier' : 'Impossible de déposer ici'), true); else dropInd.hidden = true; return; }
+    const copy = osFiles || e.ctrlKey || e.altKey;
+    e.dataTransfer.dropEffect = copy ? 'copy' : 'move'; d.classList.add('drop-hl');
+    showInd(e, osFiles ? `${ico('dw-upload')} Téléverser dans <b>${esc(N[dest].name)}</b>`
+      : `${ico(copy ? 'dw-copy' : 'dw-move')} ${copy ? 'Copier' : 'Déplacer'} ${n > 1 ? plural(n, 'élément') : ''} vers <b>${esc(N[dest].name)}</b>${copy ? '' : ' <span>· Ctrl : copier</span>'}`);
   });
-  root.addEventListener('dragleave', e => { if (!root.contains(e.relatedTarget)) clearDrop(); });
+  root.addEventListener('dragleave', e => { if (!e.relatedTarget || !root.contains(e.relatedTarget)) clearDrop(); });
   root.addEventListener('drop', e => {
     const types = Array.from(e.dataTransfer.types); e.preventDefault();
     if (types.includes('application/x-dw-tab')) {
@@ -1888,13 +2037,20 @@
       if (src && src.id === g.dataset.group && (z === 'center' || src.tabs.length === 1)) return;
       dockTab(tid, g.dataset.group, z); if (S.tabs[tid].kind === 'files') S.lastFilesTab = tid; renderAll(); announce('Onglet déplacé'); return;
     }
+    const d = e.target.closest('[data-drop]'); const dest = d && d.dataset.drop; const copy = e.ctrlKey || e.altKey;
     if (types.includes('application/x-dw-items')) {
-      const d = e.target.closest('[data-drop]'); clearDrop(); if (!d || !d.dataset.drop) return;
-      const ids = JSON.parse(e.dataTransfer.getData('application/x-dw-items')); const dest = d.dataset.drop;
-      if (ids.includes(dest) || ids.every(id => N[id] && N[id].parent === dest)) return;
-      moveItems(ids.map(id => N[id]).filter(Boolean), dest, e.ctrlKey || e.altKey);
+      const ids = JSON.parse(e.dataTransfer.getData('application/x-dw-items')); endDrag(); if (!dest) return;
+      if (ids.includes(dest) || (!copy && ids.every(id => N[id] && N[id].parent === dest))) return;
+      moveItems(ids.map(id => N[id]).filter(Boolean), dest, copy); return;
+    }
+    if (types.includes('Files')) {
+      endDrag(); if (!dest) return toast('Déposez les fichiers dans un dossier où vous pouvez écrire');
+      readDrop(e.dataTransfer).then(entries => uploadEntries(dest, entries));
     }
   });
+  // dropping files outside the app must not navigate away from the page
+  window.addEventListener('dragover', e => { if (!root.contains(e.target)) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; } });
+  window.addEventListener('drop', e => { if (!root.contains(e.target)) e.preventDefault(); });
   // ---- splitter resize
   root.addEventListener('mousedown', e => {
     const gut = e.target.closest('[data-gsplit]'); if (!gut) return; e.preventDefault();

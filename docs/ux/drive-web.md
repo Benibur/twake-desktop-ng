@@ -169,6 +169,60 @@ Il suit l'élément qui a le focus dans le dernier panneau de fichiers actif.
   un, on clique dessus puis on tape la nouvelle combinaison. Les conflits sont signalés, et on peut rétablir un
   raccourci ou tous.
 
+### 4.13 Glisser-déposer et presse-papiers
+
+**Dans le Drive**
+- On glisse un ou plusieurs éléments (la sélection, ou l'élément saisi s'il n'en fait pas partie) vers :
+  - un dossier de la liste, des icônes ou des colonnes ;
+  - un segment du fil d'Ariane ;
+  - un emplacement de la barre latérale (dossier, favori, drive d'équipe) ;
+  - le fond d'un autre panneau.
+- Sans touche, l'élément est **déplacé**. Avec Ctrl (ou Alt), il est **copié**.
+- Une **étiquette suit le pointeur** : « Déplacer vers Factures · Ctrl : copier », ou en rouge « Déjà dans ce
+  dossier » ou « Impossible de déposer ici ».
+- **Dossiers à ouverture automatique** : survoler un dossier pendant 0,9 s l'ouvre dans ce panneau (avec une animation qui
+  annonce l'ouverture). Survoler un onglet l'active. Survoler un dossier de l'arborescence latérale le déplie. On peut
+  ainsi descendre loin dans l'arborescence sans lâcher.
+- Pour être fiable, un clic ne doit jamais décaler la liste. La barre d'actions de la sélection est donc
+  **flottante**, en bas du panneau, et non insérée au-dessus de la liste. Le problème a été trouvé dans la
+  maquette : la ligne glissée n'était plus celle qu'on avait saisie.
+- Équivalents sans souris pour chaque glisser :
+  - Couper puis Coller ;
+  - « Déplacer vers… » ou « Copier vers… » (palette, avec choix du dossier) ;
+  - F5 ou F6 vers l'autre panneau.
+
+**Avec le reste de l'ordinateur**
+- **Déposer des fichiers ou des dossiers depuis le bureau** sur un dossier, le fil d'Ariane, la barre latérale
+  ou le fond de la liste : c'est un téléversement, et les dossiers sont lus avec leur arborescence.
+- **Glisser un fichier du Drive vers le bureau** le télécharge (Chrome et Edge, format `DownloadURL` ; ailleurs, on
+  utilise le menu « Télécharger »). Glisser vers une autre application (mail, chat) y dépose le **lien**.
+- Déposer en dehors de la zone du Drive est sans effet : le navigateur ne quitte pas la page.
+
+**Presse-papiers**
+- Ctrl+C et Ctrl+X remplissent le presse-papiers du Drive, mais aussi celui du système :
+  - le **lien** de chaque élément est copié, pour le coller dans un mail ou un chat ;
+  - un format interne permet de coller dans un **autre onglet** du Drive.
+- Une barre **« Coller ici »** apparaît dans tout dossier où l'on peut écrire, tant que le presse-papiers est plein. On voit
+  ainsi ce qu'on va coller, et on peut le faire sans raccourci. Après un « couper », le presse-papiers se vide une fois
+  les éléments déplacés.
+- Ctrl+V colle le presse-papiers du Drive. Si le presse-papiers du système contient des **fichiers ou une image**
+  (une capture d'écran), ils sont téléversés (« Image collée 2026-12-17 09.39.png »). Du texte seul devient un
+  fichier « Texte collé.txt ».
+- Coller dans le dossier d'origine crée une copie « nom (2) ».
+
+**Ce qui se passe au dépôt ou au collage**
+- **Conflit de noms** : un dialogue liste les éléments concernés et propose Remplacer, Garder les deux (« nom (2) »)
+  ou Ignorer ceux-ci, pour tous les conflits. « Remplacer » met l'élément existant **dans la corbeille** : rien n'est
+  perdu.
+- **Changement d'accès** : un déplacement qui change qui voit les éléments demande confirmation, avec l'effet en
+  clair et la proposition « Copier plutôt ». Cas couverts :
+  - vers un drive d'équipe : « les membres de Équipe Produit y auront accès » ;
+  - vers un dossier partagé : « partagé avec Alice : elle y aura accès » ;
+  - hors d'un dossier partagé : « Alice n'y aura plus accès ».
+
+  C'est aussi la règle de l'ADR 019 côté application de bureau.
+- Tout dépôt, collage ou téléversement est **annulable** (toast « Annuler », Ctrl+Z).
+
 ## 5. Raccourcis par défaut
 
 | Action | Raccourci |
@@ -276,3 +330,7 @@ partages) ; une question libre reçoit une réponse générique.
   nommer. En revanche, les anciennes versions sont purgées selon une politique de rétention (nombre, âge). Faut-il
   qu'une version **nommée** soit protégée de la purge ? Il faudrait l'ajouter côté cozy-stack.
 - **M.5** Corbeille par drive ou corbeille unifiée qui regroupe tous les drives (avec une colonne « drive ») ?
+- **M.6** Glisser **sans touche** entre deux drives (ou vers un dossier partagé) : déplacer avec confirmation (choix
+  de la maquette, comme dans un explorateur) ou copier par défaut (comme le Finder entre deux volumes) ?
+- **M.7** Ouverture automatique des dossiers survolés pendant un glisser : 0,9 s convient-il, et faut-il pouvoir la
+  désactiver ?
