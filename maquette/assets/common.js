@@ -12,6 +12,7 @@
     ['accueil.html', '8 · Accueil (pistes)'],
     ['accueil-agents.html', '8b · Accueil agents'],
     ['assistant-ia.html', '9 · Assistant IA (pistes)'],
+    ['lanceur.html', '10 · Lanceur'],
     ['drive-web.html', '10 · Drive web'],
   ];
   const OSES = [['win', 'Windows'], ['mac', 'macOS'], ['linux', 'Linux']];
@@ -101,6 +102,8 @@
  <symbol id="i-sidebar" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="1.6"/><path d="M10 2.5v11"/></g></symbol>
  <symbol id="i-record" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="3" fill="currentColor"/></symbol>
  <symbol id="i-hand" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" d="M5.3 8V3.2a1 1 0 0 1 2 0V7M7.3 6.6V2.4a1 1 0 0 1 2 0V7M9.3 6.8V3.4a1 1 0 0 1 2 0V9c0 3-1.8 5.2-4.3 5.2-1.7 0-2.6-.8-3.6-2.3L2.2 9.8a1 1 0 0 1 1.6-1.1L5.3 10"/></symbol>
+ <symbol id="i-tag" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M1.8 2.8v4.4l7 7a1 1 0 0 0 1.4 0l3.8-3.8a1 1 0 0 0 0-1.4l-7-7H2.8a1 1 0 0 0-1 .8Z"/></g><circle cx="5" cy="5.2" r="1.2" fill="currentColor"/></symbol>
+ <symbol id="i-cmd" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="m3 4.5 3.5 3.5L3 11.5M8.5 12h4.5"/></symbol>
 </svg>`;
 
   function ico(id, cls = '') { return `<svg class="ico ${cls}"><use href="#i-${id}"/></svg>`; }

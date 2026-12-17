@@ -904,3 +904,14 @@ ordinaires (plus aucune marque) et chacun a aussi un test unitaire. Détail (cau
   Non vérifié : glisser-déposer des onglets et des fichiers à la souris (codé, non testé en headless), Firefox,
   Safari, lecteur d'écran réel.
 - Questions M.1 à M.5 (`questions-en-attente.md`).
+
+## 2026-12-17 — Maquette du lanceur (raccourci global)
+
+- Demande de Ben : un raccourci de l'OS qui ouvre un lanceur à complétion (dossier, fichier, tag, contact,
+  application, prompt à l'assistant). Page 10 `lanceur.html`, onze états : ouverture (contexte, récents, aide aux
+  préfixes), saisie libre, parcours de dossiers, tags combinés, personnes, actions d'un résultat, commandes, phrase
+  → action, question à l'assistant, sélection de l'explorateur, hors ligne. Section 3 de
+  `docs/ux/accueil-et-assistant-ia.md`, question K.5.
+- Point technique relevé : sous Wayland, pas de raccourci global sans le portail `GlobalShortcuts` (ou un raccourci
+  GNOME qui lance l'application) ; Alt Espace est déjà pris sous Windows.
+- Vérifié : captures des 11 états (Windows), échantillon macOS et Linux, aucune erreur JS.

@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Lanceur (raccourci global) — Twake Desktop NG</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<style>
+  :root { --ai: #6c4be0; --ai-2: #8b6cf0; --ai-soft: #f1edff; --ai-line: #ddd3ff; }
+  .kbd { display: inline-flex; align-items: center; font-size: 11px; padding: 1px 6px; border-radius: 5px; background: #eef1f5; color: #5a6272; font-weight: 600; border: 1px solid #dde2ea; white-space: nowrap; line-height: 16px; }
+  .btn.ai { background: var(--ai); border-color: var(--ai); color: #fff; }
+
+  /* background window (whatever the user was doing) */
+  .bgw { left: 40px; top: 60px; width: 820px; height: 520px; }
+  .bgw .win-body { display: grid; grid-template-columns: 190px 1fr; font-size: 12.5px; }
+  .bgw .side { background: #f5f6f8; padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; border-right: 1px solid #e6e8ec; }
+  .bgw .side div { padding: 5px 8px; border-radius: 5px; display: flex; gap: 7px; align-items: center; }
+  .bgw .side .on { background: #dbe8fb; font-weight: 600; }
+  .bgw .main { padding: 6px 0; }
+  .bgw .addr { padding: 6px 12px; color: var(--muted); border-bottom: 1px solid #eef0f3; margin-bottom: 4px; }
+  .bgw2 { left: 520px; top: 170px; width: 620px; height: 440px; }
+
+  /* ---------- launcher ---------- */
+  .lch { position: absolute; left: 50%; top: 64px; transform: translateX(-50%); width: 800px; z-index: 80;
+    background: rgba(252,252,253,.97); backdrop-filter: blur(30px) saturate(1.4); border-radius: 14px; overflow: hidden;
+    box-shadow: 0 30px 90px rgba(0,0,0,.55), 0 0 0 1px rgba(0,0,0,.14); font-size: 13px; display: flex; flex-direction: column; }
+  html[data-os="mac"] .lch { border-radius: 20px; background: rgba(246,246,248,.93); }
+  html[data-os="linux"] .lch { border-radius: 16px; }
+  .lin { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid #e9ebef; min-height: 60px; }
+  .lin .lg { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: none; }
+  .lin .q { font-size: 20px; display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; white-space: nowrap; }
+  .lin .ph { color: #9aa1ad; }
+  .lin .ghost { color: #b3b9c4; }
+  .caret { width: 2px; height: 24px; background: var(--brand); animation: blink 1s steps(1) infinite; flex: none; }
+  .caret.ai { background: var(--ai); }
+  @keyframes blink { 50% { opacity: 0; } }
+  .tok { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 8px; font-size: 14px; font-weight: 600; background: #e8f0fd; color: #1a4fa0; }
+  .tok.tag { background: #fff2dc; color: #93540a; }
+  .tok.ppl { background: #e2f6ef; color: #137a5a; }
+  .tok.cmd { background: #eceef2; color: #3a4150; }
+  .tok.ai { background: var(--ai-soft); color: var(--ai); }
+  .tok.sel { background: #e9e6f8; color: #463a8a; }
+  .tok svg.ico { width: 14px; height: 14px; }
+  .lin .mode { margin-left: auto; display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+
+  .lbody { display: grid; grid-template-columns: 410px 1fr; height: 440px; }
+  .lbody.one { grid-template-columns: 1fr; }
+  .list { border-right: 1px solid #e9ebef; overflow: hidden; padding: 6px; }
+  .gh { font-size: 11px; font-weight: 700; color: #7b8494; text-transform: uppercase; letter-spacing: .05em; padding: 8px 10px 4px; display: flex; align-items: center; gap: 6px; }
+  .gh .c { margin-left: auto; font-weight: 600; text-transform: none; letter-spacing: 0; }
+  .it { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 9px; min-height: 42px; }
+  .it.sel { background: #e3edfc; }
+  html[data-os="mac"] .it.sel { background: #0a64d8; color: #fff; }
+  html[data-os="mac"] .it.sel small, html[data-os="mac"] .it.sel .sub { color: #dbe8ff !important; }
+  html[data-os="mac"] .it.sel .kbd { background: rgba(255,255,255,.2); color: #fff; border-color: transparent; }
+  .it .ic { width: 28px; height: 28px; display: grid; place-items: center; flex: none; border-radius: 8px; }
+  .it .ic .fi { width: 22px; height: 26px; }
+  .it .ic.app { color: #fff; }
+  .it .ic.app svg { width: 15px; height: 15px; }
+  .it .ic.tag { background: #fff2dc; color: #b06400; }
+  .it .ic.cmd { background: #eceef2; color: #3a4150; }
+  .it .ic.ai { background: linear-gradient(135deg, var(--ai-2), #5b3fd6); color: #fff; }
+  .it .ic .av { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 12px; }
+  .it .t { flex: 1; min-width: 0; }
+  .it .t > div:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .it .sub { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+  .it .sub svg.ico { width: 12px; height: 12px; flex: none; }
+  .it .r { display: flex; gap: 4px; align-items: center; color: var(--muted); font-size: 11.5px; }
+  .it.dim { opacity: .45; }
+  .m { font-weight: 700; }
+  .it .fo { color: #4aa3f5; }
+  html[data-os="win"] .it .fo { color: #f2b928; }
+  .it .fo svg { width: 24px; height: 22px; }
+
+  .prev { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; background: #fff; }
+  html[data-os="mac"] .prev { background: rgba(255,255,255,.6); }
+  .prev h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+  .meta { display: grid; grid-template-columns: 92px 1fr; gap: 5px 10px; font-size: 12.5px; }
+  .meta > span:nth-child(odd) { color: var(--muted); }
+  .meta .v { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .meta .v svg.ico { width: 13px; height: 13px; }
+  .thumb { height: 130px; border-radius: 10px; border: 1px solid #e6e9ef; overflow: hidden; background: #fff; }
+  .acts { display: flex; flex-direction: column; gap: 2px; margin-top: auto; }
+  .act { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 7px; font-size: 12.5px; }
+  .act.hl { background: #f1f4f9; }
+  .act .k { margin-left: auto; display: flex; gap: 3px; }
+  .act svg.ico { color: #5a6272; }
+  .tagp { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 99px; background: #fff2dc; color: #93540a; font-size: 11.5px; font-weight: 600; }
+  .avs { display: inline-flex; }
+  .avs span { width: 20px; height: 20px; border-radius: 50%; border: 2px solid #fff; color: #fff; font-size: 9px; font-weight: 700; display: grid; place-items: center; }
+  .avs span + span { margin-left: -6px; }
+  .help { display: grid; grid-template-columns: 34px 1fr; gap: 9px 10px; align-items: center; font-size: 12.5px; }
+  .help .kbd { justify-content: center; font-size: 13px; padding: 3px 0; }
+  .prev .fo { color: #4aa3f5; display: inline-flex; }
+  html[data-os="win"] .prev .fo { color: #f2b928; }
+  .prev .fo svg { width: 24px; height: 22px; }
+  .lch.low { top: 236px; }
+  .lch.low .lbody { height: 360px; }
+  .card3 { border: 1px solid #e8eaef; border-radius: 12px; padding: 12px; background: #fff; }
+
+  .lfoot { display: flex; align-items: center; gap: 14px; padding: 8px 16px; border-top: 1px solid #e9ebef; background: rgba(244,246,249,.9); font-size: 11.5px; color: var(--muted); }
+  .lfoot .st { display: flex; align-items: center; gap: 6px; margin-right: auto; }
+  .lfoot .st svg.ico { width: 13px; height: 13px; }
+  .lfoot span.h { display: inline-flex; gap: 5px; align-items: center; }
+
+  /* assistant mode */
+  .ans { padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; height: 440px; overflow: hidden; }
+  .ans p { margin: 0; line-height: 1.6; font-size: 13.5px; }
+  .ans ul { margin: 0; padding-left: 18px; line-height: 1.6; font-size: 13.5px; }
+  .srcs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .src { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 5px; border-radius: 7px; border: 1px solid #e3e6ec; background: #fff; font-size: 12px; }
+  .src .fi { width: 13px; height: 16px; font-size: 6.5px; }
+  .src svg.ico { width: 13px; height: 13px; }
+  .stream { display: inline-block; width: 8px; height: 15px; background: var(--ai-2); vertical-align: -2px; border-radius: 2px; animation: blink 1s steps(1) infinite; }
+  .ctxl { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
+  .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 7px; background: #f1f3f7; font-size: 12px; color: var(--text); }
+  .chip.on { background: var(--ai-soft); color: #4b32b0; }
+  .acard { background: #fff; border: 1px solid var(--ai-line); border-radius: 12px; overflow: hidden; box-shadow: 0 2px 10px rgba(108,75,224,.08); }
+  .acard .ah { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: var(--ai-soft); font-weight: 700; font-size: 12.5px; color: #3d2a92; }
+  .acard .ah .r { margin-left: auto; font-weight: 600; font-size: 11px; color: #7a6bc0; }
+  .acard .ab { padding: 10px 12px; display: flex; flex-direction: column; gap: 7px; }
+  .fld { display: grid; grid-template-columns: 74px 1fr; gap: 8px; align-items: center; font-size: 12.5px; }
+  .fld > span:first-child { color: var(--muted); }
+  .fv { border: 1px solid #e1e4ea; border-radius: 7px; padding: 4px 8px; background: #fff; display: flex; align-items: center; gap: 6px; min-height: 28px; }
+  .uw { color: var(--ok); display: inline-flex; } .uw svg { width: 13px; height: 13px; }
+  .seg { display: inline-flex; background: #f1f0f7; border-radius: 7px; padding: 2px; font-size: 11.5px; }
+  .seg span { padding: 2px 8px; border-radius: 5px; color: #6b6590; font-weight: 600; }
+  .seg span.on { background: #fff; color: var(--ai); box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+  .acard .af { display: flex; gap: 6px; padding: 9px 12px; border-top: 1px solid #f0edf9; align-items: center; }
+
+  /* explorer selection for "context" state */
+  .flist tr.sel2 td { background: #cce4ff; }
+  html[data-os="mac"] .flist tr.sel2 td { background: #0a64d8; color: #fff; }
+</style>
+</head>
+<body>
+<div class="page">
+  <main class="stage">
+    <div class="stage-title">
+      <h1>10 · Lanceur : un raccourci global pour tout retrouver</h1>
+      <p><span class="only-win"><span class="kbd">Alt</span> <span class="kbd">Espace</span></span><span class="only-mac"><span class="kbd">⌥</span> <span class="kbd">Espace</span></span><span class="only-linux"><span class="kbd">Super</span> <span class="kbd">Espace</span></span> depuis n'importe quelle application : dossiers, fichiers, tags, personnes, applications Twake, commandes, et l'assistant, dans un seul champ qui complète au fil de la frappe.</p>
+    </div>
+    <div class="sim" data-sim="l">
+      <span>État :</span>
+      <button data-v="vide" class="on">1 · Ouverture</button>
+      <button data-v="mixte">2 · « bud »</button>
+      <button data-v="dossier">3 · / dossiers</button>
+      <button data-v="tag">4 · # tags</button>
+      <button data-v="contact">5 · @ personnes</button>
+      <button data-v="actions">6 · Actions d'un résultat</button>
+      <button data-v="cmd">7 · &gt; applications et commandes</button>
+      <button data-v="nl">8 · Phrase → action</button>
+      <button data-v="ia">9 · Question à l'assistant</button>
+      <button data-v="sel">10 · Sur une sélection</button>
+      <button data-v="off">11 · Hors ligne</button>
+    </div>
+
+    <div class="desktop tall" data-apps="explorer,twake,drive" data-active="explorer" data-mac-app="Finder">
+      <div class="desk-area">
+        <div class="window bgw" id="bgw" data-title="Factures" data-icon='<svg class="ico"><use href="#i-explorer"/></svg>'>
+          <div class="win-body">
+            <div class="side"><div><svg class="ico"><use href="#i-disk"/></svg><span class="only-win">Ce PC</span><span class="only-mac">Bureau</span><span class="only-linux">Dossier personnel</span></div><div class="on"><span class="logo sm"><svg class="ico"><use href="#i-logo"/></svg></span>Twake Drive</div><div><svg class="ico"><use href="#i-download"/></svg>Téléchargements</div></div>
+            <div class="main"><div class="addr">Twake Drive › Factures › À trier</div><table class="flist" id="bgl"></table></div>
+          </div>
+        </div>
+        <div class="lch" id="lch">
+          <div class="lin" id="lin"></div>
+          <div id="lbody"></div>
+          <div class="lfoot" id="lfoot"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="notes">
+    <h2>Notes de conception</h2>
+    <div id="note"></div>
+    <h3>Principes</h3>
+    <ul>
+      <li><b>Un seul champ, tout de suite</b> : la fenêtre apparaît en moins de 100 ms (déjà chargée, cachée), au-dessus de l'application en cours, et se ferme à <span class="kbd">Échap</span> ou dès qu'on clique ailleurs.</li>
+      <li><b>Tout au clavier</b> : <span class="kbd">↑</span><span class="kbd">↓</span> choisir, <span class="kbd">↵</span> action principale, <span class="kbd">Tab</span> compléter / entrer, <span class="kbd">→</span> ou <span class="kbd">Ctrl K</span> toutes les actions, <span class="kbd">⇧ ↵</span> action secondaire.</li>
+      <li><b>Préfixes</b> pour restreindre, mais rien n'est obligatoire : sans préfixe, tout est cherché et classé ensemble. <span class="kbd">/</span> dossiers · <span class="kbd">#</span> tags · <span class="kbd">@</span> personnes · <span class="kbd">&gt;</span> applications et commandes · <span class="kbd">?</span> assistant. Les filtres deviennent des jetons qui se combinent (<b>#urgent @Paul</b>).</li>
+      <li><b>Complétion en ligne</b> (texte gris) : <span class="kbd">Tab</span> accepte. Classement par fréquence et récence d'usage (« frecency »), puis par pertinence.</li>
+      <li><b>L'état local est toujours montré</b> : sur cet ordinateur, en ligne seulement, en conflit. C'est le client de synchro qui parle.</li>
+      <li>La dernière ligne propose toujours <b>« Demander à l'assistant »</b> avec ce qui est tapé : on ne tombe jamais dans le vide.</li>
+    </ul>
+    <h3>Raccourci par OS</h3>
+    <ul>
+      <li><span class="tag">Windows</span> <span class="kbd">Alt Espace</span> est déjà pris par le menu de fenêtre et PowerToys Run : proposé <span class="kbd">Alt Espace</span> avec détection du conflit, sinon <span class="kbd">Ctrl Alt Espace</span>. Réglable dans les Préférences.</li>
+      <li><span class="tag">macOS</span> <span class="kbd">⌥ Espace</span> (<span class="kbd">⌘ Espace</span> reste à Spotlight). <code>globalShortcut</code> d'Electron fonctionne.</li>
+      <li><span class="tag">Linux</span> Sous Wayland (GNOME, KDE), une application ne peut pas capter un raccourci global elle-même : portail <code>GlobalShortcuts</code> de xdg-desktop-portal quand il existe (KDE, GNOME 48+), sinon raccourci personnalisé de GNOME qui lance <code>twake-desktop --launcher</code> (ajouté par l'installateur, avec accord). Sous X11, <code>globalShortcut</code> marche.</li>
+      <li>Aussi accessible depuis l'icône de la barre système, et par un bouton dans chaque fenêtre d'application.</li>
+    </ul>
+    <h3>D'où viennent les résultats</h3>
+    <ul>
+      <li><b>Dossiers, fichiers, tags</b> : base locale du service de synchro (SQLite, arborescence complète, y compris en ligne seulement) : instantané et hors ligne. Index plein texte local des fichiers présents sur l'ordinateur (plus tard). Recherche serveur pour le contenu et les partages (ADR 008 de cozy-stack, en cours).</li>
+      <li><b>Personnes</b> : <code>io.cozy.contacts</code>, copie locale pour le hors-ligne ; présence et messages via Chat quand il est joignable.</li>
+      <li><b>Applications</b> : liste du lanceur (<code>GET /apps/</code>, gardée dans <code>apps.json</code>) ; <b>contenus des applications</b> (mails, événements) : recherche de chaque application, en ligne.</li>
+      <li><b>Assistant</b> : chat de cozy-stack, avec ses actions (page 9, pistes 3 et 12 : rien ne part sans accord).</li>
+    </ul>
+    <div class="q"><b>Lien avec l'existant :</b> c'est la piste E de la page 8 développée ; elle remplacerait la recherche de l'accueil et le champ d'entrée des pages 8b et 9.</div>
+    <div class="q"><b>À trancher :</b> raccourci par défaut sous Windows ; recherche dans le contenu des fichiers en v1 ou plus tard.</div>
+  </aside>
+</div>
+<script src="assets/common.js"></script>
+<script>
+  const I = MK.ico;
+  const fi = (t) => `<span class="fi ${t}">${{ xlsx: 'X', docx: 'W', pptx: 'P', pdf: 'PDF', img: 'IMG', md: 'MD' }[t]}</span>`;
+  const fo = '<span class="fo"><svg><use href="#i-folder"/></svg></span>';
+  const k = (...ks) => ks.map(x => `<span class="kbd">${x}</span>`).join(' ');
+  const ST = { cached: ['cached', 'st-offline', 'Sur cet ordinateur'], offline: ['offline', 'st-offline', 'Toujours disponible hors ligne'], online: ['cloud', 'st-online', 'En ligne seulement'], conflict: ['conflict', 'st-conflict', 'En conflit'], pending: ['pending', 'st-pending', 'En attente d\'envoi'] };
+  const st = s => `${I(ST[s][0], ST[s][1])}${ST[s][2]}`;
+  const it = ({ ic, t, sub = '', r = '', sel = false, dim = false }) => `<div class="it${sel ? ' sel' : ''}${dim ? ' dim' : ''}"><span class="ic${ic.cls ? ' ' + ic.cls : ''}"${ic.bg ? ` style="background:${ic.bg}"` : ''}>${ic.h}</span><div class="t"><div>${t}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>${r ? `<span class="r">${r}</span>` : ''}</div>`;
+  const gh = (t, c = '') => `<div class="gh">${t}${c ? `<span class="c">${c}</span>` : ''}</div>`;
+  const app = (i, bg) => ({ cls: 'app', bg, h: I(i) });
+  const av = (l, c) => ({ h: `<span class="av" style="background:${c}">${l}</span>` });
+  const F = t => ({ h: fi(t) });
+  const FO = { h: fo };
+  const AI = { cls: 'ai', h: I('sparkle') };
+  const TAG = { cls: 'tag', h: I('tag') };
+  const CMD = { cls: 'cmd', h: I('cmd') };
+  const logo = (bg = 'linear-gradient(135deg,#3d8bfd,#1a5fc4)', i = 'logo') => `<span class="lg" style="background:${bg};color:#fff">${I(i)}</span>`;
+  const foot = (st, ...h) => `<span class="st">${st}</span>${h.map(x => `<span class="h">${x}</span>`).join('')}`;
+  const OK = `${I('check', 'st-offline')}Index local à jour · 12 418 éléments`;
+
+  const previewBudget = `<h3>${fi('xlsx')}Budget 2027.xlsx</h3>
+    <div class="thumb"><svg viewBox="0 0 300 130" width="100%" height="130"><rect width="300" height="18" fill="#1d8a4b"/><g fill="#eef0f4">${[0, 1, 2, 3, 4, 5].map(r => [0, 1, 2, 3].map(c => `<rect x="${8 + c * 72}" y="${26 + r * 17}" width="66" height="11" rx="2"/>`).join('')).join('')}</g><rect x="8" y="77" width="282" height="13" rx="2" fill="#fff1d6"/></svg></div>
+    <div class="meta"><span>Emplacement</span><span class="v">Mes fichiers › Projets › Lancement 2027</span><span>État</span><span class="v">${st('cached')}</span><span>Modifié</span><span class="v">aujourd'hui 11:05 par Alice</span><span>Partagé avec</span><span class="v"><span class="avs"><span style="background:#e17055">A</span><span style="background:#00a884">P</span></span>Alice, Paul</span><span>Tags</span><span class="v"><span class="tagp">#budget</span><span class="tagp">#lancement</span></span></div>
+    <div class="acts"><div class="act hl">${I('open')}Ouvrir<span class="k">${k('↵')}</span></div><div class="act">${I('folder')}<span class="only-win">Afficher dans l'Explorateur</span><span class="only-mac">Afficher dans le Finder</span><span class="only-linux">Afficher dans Fichiers</span><span class="k">${k('Ctrl', '↵')}</span></div><div class="act">${I('share')}Copier le lien de partage<span class="k">${k('Ctrl', 'C')}</span></div><div class="act">${I('more')}Toutes les actions<span class="k">${k('→')}</span></div></div>`;
+
+  const S = {
+    vide: {
+      note: `<h3>1 · Ouverture</h3><ul><li>Avant de taper quoi que ce soit, le lanceur est déjà utile : <b>contexte</b> de l'application en cours (ici le dossier ouvert dans <span class="only-win">l'Explorateur</span><span class="only-mac">le Finder</span><span class="only-linux">Fichiers</span>), <b>récents</b> de toutes natures, <b>prochain rendez-vous</b>.</li><li>À droite, l'aide aux préfixes : elle s'efface après quelques usages (« Afficher l'aide » reste dans le menu).</li></ul>`,
+      lin: `${logo()}<span class="q"><span class="caret"></span><span class="ph">Rechercher, ou demander à l'assistant…</span></span>`,
+      list: gh('Dossier ouvert dans <span class="only-win">l\'Explorateur</span><span class="only-mac">le Finder</span><span class="only-linux">Fichiers</span>') +
+        it({ ic: FO, t: 'Factures › À trier', sub: '7 fichiers · Twake Drive', sel: true, r: k('↵') }) +
+        it({ ic: AI, t: 'Demander à l\'assistant de trier ce dossier' }) +
+        gh('Récents') +
+        it({ ic: F('xlsx'), t: 'Budget 2027.xlsx', sub: st('cached') }) +
+        it({ ic: av('P', '#00a884'), t: 'Paul Durand', sub: 'Mail hier · Chat ce matin' }) +
+        it({ ic: app('mail', '#e0344d'), t: 'Twake Mail', sub: '3 non lus' }) +
+        gh('Bientôt') +
+        it({ ic: app('cal', '#f27a0c'), t: '15:00 · Comité lancement', sub: 'dans 28 min · Visio', r: '<span class="btn sm">Rejoindre</span>' }),
+      prev: `<div class="card3"><b style="font-size:13.5px">Chercher plus vite</b><div class="small muted" style="margin:3px 0 12px">Sans préfixe, tout est cherché ensemble. Un préfixe restreint :</div>
+        <div class="help"><span class="kbd">/</span><span>un <b>dossier</b> : parcourir l'arborescence, <span class="kbd">Tab</span> pour entrer</span><span class="kbd">#</span><span>un <b>tag</b> : #urgent, #factures…</span><span class="kbd">@</span><span>une <b>personne</b> : contacts, collègues</span><span class="kbd">&gt;</span><span>une <b>application</b> ou une <b>commande</b> : nouveau document, pause…</span><span class="kbd">?</span><span>une question pour l'<b>assistant</b> (ou <span class="kbd">Tab</span> sur n'importe quel texte)</span></div></div>
+        <div class="small muted" style="margin-top:auto">Les filtres se combinent : <b>#urgent @Paul pdf</b></div>`,
+      foot: foot(OK, `${k('↑', '↓')} choisir`, `${k('↵')} ouvrir`, `${k('Tab')} assistant`, `${k('Échap')} fermer`),
+    },
+    mixte: {
+      note: `<h3>2 · Saisie libre « bud »</h3><ul><li>Résultats de toutes natures, groupés, avec un <b>meilleur résultat</b> en tête (fréquence d'usage + récence + pertinence). Complétion grise : <span class="kbd">Tab</span> accepte « Budget 2027.xlsx ».</li><li>L'aperçu montre l'<b>état local</b> (sur cet ordinateur), l'emplacement, les personnes, les tags, et les actions avec leurs raccourcis.</li><li>Un tag apparaît comme un résultat : le choisir le transforme en filtre.</li></ul>`,
+      lin: `${logo()}<span class="q">bud<span class="caret"></span><span class="ghost">get 2027.xlsx</span></span><span class="mode">${k('Tab')} compléter</span>`,
+      list: gh('Meilleur résultat') + it({ ic: F('xlsx'), t: '<span class="m">Bud</span>get 2027.xlsx', sub: `${st('cached')} · Lancement 2027`, sel: true, r: k('↵') }) +
+        gh('Fichiers', '4') + it({ ic: F('pdf'), t: '<span class="m">Bud</span>get prévisionnel signé.pdf', sub: `${st('online')} · Contrats › 2026` }) +
+        it({ ic: F('pptx'), t: 'Revue <span class="m">bud</span>gétaire T3.pptx', sub: `${st('offline')} · Finance` }) +
+        gh('Dossiers') + it({ ic: FO, t: '<span class="m">Bud</span>gets', sub: 'Finance › Budgets · 23 éléments' }) +
+        gh('Tags') + it({ ic: TAG, t: '#<span class="m">bud</span>get', sub: '14 fichiers, 2 notes', r: k('Tab') + ' filtrer' }) +
+        it({ ic: AI, t: 'Demander à l\'assistant : « bud… »' }),
+      prev: previewBudget,
+      foot: foot(OK, `${k('↵')} ouvrir`, `${k('→')} actions`, `${k('Tab')} compléter`),
+    },
+    dossier: {
+      note: `<h3>3 · Parcourir les dossiers (/)</h3><ul><li><span class="kbd">/</span> passe en mode arborescence : chaque niveau devient un jeton, <span class="kbd">Tab</span> entre dans le dossier, <span class="kbd">⌫</span> sur un champ vide remonte d'un niveau. On parcourt tout le Drive <b>au clavier</b>, même les dossiers en ligne seulement.</li><li>Chaque élément montre son état local ; l'aperçu du dossier permet de le garder hors ligne sans ouvrir les Préférences.</li><li><span class="kbd">↵</span> ouvre dans <span class="only-win">l'Explorateur</span><span class="only-mac">le Finder</span><span class="only-linux">Fichiers</span>, <span class="kbd">Ctrl ↵</span> dans l'application Twake Drive.</li></ul>`,
+      lin: `${logo()}<span class="q"><span class="tok">${I('folder')}Projets</span>›<span class="tok">Lancement 2027</span>›<span class="caret"></span><span class="ph" style="font-size:15px">filtrer ce dossier…</span></span>`,
+      list: gh('Lancement 2027', '9 éléments') +
+        it({ ic: FO, t: 'Maquettes', sub: `${st('online')} · 34 éléments`, sel: true, r: k('Tab') + ' entrer' }) +
+        it({ ic: FO, t: 'Presse', sub: `${st('offline')} · 6 éléments` }) +
+        it({ ic: F('xlsx'), t: 'Budget 2027.xlsx', sub: st('cached') }) +
+        it({ ic: F('docx'), t: 'Plan de lancement.docx', sub: st('pending') }) +
+        it({ ic: F('pptx'), t: 'Présentation comité.pptx', sub: st('cached') }) +
+        it({ ic: F('xlsx'), t: 'Rétroplanning.xlsx', sub: st('conflict') }) +
+        it({ ic: F('md'), t: 'Consignes.md', sub: st('offline') }),
+      prev: `<h3>${fo}Maquettes</h3><div class="meta"><span>Emplacement</span><span class="v">Projets › Lancement 2027</span><span>Contenu</span><span class="v">34 éléments · 412 Mo</span><span>Sur cet ordinateur</span><span class="v">${st('online')}</span><span>Partagé avec</span><span class="v"><span class="avs"><span style="background:#e17055">A</span></span>Alice</span></div>
+        <div class="card3 row" style="justify-content:space-between"><div><b>Toujours disponible hors ligne</b><div class="small muted">412 Mo seront téléchargés</div></div><span class="switch"></span></div>
+        <div class="acts"><div class="act hl">${I('open')}<span class="only-win">Ouvrir dans l'Explorateur</span><span class="only-mac">Ouvrir dans le Finder</span><span class="only-linux">Ouvrir dans Fichiers</span><span class="k">${k('↵')}</span></div><div class="act">${I('apps')}Ouvrir dans Twake Drive<span class="k">${k('Ctrl', '↵')}</span></div><div class="act">${I('folder')}Entrer dans le dossier<span class="k">${k('Tab')}</span></div><div class="act">${I('back')}Dossier parent<span class="k">${k('⌫')}</span></div></div>`,
+      foot: foot(OK, `${k('Tab')} entrer`, `${k('⌫')} remonter`, `${k('↵')} ouvrir`, `${k('Ctrl', '↵')} dans Drive`),
+    },
+    tag: {
+      note: `<h3>4 · Tags (#) et filtres combinés</h3><ul><li><span class="kbd">#</span> complète parmi les tags existants (tags des fichiers de la plateforme, champ <code>tags</code> de <code>io.cozy.files</code>), puis le tag devient un <b>jeton filtre</b>.</li><li>Les jetons se combinent : ici <b>#urgent</b> et <b>@Paul</b> (fichiers marqués urgents que Paul a créés, modifiés ou partagés), plus un mot libre.</li><li>Depuis un résultat, « Ajouter un tag » marche aussi sur des fichiers sélectionnés dans l'explorateur (état 10).</li></ul>`,
+      lin: `${logo()}<span class="q"><span class="tok tag">${I('tag')}urgent</span><span class="tok ppl">@Paul</span>devis<span class="caret"></span></span><span class="mode">3 résultats</span>`,
+      list: gh('#urgent · @Paul · « devis »', '3') +
+        it({ ic: F('pdf'), t: '<span class="m">Devis</span>-imprimeur.pdf', sub: `${st('cached')} · Achats · ajouté par Paul hier`, sel: true, r: k('↵') }) +
+        it({ ic: F('pdf'), t: '<span class="m">Devis</span> salon février.pdf', sub: `${st('online')} · Lancement 2027 › Presse` }) +
+        it({ ic: F('xlsx'), t: 'Comparatif <span class="m">devis</span>.xlsx', sub: `${st('cached')} · modifié par Paul lundi` }) +
+        gh('Autres tags proches') +
+        it({ ic: TAG, t: '#urgent-compta', sub: '4 fichiers' }) +
+        it({ ic: TAG, t: '#urssaf', sub: '3 fichiers' }) +
+        it({ ic: AI, t: 'Demander à l\'assistant : « devis urgents de Paul »' }),
+      prev: `<h3>${fi('pdf')}Devis-imprimeur.pdf</h3>
+        <div class="thumb" style="background:#fafafa;padding:14px"><div style="font-weight:700;font-size:12px">IMPRIMERIE DUPRÉ — DEVIS n° 2026-118</div><div class="bars" style="margin-top:8px">${[90, 70, 80, 55].map(w => `<div style="height:6px;border-radius:3px;background:#eceff4;margin:6px 0;width:${w}%"></div>`).join('')}</div><div style="text-align:right;font-weight:700;font-size:12px">Total TTC : 2 340 €</div></div>
+        <div class="meta"><span>Emplacement</span><span class="v">Achats › 2026</span><span>État</span><span class="v">${st('cached')}</span><span>Tags</span><span class="v"><span class="tagp">#urgent</span><span class="tagp">#achats</span></span><span>Par</span><span class="v"><span class="avs"><span style="background:#00a884">P</span></span>Paul, hier 16:40</span></div>
+        <div class="acts"><div class="act hl">${I('open')}Ouvrir<span class="k">${k('↵')}</span></div><div class="act">${I('tag')}Modifier les tags<span class="k">${k('Ctrl', 'T')}</span></div><div class="act">${I('sparkle')}Demander à l'assistant sur ce fichier<span class="k">${k('Tab')}</span></div></div>`,
+      foot: foot(OK, `${k('⌫')} retirer un filtre`, `${k('↵')} ouvrir`, `${k('→')} actions`),
+    },
+    contact: {
+      note: `<h3>5 · Personnes (@)</h3><ul><li>La fiche d'une personne réunit ce que chaque application sait d'elle : coordonnées (Contacts), présence (Chat), prochain rendez-vous commun (Agenda), <b>fichiers partagés ensemble</b> (Drive), derniers échanges.</li><li>Actions directes au clavier : écrire un mail, un message, lancer une visio, partager un fichier (qui ouvre le mode fichier avec la personne en jeton).</li></ul>`,
+      lin: `${logo()}<span class="q">@ali<span class="caret"></span><span class="ghost">ce Martin</span></span>`,
+      list: gh('Personnes') +
+        it({ ic: av('A', '#e17055'), t: '<span class="m">Ali</span>ce Martin', sub: 'Marketing · en ligne', sel: true, r: k('↵') }) +
+        it({ ic: av('A', '#a29bfe'), t: '<span class="m">Ali</span> Benali', sub: 'Support · absent' }) +
+        it({ ic: av('M', '#fd79a8'), t: 'Marie <span class="m">Ali</span>ot', sub: 'contact externe · traiteur-dupont.fr' }) +
+        gh('Groupes') + it({ ic: { cls: 'cmd', h: I('users') }, t: 'Équipe lancement', sub: 'Alice, Paul, Claire, vous' }) +
+        gh('Partagé avec Alice') +
+        it({ ic: F('pptx'), t: 'Présentation comité.pptx', sub: 'modifié par Alice à 14:31' }) +
+        it({ ic: FO, t: 'Maquettes', sub: 'partagé par Alice' }),
+      prev: `<div class="row" style="gap:12px"><span style="width:52px;height:52px;border-radius:50%;background:#e17055;color:#fff;display:grid;place-items:center;font-size:20px;font-weight:700">A</span><div><h3>Alice Martin</h3><div class="small muted">Responsable marketing · <span style="color:var(--ok)">● en ligne</span></div></div></div>
+        <div class="meta"><span>Mail</span><span class="v">alice.martin@ben.twake.app</span><span>Téléphone</span><span class="v">06 12 34 56 78</span><span>Ensemble</span><span class="v">${I('cal')}Comité lancement, aujourd'hui 15:00</span><span>Dernier échange</span><span class="v">${I('chat')}#lancement, 10:40</span></div>
+        <div class="acts"><div class="act hl">${I('mail')}Écrire un mail<span class="k">${k('↵')}</span></div><div class="act">${I('chat')}Envoyer un message<span class="k">${k('Ctrl', 'M')}</span></div><div class="act">${I('video')}Appeler en visio<span class="k">${k('Ctrl', 'V')}</span></div><div class="act">${I('share')}Partager un fichier avec Alice…<span class="k">${k('Ctrl', 'P')}</span></div><div class="act">${I('sparkle')}Préparer mon point avec Alice<span class="k">${k('Tab')}</span></div></div>`,
+      foot: foot(OK, `${k('↵')} mail`, `${k('Ctrl', 'M')} message`, `${k('Ctrl', 'V')} visio`),
+    },
+    actions: {
+      note: `<h3>6 · Toutes les actions d'un résultat</h3><ul><li><span class="kbd">→</span> (ou <span class="kbd">Ctrl K</span>) sur un résultat ouvre <b>toutes ses actions</b>, filtrables en tapant : c'est le menu contextuel de l'explorateur, de Twake Drive et de l'assistant réunis.</li><li>Actions de synchro (hors ligne, versions, conflit) au même niveau que les actions de travail (partager, envoyer, ouvrir avec une application locale).</li><li>Les actions qui partent vers l'extérieur ouvrent une étape de confirmation (destinataires, type de lien).</li></ul>`,
+      lin: `${logo()}<span class="q"><span class="tok">${I('cmd')}Budget 2027.xlsx</span>part<span class="caret"></span></span><span class="mode">${k('←')} retour</span>`,
+      list: gh('Actions · Budget 2027.xlsx') +
+        it({ ic: { cls: 'cmd', h: I('share') }, t: '<span class="m">Part</span>ager avec…', sub: 'Personnes de l\'espace ou lien', sel: true, r: k('↵') }) +
+        it({ ic: { cls: 'cmd', h: I('globe') }, t: 'Copier un lien de <span class="m">part</span>age', sub: 'lecture seule, expire dans 7 jours', r: k('Ctrl', 'C') }) +
+        it({ ic: { cls: 'cmd', h: I('mail') }, t: 'Envoyer par mail (lien de <span class="m">part</span>age)', sub: 'ouvre Twake Mail' }) +
+        gh('Autres actions') +
+        it({ ic: { cls: 'cmd', h: I('open') }, t: 'Ouvrir avec…', sub: 'Éditeur Twake (OnlyOffice) · LibreOffice Calc · Excel' }) +
+        it({ ic: { cls: 'cmd', h: I('offline') }, t: 'Toujours disponible hors ligne', sub: '48 Ko' }) +
+        it({ ic: { cls: 'cmd', h: I('history') }, t: 'Versions précédentes', sub: '12 versions' }) +
+        it({ ic: { cls: 'cmd', h: I('tag') }, t: 'Modifier les tags' }),
+      prev: `<h3>${I('share')}Partager « Budget 2027.xlsx »</h3>
+        <div class="card3" style="display:flex;flex-direction:column;gap:8px"><div class="small muted">Déjà partagé avec</div><div class="row"><span class="avs"><span style="background:#e17055">A</span><span style="background:#00a884">P</span></span>Alice (modification), Paul (modification)</div>
+        <div class="fv" style="color:#9aa1ad">Ajouter une personne : @…</div>
+        <div class="row small"><span class="muted">Suggérés :</span><span class="chip">Claire Petit</span><span class="chip">Équipe lancement</span></div></div>
+        <div class="small muted">L'écran de partage reste celui de Twake Drive ; le lanceur ouvre la bonne étape, avec la personne déjà choisie si elle a été tapée.</div>`,
+      foot: foot(OK, `${k('↵')} exécuter`, `${k('←')} retour aux résultats`, `${k('Échap')} fermer`),
+    },
+    cmd: {
+      note: `<h3>7 · Applications et commandes (&gt;)</h3><ul><li><span class="kbd">&gt;</span> liste les applications Twake (avec non-lus et un badge si elles marchent hors ligne) et les <b>commandes</b> de Twake Desktop NG et des applications : créer un document dans le dossier courant, une note, un événement ; mettre la synchro en pause ; ouvrir les Préférences.</li><li>Les applications peuvent déclarer leurs commandes (même déclaration que les outils de l'assistant, page 9).</li><li>« Nouveau document » crée le fichier dans le Drive et l'ouvre dans l'éditeur : en ligne ou hors ligne (page 6).</li></ul>`,
+      lin: `${logo()}<span class="q"><span class="tok cmd">${I('cmd')}</span>nouv<span class="caret"></span></span>`,
+      list: gh('Commandes') +
+        it({ ic: F('docx'), t: '<span class="m">Nouv</span>eau document texte', sub: 'dans Factures › À trier (dossier ouvert)', sel: true, r: k('↵') }) +
+        it({ ic: F('xlsx'), t: '<span class="m">Nouv</span>elle feuille de calcul', sub: 'dans Factures › À trier' }) +
+        it({ ic: app('edit', '#f29e0c'), t: '<span class="m">Nouv</span>elle note', sub: 'Twake Notes' }) +
+        it({ ic: app('cal', '#f27a0c'), t: '<span class="m">Nouv</span>el événement', sub: 'Twake Agenda · « demain 10h avec Paul » compris' }) +
+        it({ ic: app('mail', '#e0344d'), t: '<span class="m">Nouv</span>eau message', sub: 'Twake Mail' }) +
+        gh('Applications') +
+        it({ ic: app('apps', '#5f6b7a'), t: 'Twake Store', sub: 'installer une nouvelle application' }) +
+        gh('Twake Desktop NG') +
+        it({ ic: CMD, t: 'Mettre la synchronisation en pause', sub: '1 h, jusqu\'à demain, jusqu\'à reprise' }),
+      prev: `<h3>${fi('docx')}Nouveau document texte</h3><div class="meta"><span>Dans</span><span class="v">${fo.replace('<svg', '<svg style="width:16px;height:14px"')}Factures › À trier <a href="#" style="color:var(--brand)">changer (/)</a></span><span>Nom</span><span class="v"><span class="fv" style="flex:1">Sans titre.docx</span></span><span>S'ouvre dans</span><span class="v">Éditeur Twake (local ou collaboratif)</span></div>
+        <div class="card3 small muted">Astuce : tapez la suite pour nommer le fichier : « &gt;nouveau document Compte rendu comité ».</div>`,
+      foot: foot(OK, `${k('↵')} créer`, `${k('Tab')} changer de dossier`),
+    },
+    nl: {
+      note: `<h3>8 · Une phrase devient une action</h3><ul><li>Sans préfixe, une phrase qui ressemble à une demande d'action donne, en tête des résultats, une <b>carte d'action</b> préparée par l'assistant : les objets reconnus (fichier, personne) sont liés à de vrais résultats.</li><li>La carte se corrige sur place (pièce jointe ou lien, message) ; rien n'est envoyé sans <span class="kbd">Ctrl ↵</span>. Le destinataire vient de ce que l'utilisateur a tapé (règle <code>x-user-written</code>).</li><li>Les résultats classiques restent en dessous : si l'intention a été mal comprise, on n'a rien perdu.</li></ul>`,
+      lin: `${logo()}<span class="q">envoie le budget à paul avant le point<span class="caret"></span></span><span class="mode"><span class="tok ai" style="font-size:11.5px;padding:2px 8px">${I('sparkle')}action reconnue</span></span>`,
+      list: gh('Action proposée') +
+        it({ ic: AI, t: 'Envoyer <b>Budget 2027.xlsx</b> à <b>Paul Durand</b>', sub: 'Twake Mail · avant 17:30', sel: true, r: k('Ctrl', '↵') }) +
+        gh('Objets reconnus') +
+        it({ ic: F('xlsx'), t: 'Budget 2027.xlsx', sub: st('cached') }) +
+        it({ ic: av('P', '#00a884'), t: 'Paul Durand', sub: 'Finance · en visio jusqu\'à 15:00' }) +
+        it({ ic: app('cal', '#f27a0c'), t: '17:30 · Point budget avec Paul', sub: '« le point »' }),
+      prev: `<div class="acard"><div class="ah">${I('mail')}Envoyer par mail<span class="r">à valider</span></div><div class="ab">
+        <div class="fld"><span>À</span><span class="fv">Paul Durand <span class="uw">${I('check')}</span><span class="small muted">« paul », écrit par vous</span></span></div>
+        <div class="fld"><span>Objet</span><span class="fv">Budget 2027 pour notre point de 17:30</span></div>
+        <div class="fld"><span>Fichier</span><span class="fv">${fi('xlsx').replace('class="fi xlsx"', 'class="fi xlsx" style="width:13px;height:16px;font-size:6.5px"')}Budget 2027.xlsx <span class="seg" style="margin-left:auto"><span class="on">Lien</span><span>Pièce jointe</span></span></span></div>
+        <div class="fld" style="align-items:start"><span>Message</span><span class="fv" style="line-height:1.5">Bonjour Paul, voici le budget à jour avant notre point de 17:30 ; la ligne marketing est en dépassement. Ben</span></div></div>
+        <div class="af"><span class="btn sm ai">${I('send')}Envoyer ${k('Ctrl', '↵')}</span><span class="btn sm">Modifier dans Mail</span></div></div>
+        <div class="small muted">Paul a déjà accès au fichier : un lien suffit (pas de copie en pièce jointe).</div>`,
+      foot: foot(`${I('sparkle')}Préparé par l'assistant · rien n'est envoyé sans vous`, `${k('Ctrl', '↵')} envoyer`, `${k('↓')} autres résultats`),
+    },
+    ia: {
+      note: `<h3>9 · Question à l'assistant</h3><ul><li><span class="kbd">?</span> au début, ou <span class="kbd">Tab</span> sur n'importe quel texte : le lanceur devient une <b>réponse</b>, sans ouvrir de fenêtre. Le contexte est montré (fenêtre active, sélection) et retirable.</li><li>La réponse cite ses sources (fichiers, mails, messages), puis propose des suites ; une suite qui agit passe par une carte à valider.</li><li><span class="kbd">Ctrl ↵</span> continue la conversation dans le panneau de l'assistant (page 9) ; <span class="kbd">Échap</span> ferme et la garde dans l'historique.</li></ul>`,
+      lin: `${logo('linear-gradient(135deg,#8b6cf0,#5b3fd6)', 'sparkle')}<span class="q" style="font-size:17px"><span class="tok ai">${I('sparkle')}</span>qu'est-ce que Paul m'a demandé sur le budget cette semaine ?<span class="caret ai"></span></span>`,
+      one: true,
+      body: `<div class="ans">
+        <div class="ctxl">Contexte :<span class="chip on">${I('users')}Paul Durand ✕</span><span class="chip on">${I('tag')}budget ✕</span><span class="chip">${I('folder')}Factures › À trier (fenêtre active) ✕</span></div>
+        <p>Paul vous a fait <b>deux demandes</b> cette semaine :</p>
+        <ul><li><b>Relire le budget avant le point de 17:30 aujourd'hui</b>, en particulier la ligne 42 (marketing), qui dépasse de 18 500 €. <span class="src">${I('chat')}#lancement, ce matin</span> <span class="src">${I('mail')}Re: budget, hier</span></li>
+        <li><b>Confirmer le montant de l'acompte traiteur</b> (30 % de 4 860 €, soit 1 458 €) pour le saisir en compta. <span class="src">${I('mail')}Devis traiteur, mardi</span></li></ul>
+        <p>Vous n'avez répondu à aucune des deux<span class="stream"></span></p>
+        <div class="srcs" style="margin-top:auto">Sources :<span class="src">${fi('xlsx')}Budget 2027.xlsx</span><span class="src">${I('mail')}Re: budget</span><span class="src">${I('chat')}#lancement</span><span class="src">${I('mail')}Devis traiteur</span></div>
+        <div class="row" style="flex-wrap:wrap;gap:8px"><span class="btn sm ai">${I('mail')}Préparer une réponse à Paul</span><span class="btn sm">${I('open')}Ouvrir le budget à la ligne 42</span><span class="btn sm">${I('edit')}En faire une note</span></div></div>`,
+      foot: foot(`${I('sparkle')}Assistant Twake · vos documents et messages`, `${k('Ctrl', '↵')} continuer dans le panneau`, `${k('Tab')} suite proposée`, `${k('Échap')} fermer`),
+    },
+    sel: {
+      note: `<h3>10 · Sur une sélection</h3><ul><li>Appelé quand des fichiers sont sélectionnés dans <span class="only-win">l'Explorateur</span><span class="only-mac">le Finder</span><span class="only-linux">Fichiers</span> (ou du texte dans une application), le lanceur les prend en <b>jeton de contexte</b> et propose ce qu'on peut en faire.</li><li>Actions de fichiers (partager, envoyer, tags, hors ligne) et actions de l'assistant (comparer, résumer, renommer d'après le contenu, trier) côte à côte.</li><li>Lecture de la sélection : extension de l'explorateur déjà prévue pour les emblèmes et le menu contextuel (Cloud Files, File Provider, Nautilus) ; ailleurs, le presse-papiers n'est pas lu sans geste de l'utilisateur.</li></ul>`,
+      lin: `${logo()}<span class="q"><span class="tok sel">${I('layers')}3 fichiers sélectionnés</span><span class="caret"></span><span class="ph" style="font-size:15px">que faire de ces fichiers ?</span></span>`,
+      list: gh('Avec l\'assistant') +
+        it({ ic: AI, t: 'Renommer d\'après leur contenu', sub: '« AAAA-MM fournisseur.pdf » · aperçu avant', sel: true, r: k('↵') }) +
+        it({ ic: AI, t: 'Résumer et comparer les 3 factures' }) +
+        it({ ic: AI, t: 'Ranger dans Factures/2026', sub: 'un dossier par mois' }) +
+        gh('Fichiers') +
+        it({ ic: { cls: 'cmd', h: I('share') }, t: 'Partager avec…' }) +
+        it({ ic: { cls: 'cmd', h: I('mail') }, t: 'Envoyer par mail' }) +
+        it({ ic: { cls: 'cmd', h: I('tag') }, t: 'Ajouter un tag', sub: 'suggérés : #factures #compta' }) +
+        it({ ic: { cls: 'cmd', h: I('offline') }, t: 'Toujours disponibles hors ligne' }),
+      prev: `<h3>${I('sparkle')}Renommer d'après le contenu</h3>
+        <div class="card3" style="display:flex;flex-direction:column;gap:7px;font-size:12.5px">
+        <div class="row">${fi('pdf').replace('class="fi pdf"', 'class="fi pdf" style="width:15px;height:18px;font-size:6px"')}<span class="muted" style="text-decoration:line-through">scan_0412.pdf</span>→<b>2026-04 EDF.pdf</b></div>
+        <div class="row">${fi('pdf').replace('class="fi pdf"', 'class="fi pdf" style="width:15px;height:18px;font-size:6px"')}<span class="muted" style="text-decoration:line-through">facture (3).pdf</span>→<b>2026-11 Free.pdf</b></div>
+        <div class="row">${fi('pdf').replace('class="fi pdf"', 'class="fi pdf" style="width:15px;height:18px;font-size:6px"')}<span class="muted" style="text-decoration:line-through">Orange_FAC_0326.pdf</span>→<b>2026-03 Orange.pdf</b></div></div>
+        <div class="small muted">Annulable : les anciens noms restent dans l'historique du Drive.</div>
+        <div class="row" style="margin-top:auto"><span class="btn sm ai">Renommer les 3 ${k('↵')}</span><span class="btn sm">Modifier</span></div>`,
+      foot: foot(`${I('layers')}Sélection lue dans <span class="only-win">l'Explorateur</span><span class="only-mac">le Finder</span><span class="only-linux">Fichiers</span>`, `${k('↵')} faire`, `${k('Tab')} demander autre chose`),
+    },
+    off: {
+      note: `<h3>11 · Hors ligne</h3><ul><li>Le lanceur <b>marche hors ligne</b> : arborescence, tags et contacts sont dans la base locale. Ce qui est sur l'ordinateur s'ouvre ; ce qui est en ligne seulement est grisé, avec la raison.</li><li>Les résultats qui viennent des applications (mails, événements) et l'assistant sont indisponibles, et le disent sur une ligne, sans fenêtre d'erreur.</li><li>Une action utile reste possible : « garder hors ligne au retour du réseau ».</li></ul>`,
+      lin: `${logo('#7b8494', 'wifi-off')}<span class="q">plan<span class="caret"></span><span class="ghost"> de lancement.docx</span></span><span class="mode">${I('wifi-off')}hors ligne</span>`,
+      list: gh('Sur cet ordinateur') +
+        it({ ic: F('docx'), t: '<span class="m">Plan</span> de lancement.docx', sub: `${st('pending')} · s'ouvre hors ligne`, sel: true, r: k('↵') }) +
+        it({ ic: F('xlsx'), t: 'Rétro<span class="m">plan</span>ning.xlsx', sub: st('offline') }) +
+        gh('En ligne seulement') +
+        it({ ic: F('pdf'), t: '<span class="m">Plan</span> de communication.pdf', sub: `${st('online')} · réseau nécessaire`, dim: true, r: '<span class="small">garder au retour</span>' }) +
+        it({ ic: FO, t: '<span class="m">Plan</span>ning équipe', sub: `${st('online')}`, dim: true }) +
+        gh('Personnes') + it({ ic: av('P', '#00a884'), t: 'Paul Durand', sub: 'contacts locaux' }) +
+        it({ ic: AI, t: 'Assistant indisponible hors ligne', sub: 'les mails et événements ne sont pas cherchés non plus', dim: true }),
+      prev: `<h3>${fi('docx')}Plan de lancement.docx</h3>
+        <div class="meta"><span>Emplacement</span><span class="v">Projets › Lancement 2027</span><span>État</span><span class="v">${st('pending')}</span><span>Modifié</span><span class="v">ici, aujourd'hui 13:58</span></div>
+        <div class="card3 small">${I('wifi-off')} Hors ligne depuis 14:02. Le fichier s'ouvre dans l'éditeur local ; vos modifications partiront au retour du réseau.</div>
+        <div class="acts"><div class="act hl">${I('open')}Ouvrir (éditeur local)<span class="k">${k('↵')}</span></div><div class="act">${I('folder')}<span class="only-win">Afficher dans l'Explorateur</span><span class="only-mac">Afficher dans le Finder</span><span class="only-linux">Afficher dans Fichiers</span><span class="k">${k('Ctrl', '↵')}</span></div></div>`,
+      foot: foot(`${I('wifi-off')}Hors ligne · index local du 17/12 à 14:02`, `${k('↵')} ouvrir`, `${k('Échap')} fermer`),
+    },
+  };
+
+  const BG = [['pdf', 'scan_0412.pdf', 'cached'], ['pdf', 'Facture-EDF-avril.pdf', 'cached'], ['pdf', 'facture (3).pdf', 'online'], ['pdf', 'Orange_FAC_0326.pdf', 'cached'], ['img', 'IMG_2231.jpg', 'online'], ['pdf', 'doc20261210.pdf', 'cached']];
+  function renderBg(v) {
+    const sel = v === 'sel' ? [0, 2, 3] : [];
+    document.getElementById('bgl').innerHTML = '<tr><th style="width:60%">Nom</th><th>État</th></tr>' + BG.map(([t, n, s], i) =>
+      `<tr class="${sel.includes(i) ? 'sel2' : ''}"><td><span class="nm">${fi(t)}${n}</span></td><td>${I(ST[s][0], ST[s][1])}</td></tr>`).join('');
+  }
+  MK.sim('l', v => {
+    const s = S[v];
+    document.getElementById('lin').innerHTML = s.lin;
+    document.getElementById('lbody').innerHTML = s.one ? s.body : `<div class="lbody"><div class="list">${s.list}</div><div class="prev">${s.prev}</div></div>`;
+    document.getElementById('lfoot').innerHTML = s.foot;
+    document.getElementById('note').innerHTML = s.note;
+    renderBg(v);
+    document.getElementById('lch').classList.toggle('low', v === 'sel');
+    const bg = document.getElementById('bgw'); bg.style.left = v === 'sel' ? '160px' : ''; bg.style.top = v === 'sel' ? '14px' : '';
+    MK.setNet(v !== 'off');
+    MK.setTray(v === 'off' ? 'offline' : 'ok');
+  });
+</script>
+</body>
+</html>

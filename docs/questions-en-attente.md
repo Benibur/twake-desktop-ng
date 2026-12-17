@@ -142,3 +142,7 @@ Voir `docs/ux/drive-web.md` § 10 et la maquette interactive (page 10, `maquette
 - **M.4 Versions nommées protégées de la purge** : la stack sait nommer (attribut `tags`), consulter, restaurer et
   supprimer une version, mais purge les anciennes selon sa politique de rétention. À ajouter côté cozy-stack ?
 - **M.5 Corbeille par drive** (maquette) ou corbeille unifiée de tous les drives avec une colonne « drive » ?
+- **K.5 Lanceur** (page 10). Raccourci global qui ouvre un champ unique : dossiers, fichiers, tags, personnes,
+  applications, commandes, assistant ; préfixes / # @ > ? combinables. À trancher : raccourci par défaut sous Windows
+  (Alt Espace, déjà pris par le menu de fenêtre et PowerToys Run, ou Ctrl Alt Espace) ; recherche dans le contenu
+  des fichiers en v1 ou plus tard.

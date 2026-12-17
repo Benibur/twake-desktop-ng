@@ -183,6 +183,37 @@ Trois niveaux, du plus fiable au moins fiable :
 - **Ensuite :** les pistes 2, 5, 6, 7 et 8.
 - **En exploration :** les pistes 9, 10 et 11.
 
+## 3. Le lanceur (raccourci global)
+
+*Maquette : page 10, `maquette/lanceur.html`, onze états.* Développe la piste E de l'accueil.
+
+Un raccourci de l'OS (Alt Espace sous Windows, ⌥ Espace sous macOS, Super Espace sous Linux, réglable) ouvre un champ
+unique, au-dessus de l'application en cours, qui complète au fil de la frappe.
+
+- **Sans préfixe**, tout est cherché et classé ensemble (fréquence + récence + pertinence), avec un meilleur résultat,
+  une complétion grise acceptée par Tab, et toujours « Demander à l'assistant » en dernière ligne.
+- **Préfixes** qui deviennent des jetons combinables : `/` dossiers (parcours de l'arborescence au clavier, Tab pour
+  entrer, ⌫ pour remonter), `#` tags (champ `tags` des fichiers), `@` personnes (fiche réunissant Contacts, Chat,
+  Agenda, fichiers partagés), `>` applications et commandes (nouveau document dans le dossier courant, pause de la
+  synchro…), `?` assistant. Exemple : `#urgent @Paul devis`.
+- **Aperçu** à droite : état local du fichier (sur cet ordinateur, en ligne seulement, conflit…), emplacement,
+  personnes, tags, actions avec raccourcis ; → ouvre toutes les actions d'un résultat (menu contextuel de
+  l'explorateur, de Drive et de l'assistant réunis).
+- **Une phrase devient une action** : « envoie le budget à paul avant le point » donne une carte d'action prête
+  (destinataire écrit par l'utilisateur, lien plutôt que pièce jointe), envoyée seulement avec Ctrl ↵.
+- **Question à l'assistant** : la réponse s'affiche dans le lanceur, avec sources et suites ; Ctrl ↵ continue dans le
+  panneau de l'assistant.
+- **Sur une sélection** : appelé avec des fichiers sélectionnés dans l'explorateur, il propose actions de fichiers et
+  de l'assistant (renommer d'après le contenu, comparer, ranger).
+- **Hors ligne** : arborescence, tags et contacts viennent de la base locale ; ce qui est en ligne seulement est
+  grisé avec la raison ; l'assistant et la recherche dans les applications sont indisponibles, sur une ligne.
+
+Points techniques : fenêtre préchargée et cachée (affichage < 100 ms) ; raccourci global par `globalShortcut`
+d'Electron (Windows, macOS, X11), par le portail `GlobalShortcuts` de xdg-desktop-portal sous Wayland, sinon par
+un raccourci GNOME qui lance `twake-desktop --launcher` ; Alt Espace est déjà pris sous Windows (menu de fenêtre,
+PowerToys Run), d'où une détection de conflit ; recherche serveur des fichiers partagés et du contenu selon l'ADR 008
+de cozy-stack (en cours).
+
 ## Questions pour Ben
 
 - **K.1 Accueil.** A + B (premier lancement) + E (raccourci) comme cible ? C et D plus tard, F en option ?
@@ -191,3 +222,4 @@ Trois niveaux, du plus fiable au moins fiable :
   - D'accord pour donner un pont WebMCP aux fenêtres d'applications ? Cela revient sur « aucun pont » de l'ADR 018.
 - **K.4 Accueil orienté agents.** K (dossiers qui travaillent) + J (parapheur) + G (missions) comme cible, à la place ou à la suite de A ?
 - **K.3 Applications hors stack (Mail, Chat, Agenda).** Faut-il demander à leurs équipes de déclarer des outils ? Sans cela, chez elles, il ne reste que les cartes d'action et le pilotage de page.
+- **K.5 Lanceur.** Raccourci par défaut sous Windows (Alt Espace, en conflit avec le menu de fenêtre et PowerToys Run, ou Ctrl Alt Espace) ? Recherche dans le contenu des fichiers en v1 ou plus tard ?
