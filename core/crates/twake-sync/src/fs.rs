@@ -90,6 +90,8 @@ type DirEntry = (u64, FileType, String);
 fn errno_of(e: &Error) -> Errno {
     match e {
         Error::NotFound(_) => Errno::ENOENT,
+        // Disk full (pending folder, cache or database): applications can say so.
+        e if e.is_disk_full() => Errno::from_i32(libc::ENOSPC),
         _ => Errno::EIO,
     }
 }
@@ -757,7 +759,7 @@ impl Filesystem for TwakeFs {
         &self,
         _req: &Request,
         ino: INodeNo,
-        _mode: Option<u32>,
+        mode: Option<u32>,
         _uid: Option<u32>,
         _gid: Option<u32>,
         size: Option<u64>,
@@ -772,11 +774,32 @@ impl Filesystem for TwakeFs {
         _kill_suid_gid: bool,
         reply: ReplyAttr,
     ) {
-        // Modes, owners and times are not synchronized: accepted and ignored.
+        // Owners, times and other mode bits are not synchronized: accepted and ignored. The
+        // executable bit of a file is (`executable` on the server, BUG-EDGE-1).
         let node = match self.node(ino) {
             Ok(n) => n,
             Err(e) => return reply.error(e),
         };
+        if let Some(mode) = mode
+            && !node.is_dir()
+            && (mode & 0o111 != 0) != node.executable
+        {
+            if let Err(e) = self.check_writable(&node) {
+                return reply.error(e);
+            }
+            let r = self
+                .store
+                .lock()
+                .unwrap()
+                .set_local_executable(node.ino, mode & 0o111 != 0);
+            match r {
+                Ok(()) => {
+                    tracing::info!(name = %node.name, executable = mode & 0o111 != 0, "chmod queued");
+                    self.shared.wake_local();
+                }
+                Err(e) => return reply.error(Self::store_err("chmod", e)),
+            }
+        }
         if let Some(size) = size {
             if node.is_dir() {
                 return reply.error(Errno::EISDIR);

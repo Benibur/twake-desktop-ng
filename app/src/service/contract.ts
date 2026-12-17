@@ -37,8 +37,13 @@ export interface SyncStatus {
   planner?: unknown;
   realtime?: unknown;
   // ---- Optional fields (twake-sync since lot 6 integration; error_kind: auth_expired, service) ----
-  /** Machine-readable error kind, e.g. "disk_full", "quota_exceeded", "auth_expired". */
+  /** Machine-readable error kind, e.g. "disk_full", "quota_exceeded", "auth_expired", "server_unavailable"
+   * (5xx / 429: the changes stay queued and are retried, see `retry_at`). */
   error_kind?: string;
+  /** Unix time of the next automatic retry after a server error (error_kind = server_unavailable). */
+  retry_at?: number | null;
+  /** Changes refused for good by the server (kept on this device; activity `sync_error`, `ops.retry`). */
+  failed_ops?: number;
   /** Unix time of the last successful sync cycle. */
   last_sync_at?: number;
   /** Unix time at which the service went offline. */
@@ -64,7 +69,9 @@ export interface ActivityEntry {
   at: number;
   /**
    * Known kinds (twake-sync): offline_read, offline, online, conflict, conflict_resolved,
-   * rename_conflict, name_clash, restore, redownload, forbidden, quota_exceeded, pin, unpin,
+   * rename_conflict, name_clash, restore, redownload, forbidden, quota_exceeded, sync_retry ({path, kind, status,
+   * retry_in_s}: server error, retried), sync_error ({path, kind, error}: refused for good), move_cancelled
+   * ({path, local_destination}: crossed moves, the server tree wins), pin, unpin,
    * pause, resume, pinned_downloaded.
    * Also (twake-sync): uploaded, downloaded, created, renamed, moved, trashed, evicted, resync, moved_to_drive
    * (moved into a shared drive of another instance: {path, drive, owner, instance, history: false}). PROPOSED
@@ -178,6 +185,18 @@ export interface ServiceMethods {
   // twake-sync only: new server versions of a recently edited document are downloaded into the cache at once
   // (Document Server saves), until the mark expires (duration_s, default 7 days; 0 removes it).
   'cache.keep_fresh': [ItemRef & { duration_s?: number }, { id: string; until: number | null }];
+  // Drive window offline (lot 8, twake-sync since 2026-12-16; twake-vfs: to add): the views of Twake Drive that are
+  // not a folder. recent: files of the personal drive, most recently modified first; favorites; referenced: items
+  // with `referenced_by` (ref_type: of one type, e.g. io.cozy.sharings). Entries: the descriptive fields of item.info,
+  // with `favorite` and `referenced_by` (also given by tree.list and item.info).
+  'files.query': [{ view: 'recent' | 'favorites' | 'referenced'; limit?: number; offset?: number; ref_type?: string }, FilesQueryEntry[]];
+}
+
+/** Entry of `files.query`. */
+export interface FilesQueryEntry {
+  id: string; path: string; name: string; type: 'directory' | 'file'; size?: number; dir_id?: string | null; rev?: string;
+  md5?: string | null; mime?: string | null; mtime?: number; pinned?: boolean; available?: boolean; favorite?: boolean;
+  referenced_by?: { type: string; id: string }[];
 }
 
 export interface ItemRef { path?: string; local_path?: string; id?: string }

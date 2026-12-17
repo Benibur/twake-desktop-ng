@@ -69,3 +69,76 @@ collaboratif, bandeau « ouvrir sa version ») et F.3 (préférence « Édition 
   GitHub** du dépôt public `Benibur/twake-desktop-ng` (binaire AGPL, sources = `infra/x2t-wasm` + étiquettes ONLYOFFICE
   citées), adresse et empreinte sha512 inscrites dans `app/scripts/fetch-x2t.mjs`. Tant que ce n'est pas fait,
   l'application garde le x2t de CryptPad. (oui, release GitHub)
+  **Même question pour le paquet de polices libres** (`twake-fonts.zip`, 16 Mo, `bin/build fonts`, 2026-12-16) : tant
+  qu'il n'est pas publié, l'installateur Windows de la CI n'a pas les polices libres et l'éditeur hors ligne reprend
+  celles du serveur OnlyOffice (les paquets Linux construits sur le serveur les ont). (oui, même release GitHub)
+
+## Nouvelle question (connexion automatique des applications, 2026-12-16)
+
+- **J.1 Ouvrir les applications Twake sans se reconnecter, dans nos fenêtres et dans le navigateur.** Sans rien
+  changer au serveur, cozy-stack sait fabriquer un « code de session » à usage unique (`POST /auth/session_code`)
+  qu'on ajoute à l'adresse d'une application (`?session_code=…`) : la fenêtre **ou le navigateur** s'ouvre déjà
+  connecté. C'est ce que fait l'application mobile Twake. Condition côté serveur (existante) : le jeton de
+  l'appareil doit avoir **tous les droits** (portée `*`), ce que cozy-stack n'accorde à une application non
+  certifiée qu'après une **confirmation par un code à 6 chiffres envoyé par e-mail**, une seule fois, à la
+  connexion dans l'assistant.
+  - Option A (proposée) : l'assistant demande la portée `*` (code e-mail une fois), puis Twake Desktop NG ouvre
+    chaque application, dans ses fenêtres comme dans le navigateur, avec un code de session neuf. Conséquence :
+    le jeton gardé dans le trousseau du système donne accès à tout l'espace (comme l'application mobile), au lieu
+    des seuls fichiers.
+  - Option B : rester comme aujourd'hui : fenêtres d'applications connectées par la session de l'assistant
+    (installations neuves ; une connexion à faire une fois sur les installations antérieures au lot 8) ; dans le
+    navigateur, la session propre du navigateur.
+  (A, avec le code e-mail une seule fois — à confirmer par toi car c'est un choix de sécurité)
+
+## Nouvelles questions (pistes d'UX : accueil et assistant IA, 2026-12-16)
+
+Détail : `docs/ux/accueil-et-assistant-ia.md`, maquette pages 8 et 9.
+- **K.1 Écran d'accueil.** Six pistes. Proposé : A « Bureau Twake » (reprend la home web) au quotidien, B « Deux
+  portes » au premier lancement, E « Palette éclair » (Ctrl Espace) en raccourci ; C et D plus tard, F en option.
+- **K.2 Assistant IA, périmètre v1.** Douze pistes. Proposé pour la v1 : 1 (panneau ancré), 3 (cartes d'action,
+  modèle des chat actions de cozy-stack), 4 (brouillon dans l'application), 12 (autonomie, planchers, journal).
+  Conséquence à accepter : donner aux fenêtres d'applications un pont de type WebMCP (`navigator.modelContext`),
+  alors qu'elles n'en ont aucun aujourd'hui (ADR 018).
+- **K.3 Applications hors stack Cozy (Mail, Chat, Agenda).** Demander à leurs équipes de déclarer des outils
+  (WebMCP) ? Sinon, chez elles : cartes d'action et pilotage de la page seulement.
+
+## Nouvelles questions (Drive hors ligne plus complet, 2026-12-16)
+
+- **K.1 Vue « Partages » hors ligne** : garder la dernière liste vue en ligne (le service ne connaît pas les membres
+  ni les droits des partages), plutôt qu'une liste fabriquée et incomplète. (garder la copie)
+- **K.2 Préchargement de Drive pour le premier démarrage hors ligne** : téléchargement du paquet de Drive
+  (`apps-registry.cozycloud.cc`, environ 28 Mo) puis visite cachée de Drive (environ 15 s), seulement quand la version
+  de Drive change. (oui)
+- **K.3 Vignettes des PDF et vidéos jamais vus en ligne** : icône du type de fichier (les images PNG/JPEG ont une
+  vignette faite sur le poste). (oui)
+- **K.4 Mise à jour de la base locale (v4)** : les flux sont relus une fois depuis le début à la migration (quelques
+  minutes pour 100 000 éléments), pour connaître favoris et références. (oui)
+
+## Nouvelles questions (corrections des bugs de synchro, 2026-12-16)
+
+- **L.1 Erreur serveur qui ne cesse pas** (5xx, 429) : la modification reste en attente et est réessayée indéfiniment
+  (au plus toutes les 10 min), état « Serveur Twake indisponible ». Proposition : au bout de **24 h**, la classer
+  « refusée par le serveur » (visible, avec « Réessayer »). (oui, 24 h)
+- **L.2 Écran des modifications refusées** : l'application affiche leur nombre ; ajouter la liste avec un bouton
+  « Réessayer » (le service sait déjà le faire). (oui)
+- **L.3 Échange de deux noms** (a↔b) : le service passe par un nom temporaire `nom.twake-swap-<n>.ext`, visible une
+  fraction de seconde par les autres appareils. (oui)
+- **K.4 Accueil orienté agents** (page 8b). Six pistes où l'on collabore avec des agents. Proposé : K « Dossiers qui
+  travaillent » (un dossier du Drive reçoit un agent, nourri même depuis l'explorateur) comme colonne vertébrale,
+  avec J « Parapheur » et G « Missions » comme vues de l'accueil ; I « La Une » en option. Remplace A à terme ?
+
+## Nouvelles questions (Twake Drive web : explorateur simple et pro, 2026-12-17)
+
+Voir `docs/ux/drive-web.md` § 10 et la maquette interactive (page 10, `maquette/drive-web.html`).
+
+- **M.1 Modèle focus / sélection** : un clic simple sélectionne et la sélection suit les flèches ; dès qu'on
+  sélectionne explicitement (Ctrl+Espace, Ctrl+clic, cases), les flèches ne déplacent plus que le focus. Entrée
+  ouvre l'élément qui a le focus. Ce modèle mixte convient-il ?
+- **M.2 Panneaux en mode Simple** : Détails, Aperçu et Assistant sont des onglets déplaçables comme les dossiers.
+  Les laisser libres en mode Simple, ou les verrouiller à droite ?
+- **M.3 Raccourcis par défaut selon la plateforme** : Ctrl+Espace est pris sous macOS (source de saisie), Ctrl+Maj+P
+  et Ctrl+Maj+N sous Firefox (fenêtre privée). Défauts différents par plateforme, ou un seul jeu qui évite ces touches ?
+- **M.4 Versions nommées protégées de la purge** : la stack sait nommer (attribut `tags`), consulter, restaurer et
+  supprimer une version, mais purge les anciennes selon sa politique de rétention. À ajouter côté cozy-stack ?
+- **M.5 Corbeille par drive** (maquette) ou corbeille unifiée de tous les drives avec une colonne « drive » ?

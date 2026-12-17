@@ -12,6 +12,7 @@ import { binContains, internalFormatOf } from '../../src/office/onlyoffice/forma
 import { authorOf, conflictName, md5b64, OO_SERVER_SLUG } from '../../src/office/platform';
 import type { PlatformApi } from '../../src/office/platform';
 import type { FileMeta } from '../../src/office/platform';
+import { FONTS, FontPack, fontsDir, isFontAsset } from '../../src/office/fonts';
 import { x2tCompat } from '../../src/office/x2t';
 
 const API_JS = `function getAppParameters(config) {\n var params = "?_dc=10.0.0-169";\n }\n function extendAppPath(config, path) {\n if ( !config.isLocalFile ) {\n const ver = '/10.0.0-89fc36437ca37cbf71f25a60940342aa';\n }}`;
@@ -56,6 +57,61 @@ describe('editor assets from the platform (§ 9 ter)', () => {
     expect((await c.read(b, 'sdkjs/word/sdk-all-min.js', false))?.toString()).toBe('content of sdkjs/word/sdk-all-min.js');
     expect(await c.read(b, 'web-apps/extra.js', false)).toBeNull(); // offline miss
     fs.rmSync(root, { recursive: true });
+  });
+  it('with the app\'s font pack, downloads no font file from the server', async () => {
+    const root = tmp();
+    const served: string[] = [];
+    const fetcher = async (url: string) => {
+      const p = new URL(url).pathname.slice(1);
+      served.push(p);
+      const body = p.endsWith('api.js') ? API_JS : p.endsWith('AllFonts.js') ? 'window["__fonts_files"] = ["000"];' : `content of ${p}`;
+      return { ok: true, status: 200, text: async () => body, arrayBuffer: async () => new TextEncoder().encode(body).buffer as ArrayBuffer };
+    };
+    const c = new AssetCache(root, fetcher, () => {}, true);
+    const r = await c.prefetch(await c.detect('https://oo.example'));
+    expect(r.fonts).toBe(0);
+    expect(served.filter(p => isFontAsset(p))).toEqual([]);
+    expect(served.some(p => p.startsWith('sdkjs/word/'))).toBe(true);
+    fs.rmSync(root, { recursive: true });
+  });
+});
+
+describe('free font pack (src/office/fonts.ts)', () => {
+  it('recognises the font assets it replaces', () => {
+    for (const p of ['sdkjs/common/AllFonts.js', 'fonts/000', 'fonts/123', 'sdkjs/common/Images/fonts_thumbnail.png', 'sdkjs/common/Images/fonts_thumbnail_ea@2x.png.bin'])
+      expect(isFontAsset(p)).toBe(true);
+    for (const p of ['sdkjs/common/AllFonts2.js', 'sdkjs/word/sdk-all.js', 'fonts/a/b', 'sdkjs/common/Images/cursors.png', 'web-apps/fonts/x'])
+      expect(isFontAsset(p)).toBe(false);
+  });
+  it('serves only pack files, and is found where the app looks for it', async () => {
+    const dir = tmp();
+    fs.mkdirSync(path.join(dir, 'sdkjs/common'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'fonts'));
+    fs.writeFileSync(path.join(dir, 'sdkjs/common/AllFonts.js'), 'window["__fonts_files"] = ["000"];');
+    fs.writeFileSync(path.join(dir, 'fonts/000'), 'ttf');
+    const p = new FontPack(dir);
+    expect((await p.read('fonts/000'))?.toString()).toBe('ttf');
+    expect(await p.read('fonts/001')).toBeNull();
+    expect(await p.read('NOTICE.md')).toBeNull(); // not an editor font asset
+    expect(p.info()).toMatchObject({ version: FONTS.version, files: 1 });
+    const old = process.env.TDESK_FONTS_DIR;
+    try {
+      process.env.TDESK_FONTS_DIR = dir;
+      expect(fontsDir('/nowhere')).toBe(dir);
+      process.env.TDESK_FONTS_DIR = path.join(dir, 'missing');
+      expect(fontsDir('/nowhere', dir)).toBeNull(); // explicit setting wins (TDESK_FONTS_DIR= disables the pack)
+      delete process.env.TDESK_FONTS_DIR;
+      const res = tmp();
+      fs.renameSync(dir, path.join(res, 'fonts'));
+      expect(fontsDir('/nowhere', res)).toBe(path.join(res, 'fonts')); // packaged: resources/fonts
+      fs.rmSync(res, { recursive: true });
+    } finally {
+      if (old === undefined) delete process.env.TDESK_FONTS_DIR; else process.env.TDESK_FONTS_DIR = old;
+    }
+  });
+  it('has the version of infra/fonts/versions.env', () => {
+    const env = fs.readFileSync(path.join(__dirname, '../../../infra/fonts/versions.env'), 'utf8');
+    expect(/^FONTS_VERSION=(.*)$/m.exec(env)?.[1]).toBe(FONTS.version);
   });
 });
 

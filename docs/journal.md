@@ -690,3 +690,217 @@ Objectif : combler les écarts Windows (service `twake-vfs`, éditeur Office, fe
 - CI : test du cycle de vie du service instable sur GitHub (ETXTBSY probable) → lancement du service réessayé ; fausse
   alerte « jeton » dans la vérification Windows (liste des appareils connectés de Drive) → la vérification cherche des
   valeurs de jeton. Toutes les suites e2e vertes sur main ; VM Ubuntu 0.1.2612160036 (17/17), Windows 0.1.2612160030.
+
+## 2026-12-16 — Pistes d'UX : écran d'accueil et assistant IA
+
+- Demande de Ben : un accueil moins austère qui fasse comprendre les deux usages (synchro et applications), et une
+  dizaine de pistes pour un assistant IA en panneau latéral qui pilote les applications.
+- Maquette : page 8 `accueil.html` (6 pistes, × 4 états de synchro) et page 9 `assistant-ia.html` (12 pistes) ;
+  synthèse et recherche dans `docs/ux/accueil-et-assistant-ia.md` ; questions K.1-K.3.
+- Recherche faite sur les produits de décembre 2026 (Copilot, Gemini dans Chrome, Claude in Chrome, Atlas, Comet,
+  Dia, Notion, Slack, Linear, Cursor…) et WebMCP. Points saillants : Atlas déprécié, aperçu agentique d'Edge repris
+  par Copilot Cowork ; WebMCP en essai d'origine dans Chrome (M149-156), API encore mouvante.
+- Trouvaille côté plateforme : cozy-stack a déjà des « chat actions » (`docs/ai.md`) — le client déclare des outils,
+  la stack ne les exécute jamais, `x-user-written` protège les destinataires. C'est la base proposée pour la v1.
+- Vérifié : captures headless des 2 pages (pistes et états, 3 OS sur un échantillon), aucune erreur JS. Pas vérifié :
+  lecture du fond d'écran et des raccourcis de la home web avec nos jetons.
+
+## 2026-12-16 (soir) — Lot 8, troisième étape : Drive hors ligne plus complet
+
+- Fait (détail : `architecture/applications-pwa.md` § 9 quinquies) : **Récents et Favoris** hors ligne répondus par le
+  service, plus seulement par la dernière réponse vue en ligne ; **premier démarrage hors ligne** sans visite
+  préalable de Drive (préchargement en arrière-plan) ; contenus **en flux avec `Range`** ; **imports hors ligne en flux**
+  (H.2 : plus de limite) ; **vignettes** faites sur l'appareil pour les images disponibles hors ligne.
+- Service (`twake-sync`) : le flux demande aussi `cozyMetadata.favorite` (champ imbriqué, accepté par `fields`) et
+  `referenced_by`, gardés dans une table creuse `file_meta` (schéma v4 ; migration : flux relus une fois). Nouvelle
+  méthode **`files.query {view: recent | favorites | referenced}`** ; `tree.list` / `item.info` donnent `favorite` et
+  `referenced_by`. À ajouter dans `twake-vfs` (Windows) : `files.query` et ces deux champs (le moteur commun les a
+  déjà) ; sans eux, la fenêtre garde le comportement d'avant.
+- Choix : la fenêtre reconnaît la vue d'un `_find` (favori, références, récents) et prend ses **candidats** au service,
+  puis applique la requête de Drive telle quelle (Mango) : pas de traduction vue par vue des requêtes de Drive.
+  Partages : la liste des partages reste la copie gardée (le service ne connaît ni membres ni droits), les éléments
+  viennent du service.
+- Choix : premier démarrage hors ligne = **paquet** de la version installée de Drive (`/apps/drive/download/<version>`,
+  jeton de l'appareil, redirection vers l'archive publique du registre ; 268 fichiers, 28 Mo pour Drive 1.114, borné à
+  64 Mo) + **visite cachée** de Drive avec la session web pour la page rendue par la plateforme et ses premières
+  réponses. Rien n'est refait tant que la version ne change pas (une requête). Écarté : explorer les scripts pour
+  trouver leurs morceaux (leurs noms sont calculés à l'exécution par le bundler), rendre nous-mêmes le modèle de page
+  (jeton, polices, thème, drapeaux : fragile).
+- Constat : Drive garde ses listes en mémoire ; une vue déjà vue en ligne dans la page n'est redemandée qu'au
+  rechargement (l'e2e recharge à froid après la coupure, comme le fait un démarrage hors ligne).
+- Constat (Electron) : `protocol.handle` charge entier un corps de requête fait d'un **Blob en mémoire** (premier essai
+  de l'e2e : +420 Mo pour 200 Mo) ; un **fichier de l'ordinateur** (sélecteur, glisser-déposer) arrive bien en flux
+  (+50 Mo au plus). L'e2e donne désormais un vrai fichier au champ « Importer » (protocole DevTools). Pas de limite de
+  taille ajoutée.
+- En ligne : l'interception ne copiait pas les téléchargements sur disque mais les lisait entiers en mémoire pour
+  rien (clone de la réponse) ; corrigé.
+- Vérifié : `bin/e2e apps` **86/86** (nouveaux scénarios `views` et `cold`, instance `alice`, vrai `twake-sync`, vraie
+  coupure, assistant côté hôte pour supprimer un fichier sur le serveur pendant la coupure), tests unitaires de l'app
+  (90), `cargo fmt`/`clippy`/`test` Linux (twake-core 67), clippy Windows (cible GNU, `twake-vfs-windows` + `twake-core`),
+  `tests/core/run.sh` `ONLY=cache` (35/35) et `ONLY=editlock` (28/28). Drive est passé de 1.113 à 1.114 sur la
+  stack entre deux essais : le préchargement a pris la nouvelle version.
+- Vignettes : un lien de vignette du serveur n'est plus donné hors ligne que si sa copie a été gardée (sinon image
+  cassée au lieu de l'icône du type) ; vérifié dans Récents. (Les PDF de test apparaissent sans icône en ligne comme
+  hors ligne : leur vraie vignette est une page blanche.)
+- Questions pour Ben : § 9 quinquies (partages hors ligne, visite cachée et paquet du registre, vignettes PDF/vidéo,
+  relecture des flux à la migration v4).
+- Non vérifié : Windows (`twake-vfs` n'a pas encore `files.query`), macOS, `<video>`, jeu `large`, migration v4 d'une
+  vraie base existante, retrait des fichiers d'une ancienne version de Drive en conditions réelles (tests unitaires).
+
+## 2026-12-16 (soir) — Batteries de tests documentées, cas particuliers de synchro
+
+Demande de Ben : « des batteries de tests bien documentées, qu'on agrandit progressivement pour couvrir les risques de
+régression et explorer les cas particuliers ».
+- **Catalogue** `docs/tests/catalogue.md` : les 20 suites (quoi, comment, où, durée, données), matrice des risques
+  (13 domaines : couvert / manques), bogues à trier, et 47 cas particuliers recensés dans les scénarios de
+  cozy-desktop et nos ADR (couvert / non couvert). **Conventions** `docs/tests/conventions.md` : nommage
+  (`EDGE-<DOMAINE>-<NN>`, `BUG-<SUITE>-<n>`), étiquettes, échecs connus (xfail / XPASS), « chaque bogue corrigé a son
+  test de non-régression », où ajouter un test. Rubrique « Tests » ajoutée au site de docs.
+- **`bin/test`** : `fast` (lint, `cargo test`, clippy, typecheck + Vitest : 3-5 min), `core`, `e2e`, `all`, ou des
+  suites nommées ; verrou `flock /tmp/tdesk-e2e.lock` pris suite par suite (les autres sessions passent entre deux),
+  tableau récapitulatif à la fin. Les suites destructives ou des VM restent hors `all`.
+- **Cas particuliers** `tests/core/edge.py` (`ONLY=edge tests/core/run.sh`), 35 scénarios contre une instance
+  **`edge`** dédiée et vide (`bin/stack reset edge`, ajoutée à `bin/stack`) : pour ne jamais toucher aux jeux
+  partagés et pouvoir révoquer, vider la corbeille, remplir le disque. Divergence déterministe : service en
+  `--poll 0 --no-realtime`, `pause` → changements des deux côtés → `resume`. Disques de données et de cache sur des
+  tmpfs de taille fixe (scénarios disque plein). Chaque scénario se termine par base locale == montage == serveur.
+- Résultat : 29 réussis et 6 échecs connus (dernier passage complet par `bin/test core-edge` : suite verte, 3 min
+  plus l'attente du verrou), **7 bogues** trouvés. Corrigé (petit, évident) : **BUG-EDGE-7** — un `rm` dans le montage
+  pouvait répondre EIO (« database is locked ») juste après un envoi : transactions SQLite différées → `IMMEDIATE`,
+  test de non-régression qui échoue sans la correction. Marqués « échec connu », à trier : BUG-EDGE-5 (erreur 500 →
+  opération « failed » pour toujours, sans avertissement, fichier illisible dans le montage), BUG-EDGE-3 (déplacements
+  croisés → les deux dossiers disparaissent du montage), BUG-EDGE-2 (échange de noms → deux copies « conflit »),
+  BUG-EDGE-4 (`rm -r` vs modification serveur → version serveur à la corbeille), BUG-EDGE-6 (restauration parallèle
+  fichier + dossier → dossier « F (n) » en double), BUG-EDGE-1 (bit exécutable non envoyé).
+- Constats : la stack de test refuse les noms de plus de ~245 octets (HTTP 500, stockage disque) ; le seuil d'espace
+  libre du cache (1 Go) vide le cache en continu sur un petit disque ; disque plein → EIO et non ENOSPC.
+- Vérifié : `bin/test fast` (lint, cargo test 67, clippy, 83 tests Vitest) ; `bin/test core-edge` complet ; suite
+  `tests/core/run.sh` par défaut verte (lancée par erreur sans `ONLY` lors du premier essai : 0 échec).
+  Non vérifié : `bin/test core` et `bin/test e2e` complets par `bin/test` (suites existantes inchangées, d'autres agents
+  les faisaient tourner au même moment) ; rien dans les VM.
+
+## 2026-12-16 (soir) — Polices libres de l'éditeur local, numéros de version aa.MMjj.HHmm, confort des VM
+
+Branche d'agent (worktree), non fusionnée, non poussée.
+
+- **Polices libres** (bloquant pour diffuser) : l'éditeur local ne prend plus **aucune** police sur le Document
+  Server (son image installe les polices Microsoft, non redistribuables ; les copier sur le poste reste une
+  redistribution : le point « polices » du § 9 ter de `architecture/onlyoffice.md` est révisé). L'application livre
+  `resources/fonts` : sous-ensemble d'`ONLYOFFICE/core-fonts` `v10.0.0.169` (`infra/fonts/fonts.list`), équivalents
+  métriques Liberation (Arial, Times New Roman, Courier New, Arial Narrow), Carlito (Calibri), Caladea (Cambria), plus
+  DejaVu, Open Sans, OpenSymbol, Asana Math, Droid Sans Fallback (CJK), Noto, Lohit ; 103 fichiers, 27 Mo (16 Mo
+  zippés, contre 165 Mo pour le jeu du serveur). `NOTICE.md` et textes de licence livrés ; Liberation 1.07.4 est en
+  GPL 2 avec exception pour les polices (source d'origine citée), les autres en OFL, Apache 2.0, licence Bitstream Vera.
+- Index (`AllFonts.js`, vignettes, `fonts/NNN`) régénéré par **`allfontsgen` compilé par nous** depuis le même
+  `ONLYOFFICE/core` que notre x2t (`bin/build fonts`, `infra/fonts`, ICU 74.2 comme `build_tools`, `graphics` sans HEIF,
+  `--use-system=false`). Archive reproductible (même sha512 sur deux constructions), épinglée dans
+  `app/src/office/fonts.ts` ; `scripts/fetch-fonts.mjs`, `bin/build linux|windows` l'exigent (construite au besoin).
+  Impasses : construire l'outil a demandé, comme pour x2t, les sources tierces de `core` (libxml, html, harfbuzz,
+  brotli, hyphen épinglé) et les en-têtes boost ; le dossier `src/` (polices d'origine) et l'index côté serveur pour x2t
+  ont été retirés du jeu (doublon de 27 Mo ; notre x2t-wasm n'a pas d'accès aux fichiers).
+- Vérifié : `bin/e2e office` **57/57** (dont le nouveau scénario `fonts` : docx en Calibri, Cambria, Arial, Times,
+  Courier ouvert hors ligne → Carlito, Caladea, Liberation Sans / Serif / Mono chargées depuis le jeu, même nombre de
+  pages (2) qu'en ligne ; captures `08-13-polices-en-ligne.png` et `08-14-polices-libres-hors-ligne.png` : mêmes
+  coupures de ligne) ; aucune police téléchargée au préchargement ; 87 tests unitaires ; paquets Linux
+  `26.1216.2202` contenant `resources/fonts`.
+- Non vérifié / reste : le jeu n'est **pas publié** (adresse prévue dans `fonts.ts`) : la CI Windows construit sans
+  (avertissement, repli sur les polices du serveur) tant qu'il ne l'est pas (`docs/todo.md`, à voir avec la question
+  I.1) ; x2t toujours sans polices (export PDF local) ; liste des polices de l'éditeur (vignettes) non regardée à
+  l'écran ; Calibri et Cambria n'existent pas non plus sur le Document Server de la stack (Carlito, Caladea des deux
+  côtés) : la comparaison en ligne / hors ligne ne vaut vraiment que pour Arial, Times et Courier.
+- **Numéros de version** (décision 5.6) : `aa.MMjj.HHmm` en UTC, **zéros de tête enlevés** (`26.1216.2202`,
+  `26.105.930` le 5 janvier à 9 h 30 : semver les interdit, l'ordre est le même), chaque partie ≤ 65535 (Windows).
+  `bin/build version` (utilisé par la CI), versions explicites contrôlées. Transition : majeure 26 > 0, donc plus
+  récente que toutes les `0.1.<aaMMjjHHmm>` installées. Vérifié : semver d'electron-updater (`gt`), `dpkg
+  --compare-versions` dans la VM Ubuntu (0.1.2612160036 installée), `rpm.vercmp` dans la VM Fedora, paquets deb, rpm,
+  AppImage et `test-linux.yml` construits en `26.1216.2202`. Non vérifié : une vraie mise à jour par le canal de test
+  (pas publié une version d'une branche non fusionnée sur le canal partagé), l'installateur Windows (CI non lancée).
+- **VM** (agent dédié) : presse-papiers de l'écran web (QEMU `qemu-vdagent` + `spice-vdagent`, panneau
+  Presse-papiers de noVNC, déjà présent dans la page servie par dev-hub : rien à changer dans dev-hub), vérifié dans
+  les deux sens dans les VM Ubuntu et Fedora (texte seulement) ; extension AppIndicator dans la VM Fedora, icône et menu
+  de la barre système visibles (décision 5.2) ; les deux dans le cloud-init (images non reconstruites). Après le
+  redémarrage, la VM Ubuntu a redemandé le trousseau de connexion (déverrouillé à la main, reviendra au prochain
+  démarrage : correction durable déjà listée pour Ben dans `arbitrages.md`). VM Ubuntu et Fedora laissées allumées.
+
+## 2026-12-16 (nuit) — Correction des bogues de synchro trouvés par les cas particuliers (BUG-EDGE-1 à 6)
+
+Les six bogues laissés « échec connu » par la suite `edge` sont corrigés ; leurs scénarios sont redevenus des tests
+ordinaires (plus aucune marque) et chacun a aussi un test unitaire. Détail (cause, correction, tests) dans
+`docs/tests/catalogue.md` § 4 ; règles mises à jour dans l'architecture § 4.4, 4.6, 4.7.
+- **BUG-EDGE-5 (erreurs serveur)** : nouvelle classe d'erreur `Unavailable` (5xx, 429, 408, `Retry-After` lu).
+  L'opération reste en attente, retenue avec un délai croissant (2 s, 4 s… 10 min, +25 % d'aléa ; `Retry-After`
+  l'emporte, plafonné à 1 h), les autres continuent ; activité `sync_retry` à la première erreur ; état `error` /
+  `server_unavailable` avec `retry_at` (jamais « à jour » pendant l'attente). Un cycle entier en erreur (flux des
+  changements) est réessayé seul avec le même délai, même en `--poll 0`. Erreurs définitives (4xx qui ne peuvent pas
+  réussir) : `failed`, activité `sync_error`, compteur `failed_ops` dans l'état, méthode `ops.retry`. Le contenu
+  local reste lisible dans tous les cas, et un nouvel enregistrement relance un envoi refusé. Au passage : un 5xx
+  au renouvellement du jeton n'est plus pris pour une révocation (« reconnectez-vous »). Interface : textes
+  « Serveur Twake indisponible » et « N modifications refusées par le serveur » (`present.ts`), champs ajoutés au
+  contrat.
+- **Banc d'injection de pannes** : pas de Toxiproxy (prévu par l'ADR 009, jamais installé, et il travaille au
+  niveau TCP : en https il ne peut pas répondre 503). À la place, un petit mandataire HTTP en Python dans le
+  conteneur de test (`FaultProxy`, `edge.py`) devant l'instance, qui répond 5xx / 429 aux requêtes choisies. Le
+  service refuse une autre adresse d'instance sur sa base : les scénarios EDGE-ER-02/03 démarrent un second service
+  (données à part, même montage) branché sur le mandataire. La stack n'est pas modifiée.
+- **BUG-EDGE-3 (déplacements croisés)** : le planificateur annule le déplacement local qui crée un cycle
+  (l'arborescence du serveur l'emporte, comme pour « renommé des deux côtés ») ; activité `move_cancelled` avec la
+  destination voulue. Rien ne disparaît.
+- **BUG-EDGE-2 (échange de noms)** : un déplacement attend l'élément qui tient encore son nom sur le serveur s'il
+  part lui-même ; un cycle (a↔b) passe d'abord par un nom temporaire `a.twake-swap-<n>.txt` (extension gardée pour
+  que le serveur ne change pas le type), visible une fraction de seconde par les autres clients.
+- **BUG-EDGE-6** : une restauration attend celle d'un dossier parent (restaurer le dossier ramène le fichier).
+- **BUG-EDGE-4** (`rm -r` vs modification serveur) : choix **« laissé en place »**, pas « Récupérés » : c'est la
+  règle existante « supprimé ici, modifié là-bas → la version du serveur revient », étendue aux dossiers au-dessus
+  (ils reviennent aussi) ; les autres éléments supprimés gardent leur suppression (une opération chacun).
+  « Récupérés » (ADR 021) reste pour un contenu qui n'a plus de destination ; ici la destination existe encore.
+- **BUG-EDGE-1** : `chmod +x` / `-x` envoyé (`PATCH executable` avec `If-Match`), colonne `l_executable`
+  (schéma v5, migration automatique). Et le disque plein répond maintenant **ENOSPC** et non EIO.
+- Vérifié : `ONLY=edge tests/core/run.sh` complet, **37 réussis, 0 échec, 0 échec connu** (dont EDGE-ER-02/03
+  nouveaux) ; suite `tests/core/run.sh` par défaut (voir le rapport de fin) ; `bin/test fast` (lint, `cargo test`
+  77, clippy, typecheck + 91 tests Vitest) ; clippy Windows `x86_64-pc-windows-gnu -D warnings` (twake-core et
+  twake-vfs-windows) et `cargo fmt --check`. Non vérifié : VM (Windows, Fedora, Ubuntu), suites e2e de l'appli.
+- Questions pour Ben : (1) une erreur 5xx qui dure (cas de EDGE-ER-01 : nom refusé par la stack de test) est
+  réessayée sans fin, au plus toutes les 10 min, état « serveur indisponible » : faut-il la passer en « refusée »
+  au bout d'un certain temps (24 h ?) ; (2) l'interface affiche `failed_ops` mais n'a pas encore de bouton
+  « Réessayer » (`ops.retry` existe côté service) ni de liste des modifications refusées ; (3) le nom temporaire
+  `*.twake-swap-<n>.*` des échanges de noms convient-il ?
+- Second passage, à la demande de Ben (« la workplace devient le moyen de collaborer avec des agents ») : page 8b
+  `accueil-agents.html`, six pistes (missions, équipe humains + agents, La Une, parapheur, dossiers qui
+  travaillent, vues générées). Piste recommandée : les **dossiers qui travaillent**, qui s'appuient sur les
+  assistants de cozy-stack (prompt + dossier comme base de connaissance) et sur le Drive synchronisé. Question K.4.
+
+## 2026-12-17 — Pistes d'UX : Twake Drive web, simple par défaut, pro à la demande
+
+- Demande de Ben : explorer une nouvelle interface de Drive web, aussi simple qu'aujourd'hui par défaut, mais aussi
+  puissante qu'un explorateur avancé grâce aux réglages (5 modes d'affichage, filtre en tapant, clavier complet, fil
+  d'Ariane, panneaux et onglets, versions, corbeille, palette, configuration filtrable, assistant IA, mode RGAA,
+  état mémorisé).
+- Reformulation et suggestions dans `docs/ux/drive-web.md`, avec les arbitrages de Ben : **Espace = visionneuse,
+  Ctrl+Espace = sélection** ; **frappe = filtre** ; **état d'affichage global** (pour l'instant) ; tout raccourci
+  est modifiable.
+- **Une seule maquette, complète et interactive** (page 10, `maquette/drive-web.html` + `assets/dw-data.js`,
+  `assets/drive-web.js`, `assets/drive-web.css`, JS sans build), plutôt que des étapes : Ben itère plus vite sur une
+  version complète. Les options orthogonales y sont des réglages ou des dispositions (Simple / Pro / Accessible,
+  dispositions personnelles enregistrables).
+- Choix de conception :
+  - Le mode Simple n'est pas une autre interface : c'est la même avec moins de choses visibles.
+  - Détails, Aperçu et Assistant sont des onglets comme les autres (glisser sur un bord : nouveau panneau ; au
+    centre : empilé).
+  - Une version consultée est affichée dans un cadre orange avec un bandeau « consultation seule ».
+  - « Restaurer » crée une nouvelle version actuelle.
+  - L'assistant propose des cartes avant → après avec des cases à cocher, et ses actions sont annulables.
+- Modèle focus / sélection trouvé en construisant : avec « les flèches ne déplacent que le focus » pur, un clic puis
+  ↓ laissait la sélection sur la ligne cliquée, et Suppr agissait sur un autre élément que celui encadré.
+  D'où la sélection **implicite** (clic simple, elle suit les flèches) et la sélection **explicite** (Ctrl+Espace,
+  Ctrl+clic, cases : les flèches ne bougent plus que le focus). Entrée ouvre toujours l'élément qui a le focus.
+- Limites du navigateur notées : Ctrl+N/T/W/Tab réservés (onglets sur Alt+T/W), Ctrl+Maj+P réservé par Firefox,
+  `\` demande AltGr en AZERTY (raccourcis de secours Alt+Maj+V/H). Dans Electron, aucune limite.
+- Côté stack : cozy-stack sait déjà télécharger, restaurer, supprimer et étiqueter (`tags`, donc nommer) une
+  ancienne version. Il manque la protection des versions nommées contre la purge (question M.4).
+- Vérifié : deux scénarios Playwright headless (navigation et sélection au clavier, filtre, palette et lignes de
+  commande, versions avec comparaison et restauration, corbeille et restauration, renommer, nouveau dossier,
+  copier-coller, édition du chemin, division et F5, modification d'un raccourci, rangement et audit des partages par
+  l'assistant, dispositions, persistance après rechargement) : tous les contrôles passent, aucune erreur JS.
+  Non vérifié : glisser-déposer des onglets et des fichiers à la souris (codé, non testé en headless), Firefox,
+  Safari, lecteur d'écran réel.
+- Questions M.1 à M.5 (`questions-en-attente.md`).

@@ -71,6 +71,14 @@ export function statusView(status: SyncStatus | null, connected: boolean, confli
       banner: { tone: 'info', text: 'Vos fichiers conservés restent disponibles. Les modifications seront envoyées automatiquement au retour du réseau.' },
     };
   }
+  if (status.state === 'error' && status.error_kind === 'server_unavailable') {
+    // Transient server errors (5xx, 429): the changes stay queued and are retried (BUG-EDGE-5).
+    return {
+      kind: 'error', title: 'Serveur Twake indisponible',
+      sub: [pending ? `${plural(pending, 'modification', 'modifications')} en attente` : '', status.retry_at ? `nouvelle tentative à ${clock(status.retry_at)}` : 'nouvelle tentative automatique'].filter(Boolean).join(' · '),
+      banner: { tone: 'warn', text: 'Le serveur Twake a répondu une erreur. Vos modifications sont conservées sur cet ordinateur et seront envoyées automatiquement.' },
+    };
+  }
   if (status.state === 'error') {
     const diskFull = status.error_kind === 'disk_full';
     if (status.error_kind === 'auth_expired') {
@@ -108,6 +116,14 @@ export function statusView(status: SyncStatus | null, connected: boolean, confli
     };
   }
   if (status.state === 'starting') return { kind: 'starting', title: 'Démarrage…', sub: 'Lecture de l\'état de votre Drive' };
+  if (status.failed_ops) {
+    // Changes refused for good by the server: kept on this device, never silent.
+    return {
+      kind: 'error', title: `${plural(status.failed_ops, 'modification refusée', 'modifications refusées')} par le serveur`,
+      sub: 'Le reste est à jour',
+      banner: { tone: 'err', text: 'Le serveur Twake a refusé certaines modifications ; elles sont conservées sur cet ordinateur (détails dans l\'activité).' },
+    };
+  }
   return {
     kind: 'ok', title: 'Votre Drive est à jour',
     sub: status.last_sync_at ? `Dernière synchronisation ${formatRelative(status.last_sync_at, now)}` : (pending ? `${plural(pending, 'modification', 'modifications')} en attente` : 'Tout est synchronisé'),
@@ -161,6 +177,9 @@ export function describeActivity(e: ActivityEntry, now = Date.now() / 1000): Row
     case 'redownload': return r('Téléchargé à nouveau', 'download');
     case 'forbidden': return r('Modification refusée : accès en lecture seule', 'error');
     case 'quota_exceeded': return r('Envoi impossible : espace Twake plein', 'error');
+    case 'sync_retry': return r('Erreur du serveur · conservé ici, nouvel essai automatique', 'error');
+    case 'sync_error': return r('Modification refusée par le serveur · conservée sur cet ordinateur', 'error');
+    case 'move_cancelled': return r('Déplacement annulé : le dossier a été déplacé ailleurs sur le serveur', 'conflict');
     case 'pin': return r('Toujours disponible sur cet appareil', 'pin');
     case 'unpin': return r('N\'est plus conservé en permanence', 'unpin');
     case 'pinned_downloaded': return r(`Disponible hors ligne${e.data.files ? ` · ${plural(e.data.files, 'fichier', 'fichiers')}` : ''}`, 'check', name || 'Préchargement');

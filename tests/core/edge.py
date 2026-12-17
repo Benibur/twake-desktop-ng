@@ -1,0 +1,1167 @@
+#!/usr/bin/env python3
+"""Sync engine edge cases (docs/tests/catalogue.md, « EDGE-* »), against the real test stack.
+
+Runs INSIDE tdesk-e2e:22.04 (FUSE, NET_ADMIN, SYS_ADMIN), started by `ONLY=edge tests/core/run.sh`,
+against the dedicated EMPTY instance "edge" (`bin/stack reset edge`): nothing else uses it, so the
+suite may trash, purge and revoke freely. Stdlib only.
+
+Each scenario is a function registered with @scenario(id, risk, title, tags, xfail=None):
+  - id      EDGE-<AREA>-<NN>, stable (referenced by the catalogue and by bug ids);
+  - risk    risk area of the catalogue's matrix (moves, conflicts, data-loss, names, offline, crash,
+            perf, disk, auth, types, meta);
+  - tags    free tags: "slow", "net" (cuts the network), "restart" (restarts the service), ...
+  - xfail   "BUG-EDGE-<n>: <one line>" when the scenario documents a known bug or gap: a failure is
+            reported XFAIL (not counted), a pass XPASS (remove the mark!).
+Each scenario works in its own folder /<run>/<id> (created in the mount before it starts).
+
+The service runs with --poll 0 --no-realtime: it only talks to the server when something wakes it
+up (a local change, resume, the network coming back). A scenario makes the two sides diverge with
+pause → local changes + server changes (helper API, "another client") → resume.
+
+Env: EDGE_ONLY=EDGE-MV-01,EDGE-DL   run only these ids (prefix match)
+     EDGE_KEEP=1                    keep the run folder on the server
+Inputs (/out, from run.sh): token-edge.json and token-edge2.json (two OAuth accounts of "edge", the
+service's), token-edge-api.json (the helper's own client). Output: PASS/FAIL/XFAIL/XPASS lines,
+/out/edge-results.json, /out/e-mount*.log.
+"""
+import base64
+import contextlib
+import errno
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import signal
+import socket
+import sqlite3
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+
+OUT = "/out"
+TOK, TOK2, TOK_API = f"{OUT}/token-edge.json", f"{OUT}/token-edge2.json", f"{OUT}/token-edge-api.json"
+DATA, CACHE = "/tmp/e-data", "/tmp/e-cache"  # tmpfs mounts (size-limited: disk-full scenarios)
+MNT = "/mnt/twake-e"
+ROOT_ID = "io.cozy.files.root-dir"
+
+
+# ------------------------------------------------------------------------------------------ server
+class Api:
+    """The platform seen by "another client" (its own OAuth client)."""
+
+    def __init__(self, token_file):
+        t = json.load(open(token_file))
+        self.base, self.token = t["instance"].rstrip("/"), t["access_token"]
+
+    def call(self, method, path, body=None, headers=None, token=None):
+        h = {"Authorization": "Bearer " + (token or self.token), "Accept": "application/vnd.api+json"}
+        h.update(headers or {})
+        req = urllib.request.Request(self.base + path, data=body, method=method, headers=h)
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = r.read()
+            if data and "json" in r.headers.get("Content-Type", ""):
+                return json.loads(data)
+            return data
+
+    def doc(self, fid):
+        return self.call("GET", "/files/" + fid)["data"]
+
+    def meta(self, path):
+        """{id, rev, type, md5, size, dir_id, executable} of a path (outside the trash), or None."""
+        try:
+            d = self.call("GET", "/files/metadata?Path=" + urllib.parse.quote(path))["data"]
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+        a = d["attributes"]
+        if a.get("trashed"):
+            return None
+        return {"id": d["id"], "rev": d["meta"]["rev"], "type": a["type"], "md5": a.get("md5sum"),
+                "size": int(a.get("size") or 0), "dir_id": a.get("dir_id"),
+                "executable": bool(a.get("executable"))}
+
+    def info(self, fid):
+        """{name, dir_id, trashed, md5, path} of an id, or None when destroyed."""
+        try:
+            d = self.doc(fid)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+        a = d["attributes"]
+        return {"name": a.get("name"), "dir_id": a.get("dir_id"), "md5": a.get("md5sum"),
+                "trashed": bool(a.get("trashed")) or (a.get("path") or "").startswith("/.cozy_trash"),
+                "path": a.get("path"), "type": a.get("type")}
+
+    def children(self, dir_id):
+        url, out = "/files/" + dir_id + "?page%5Blimit%5D=1000", []
+        while url:
+            r = self.call("GET", url)
+            out += [i for i in r.get("included", []) if not i["attributes"].get("trashed")]
+            url = (r.get("links") or {}).get("next")
+        return out
+
+    def ls(self, path):
+        m = self.meta(path)
+        return sorted(i["attributes"]["name"] for i in self.children(m["id"])) if m else None
+
+    def tree(self, dir_id, prefix=""):
+        """{relative path: (type, id, md5)} below a folder."""
+        out = {}
+        for i in self.children(dir_id):
+            a = i["attributes"]
+            p = prefix + "/" + a["name"]
+            out[p] = (a["type"], i["id"], a.get("md5sum"))
+            if a["type"] == "directory":
+                out.update(self.tree(i["id"], p))
+        return out
+
+    def mkdir(self, parent_id, name):
+        q = "?Type=directory&Name=" + urllib.parse.quote(name)
+        return self.call("POST", "/files/" + parent_id + q)["data"]["id"]
+
+    def create(self, parent_id, name, data):
+        data = data.encode() if isinstance(data, str) else data
+        md5 = base64.b64encode(hashlib.md5(data).digest()).decode()
+        q = "?Type=file&Name=" + urllib.parse.quote(name)
+        return self.call("POST", "/files/" + parent_id + q, data,
+                         {"Content-MD5": md5, "Content-Type": "application/octet-stream"})["data"]["id"]
+
+    def put(self, fid, data):
+        data = data.encode() if isinstance(data, str) else data
+        md5 = base64.b64encode(hashlib.md5(data).digest()).decode()
+        rev = self.doc(fid)["meta"]["rev"]
+        self.call("PUT", "/files/" + fid, data,
+                  {"Content-MD5": md5, "If-Match": rev, "Content-Type": "application/octet-stream"})
+
+    def patch(self, fid, **attrs):
+        rev = self.doc(fid)["meta"]["rev"]
+        body = json.dumps({"data": {"type": "io.cozy.files", "id": fid, "attributes": attrs}}).encode()
+        self.call("PATCH", "/files/" + fid, body, {"If-Match": rev, "Content-Type": "application/vnd.api+json"})
+
+    def content(self, fid):
+        return self.call("GET", "/files/download/" + fid)
+
+    def trash(self, fid):
+        self.call("DELETE", "/files/" + fid)
+
+    def destroy(self, fid):
+        self.trash(fid)
+        self.call("DELETE", "/files/trash/" + fid)
+
+    def trash_names(self):
+        r = self.call("GET", "/files/trash?page%5Blimit%5D=1000")
+        return sorted(i["attributes"]["name"] for i in r.get("data", []))
+
+    def empty_trash(self):
+        try:
+            self.call("DELETE", "/files/trash")
+        except urllib.error.HTTPError:
+            pass
+
+    def revoke_client(self, token_file):
+        """Unregister the OAuth client of an account file (what « Disconnect this device » does on
+        the platform's side): its access and refresh tokens stop working."""
+        t = json.load(open(token_file))
+        self.call("DELETE", "/auth/register/" + t["client_id"], token=t["registration_access_token"])
+
+
+def md5b64(data):
+    return base64.b64encode(hashlib.md5(data).digest()).decode()
+
+
+# ----------------------------------------------------------------------------------------- service
+class Service:
+    def __init__(self):
+        self.proc, self.n, self.token = None, 0, TOK
+        self.data, self.cache = DATA, CACHE  # another pair for the proxied service (ER-02/03)
+
+    @property
+    def sock(self):
+        return f"{self.data}/twake-sync.sock"
+
+    def start(self, token=None, extra=()):
+        self.token = token or self.token
+        self.n += 1
+        self.log = f"{OUT}/e-mount-{self.n}.log"
+        if os.path.exists(self.sock):  # left by a killed service
+            os.unlink(self.sock)
+        env = dict(os.environ, TWAKE_TOKEN_FILE=self.token)
+        self.proc = subprocess.Popen(
+            ["twake-sync", "--data-dir", self.data, "--cache-dir", self.cache, "mount", MNT, "--poll", "0", "--no-realtime",
+             *extra], stdout=open(self.log, "w"), stderr=subprocess.STDOUT, env=env)
+        for _ in range(100):
+            if os.path.ismount(MNT) and os.path.exists(self.sock):
+                return
+            time.sleep(0.1)
+        raise RuntimeError("mount did not come up, see " + self.log)
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGTERM)
+            try:
+                self.proc.wait(30)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        self._unmount()
+
+    def kill9(self):
+        self.proc.send_signal(signal.SIGKILL)
+        self.proc.wait()
+        self._unmount()
+
+    def _unmount(self):
+        # Also after a crash: a dead FUSE mount is not reported by ismount (ENOTCONN).
+        subprocess.run(["fusermount3", "-u", "-z", MNT], capture_output=True)
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def rpc(self, method, params=None):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(30)
+        s.connect(self.sock)
+        f = s.makefile("rwb")
+        f.write((json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}) + "\n").encode())
+        f.flush()
+        r = json.loads(f.readline())
+        s.close()
+        if "error" in r:
+            raise RuntimeError(f"rpc {method}: {r['error']}")
+        return r["result"]
+
+    def status(self):
+        try:
+            return json.load(open(f"{self.data}/status.json"))
+        except (OSError, ValueError):
+            return {}
+
+    def settle(self, timeout=30):
+        """Up to date with an empty queue, in a status written after now."""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            s = self.status()
+            if s.get("state") == "up_to_date" and s.get("pending_ops") == 0 and s.get("at", 0) > t0:
+                return True
+            time.sleep(0.25)
+        return False
+
+    def kick(self):
+        """Wake the engine up (pull, plan, push) with a local change that cancels itself."""
+        p = os.path.join(MNT, RUN, f".kick-{time.time_ns()}")
+        open(p, "w").close()
+        os.unlink(p)
+
+    def pause(self):
+        self.rpc("pause")
+
+    def resume(self):
+        self.rpc("resume")
+
+    def ops(self, all_=True):
+        r = subprocess.run(["twake-sync", "--data-dir", self.data, "ops"] + (["--all"] if all_ else []),
+                           capture_output=True, text=True)
+        return [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
+
+    def dump(self):
+        r = subprocess.run(["twake-sync", "--data-dir", self.data, "dump"], capture_output=True, text=True)
+        return json.loads(r.stdout)["entries"]
+
+    def activity(self, limit=50):
+        return self.rpc("activity", {"limit": limit})
+
+
+def xattr(path, name):
+    try:
+        return os.getxattr(path, "user.twake." + name).decode()
+    except OSError:
+        return None
+
+
+def wf(path, data):
+    with open(path, "wb") as f:
+        f.write(data.encode() if isinstance(data, str) else data)
+
+
+def rf(path):
+    with open(path, "rb") as f:
+        return f.read().decode(errors="replace")
+
+
+def net(up):
+    subprocess.run(["ip", "link", "set", "eth0", "up" if up else "down"], check=True)
+    if up and DEFAULT_ROUTE:
+        subprocess.run(["ip", "route", "replace", *DEFAULT_ROUTE.split()], capture_output=True)
+
+
+# ------------------------------------------------------------------------- server fault injection
+class FaultProxy:
+    """Plain HTTP proxy on 127.0.0.1 in front of the instance (https), which answers chosen
+    requests with a server error instead of forwarding them (5xx, 429, Retry-After): the test
+    stack itself is not modified. Used by a second service (own data dir) whose account file
+    points at the proxy, see proxied()."""
+
+    def __init__(self, upstream):
+        u = urllib.parse.urlparse(upstream)
+        self.host, self.port = u.hostname, u.port or 443
+        self.rules, self.injected, self.lock = [], [], threading.Lock()
+        proxy = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def _body(self):
+                if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                    out = b""
+                    while True:
+                        n = int(self.rfile.readline().strip() or b"0", 16)
+                        if n == 0:
+                            self.rfile.readline()
+                            return out
+                        out += self.rfile.read(n)
+                        self.rfile.readline()
+                n = int(self.headers.get("Content-Length") or 0)
+                return self.rfile.read(n) if n else None
+
+            def _reply(self, status, headers, data):
+                self.send_response(status)
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _any(self):
+                body = self._body()
+                rule = proxy.match(self.command, self.path)
+                if rule:
+                    h = [("Content-Type", "application/vnd.api+json")]
+                    if rule.get("retry_after") is not None:
+                        h.append(("Retry-After", str(rule["retry_after"])))
+                    err = json.dumps({"errors": [{"status": str(rule["status"]), "title": "injected by the test"}]})
+                    return self._reply(rule["status"], h, err.encode())
+                skip = {"host", "connection", "keep-alive", "proxy-connection", "transfer-encoding", "content-length"}
+                h = {k: v for k, v in self.headers.items() if k.lower() not in skip}
+                conn = http.client.HTTPSConnection(proxy.host, proxy.port, timeout=120,
+                                                   context=ssl.create_default_context())
+                try:
+                    conn.request(self.command, self.path, body=body, headers=h)
+                    r = conn.getresponse()
+                    data = r.read()
+                    hs = [(k, v) for k, v in r.getheaders() if k.lower() not in skip]
+                finally:
+                    conn.close()
+                self._reply(r.status, hs, data)
+
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _any
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.srv.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.srv.server_port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def fail(self, method, contains, status, times=1, retry_after=None):
+        """The next `times` requests `method` whose target contains `contains` get `status`."""
+        with self.lock:
+            self.rules.append({"method": method, "contains": contains, "status": status, "times": times,
+                               "retry_after": retry_after})
+
+    def match(self, method, path):
+        with self.lock:
+            for r in self.rules:
+                if r["times"] > 0 and r["method"] == method and r["contains"] in path:
+                    r["times"] -= 1
+                    self.injected.append((method, path, r["status"]))
+                    return r
+        return None
+
+    def clear(self):
+        with self.lock:
+            self.rules, self.injected = [], []
+
+
+@contextlib.contextmanager
+def proxied():
+    """Swaps the service for one that talks to the instance through PROXY (fresh data dir,
+    same mount point and account), then puts the usual one back. The usual database cannot
+    be reused: it is bound to the instance URL."""
+    token, data, cache = SVC.token, SVC.data, SVC.cache
+    SVC.stop()
+    tok = json.load(open(token))
+    tok["instance"] = PROXY.url
+    ptok = f"{OUT}/token-edge-proxy.json"
+    with open(os.open(ptok, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(tok, f)
+    SVC.data, SVC.cache = "/tmp/e-data-proxy", "/tmp/e-cache-proxy"
+    subprocess.run(["rm", "-rf", SVC.data, SVC.cache])
+    os.makedirs(SVC.data, mode=0o700)
+    os.makedirs(SVC.cache, mode=0o700)
+    try:
+        SVC.start(token=ptok)
+        # The first cycle may end before settle() starts watching: wait for the tree, then kick.
+        wait_for(lambda: os.path.isdir(os.path.join(MNT, RUN)), 60)
+        SVC.kick(); SVC.settle(60)
+        yield PROXY
+    finally:
+        PROXY.clear()
+        SVC.stop()
+        SVC.data, SVC.cache = data, cache
+        SVC.start(token=token)
+        SVC.kick(); SVC.settle(60)
+
+
+def wait_for(cond, timeout=20):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        v = cond()
+        if v:
+            return v
+        time.sleep(0.1)
+    return None
+
+
+# ------------------------------------------------------------------------------------------- tests
+SCENARIOS = []
+
+
+def scenario(sid, risk, title, tags=(), xfail=None):
+    def deco(fn):
+        SCENARIOS.append({"id": sid, "risk": risk, "title": title, "tags": list(tags), "xfail": xfail, "fn": fn})
+        return fn
+    return deco
+
+
+class Ctx:
+    """What a scenario gets: its local folder, its server path and id, checks."""
+
+    def __init__(self, sid):
+        self.sid, self.checks = sid, []
+        self.local = os.path.join(MNT, RUN, sid)
+        self.rpath = f"/{RUN}/{sid}"
+
+    def check(self, ok, what):
+        self.checks.append((bool(ok), what))
+        print(("  ok    " if ok else "  FAIL  ") + what, flush=True)
+        return bool(ok)
+
+    def p(self, *parts):
+        return os.path.join(self.local, *parts)
+
+    def r(self, *parts):
+        return "/".join([self.rpath, *parts])
+
+    def same_tree(self, what="local tree == server tree"):
+        """Engine database, mount listing and server agree below the scenario folder."""
+        dump = SVC.dump()
+        pre = self.rpath
+        db = {k[len(pre):]: (v["type"], v["id"], v["md5"]) for k, v in dump.items() if k.startswith(pre + "/")}
+        srv = API.tree(self.id)
+        fs = set()
+        for d, dirs, files in os.walk(self.local):
+            for n in dirs + files:
+                fs.add(os.path.join(d, n)[len(self.local):])
+        ok = db == srv and fs == set(srv)
+        if not ok:
+            for k in sorted(set(db) | set(srv) | fs):
+                if db.get(k) != srv.get(k) or (k in fs) != (k in srv):
+                    print(f"    DIFF {k!r} db={db.get(k)} server={srv.get(k)} mount={k in fs}")
+        return self.check(ok, f"{what} ({len(srv)} entries)")
+
+
+# ---------------------------------------------------------------- moves and renames (risk: moves)
+@scenario("EDGE-MV-01", "moves", "folder renamed on both sides: the server name wins, content follows")
+def mv01(t):
+    os.mkdir(t.p("A")); wf(t.p("A", "f.txt"), "f")
+    SVC.settle()
+    aid = xattr(t.p("A"), "id")
+    SVC.pause()
+    os.rename(t.p("A"), t.p("A-local"))
+    API.patch(aid, name="A-serveur")
+    SVC.resume(); SVC.settle()
+    t.check(os.path.isdir(t.p("A-serveur")) and not os.path.exists(t.p("A-local")), "local: A-serveur (server name)")
+    t.check(rf(t.p("A-serveur", "f.txt")) == "f", "content inside the renamed folder")
+    t.check(xattr(t.p("A-serveur"), "id") == aid, "same id")
+    t.same_tree()
+
+
+@scenario("EDGE-MV-02", "moves", "file moved locally into a folder trashed on the server: the folder is restored")
+def mv02(t):
+    wf(t.p("f.txt"), "à ranger"); os.mkdir(t.p("D")); wf(t.p("D", "x.txt"), "x")
+    SVC.settle()
+    did = xattr(t.p("D"), "id")
+    SVC.pause()
+    os.rename(t.p("f.txt"), t.p("D", "f.txt"))
+    API.trash(did)
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    t.check(not API.info(did)["trashed"], "server: D restored from the trash (same id)")
+    m = API.meta(t.r("D", "f.txt"))
+    t.check(m and API.content(m["id"]) == "à ranger".encode(), "server: D/f.txt with its content")
+    t.check(os.path.exists(t.p("D", "f.txt")), "local: D/f.txt still there")
+    t.same_tree()
+
+
+@scenario("EDGE-MV-03", "moves", "file edited locally while its parent folder is moved on the server")
+def mv03(t):
+    os.makedirs(t.p("P")); os.mkdir(t.p("Q")); wf(t.p("P", "f.txt"), "v1")
+    SVC.settle()
+    fid, pid, qid = xattr(t.p("P", "f.txt"), "id"), xattr(t.p("P"), "id"), xattr(t.p("Q"), "id")
+    SVC.pause()
+    wf(t.p("P", "f.txt"), "v2 locale")
+    API.patch(pid, dir_id=qid)
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    m = API.meta(t.r("Q", "P", "f.txt"))
+    t.check(m and m["id"] == fid, "server: Q/P/f.txt, same id")
+    t.check(m and API.content(fid) == b"v2 locale", "server: local content sent")
+    t.check(rf(t.p("Q", "P", "f.txt")) == "v2 locale" and not os.path.exists(t.p("P")), "local: moved, content kept")
+    t.check(not [n for n in API.ls(t.r("Q", "P")) if "conflit" in n], "no conflict copy")
+    t.same_tree()
+
+
+@scenario("EDGE-MV-04", "moves", "file renamed on the server while edited locally: one file, new name, local content")
+def mv04(t):
+    wf(t.p("f.txt"), "v1"); SVC.settle()
+    fid = xattr(t.p("f.txt"), "id")
+    SVC.pause()
+    wf(t.p("f.txt"), "v2 locale")
+    API.patch(fid, name="g.txt")
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    t.check(API.ls(t.rpath) == ["g.txt"], f"server: only g.txt ({API.ls(t.rpath)})")
+    t.check(API.content(fid) == b"v2 locale", "server: g.txt has the local content")
+    t.check(sorted(os.listdir(t.local)) == ["g.txt"] and rf(t.p("g.txt")) == "v2 locale", "local: g.txt, local content")
+    t.same_tree()
+
+
+@scenario("EDGE-MV-05", "moves", "move a → b then create a new a (cozy-desktop move_a_to_b_and_create_a)")
+def mv05(t):
+    wf(t.p("a.txt"), "original"); SVC.settle()
+    aid = xattr(t.p("a.txt"), "id")
+    SVC.pause()
+    os.rename(t.p("a.txt"), t.p("b.txt")); wf(t.p("a.txt"), "nouveau")
+    SVC.resume(); SVC.settle()
+    b, a = API.meta(t.r("b.txt")), API.meta(t.r("a.txt"))
+    t.check(b and b["id"] == aid and API.content(aid) == b"original", "server: b.txt = the original (same id)")
+    t.check(a and a["id"] != aid and API.content(a["id"]) == b"nouveau", "server: a.txt = a new file")
+    t.same_tree()
+
+
+# Regression test of BUG-EDGE-2 (fixed 2026-12-16: moves ordered, a cycle goes through a temporary name).
+@scenario("EDGE-MV-06", "moves", "names swapped through a temporary name (a→t, b→a, t→b) while paused")
+def mv06(t):
+    wf(t.p("a.txt"), "A"); wf(t.p("b.txt"), "B"); SVC.settle()
+    aid, bid = xattr(t.p("a.txt"), "id"), xattr(t.p("b.txt"), "id")
+    SVC.pause()
+    os.rename(t.p("a.txt"), t.p("t.txt")); os.rename(t.p("b.txt"), t.p("a.txt")); os.rename(t.p("t.txt"), t.p("b.txt"))
+    SVC.resume(); SVC.settle()
+    a, b = API.meta(t.r("a.txt")), API.meta(t.r("b.txt"))
+    t.check(a and a["id"] == bid and b and b["id"] == aid, "server: ids swapped (identity follows the content)")
+    t.check(API.content(bid) == b"B" and API.content(aid) == b"A", "contents untouched")
+    t.check(not API.meta(t.r("t.txt")), "no leftover temporary name")
+    t.check(API.ls(t.rpath) == ["a.txt", "b.txt"], f"server: no conflict copy, no swap name ({API.ls(t.rpath)})")
+    t.same_tree()
+
+
+@scenario("EDGE-MV-07", "moves", "folder moved a → b → c → b while paused: one move, same id")
+def mv07(t):
+    os.mkdir(t.p("a")); wf(t.p("a", "x.txt"), "x"); os.mkdir(t.p("dest"))
+    SVC.settle()
+    aid = xattr(t.p("a"), "id")
+    SVC.pause()
+    os.rename(t.p("a"), t.p("b")); os.rename(t.p("b"), t.p("dest", "c")); os.rename(t.p("dest", "c"), t.p("b"))
+    SVC.resume(); SVC.settle()
+    m = API.meta(t.r("b"))
+    t.check(m and m["id"] == aid, "server: b, same id")
+    t.check(API.ls(t.rpath) == ["b", "dest"] and API.ls(t.r("dest")) == [], "server: no a, no dest/c")
+    t.same_tree()
+
+
+@scenario("EDGE-MV-08", "moves", "parent renamed, then its child renamed, while paused (rename_subdir_after_parent)")
+def mv08(t):
+    os.makedirs(t.p("A", "sub")); wf(t.p("A", "sub", "x.txt"), "x"); SVC.settle()
+    aid, sid = xattr(t.p("A"), "id"), xattr(t.p("A", "sub"), "id")
+    SVC.pause()
+    os.rename(t.p("A"), t.p("B")); os.rename(t.p("B", "sub"), t.p("B", "sub2"))
+    SVC.resume(); SVC.settle()
+    t.check((API.meta(t.r("B")) or {}).get("id") == aid and (API.meta(t.r("B", "sub2")) or {}).get("id") == sid,
+            "server: B/sub2, same ids")
+    t.same_tree()
+
+
+# Regression test of BUG-EDGE-3 (fixed 2026-12-16: the planner undoes the local move of a cycle, server wins).
+@scenario("EDGE-MV-09", "moves", "crossed moves: A into B locally, B into A on the server (cycle)")
+def mv09(t):
+    os.mkdir(t.p("A")); os.mkdir(t.p("B")); wf(t.p("A", "a.txt"), "a"); wf(t.p("B", "b.txt"), "b")
+    SVC.settle()
+    aid, bid = xattr(t.p("A"), "id"), xattr(t.p("B"), "id")
+    SVC.pause()
+    os.rename(t.p("A"), t.p("B", "A"))
+    API.patch(bid, dir_id=aid)
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    ia, ib = API.info(aid), API.info(bid)
+    t.check(ia and ib and not ia["trashed"] and not ib["trashed"], "server: both folders still exist")
+    paths = {p for p, v in API.tree(t.id).items()}
+    t.check(any(p.endswith("/a.txt") for p in paths) and any(p.endswith("/b.txt") for p in paths),
+            "both files still in the scenario folder")
+    t.check(SVC.status().get("state") == "up_to_date", "engine not stuck (no endless replan)")
+    t.check(os.path.isdir(t.p("A", "B")) and rf(t.p("A", "a.txt")) == "a" and rf(t.p("A", "B", "b.txt")) == "b",
+            "local: the server's arrangement A/B, both files readable")
+    t.check("move_cancelled" in [a.get("kind") for a in SVC.activity(20)], "the undone local move is in the activity")
+    t.same_tree()
+
+
+# --------------------------------------------------------------------- data loss (risk: data-loss)
+# Regression test of BUG-EDGE-4 (fixed 2026-12-16: the folder comes back with the server version, in place).
+@scenario("EDGE-DL-01", "data-loss", "folder deleted locally (rm -r) while a file inside is modified on the server")
+def dl01(t):
+    os.mkdir(t.p("F")); wf(t.p("F", "x.txt"), "v1"); wf(t.p("F", "y.txt"), "y"); SVC.settle()
+    xid = xattr(t.p("F", "x.txt"), "id")
+    SVC.pause()
+    subprocess.run(["rm", "-r", t.p("F")], check=True)
+    API.put(xid, "v2 serveur")
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    i = API.info(xid)
+    t.check(i is not None and i["md5"] == md5b64(b"v2 serveur"), "server version of x.txt still exists")
+    t.check(i is not None and not i["trashed"], "x.txt not trashed (deleted vs modified: the server version comes back)")
+    t.check(os.path.exists(t.p("F", "x.txt")) and rf(t.p("F", "x.txt")) == "v2 serveur", "local: F/x.txt is back")
+    t.check(API.ls(t.r("F")) == ["x.txt"], f"server: y.txt (unchanged) still deleted ({API.ls(t.r('F'))})")
+    t.same_tree()
+
+
+# Regression test of BUG-EDGE-6 (fixed 2026-12-16: a restore waits for the restore of its trashed ancestor).
+@scenario("EDGE-DL-02", "data-loss", "file edited locally while its folder is trashed on the server: restored")
+def dl02(t):
+    os.mkdir(t.p("F")); wf(t.p("F", "x.txt"), "v1"); SVC.settle()
+    fid, xid = xattr(t.p("F"), "id"), xattr(t.p("F", "x.txt"), "id")
+    SVC.pause()
+    wf(t.p("F", "x.txt"), "v2 locale")
+    API.trash(fid)
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    t.check(not API.info(fid)["trashed"] and not API.info(xid)["trashed"], "server: folder and file restored")
+    t.check(API.content(xid) == b"v2 locale", "server: local version sent")
+    t.check(API.ls(t.rpath) == ["F"], f"server: no duplicate folder ({API.ls(t.rpath)})")
+    t.same_tree()
+
+
+@scenario("EDGE-DL-03", "data-loss", "file destroyed on the server (trash emptied) while edited locally: re-created")
+def dl03(t):
+    wf(t.p("x.txt"), "v1"); SVC.settle()
+    xid = xattr(t.p("x.txt"), "id")
+    SVC.pause()
+    wf(t.p("x.txt"), "v2 locale")
+    API.destroy(xid)
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    m = API.meta(t.r("x.txt"))
+    t.check(m and API.content(m["id"]) == b"v2 locale", "server: x.txt re-created with the local version (new id)")
+    t.check(rf(t.p("x.txt")) == "v2 locale", "local: content kept")
+    t.same_tree()
+
+
+@scenario("EDGE-DL-04", "data-loss", "created then deleted while paused: nothing sent, nothing in the trash")
+def dl04(t):
+    SVC.pause()
+    os.mkdir(t.p("tmp")); wf(t.p("tmp", "brouillon.txt"), "x"); wf(t.p("seul.txt"), "y")
+    subprocess.run(["rm", "-r", t.p("tmp")], check=True); os.unlink(t.p("seul.txt"))
+    queued = len(SVC.ops(all_=False))
+    before = API.trash_names()
+    SVC.resume(); SVC.settle()
+    t.check(queued == 0, f"queue merged to nothing ({queued} ops left)")
+    t.check(API.ls(t.rpath) == [], "server: folder empty")
+    t.check(API.trash_names() == before, "server trash unchanged")
+
+
+@scenario("EDGE-DL-05", "data-loss", "file edited locally, deleted on the server, edited again before the next sync")
+def dl05(t):
+    wf(t.p("x.txt"), "v1"); SVC.settle()
+    xid = xattr(t.p("x.txt"), "id")
+    SVC.pause()
+    wf(t.p("x.txt"), "v2"); API.trash(xid); wf(t.p("x.txt"), "v3 finale")
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    m = API.meta(t.r("x.txt"))
+    t.check(m and API.content(m["id"]) == b"v3 finale", "server: the latest local version, out of the trash")
+    t.same_tree()
+
+
+# ----------------------------------------------------------------------------- types (risk: types)
+@scenario("EDGE-TY-01", "types", "file replaced locally by a folder of the same name")
+def ty01(t):
+    wf(t.p("x"), "fichier"); SVC.settle()
+    xid = xattr(t.p("x"), "id")
+    os.unlink(t.p("x")); os.mkdir(t.p("x")); wf(t.p("x", "dedans.txt"), "d")
+    SVC.settle()
+    m = API.meta(t.r("x"))
+    t.check(m and m["type"] == "directory" and m["id"] != xid, "server: x is a new folder")
+    t.check(API.ls(t.r("x")) == ["dedans.txt"], "server: its content")
+    t.check(API.info(xid)["trashed"], "server: the old file x in the trash (restorable)")
+    t.same_tree()
+
+
+@scenario("EDGE-TY-02", "types", "file replaced on the server by a folder of the same name")
+def ty02(t):
+    wf(t.p("x"), "fichier"); SVC.settle()
+    xid = xattr(t.p("x"), "id")
+    rf(t.p("x"))  # in the cache
+    API.trash(xid)
+    nid = API.mkdir(t.id, "x"); API.create(nid, "dedans.txt", "d")
+    SVC.kick(); SVC.settle()
+    t.check(os.path.isdir(t.p("x")) and os.listdir(t.p("x")) == ["dedans.txt"], "local: x is a folder with its content")
+    t.check(xattr(t.p("x"), "id") == nid, "local: the folder's id")
+    t.same_tree()
+
+
+@scenario("EDGE-TY-03", "types", "same name created on both sides: a file locally, a folder on the server")
+def ty03(t):
+    SVC.pause()
+    wf(t.p("X"), "fichier local")
+    nid = API.mkdir(t.id, "X"); API.create(nid, "serveur.txt", "s")
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    names = API.ls(t.rpath)
+    t.check(len(names) == 2 and "X" in names, f"server: both kept, one with a suffix ({names})")
+    other = [n for n in names if n != "X"]
+    t.check(other and API.meta(t.r(other[0]))["type"] == "file" and API.meta(t.r("X"))["type"] == "directory",
+            "the server's folder keeps the name, the local file gets the suffix")
+    t.same_tree()
+
+
+@scenario("EDGE-TY-04", "types", "folder (with content) replaced locally by a file of the same name")
+def ty04(t):
+    os.mkdir(t.p("x")); wf(t.p("x", "dedans.txt"), "d"); SVC.settle()
+    xid, did = xattr(t.p("x"), "id"), xattr(t.p("x", "dedans.txt"), "id")
+    subprocess.run(["rm", "-r", t.p("x")], check=True); wf(t.p("x"), "fichier")
+    SVC.settle()
+    m = API.meta(t.r("x"))
+    t.check(m and m["type"] == "file" and API.content(m["id"]) == b"fichier", "server: x is a new file")
+    t.check(API.info(xid)["trashed"] and API.info(did)["trashed"], "server: the old folder and its content in the trash")
+    t.same_tree()
+
+
+# ----------------------------------------------------------------------------- names (risk: names)
+@scenario("EDGE-NM-01", "names", "case-only rename of a folder (Docs → docs)")
+def nm01(t):
+    os.mkdir(t.p("Docs")); wf(t.p("Docs", "f.txt"), "f"); SVC.settle()
+    did = xattr(t.p("Docs"), "id")
+    os.rename(t.p("Docs"), t.p("docs")); SVC.settle()
+    t.check(API.ls(t.rpath) == ["docs"] and API.meta(t.r("docs"))["id"] == did, "server: docs, same id")
+    t.same_tree()
+
+
+@scenario("EDGE-NM-02", "names", "same name created at once in NFC (here) and NFD (a Mac, on the server)")
+def nm02(t):
+    nfc, nfd = unicodedata.normalize("NFC", "Café.txt"), unicodedata.normalize("NFD", "Café.txt")
+    SVC.pause()
+    wf(t.p(nfc), "version Linux")
+    API.create(t.id, nfd, "version Mac")
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    contents = sorted(API.content(i["id"]).decode() for i in API.children(t.id))
+    t.check(contents == ["version Linux", "version Mac"], f"server: both versions kept ({contents})")
+    t.check(SVC.status().get("state") == "up_to_date", "engine up to date (no endless 409)")
+    t.same_tree()
+
+
+@scenario("EDGE-NM-03", "names", "long name: 229 UTF-8 bytes of multi-byte characters")
+def nm03(t):
+    # 255 bytes is the Linux limit, but the test stack stores files on disk under "<name><random>"
+    # (HTTP 500 "file name too long" above ~245 bytes, see EDGE-ER-01); production uses Swift.
+    name = "é" * 110 + "_long.txt"  # 220 + 9 = 229 bytes
+    assert len(name.encode()) == 229, len(name.encode())
+    wf(t.p(name), "long"); SVC.settle()
+    t.check(API.meta(t.r(name)) is not None, "server: created under the same name")
+    t.same_tree()
+
+
+@scenario("EDGE-NM-04", "names", "names needing URL encoding, spaces at the ends, emoji")
+def nm04(t):
+    names = [" espace devant.txt", "espace derrière .txt", "100% #1 & ?=+;.txt", "📁 dossier ✓", "a'b\"c.txt",
+             "point final.", "tab\there.txt"]
+    for n in names:
+        if "dossier" in n:
+            os.mkdir(t.p(n))
+        else:
+            wf(t.p(n), n)
+    SVC.settle()
+    srv = API.ls(t.rpath)
+    t.check(srv == sorted(names), f"server: same names, byte for byte ({srv})")
+    t.same_tree()
+
+
+# Regression test of BUG-EDGE-5 (fixed 2026-12-16: 5xx retried with a backoff, visible, content readable).
+@scenario("EDGE-ER-01", "errors", "server refuses an upload (HTTP 500: 255-byte name on the test stack)")
+def er01(t):
+    name = "é" * 123 + "_long.txt"  # 255 bytes: the stack's disk storage answers 500 (file name too long)
+    wf(t.p(name), "contenu jamais envoyé"); SVC.settle(10)
+    try:
+        t.check(rf(t.p(name)) == "contenu jamais envoyé", "local content still readable in the mount")
+    except OSError as e:
+        t.check(False, f"local content still readable in the mount ({e.strerror})")
+    kept = [f for f in os.listdir(f"{DATA}/pending") if open(f"{DATA}/pending/{f}", "rb").read() == "contenu jamais envoyé".encode()]
+    t.check(kept, f"content still in the pending folder ({kept})")
+    t.check(API.meta(t.r(name)) is None, "not on the server (500)")
+    ops = [o for o in SVC.ops() if o.get("kind") == "upload"]
+    print(f"    upload ops: {[(o.get('state'), o.get('attempts'), (o.get('last_error') or '')[:60]) for o in ops]}")
+    t.check(ops and all(o.get("state") == "pending" and o.get("attempts", 0) >= 1 for o in ops),
+            "the upload stays queued (pending, retried), not parked")
+    s = SVC.status()
+    acts = [a.get("kind") for a in SVC.activity(20)]
+    t.check(s.get("state") == "error" and s.get("error_kind") == "server_unavailable" and s.get("pending_ops", 0) >= 1,
+            f"status: not up to date (state {s.get('state')}, {s.get('error_kind')}, pending {s.get('pending_ops')})")
+    t.check("sync_retry" in acts, f"activity entry for the failure ({acts[:6]})")
+    os.unlink(t.p(name))  # leave nothing stuck for the next scenarios
+    SVC.settle(10)
+
+
+@scenario("EDGE-ER-02", "errors", "server unavailable (503 + Retry-After) on uploads: retried, visible, then sent",
+          tags=("restart",))
+def er02(t):
+    with proxied() as px:
+        px.fail("POST", "Type=file", 503, times=2, retry_after=2)
+        wf(t.p("x.txt"), "contenu")
+        t.check(wait_for(lambda: px.injected), "the server answered 503 to the upload")
+        s = wait_for(lambda: (lambda s: s if s.get("state") == "error" else None)(SVC.status()), 10) or SVC.status()
+        t.check(s.get("error_kind") == "server_unavailable" and s.get("pending_ops", 0) >= 1 and s.get("retry_at"),
+                f"status while waiting: error / server_unavailable, retry time given ({s.get('state')}, "
+                f"{s.get('error_kind')}, pending {s.get('pending_ops')})")
+        t.check(rf(t.p("x.txt")) == "contenu", "local content readable meanwhile")
+        t.check("sync_retry" in [a.get("kind") for a in SVC.activity(20)], "activity: sync_retry")
+        t0 = time.time()
+        t.check(SVC.settle(30), f"up to date once the server answers again ({time.time() - t0:.1f} s)")
+        t.check(len(px.injected) == 2, f"retried after each error, Retry-After respected ({len(px.injected)} errors)")
+        m = API.meta(t.r("x.txt"))
+        t.check(m and API.content(m["id"]) == b"contenu", "server: x.txt sent once")
+        t.check(API.ls(t.rpath) == ["x.txt"], f"no duplicate ({API.ls(t.rpath)})")
+        t.same_tree()
+
+
+@scenario("EDGE-ER-03", "errors", "server errors while reading the changes (500, then 429): the engine retries alone",
+          tags=("restart",))
+def er03(t):
+    with proxied() as px:
+        px.fail("GET", "/_changes", 500, times=1)
+        px.fail("GET", "/_changes", 429, times=1, retry_after=1)
+        API.create(t.id, "du serveur.txt", "s")
+        SVC.kick()
+        t.check(wait_for(lambda: len(px.injected) >= 1), "the changes feed answered 500")
+        s = wait_for(lambda: (lambda s: s if s.get("state") == "error" else None)(SVC.status()), 10) or SVC.status()
+        t.check(s.get("error_kind") == "server_unavailable", f"status: error / server_unavailable ({s.get('error_kind')})")
+        t0 = time.time()
+        t.check(SVC.settle(30), f"up to date without any local action ({time.time() - t0:.1f} s, {len(px.injected)} errors)")
+        t.check(os.path.exists(t.p("du serveur.txt")), "local: the server's file arrived")
+        t.same_tree()
+
+
+# ---------------------------------------------------------------- crashes and restarts (risk: crash)
+@scenario("EDGE-CR-01", "crash", "service killed (-9) in the middle of an upload, then restarted", tags=("restart", "net"))
+def cr01(t):
+    data = os.urandom(6 * 1024 * 1024)
+    subprocess.run(["tc", "qdisc", "add", "dev", "eth0", "root", "tbf", "rate", "4mbit", "burst", "32kbit",
+                    "latency", "400ms"], check=True)
+    try:
+        wf(t.p("gros.bin"), data)
+        time.sleep(4)  # upload under way (about 12 s at 4 Mbit/s)
+        t.check(SVC.status().get("pending_ops", 0) >= 1, "upload under way when killed")
+        SVC.kill9()
+    finally:
+        subprocess.run(["tc", "qdisc", "del", "dev", "eth0", "root"], capture_output=True)
+    SVC.start(); SVC.settle(60); SVC.kick(); SVC.settle(60)
+    m = API.meta(t.r("gros.bin"))
+    t.check(m and m["md5"] == md5b64(data), "server: complete file (md5) after the restart")
+    t.check(API.ls(t.rpath) == ["gros.bin"], f"exactly one file, no duplicate ({API.ls(t.rpath)})")
+    with open(t.p("gros.bin"), "rb") as f:
+        t.check(hashlib.md5(f.read()).digest() == hashlib.md5(data).digest(), "local content intact")
+    t.same_tree()
+
+
+@scenario("EDGE-CR-02", "crash", "service killed (-9) with a queue of tree changes (paused), then restarted",
+          tags=("restart",))
+def cr02(t):
+    wf(t.p("a.txt"), "a"); SVC.settle()
+    SVC.pause()
+    os.mkdir(t.p("N")); wf(t.p("N", "n.txt"), "n"); os.rename(t.p("a.txt"), t.p("N", "a2.txt"))
+    queued = len(SVC.ops(all_=False))
+    SVC.kill9(); SVC.start()
+    try:
+        SVC.resume()
+    except RuntimeError:
+        pass
+    SVC.settle(); SVC.kick(); SVC.settle()
+    t.check(queued >= 2, f"{queued} ops queued before the crash")
+    t.check(API.ls(t.rpath) == ["N"] and API.ls(t.r("N")) == ["a2.txt", "n.txt"], "server: queue replayed after restart")
+    t.same_tree()
+
+
+# ---------------------------------------------------------------------- offline (risk: offline)
+@scenario("EDGE-OF-01", "offline", "folder renamed offline while the server adds a file into it", tags=("net",))
+def of01(t):
+    os.mkdir(t.p("R")); SVC.settle()
+    rid = xattr(t.p("R"), "id")
+    # The helper shares the container's network: the server change is made first (not seen yet:
+    # no realtime, no polling), then the network is cut and the folder renamed offline.
+    API.create(rid, "du serveur.txt", "s")
+    net(False)
+    try:
+        os.rename(t.p("R"), t.p("R final"))
+        t.check(SVC.ops(all_=False), "rename queued offline")
+    finally:
+        net(True)
+    SVC.settle(60); SVC.kick(); SVC.settle()
+    t.check(API.ls(t.rpath) == ["R final"] and API.ls(t.r("R final")) == ["du serveur.txt"],
+            "server: renamed folder with the server's file")
+    t.check(os.path.exists(t.p("R final", "du serveur.txt")), "local: the server's file in the renamed folder")
+    t.same_tree()
+
+
+@scenario("EDGE-OF-02", "offline", "network flapping during an upload: sent once, complete", tags=("net",))
+def of02(t):
+    data = os.urandom(3 * 1024 * 1024)
+    subprocess.run(["tc", "qdisc", "add", "dev", "eth0", "root", "tbf", "rate", "8mbit", "burst", "32kbit",
+                    "latency", "400ms"], check=True)
+    try:
+        wf(t.p("flap.bin"), data)
+        for _ in range(3):
+            time.sleep(1); net(False); time.sleep(1); net(True)
+    finally:
+        subprocess.run(["tc", "qdisc", "del", "dev", "eth0", "root"], capture_output=True)
+    SVC.settle(90); SVC.kick(); SVC.settle()
+    m = API.meta(t.r("flap.bin"))
+    t.check(m and m["md5"] == md5b64(data), "server: complete file (md5)")
+    t.check(API.ls(t.rpath) == ["flap.bin"], f"exactly one file ({API.ls(t.rpath)})")
+
+
+# ------------------------------------------------------------------------------- disk (risk: disk)
+def fill(path):
+    """Fills the filesystem of `path` (a tmpfs) and returns the filler file."""
+    filler = os.path.join(path, "filler")
+    subprocess.run(["dd", "if=/dev/zero", "of=" + filler, "bs=1M"], capture_output=True)
+    return filler
+
+
+@scenario("EDGE-DK-01", "disk", "content cache full: a read fails cleanly, the service survives, then recovers")
+def dk01(t):
+    data = os.urandom(2 * 1024 * 1024)
+    API.create(t.id, "gros.bin", data); API.create(t.id, "petit.txt", "petit")
+    SVC.kick(); SVC.settle()
+    filler = fill(CACHE)
+    try:
+        t0 = time.time()
+        try:
+            with open(t.p("gros.bin"), "rb") as f:
+                got = f.read()
+            ok = got == data  # a complete read would be fine too (memory), a partial one is not
+            t.check(ok, "read with a full cache: complete content or an error, never a truncated file")
+        except OSError as e:
+            t.check(True, f"read with a full cache refused ({e.strerror}) in {time.time() - t0:.1f} s")
+        t.check(SVC.alive(), "service still running")
+        t.check(xattr(t.p("gros.bin"), "state") != "cached", "not marked cached without its content")
+    finally:
+        os.unlink(filler)
+    with open(t.p("gros.bin"), "rb") as f:
+        t.check(f.read() == data, "space freed: the read works")
+    t.check(rf(t.p("petit.txt")) == "petit", "other files readable")
+
+
+@scenario("EDGE-DK-02", "disk", "data disk (pending folder, database) full: the write fails, nothing is corrupted")
+def dk02(t):
+    wf(t.p("avant.txt"), "avant"); SVC.settle()
+    filler = fill(DATA)
+    err = None
+    try:
+        try:
+            wf(t.p("pendant.bin"), os.urandom(512 * 1024))
+        except OSError as e:
+            err = e
+        t.check(err is not None, f"write refused with an error ({err and err.strerror})")
+        t.check(err is not None and err.errno == errno.ENOSPC, f"the error is ENOSPC (« disk full »), not EIO ({err and err.errno})")
+        s = SVC.status()
+        print(f"    status: {s.get('state')} {s.get('error_kind')} (ENOSPC would let applications say « disk full »)")
+        t.check(SVC.alive(), "service still running")
+        t.check(sorted(os.listdir(t.local)) in (["avant.txt"], ["avant.txt", "pendant.bin"]), "listing works")
+    finally:
+        os.unlink(filler)
+    if os.path.exists(t.p("pendant.bin")):
+        os.unlink(t.p("pendant.bin"))
+    wf(t.p("apres.txt"), "après"); SVC.settle()
+    t.check(API.ls(t.rpath) == ["apres.txt", "avant.txt"], f"space freed: sync works again ({API.ls(t.rpath)})")
+    db = sqlite3.connect(f"file:{DATA}/twake.db?mode=ro", uri=True)
+    t.check(db.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "database integrity_check: ok")
+    db.close()
+    t.same_tree()
+
+
+# ------------------------------------------------------------------------- metadata (risk: meta)
+@scenario("EDGE-MT-01", "meta", "local file dated far in the future and before 1980 (clock skew): sent normally")
+def mt01(t):
+    failed_before = len([o for o in SVC.ops() if o.get("state") == "failed"])
+    wf(t.p("futur.txt"), "f"); wf(t.p("passe.txt"), "p")
+    os.utime(t.p("futur.txt"), (4102444800, 4102444800))  # 2100-01-01
+    os.utime(t.p("passe.txt"), (86400, 86400))  # 1970-01-02
+    SVC.settle()
+    t.check(API.ls(t.rpath) == ["futur.txt", "passe.txt"], "server: both files")
+    t.check(len([o for o in SVC.ops() if o.get("state") == "failed"]) == failed_before,
+            "no failed op (cozy-desktop had 422 here)")
+
+
+# Regression test of BUG-EDGE-1 (fixed 2026-12-16: chmod +x/-x sent as `executable`).
+@scenario("EDGE-MT-02", "meta", "executable bit: set on the server → 755 locally; chmod +x locally → sent")
+def mt02(t):
+    fid = API.create(t.id, "script.sh", "#!/bin/sh\necho srv\n"); API.patch(fid, executable=True)
+    SVC.kick(); SVC.settle()
+    t.check(os.stat(t.p("script.sh")).st_mode & 0o111, "server executable → local mode has x")
+    wf(t.p("local.sh"), "#!/bin/sh\necho local\n"); SVC.settle()
+    os.chmod(t.p("local.sh"), 0o755); SVC.kick(); SVC.settle()
+    t.check(os.stat(t.p("local.sh")).st_mode & 0o111, "chmod +x kept locally")
+    t.check((API.meta(t.r("local.sh")) or {}).get("executable"), "server: executable = true")
+    os.chmod(t.p("local.sh"), 0o644); SVC.kick(); SVC.settle()
+    t.check(not (API.meta(t.r("local.sh")) or {}).get("executable") and not os.stat(t.p("local.sh")).st_mode & 0o111,
+            "chmod -x: sent too")
+
+
+@scenario("EDGE-MT-03", "meta", "symbolic link in the Twake Drive folder: refused, nothing sent")
+def mt03(t):
+    try:
+        os.symlink("/etc/hostname", t.p("lien"))
+        made = True
+    except OSError as e:
+        made = False
+        t.check(True, f"symlink refused ({e.strerror})")
+    SVC.kick(); SVC.settle()
+    t.check(API.ls(t.rpath) == [], "server: nothing created")
+    if made:
+        t.check(False, "symlink created in the mount (ignored items must be refused or stay local)")
+
+
+# ------------------------------------------------------------------------------- perf (risk: perf)
+@scenario("EDGE-TR-01", "perf", "very deep tree (60 levels) created locally", tags=("slow",))
+def tr01(t):
+    deep = t.p(*[f"n{i:02d}" for i in range(60)])
+    os.makedirs(deep); wf(os.path.join(deep, "fond.txt"), "fond")
+    t0 = time.time()
+    t.check(SVC.settle(120), f"settled in {time.time() - t0:.1f} s")
+    t.check(API.meta(t.r(*[f"n{i:02d}" for i in range(60)], "fond.txt")) is not None, "server: the bottom file")
+    t.same_tree()
+
+
+@scenario("EDGE-TR-02", "perf", "1000 files written in one folder, then rm -r", tags=("slow",))
+def tr02(t):
+    os.mkdir(t.p("beaucoup"))
+    t0 = time.time()
+    for i in range(1000):
+        wf(t.p("beaucoup", f"f{i:04d}.txt"), f"fichier {i}\n")
+    tw = time.time() - t0
+    t.check(SVC.settle(300), f"1000 files written in {tw:.1f} s, uploaded in {time.time() - t0:.1f} s")
+    t.check(len(API.ls(t.r("beaucoup"))) == 1000, "server: 1000 files")
+    t.same_tree()
+    bid = xattr(t.p("beaucoup"), "id")
+    subprocess.run(["rm", "-r", t.p("beaucoup")], check=True)
+    t0 = time.time()
+    t.check(SVC.settle(120), f"rm -r settled in {time.time() - t0:.1f} s")
+    t.check(API.info(bid)["trashed"] and API.ls(t.rpath) == [], "server: the folder in the trash, as one item")
+
+
+# ------------------------------------------------------------------------------- auth (risk: auth)
+@scenario("EDGE-AU-01", "auth", "device disconnected on the platform (OAuth client revoked) with unsent changes",
+          tags=("restart",))
+def au01(t):
+    wf(t.p("x.txt"), "v1"); SVC.settle()
+    SVC.pause()
+    wf(t.p("x.txt"), "v2 non envoyée"); wf(t.p("nouveau.txt"), "nouveau")
+    API.revoke_client(SVC.token)
+    SVC.resume()
+    for _ in range(40):
+        if SVC.status().get("state") == "error":
+            break
+        time.sleep(0.25)
+    s = SVC.status()
+    t.check(s.get("error_kind") == "auth_expired", f"status error / auth_expired ({s.get('state')}, {s.get('error_kind')})")
+    ops = SVC.ops()
+    t.check(len([o for o in ops if o.get("state") != "failed"]) >= 2, f"changes still queued ({[o.get('state') for o in ops]})")
+    t.check(rf(t.p("x.txt")) == "v2 non envoyée", "local content kept")
+    # The user signs in again: new account, same database.
+    SVC.stop(); SVC.start(token=TOK2); SVC.kick(); SVC.settle()
+    t.check(API.content(API.meta(t.r("x.txt"))["id"]) == "v2 non envoyée".encode() and API.meta(t.r("nouveau.txt")),
+            "after signing in again: everything sent")
+    t.same_tree()
+
+
+# -------------------------------------------------------------------------------------------- main
+def main():
+    global API, SVC, RUN, DEFAULT_ROUTE, PROXY
+    API = Api(TOK_API)
+    SVC = Service()
+    PROXY = FaultProxy(API.base)
+    DEFAULT_ROUTE = subprocess.run(["ip", "route", "show", "default"], capture_output=True, text=True).stdout.strip()
+    only = [x for x in os.environ.get("EDGE_ONLY", "").split(",") if x]
+    chosen = [s for s in SCENARIOS if not only or any(s["id"].startswith(o) for o in only)]
+    # AU-01 revokes the service's OAuth client: always last.
+    chosen.sort(key=lambda s: s["id"] == "EDGE-AU-01")
+    # twake-core evicts the cache when less than 1 GB is free: stay above it in normal operation.
+    for d, size in ((DATA, "1300m"), (CACHE, "1300m")):
+        os.makedirs(d, exist_ok=True)
+        subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={size},mode=700", "tmpfs", d], check=True)
+    os.makedirs(MNT, exist_ok=True)
+    RUN = f"edge-{time.strftime('%Y%m%d-%H%M%S')}"
+    run_id = API.mkdir(ROOT_ID, RUN)
+    env = dict(os.environ, TWAKE_TOKEN_FILE=TOK)
+    subprocess.run(["twake-sync", "--data-dir", DATA, "--cache-dir", CACHE, "sync"], env=env, check=True,
+                   capture_output=True)
+    SVC.start()
+    results = []
+    for s in chosen:
+        t = Ctx(s["id"])
+        print(f"\n=== {s['id']} [{s['risk']}] {s['title']} ===", flush=True)
+        t0 = time.time()
+        err = None
+        try:
+            if not SVC.alive():
+                SVC.start()
+            try:
+                SVC.resume()
+            except Exception:
+                pass
+            os.mkdir(t.local)
+            SVC.settle()
+            t.id = xattr(t.local, "id")
+            s["fn"](t)
+        except Exception as e:  # noqa: BLE001 - a scenario error is a failure, the run goes on
+            err = f"{type(e).__name__}: {e}"
+            traceback.print_exc()
+            t.checks.append((False, "exception: " + err))
+            subprocess.run(["tc", "qdisc", "del", "dev", "eth0", "root"], capture_output=True)
+            if subprocess.run(["ip", "link", "show", "eth0"], capture_output=True, text=True).stdout.find("state DOWN") >= 0:
+                net(True)
+        ok = all(c for c, _ in t.checks) and t.checks
+        verdict = ("XPASS" if ok else "XFAIL") if s["xfail"] else ("PASS" if ok else "FAIL")
+        dt = time.time() - t0
+        print(f"{verdict:5} {s['id']} {s['title']} ({dt:.1f} s)" + (f"  [{s['xfail']}]" if s["xfail"] else ""), flush=True)
+        results.append({"id": s["id"], "risk": s["risk"], "title": s["title"], "tags": s["tags"], "verdict": verdict,
+                        "seconds": round(dt, 1), "xfail": s["xfail"],
+                        "failed_checks": [w for c, w in t.checks if not c]})
+    SVC.stop()
+    if os.environ.get("EDGE_KEEP") != "1":
+        try:
+            API.destroy(run_id)
+            API.empty_trash()
+        except Exception as e:  # noqa: BLE001
+            print("cleanup:", e)
+    json.dump({"run": RUN, "results": results}, open(f"{OUT}/edge-results.json", "w"), ensure_ascii=False, indent=1)
+    print("\n| id | risk | verdict | s |\n|---|---|---|---|")
+    for r in results:
+        print(f"| {r['id']} | {r['risk']} | {r['verdict']} | {r['seconds']} |")
+    n = {v: sum(r["verdict"] == v for r in results) for v in ("PASS", "FAIL", "XFAIL", "XPASS")}
+    print(f"\n=== edge: {n['PASS']} passed, {n['FAIL']} failed, {n['XFAIL']} known failures, {n['XPASS']} unexpected passes ===")
+    for d in (DATA, CACHE):
+        subprocess.run(["umount", "-l", d], capture_output=True)
+    return n["FAIL"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

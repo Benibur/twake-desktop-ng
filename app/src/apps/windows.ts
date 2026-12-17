@@ -14,13 +14,14 @@
 //    after the service has sent the changes made offline).
 //  - Drive window: one style rule hides Drive's own « Installez Twake Drive pour ordinateur » banner (G.5).
 //  - Office documents opened from Drive (`#/onlyoffice/<id>`) open in Twake Desktop NG's editor (src/office).
-import { BaseWindow, clipboard, Menu, net, session, WebContentsView } from 'electron';
+import { BaseWindow, BrowserWindow, clipboard, Menu, nativeImage, net, session, WebContentsView } from 'electron';
 import { Readable } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DocsIndex, ResponseCache } from './cache';
-import { DriveOffline, isWrite, mountFiles, worthKeeping } from './drive-offline';
-import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem, WriteAction } from './drive-offline';
+import { DriveOffline, fileSource, isWrite, mountFiles, worthKeeping } from './drive-offline';
+import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, WriteAction } from './drive-offline';
+import { APP_PACKAGE_MAX_BYTES, appFilesOf, contentTypeOf } from './prefetch';
 import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, spaceHosts } from './hosts';
 import type { SpaceHosts } from './hosts';
 
@@ -41,7 +42,9 @@ export interface AppWindowsDeps {
   userData: string;
   distMain: string;
   /** Sync service: JSON-RPC call (tree.list, item.info, status) and whether it answers. */
-  rpc: (method: 'tree.list' | 'item.info' | 'status', params: Record<string, unknown>) => Promise<unknown>;
+  rpc: (method: 'tree.list' | 'item.info' | 'status' | 'files.query', params: Record<string, unknown>) => Promise<unknown>;
+  /** Request to the space with the device's OAuth token (ADR 015), e.g. `/apps/drive`; never given to a page. */
+  apiFetch?: (path: string, init?: RequestInit) => Promise<Response>;
   serviceConnected: () => boolean;
   mountPoint: () => string;
   /** Opens a document in the office editor of Twake Desktop NG. */
@@ -54,7 +57,14 @@ export interface AppWindowsDeps {
   test: boolean;
 }
 
-type BandKind = 'hidden' | 'offline' | 'notice' | 'saved' | 'online' | 'updated' | 'needs-network';
+export interface PrefetchResult {
+  /** The Drive window can start offline (page kept). */
+  done: boolean; version?: string; newVersion?: boolean; files?: number; bytes?: number; skipped?: number; pruned?: number;
+  /** Hidden visit: 'ok', why it could not be done, or null (not needed). */
+  visited?: string | null; ms?: number; error?: string;
+}
+
+type BandKind ='hidden' | 'offline' | 'notice' | 'saved' | 'online' | 'updated' | 'needs-network';
 interface Band { kind: BandKind; text: string }
 
 const BAND_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
@@ -231,6 +241,12 @@ export class AppWindows {
       space: s, driveOrigin: appUrl(s, 'drive').replace(/\/$/, ''),
       cache: new ResponseCache(dir), docs: new DocsIndex(path.join(dir, 'docs.json')),
       service: this.offlineService(), files: mountFiles(() => this.d.mountPoint()), notice: n => this.notice(n), log: this.d.log,
+      thumbnail: async (p, width) => {
+        // PNG and JPEG decoders of Chromium (every OS); the content is read from the Twake Drive folder.
+        const img = nativeImage.createFromBuffer(await fs.promises.readFile(p));
+        if (img.isEmpty()) return null;
+        return (img.getSize().width > width ? img.resize({ width, quality: 'good' }) : img).toJPEG(80);
+      },
     });
     return this.drive;
   }
@@ -249,9 +265,12 @@ export class AppWindows {
         if (it && !it.local_path) it.local_path = path.join(d.mountPoint(), ...it.path.split('/').filter(Boolean));
         return it;
       },
-      content: async it => {
-        const p = (it as ServiceItem & { local_path?: string }).local_path || path.join(d.mountPoint(), ...it.path.split('/').filter(Boolean));
-        return fs.promises.readFile(p);
+      // Streamed from the Twake Drive folder (FUSE, Cloud Files), never read whole in memory.
+      content: async it => fileSource(it.local_path || path.join(d.mountPoint(), ...it.path.split('/').filter(Boolean))),
+      query: async (q: ServiceQuery) => {
+        if (!d.serviceConnected()) return null;
+        // A service without files.query (twake-vfs before it adds it): -32601, the kept answers are used.
+        try { return await d.rpc('files.query', { ...q }) as ServiceItem[]; } catch { return null; }
       },
     };
   }
@@ -271,7 +290,13 @@ export class AppWindows {
     try {
       const res = await this.passThrough(req);
       this.stats.passed++;
-      if (forDrive && res.status === 200 && (slug === 'drive' || req.method === 'POST' || worthKeeping(u.pathname) || u.pathname.startsWith('/files/'))) {
+      // Tests: what Drive asks online (the e2e checks which views it reads, and how).
+      if (forDrive && this.d.test) this.d.log('apps-online-request', { method: req.method, host: u.host, path: u.pathname, search: u.search.slice(0, 300), status: res.status, ...(body ? { body: body.slice(0, 2000) } : {}) });
+      // Contents of files (downloads, previews) are never copied: they stream to the page untouched (a large video
+      // would otherwise be held whole in memory for nothing). JSON answers about files are kept (documents).
+      const contents = /^\/files\/downloads?\//.test(u.pathname)
+        || (slug === '' && u.pathname.startsWith('/files/') && !worthKeeping(u.pathname) && !/json/.test(res.headers.get('content-type') ?? ''));
+      if (forDrive && res.status === 200 && !contents && (slug === 'drive' || req.method === 'POST' || worthKeeping(u.pathname) || u.pathname.startsWith('/files/'))) {
         const copy = res.clone();
         void copy.arrayBuffer().then(buf => {
           this.driveOffline(s!).record({ method: req.method, url: req.url, headers: {}, body }, { status: res.status, headers: res.headers }, Buffer.from(buf));
@@ -362,13 +387,105 @@ export class AppWindows {
     this.draining = false;
   }
 
+  // ------------------------------------------------------------ prefetch: Drive usable offline without a first visit
+  private prefetching: Promise<PrefetchResult> | null = null;
+
+  /** Prepares the Drive window for offline use in the background, while online (at start, after the login, at
+   *  network return): the files of the current version of Drive (its package, bounded), then, if the page is not
+   *  kept yet or the version changed, a hidden visit of Drive with the web session (the page rendered by the
+   *  platform and the first answers it needs: settings, applications, sharings, recent files, favourites…). Nothing
+   *  is done when the kept version is the current one. */
+  prefetchDrive(reason: string): Promise<PrefetchResult> {
+    this.prefetching ??= this.doPrefetch(reason)
+      .catch(e => { this.d.log('apps-prefetch-failed', { reason, error: String(e) }); return { done: false, error: String(e) }; })
+      .finally(() => { this.prefetching = null; });
+    return this.prefetching;
+  }
+
+  private async doPrefetch(reason: string): Promise<PrefetchResult> {
+    const s = this.space();
+    if (!s || this.offline || !this.d.apiFetch) return { done: false, error: !s ? 'no account' : this.offline ? 'offline' : 'no API access' };
+    const t0 = Date.now();
+    const drive = this.driveOffline(s);
+    const origin = appUrl(s, 'drive').replace(/\/$/, '');
+    const markerFile = path.join(drive.cache.dir, 'prefetch.json');
+    let marker: { version?: string; files?: number; bytes?: number; at?: number } = {};
+    try { marker = JSON.parse(fs.readFileSync(markerFile, 'utf8')); } catch { /* first time */ }
+    const r = await this.d.apiFetch('/apps/drive');
+    if (!r.ok) throw new Error(`GET /apps/drive: HTTP ${r.status}`);
+    const version = String(((await r.json()) as { data?: { attributes?: { version?: string } } }).data?.attributes?.version ?? '');
+    if (!version) throw new Error('no version for Drive');
+    const newVersion = marker.version !== version;
+    let files = marker.files ?? 0, bytes = marker.bytes ?? 0, skipped = 0;
+    const kept = new Set<string>();
+    if (newVersion) {
+      // The package: a redirect to the registry (public address, no token sent there), or the archive itself.
+      let res = await this.d.apiFetch(`/apps/drive/download/${encodeURIComponent(version)}`, { redirect: 'manual' });
+      const loc = res.headers.get('location');
+      if (res.status >= 300 && res.status < 400 && loc) res = await fetch(new URL(loc, s.origin), { signal: AbortSignal.timeout(300_000) });
+      if (!res.ok) throw new Error(`Drive package: HTTP ${res.status}`);
+      const announced = Number(res.headers.get('content-length') ?? 0);
+      if (announced > APP_PACKAGE_MAX_BYTES) throw new Error(`Drive package too large (${announced} bytes)`);
+      const pkg = Buffer.from(await res.arrayBuffer());
+      if (pkg.length > APP_PACKAGE_MAX_BYTES) throw new Error(`Drive package too large (${pkg.length} bytes)`);
+      const r2 = appFilesOf(pkg);
+      for (const f of r2.files) {
+        const url = `${origin}/${f.path}`;
+        drive.cache.put('GET', url, '', { status: 200, headers: { 'content-type': contentTypeOf(f.path) } }, f.data);
+        kept.add(url);
+      }
+      ({ bytes, skipped } = r2);
+      files = r2.files.length;
+    }
+    // The page and the first answers: by a hidden visit, unless the Drive window is open (it keeps them itself).
+    let visited: string | null = null;
+    if ((newVersion || !drive.hasShell()) && !this.wins.get('drive')) visited = await this.visitDrive(s);
+    // Files of an older version: removed once the new page is kept (until then, the old page still needs them).
+    let pruned = 0;
+    if (newVersion && (visited === 'ok' || this.wins.get('drive'))) {
+      pruned = drive.cache.prune(u => u.startsWith(`${origin}/`) && /^\/(static|assets|favicons)\//.test(new URL(u).pathname) && !kept.has(u.split('?')[0]));
+    }
+    const done = drive.hasShell();
+    if (done || newVersion) fs.writeFileSync(markerFile, JSON.stringify({ version, files, bytes, at: Date.now(), shell: done }), { mode: 0o600 });
+    const result: PrefetchResult = { done, version, newVersion, files, bytes, skipped, pruned, visited, ms: Date.now() - t0 };
+    this.d.log('apps-prefetch', { reason, ...result });
+    return result;
+  }
+
+  /** Hidden visit of Drive (same partition, so the same web session, interception and copies as the window): the
+   *  page, then its main views, so that their answers are kept. 'ok', or why it could not be done. */
+  private async visitDrive(s: SpaceHosts): Promise<string> {
+    const home = appUrl(s, 'drive');
+    const w = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: {
+      partition: APPS_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+      preload: path.join(this.d.distMain, 'apps-preload.cjs') } });
+    const wc = w.webContents;
+    wc.setAudioMuted(true);
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    try {
+      await wc.loadURL(home).catch(() => { /* checked below */ });
+      if (!wc.getURL().startsWith(home)) return wc.getURL().includes('/auth/login') ? 'no web session' : 'not loaded';
+      await new Promise(r => setTimeout(r, 5000));
+      for (const v of ['recent', 'sharings', 'favorites', 'folder']) {
+        if (this.offline || w.isDestroyed()) return 'interrupted';
+        await wc.executeJavaScript(`location.hash = '#/${v}'; true`).catch(() => {});
+        await new Promise(r => setTimeout(r, 2500));
+      }
+      return 'ok';
+    } finally { if (!w.isDestroyed()) w.destroy(); }
+  }
+
   private async local(s: SpaceHosts, req: GlobalRequest, body?: string): Promise<GlobalResponse> {
     const drive = this.driveOffline(s);
     const headers: Record<string, string> = {};
     req.headers.forEach((v, k) => { headers[k] = v; });
-    const raw = body !== undefined || req.method === 'GET' || req.method === 'HEAD' ? null : Buffer.from(await req.arrayBuffer().catch(() => new ArrayBuffer(0)));
-    const plain: PlainRequest = { method: req.method, url: req.url, headers, body: body ?? (raw && raw.length < 1 << 20 ? raw.toString('utf8') : ''), raw: raw ?? undefined };
     const u = new URL(req.url);
+    // Uploads (new file, new version) are streamed to the Twake Drive folder: the body is never held in memory.
+    const upload = (req.method === 'POST' && /^\/files\/[^/]*$/.test(u.pathname) && u.searchParams.get('Type') === 'file')
+      || (req.method === 'PUT' && /^\/files\/[^/_][^/]*$/.test(u.pathname));
+    const stream = upload && body === undefined && req.body ? Readable.fromWeb(req.body as unknown as import('node:stream/web').ReadableStream) : undefined;
+    const raw = stream || body !== undefined || req.method === 'GET' || req.method === 'HEAD' ? null : Buffer.from(await req.arrayBuffer().catch(() => new ArrayBuffer(0)));
+    const plain: PlainRequest = { method: req.method, url: req.url, headers, body: body ?? (raw && raw.length < 1 << 20 ? raw.toString('utf8') : ''), raw: raw ?? undefined, stream };
     // Drive never opened online on this computer: no application shell to show.
     if (u.origin === appUrl(s, 'drive').replace(/\/$/, '') && req.method === 'GET' && !drive.hasShell()) {
       const w = this.wins.get('drive');
@@ -380,7 +497,13 @@ export class AppWindows {
     this.d.log('drive-offline-answer', { method: req.method, host: u.host, path: u.pathname, status: r.status });
     const w = this.wins.get('drive');
     if (w && !w.servedOffline) { w.servedOffline = true; if (w.bandState.kind === 'hidden') w.setBand(this.restingBand(w)); }
-    return new Response(r.status === 204 || req.method === 'HEAD' ? null : (typeof r.body === 'string' ? r.body : new Uint8Array(r.body)), { status: r.status, headers: r.headers });
+    // A request body nobody read (refused upload): dropped without reading it (Electron would load it whole).
+    if (stream && !stream.readableEnded) stream.destroy();
+    const out = r.status === 204 || req.method === 'HEAD' ? null
+      : typeof r.body === 'string' ? r.body
+        : Buffer.isBuffer(r.body) ? new Uint8Array(r.body)
+          : Readable.toWeb(r.body) as unknown as ReadableStream;
+    return new Response(out, { status: r.status, headers: r.headers });
   }
 
   private notice(n: Notice) {
@@ -433,6 +556,8 @@ export class AppWindows {
     } else {
       this.stopProbe();
       for (const w of this.wins.values()) this.networkBack(w);
+      // A new version of Drive may have been installed meanwhile (one light request when it was not).
+      if (!this.d.test) setTimeout(() => { if (!this.offline) void this.prefetchDrive('network-back'); }, 30_000).unref?.();
     }
   }
 
@@ -627,6 +752,24 @@ export class AppWindows {
         return true;
       },
       band: (slug: string) => this.wins.get(slug)?.bandState ?? null,
+      prefetch: (reason = 'test') => this.prefetchDrive(reason),
+      /** Files of this computer given to a file field of the page, as a file picker does (DevTools protocol). */
+      setFiles: async (slug: string, selector: string, files: string[]) => {
+        const wc = this.wins.get(slug)?.wc;
+        if (!wc) return false;
+        const dbg = wc.debugger;
+        const attached = dbg.isAttached();
+        if (!attached) dbg.attach('1.3');
+        try {
+          const { root } = await dbg.sendCommand('DOM.getDocument', { depth: 0 }) as { root: { nodeId: number } };
+          const { nodeId } = await dbg.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector }) as { nodeId: number };
+          if (!nodeId) return false;
+          await dbg.sendCommand('DOM.setFileInputFiles', { nodeId, files });
+          return true;
+        } finally { if (!attached) dbg.detach(); }
+      },
+      /** Main process memory (MB): uploads and downloads must not hold whole files. */
+      memory: () => { const m = process.memoryUsage(); return { rss: Math.round(m.rss / 1e6), heap: Math.round(m.heapUsed / 1e6), external: Math.round(m.external / 1e6), arrayBuffers: Math.round(m.arrayBuffers / 1e6) }; },
       close: (slug: string) => { this.wins.get(slug)?.base.close(); return true; },
     };
   }

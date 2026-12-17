@@ -91,11 +91,45 @@ pub struct FileDoc {
     /// Directories always have it; files only with `include_file_path=true`.
     #[serde(default)]
     pub path: Option<String>,
+    /// Only `cozyMetadata.favorite` is requested (changes feed `fields`): the Drive window
+    /// offline answers the favourites view from it (lot 8).
+    #[serde(
+        rename = "cozyMetadata",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cozy_metadata: Option<CozyMetadata>,
+    /// References to other documents (sharings, applications, albums…): the Drive window
+    /// offline answers the sharings view and `referenced_by` queries from it (lot 8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referenced_by: Option<Vec<DocRef>>,
+}
+
+/// The part of `cozyMetadata` kept by the client.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct CozyMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<bool>,
+}
+
+/// A reference of `referenced_by` (`{"type": "io.cozy.sharings", "id": "…"}`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DocRef {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: String,
 }
 
 impl FileDoc {
     pub fn is_dir(&self) -> bool {
         self.kind.as_deref() == Some("directory")
+    }
+    /// Marked as a favourite in Twake Drive.
+    pub fn is_favorite(&self) -> bool {
+        self.cozy_metadata
+            .as_ref()
+            .and_then(|m| m.favorite)
+            .unwrap_or(false)
     }
     /// In the trash: trashed file, the trash dir itself, or a directory below it.
     pub fn is_in_trash(&self) -> bool {

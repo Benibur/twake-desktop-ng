@@ -99,7 +99,7 @@ par le même x2t : enregistrer en local ne dégrade pas plus que l'enregistremen
 |---|---|---|
 | web-apps (3 éditeurs `main`, sans aide, mobile, embed, pdf, visio, monaco) | 80 Mo | 18 Mo |
 | sdkjs (word, cell, slide, common) | 123 Mo | 68 Mo |
-| polices (celles du DS : **à remplacer**, voir § 5) | 165 Mo | 96 Mo |
+| polices (celles du DS : **à remplacer**, voir § 5 ; jeu libre de l'application depuis le 2026-12-16 : 27 Mo, 16 Mo zippé) | 165 Mo | 96 Mo |
 | dictionnaires fr_FR + en_US | 3 Mo | 1 Mo |
 | x2t.wasm | 38 Mo | 7 Mo (brotli) |
 | **Total** | **~410 Mo** | **~190 Mo** |
@@ -156,6 +156,9 @@ plutôt qu'embarquée, et `sdk-all.js` et `sdk-all-min.js` sont nécessaires tou
   équivalentes métriques (Carlito ↔ Calibri, Caladea ↔ Cambria, Liberation ↔ Arial/Times/Courier), puis
   régénérer `AllFonts.js`, `font_selection.bin` et `fonts/` avec l'outil `allfontsgen` du DS
   (`server/tools/allfontsgen`), dans la CI.
+  **Fait le 2026-12-16** dans l'application : jeu libre tiré d'`ONLYOFFICE/core-fonts` (Liberation, Carlito,
+  Caladea, DejaVu, Noto…), index régénéré par `allfontsgen` compilé par nous (`bin/build fonts`, `infra/fonts`), livré
+  dans `resources/fonts` ; voir `app/README-office.md` § 3 bis.
 
 ## 6. Verdict et effort restant
 

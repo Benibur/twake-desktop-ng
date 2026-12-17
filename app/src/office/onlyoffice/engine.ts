@@ -7,7 +7,8 @@
 // URL layout of oo://
 //   oo://app/local/<file>                       host pages (online editor), from dist/office/web
 //   oo://b-<build>/local/<file>                 host pages (local editor): same origin as the editor frame
-//   oo://b-<build>/(web-apps|sdkjs|fonts|dictionaries)/…   editor assets of that build (cache, fetch-through)
+//   oo://b-<build>/(web-apps|sdkjs|fonts|dictionaries)/…   editor assets of that build (cache, fetch-through);
+//                                                          fonts, AllFonts.js and font thumbnails from the app's font pack
 //   oo://b-<build>/doc/<key>/Editor.bin|media/<name>        documents converted by x2t
 //   POST oo://b-<build>/upload/<key>            image insertion (stored as media/<name>, like the DS)
 import { protocol as electronProtocol } from 'electron';
@@ -15,6 +16,8 @@ import type { Protocol } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Converter, EditorBuild, LocalDocument, OfficeEngine, OnlineConfig, PrefetchResult } from '../engine';
+import type { FontPack } from '../fonts';
+import { isFontAsset } from '../fonts';
 import { AssetCache, assetPath } from './assets';
 import type { Fetcher } from './assets';
 import { internalFormatOf } from './format';
@@ -49,6 +52,7 @@ export interface OnlyOfficeOptions {
   fetcher: Fetcher;                // net.fetch
   converter: Converter;
   isOnline: () => boolean;         // fetch-through allowed
+  fonts?: FontPack | null;         // the app's free font pack: replaces the server's fonts (AllFonts.js, fonts/, thumbnails)
   log: (e: string, d?: Record<string, unknown>) => void;
 }
 
@@ -58,7 +62,9 @@ export class OnlyOfficeEngine implements OfficeEngine {
   readonly licenseNotice = 'Éditeur basé sur ONLYOFFICE Docs (© Ascensio System SIA), logiciel libre sous licence GNU AGPL v3 avec '
     + 'conditions supplémentaires (section 7). Twake Desktop NG utilise les éditeurs non modifiés, fournis par le serveur '
     + 'OnlyOffice de votre plateforme Twake. Code source et licence : https://github.com/ONLYOFFICE/web-apps, '
-    + 'https://github.com/ONLYOFFICE/sdkjs. ONLYOFFICE est une marque d\'Ascensio System SIA ; aucun droit sur la marque n\'est concédé.';
+    + 'https://github.com/ONLYOFFICE/sdkjs. ONLYOFFICE est une marque d\'Ascensio System SIA ; aucun droit sur la marque n\'est concédé. '
+    + 'Polices de l\'éditeur local : polices libres livrées avec Twake Desktop NG (Liberation, Carlito, Caladea, DejaVu, Noto…), '
+    + 'licences dans le fichier fonts/NOTICE.md des ressources de l\'application.';
   readonly scheme = SCHEME;
   readonly editorFrameName = 'frameEditor';
   readonly extractExpression = '((window.Asc && Asc.editor) || window.editor || window.editorCell).asc_nativeGetFile()';
@@ -68,7 +74,7 @@ export class OnlyOfficeEngine implements OfficeEngine {
   private builds = new Map<string, EditorBuild>(); // host -> build
 
   constructor(private readonly o: OnlyOfficeOptions) {
-    this.assets = new AssetCache(o.cacheRoot, o.fetcher, o.log);
+    this.assets = new AssetCache(o.cacheRoot, o.fetcher, o.log, !!o.fonts);
     this.converter = o.converter;
   }
 
@@ -132,8 +138,10 @@ export class OnlyOfficeEngine implements OfficeEngine {
     const build = this.builds.get(url.host);
     const rel = assetPath(url.pathname);
     if (!build || !rel) { this.o.log('oo-403', { url: request.url.slice(0, 200) }); return respond('forbidden', 'text/plain', 403); }
-    let body = await this.assets.read(build, rel, this.o.isOnline());
+    // Fonts: from the app's pack only (never the server's, which may hold non-redistributable fonts).
+    let body = this.o.fonts && isFontAsset(rel) ? await this.o.fonts.read(rel) : await this.assets.read(build, rel, this.o.isOnline());
     if (!body) return respond('not found', 'text/plain', 404);
+    if (this.o.fonts && rel.startsWith('fonts/')) this.o.log('office-font', { file: rel.slice(6) }); // which fonts a document uses
     if (/^web-apps\/apps\/[a-z]+editor\/main\/index(_loader)?\.html$/.test(rel)) {
       // The only change to the editor: our fake document server is loaded before sdkjs (window.io).
       body = Buffer.from(body.toString('utf8').replace('<head>', '<head><script src="/local/fake-io.js"></script>'));

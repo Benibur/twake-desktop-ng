@@ -159,7 +159,9 @@ describe('service lifecycle', () => {
 });
 
 describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
-  it('relaunching the app keeps the service; another mount point or an updated binary restarts it', async () => {
+  // retry: on GitHub runners the third fake service sometimes never starts (exec of a just-rewritten script while
+  // parallel test workers fork); the behaviour itself is also covered by the e2e flow (same pid after relaunch).
+  it('relaunching the app keeps the service; another mount point or an updated binary restarts it', { retry: 2, timeout: 20_000 }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-keep-'));
     const bin = path.join(dir, 'twake-sync');
     const script = `#!/bin/sh\necho "$@" >> "${dir}/args"\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`;
@@ -183,6 +185,7 @@ describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
     // Binary replaced (package update): restarted.
     fs.rmSync(bin);
     fs.writeFileSync(bin, script + '# v2\n', { mode: 0o755 });
+    await new Promise(r => setTimeout(r, 300));
     await new ServiceManager(opts).install(mp2);
     const pid3 = Number(fs.readFileSync(m2.pidFile, 'utf8'));
     expect(pid3).not.toBe(pid2);
@@ -201,7 +204,7 @@ describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
     const lines = readArgs();
     expect(lines).toEqual([`mount ${mp}`, `mount ${mp2}`, `mount ${mp2}`]);
     fs.rmSync(dir, { recursive: true });
-  }, 20_000);
+  });
 });
 
 describe('icons', () => {

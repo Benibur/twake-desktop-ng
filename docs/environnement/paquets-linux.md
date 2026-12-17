@@ -23,8 +23,13 @@ _2026-12-15 — statut : proposé, en attente de validation par Ben. Décisions 
 - Étapes : `cargo build --release -p twake-sync` (binaire réduit par `strip`) → `pnpm install --frozen-lockfile`
   → `pnpm build` → icônes PNG dessinées par le code de l'application (`app/scripts/make-icons.mjs`, aucun
   binaire dans le dépôt) → electron-builder (`app/electron-builder.config.cjs`).
-- Version : `0.1.<aaMMjjHHmm UTC>` par défaut (toujours croissante) ; `--version` pour la fixer. Le commit, l'état
-  « modifié » et la présence du jeton sont dans `build-info.json`.
+- Version (décision 5.6, ADR 024) : `aa.MMjj.HHmm` en UTC par défaut, **zéros de tête enlevés** (`26.1216.2130` pour le
+  16/12/2026 à 21 h 30, `26.105.930` pour le 5 janvier à 9 h 30 : semver interdit les zéros de tête, l'ordre reste le
+  même) ; `bin/build version` l'affiche, `--version` la fixe (refusée si elle a des zéros de tête ou une partie
+  > 65535, limite des numéros de version de Windows). Toujours croissante, et **plus grande que les anciennes
+  `0.1.<aaMMjjHHmm>`** (majeure 26 > 0) pour semver (electron-updater), dpkg et rpm : les versions de test déjà
+  installées se mettent à jour normalement. Le commit, l'état « modifié » et la présence du jeton sont dans
+  `build-info.json`.
 
 ## Contenu des paquets
 
@@ -35,7 +40,7 @@ _2026-12-15 — statut : proposé, en attente de validation par Ben. Décisions 
 | Unité `systemd --user` | `/usr/lib/systemd/user/twake-sync.service` (non activée) | `resources/systemd/twake-sync.service` |
 | Entrée de bureau, icônes | `/usr/share/applications/twake-desktop-ng.desktop`, `hicolor` 16 à 512 px | intégrées |
 | Extension Nautilus et emblèmes | `/usr/share/nautilus-python/extensions/twake_desktop_ng.py`, `/usr/share/icons/hicolor/scalable/emblems/twake-*.svg` (recommandé : `python3-nautilus`) | — |
-| Éditeur Office hors ligne | `resources/x2t` (x2t-wasm, téléchargé par `bin/build`) ; entrée de bureau associée aux docx, xlsx, pptx (« Ouvrir avec ») | idem |
+| Éditeur Office hors ligne | `resources/x2t` (x2t-wasm, téléchargé par `bin/build`), `resources/fonts` (polices libres et leurs licences, `NOTICE.md` ; construites par `bin/build fonts` au besoin) ; entrée de bureau associée aux docx, xlsx, pptx (« Ouvrir avec ») | idem |
 | Dépendances | defaults d'Electron + `fuse3` (+ `libsecret`) ; recommandés : `libappindicator3-1`, `gnome-keyring` | `fusermount3` (runtime statique, pas de `libfuse2`) |
 | Bac à sable Chromium | profil AppArmor (Ubuntu 24.04+) installé par le script de post-installation | `--no-sandbox` ajouté seulement si les espaces de noms sont interdits |
 

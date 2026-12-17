@@ -1,9 +1,9 @@
 //! Read-only views of the store for the UI (JSON-RPC `tree.list`, `cache.list`, status
 //! figures): folder sizes and offline state, largest cached files, pinned bytes.
 
-use crate::store::{Node, Store, V_TRASHED};
-use crate::{Result, TRASH_DIR_ID};
-use rusqlite::params;
+use crate::store::{NODE_COLS, Node, Store, V_TRASHED};
+use crate::{PERSONAL_FEED, ROOT_DIR_ID, Result, TRASH_DIR_ID};
+use rusqlite::{OptionalExtension, params};
 
 /// Aggregates of a subtree (visible items only).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -43,6 +43,42 @@ pub(crate) struct StatsMemo {
 /// Entries kept at most (one per folder listed; cleared when full).
 const STATS_MEMO_MAX: usize = 50_000;
 
+/// Lists of the Drive window offline (`files.query`, lot 8): the views of Twake Drive that are
+/// not a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesView {
+    /// Files of the personal drive, most recently modified first (`updated_at`, or the local
+    /// edit).
+    Recent,
+    /// Files and folders marked as favourites (`cozyMetadata.favorite`).
+    Favorites,
+    /// Items with references (`referenced_by`), optionally of one type (`io.cozy.sharings`:
+    /// shared folders and files).
+    Referenced,
+}
+
+impl std::str::FromStr for FilesView {
+    type Err = crate::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "recent" => Ok(Self::Recent),
+            "favorites" => Ok(Self::Favorites),
+            "referenced" => Ok(Self::Referenced),
+            other => Err(crate::Error::Other(format!(
+                "unknown view {other:?} (recent | favorites | referenced)"
+            ))),
+        }
+    }
+}
+
+/// Attributes kept from the server documents for the Drive window (`file_meta`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FileMeta {
+    pub favorite: bool,
+    /// `referenced_by` as the server sent it (JSON array), empty when none.
+    pub referenced_by: Vec<serde_json::Value>,
+}
+
 impl Store {
     fn stats_memo_key(&self) -> Result<(i64, u64)> {
         let v: i64 = self
@@ -50,6 +86,96 @@ impl Store {
             .prepare_cached("PRAGMA data_version")?
             .query_row([], |r| r.get(0))?;
         Ok((v, self.conn.total_changes()))
+    }
+
+    /// Favourite flag and references of item `id` (`tree.list`, `item.info`, `files.query`).
+    pub fn file_meta(&self, id: &str) -> Result<FileMeta> {
+        let row: Option<(bool, Option<String>)> = self
+            .conn
+            .prepare_cached("SELECT favorite, refs FROM file_meta WHERE id = ?1")?
+            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((favorite, refs)) = row else {
+            return Ok(FileMeta::default());
+        };
+        let referenced_by = refs
+            .and_then(|j| serde_json::from_str::<Vec<serde_json::Value>>(&j).ok())
+            .unwrap_or_default();
+        Ok(FileMeta {
+            favorite,
+            referenced_by,
+        })
+    }
+
+    /// Is `n` shown in the personal drive (every ancestor up to the root visible and not in
+    /// the trash)? Items of shared drives and local-only folders are not.
+    fn in_personal_tree(&self, n: &Node) -> Result<bool> {
+        if n.feed != PERSONAL_FEED || n.trashed || n.id.starts_with("local.") {
+            return Ok(false);
+        }
+        let mut pid = n.parent_id.clone();
+        let mut guard = 0;
+        while let Some(p) = pid {
+            if p == ROOT_DIR_ID {
+                return Ok(true);
+            }
+            if p == TRASH_DIR_ID || guard > 4096 {
+                return Ok(false);
+            }
+            match self.node_by_id(&p)? {
+                Some(d) if !d.trashed && !d.id.starts_with("local.") => pid = d.parent_id,
+                _ => return Ok(false),
+            }
+            guard += 1;
+        }
+        Ok(false)
+    }
+
+    /// Items of a view of the Drive window (see [`FilesView`]), at most `limit` after skipping
+    /// `offset` of them. `ref_type` restricts `Referenced` to one type of reference.
+    pub fn files_view(
+        &self,
+        view: FilesView,
+        ref_type: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<Node>> {
+        let sql = match view {
+            FilesView::Recent => format!(
+                "SELECT {NODE_COLS} FROM nodes WHERE kind = 'file' AND {V_TRASHED} = 0 \
+                 AND feed = ?1 ORDER BY coalesce(l_mtime, mtime) DESC, id"
+            ),
+            FilesView::Favorites => format!(
+                "SELECT {NODE_COLS} FROM nodes WHERE {V_TRASHED} = 0 AND feed = ?1 \
+                 AND id IN (SELECT id FROM file_meta WHERE favorite = 1) ORDER BY vis_name, id"
+            ),
+            FilesView::Referenced => format!(
+                "SELECT {NODE_COLS} FROM nodes WHERE {V_TRASHED} = 0 AND feed = ?1 \
+                 AND id IN (SELECT id FROM file_meta WHERE refs IS NOT NULL) ORDER BY vis_name, id"
+            ),
+        };
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let mut rows = st.query(params![PERSONAL_FEED])?;
+        let (mut out, mut skipped) = (Vec::new(), 0);
+        while out.len() < limit {
+            let Some(r) = rows.next()? else { break };
+            let n = Node::from_row(r)?;
+            if !self.in_personal_tree(&n)? {
+                continue;
+            }
+            if let Some(t) = ref_type {
+                let m = self.file_meta(&n.id)?;
+                if !m.referenced_by.iter().any(|x| x["type"] == t) {
+                    continue;
+                }
+            }
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            out.push(n);
+        }
+        Ok(out)
     }
 
     /// Sizes and offline state of the subtree rooted at `id`.
@@ -215,6 +341,68 @@ mod tests {
         let mut p: crate::model::ChangesPage = serde_json::from_value(json).unwrap();
         p.fill_ids();
         p
+    }
+
+    #[test]
+    fn drive_window_views() {
+        use crate::views::FilesView;
+        let mut s = Store::open_in_memory().unwrap();
+        let docs = serde_json::json!({"last_seq": "9-x", "pending": 0, "results": [
+            {"id": "d1", "seq": "1-x", "changes": [{"rev": "1-a"}], "doc": {"_id": "d1", "_rev": "1-a", "type": "directory", "name": "Projets", "dir_id": "io.cozy.files.root-dir", "path": "/Projets",
+              "referenced_by": [{"type": "io.cozy.sharings", "id": "s1"}]}},
+            {"id": "f1", "seq": "2-x", "changes": [{"rev": "1-a"}], "doc": {"_id": "f1", "_rev": "1-a", "type": "file", "name": "old.txt", "dir_id": "d1", "size": "1", "md5sum": "m", "updated_at": "2026-01-01T00:00:00Z",
+              "cozyMetadata": {"favorite": true}}},
+            {"id": "f2", "seq": "3-x", "changes": [{"rev": "1-a"}], "doc": {"_id": "f2", "_rev": "1-a", "type": "file", "name": "new.txt", "dir_id": "io.cozy.files.root-dir", "size": "1", "md5sum": "m", "updated_at": "2026-06-01T00:00:00Z",
+              "referenced_by": [{"type": "io.cozy.apps", "id": "io.cozy.apps/photos"}]}},
+            {"id": "t", "seq": "4-x", "changes": [{"rev": "1-a"}], "doc": {"_id": "t", "_rev": "1-a", "type": "directory", "name": "Gone", "dir_id": "io.cozy.files.trash-dir", "path": "/.cozy_trash/Gone"}},
+            {"id": "f3", "seq": "5-x", "changes": [{"rev": "1-a"}], "doc": {"_id": "f3", "_rev": "1-a", "type": "file", "name": "in-trash.txt", "dir_id": "t", "size": "1", "md5sum": "m", "updated_at": "2026-12-01T00:00:00Z",
+              "cozyMetadata": {"favorite": true}}}
+        ]});
+        s.apply_page(crate::PERSONAL_FEED, &page(docs)).unwrap();
+        let names = |v: Vec<crate::store::Node>| v.into_iter().map(|n| n.name).collect::<Vec<_>>();
+        // Most recent first; a file below a trashed folder is not in the personal tree.
+        assert_eq!(
+            names(s.files_view(FilesView::Recent, None, 10, 0).unwrap()),
+            ["new.txt", "old.txt"]
+        );
+        assert_eq!(
+            names(s.files_view(FilesView::Recent, None, 1, 1).unwrap()),
+            ["old.txt"]
+        );
+        assert_eq!(
+            names(s.files_view(FilesView::Favorites, None, 10, 0).unwrap()),
+            ["old.txt"]
+        );
+        assert_eq!(
+            names(s.files_view(FilesView::Referenced, None, 10, 0).unwrap()),
+            ["Projets", "new.txt"]
+        );
+        assert_eq!(
+            names(
+                s.files_view(FilesView::Referenced, Some("io.cozy.sharings"), 10, 0)
+                    .unwrap()
+            ),
+            ["Projets"]
+        );
+        let m = s.file_meta("d1").unwrap();
+        assert!(!m.favorite);
+        assert_eq!(m.referenced_by[0]["id"], "s1");
+        assert!(s.file_meta("f1").unwrap().favorite);
+        // Unfavourited on the server (new revision without the flag): the row goes.
+        let docs = serde_json::json!({"last_seq": "10-x", "pending": 0, "results": [
+            {"id": "f1", "seq": "10-x", "changes": [{"rev": "2-b"}], "doc": {"_id": "f1", "_rev": "2-b", "type": "file", "name": "old.txt", "dir_id": "d1", "size": "1", "md5sum": "m", "updated_at": "2026-01-01T00:00:00Z"}}
+        ]});
+        s.apply_page(crate::PERSONAL_FEED, &page(docs)).unwrap();
+        assert!(
+            s.files_view(FilesView::Favorites, None, 10, 0)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            s.file_meta("f1").unwrap(),
+            crate::views::FileMeta::default()
+        );
+        assert!("other".parse::<FilesView>().is_err());
     }
 
     #[test]

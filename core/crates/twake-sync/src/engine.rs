@@ -170,6 +170,8 @@ struct CycleStats {
     pushed: u64,
     planned: twake_core::planner::PlanStats,
     fetched: u64,
+    /// Still changing after the last round: run again soon (long chains of ordered moves).
+    more: bool,
 }
 
 impl Engine {
@@ -273,6 +275,7 @@ impl Engine {
             }
             if round == 5 {
                 tracing::warn!("still changing after 6 rounds, continuing at the next cycle");
+                st.more = true;
             }
         }
         // Metered connection: uploads go on, background prefetch waits (§ 5.4, setting).
@@ -417,11 +420,14 @@ impl Engine {
 
     fn write_status(&self, store: &Store, state: &str, extra: serde_json::Value) {
         let pending = store.pending_ops().unwrap_or(0);
+        let failed = store.failed_ops().unwrap_or(0);
         let conflicts = store.conflicts(true).map(|c| c.len()).unwrap_or(0);
         let (cache_bytes, cache_files) = store.cache_usage().unwrap_or((0, 0));
         let mut v = serde_json::json!({
             "state": state,
             "pending_ops": pending,
+            // Changes refused for good by the server (kept on this device): ops.list --all.
+            "failed_ops": failed,
             "conflicts": conflicts,
             "cache_bytes": cache_bytes,
             "cache_files": cache_files,
@@ -461,6 +467,11 @@ impl Engine {
         let mut offline = false;
         let mut realtime_up = false;
         let mut last_shares = Instant::now() - Duration::from_secs(3600);
+        // Transient server errors of whole cycles in a row (backoff), and the next retry.
+        let mut server_failures: u32 = 0;
+        let mut retry_cycle: Option<Duration> = None;
+        // The last cycle was cut short while still making progress.
+        let mut more = false;
         loop {
             let paused = self.shared.paused.load(Ordering::Relaxed);
             if paused {
@@ -526,15 +537,31 @@ impl Engine {
                                 "up to date"
                             );
                         }
+                        server_failures = 0;
+                        more = st.more;
+                        // Changes held after a server error (5xx, 429): never "up to date"
+                        // while they wait (BUG-EDGE-5).
+                        let (retrying, retry_at, last_error) =
+                            store.retrying_ops().unwrap_or((0, None, None));
+                        let mut extra = serde_json::json!({
+                            "since_start_s": t0.elapsed().as_secs_f64(), "last_cycle_s": t.elapsed().as_secs_f64(),
+                            "pulled": st.pulled, "pushed": st.pushed, "fetched": st.fetched,
+                            "planner": st.planned, "realtime": realtime_up});
                         let state = if pending == 0 {
                             "up_to_date"
+                        } else if retrying > 0 {
+                            extra["error_kind"] = serde_json::json!("server_unavailable");
+                            extra["error"] = serde_json::json!(format!(
+                                "The server answered an error for {retrying} change(s), kept on \
+                                 this device and retried automatically ({})",
+                                last_error.unwrap_or_default()
+                            ));
+                            extra["retry_at"] = serde_json::json!(retry_at);
+                            "error"
                         } else {
                             "syncing"
                         };
-                        self.write_status(&store, state, serde_json::json!({
-                            "since_start_s": t0.elapsed().as_secs_f64(), "last_cycle_s": t.elapsed().as_secs_f64(),
-                            "pulled": st.pulled, "pushed": st.pushed, "fetched": st.fetched,
-                            "planner": st.planned, "realtime": realtime_up}));
+                        self.write_status(&store, state, extra);
                         first = false;
                     }
                     Err(e) if e.is_network() => {
@@ -555,10 +582,20 @@ impl Engine {
                     }
                     Err(e) => {
                         tracing::error!("sync cycle failed: {e}");
+                        // A server in trouble (5xx, 429 while pulling): the cycle is tried
+                        // again after a backoff, whatever the polling period.
+                        if e.is_unavailable() {
+                            let delay = ops::retry_delay(server_failures as i64, e.retry_after());
+                            server_failures = server_failures.saturating_add(1);
+                            retry_cycle = Some(Duration::from_secs_f64(delay));
+                        }
                         // auth_expired: the app shows "reconnect your account"; disk_full:
-                        // "free some space" (pending folder or cache could not be written).
+                        // "free some space" (pending folder or cache could not be written);
+                        // server_unavailable: retried automatically.
                         let kind = if e.is_auth() {
                             "auth_expired"
+                        } else if e.is_unavailable() {
+                            "server_unavailable"
                         } else if matches!(&e, twake_core::Error::Io(io)
                             if io.raw_os_error() == Some(libc::ENOSPC))
                         {
@@ -584,6 +621,14 @@ impl Engine {
             } else {
                 self.poll
             };
+            if !paused {
+                if let Some(d) = retry_cycle.take() {
+                    wait = wait.min(d);
+                }
+                if std::mem::take(&mut more) {
+                    wait = wait.min(Duration::from_millis(200));
+                }
+            }
             // Edit lock leases: wake up when one expires (apply what it held back).
             if let (_, Some(left)) = self.shared.edit_locked() {
                 wait = wait.min(left + Duration::from_millis(50));

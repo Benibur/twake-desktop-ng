@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DocsIndex, ResponseCache } from '../../src/apps/cache';
-import { DriveOffline, ROOT_ID } from '../../src/apps/drive-offline';
+import { DriveOffline, ROOT_ID, bufferSource } from '../../src/apps/drive-offline';
 import type { PlainRequest, ServiceItem } from '../../src/apps/drive-offline';
 import { spaceHosts } from '../../src/apps/hosts';
 
@@ -23,7 +23,7 @@ describe('Drive offline listing cache', () => {
     service: {
       children: async id => { calls++; return id === 'big' ? items : []; },
       item: async q => (q.id === 'big' ? { id: 'big', path: '/Big', name: 'Big', type: 'directory', dir_id: ROOT_ID, rev: '1-d' } : null),
-      content: async () => Buffer.from(''),
+      content: async () => bufferSource(Buffer.from('')),
     },
     notice: () => {}, log: () => {},
   });

@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Accueil orienté agents (pistes) — Twake Desktop NG</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<style>
+  :root { --ai: #6c4be0; --ai-2: #8b6cf0; --ai-soft: #f1edff; --ai-line: #ddd3ff; }
+  .home { left: 18px; top: 12px; right: 18px; bottom: 12px; }
+  html[data-os="mac"] .home { bottom: 70px; }
+  .home .win-body { overflow: hidden; display: flex; flex-direction: column; background: #f7f7fb; }
+  .v { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .kbd { font-size: 11px; padding: 1px 6px; border-radius: 5px; background: #eef1f5; color: var(--muted); font-weight: 600; border: 1px solid #dde2ea; }
+  .btn.ai { background: var(--ai); border-color: var(--ai); color: #fff; }
+  html[data-os="linux"] .btn.ai { background: var(--ai); }
+
+  /* top bar */
+  .tb { display: flex; align-items: center; gap: 12px; padding: 10px 18px; background: #fff; border-bottom: 1px solid var(--line); }
+  .tb .ttl { font-weight: 700; font-size: 15px; }
+  .tb .ttl small { font-weight: 400; color: var(--muted); margin-left: 6px; font-size: 12.5px; }
+  .tb .spill { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ok); background: var(--ok-soft); padding: 4px 10px; border-radius: 99px; font-weight: 600; }
+  .modes { display: flex; gap: 2px; background: #f1f0f7; border-radius: 9px; padding: 2px; font-size: 12.5px; }
+  .modes span { padding: 4px 10px; border-radius: 7px; color: #6b6590; }
+  .modes span.on { background: #fff; color: var(--ai); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+
+  /* agent identity: squircle + sparkle; humans: round */
+  .ag { width: 30px; height: 30px; border-radius: 9px; display: inline-grid; place-items: center; color: #fff; flex: none; position: relative; }
+  .ag svg { width: 16px; height: 16px; }
+  .ag::after { content: ""; position: absolute; right: -3px; bottom: -3px; width: 11px; height: 11px; border-radius: 50%; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%236c4be0' d='M8 1.5 9.3 6.7 14.5 8 9.3 9.3 8 14.5 6.7 9.3 1.5 8 6.7 6.7Z'/%3E%3C/svg%3E") center/8px no-repeat; box-shadow: 0 0 0 1px #e6e1f7; }
+  .ag.sm { width: 22px; height: 22px; border-radius: 7px; }
+  .ag.sm svg { width: 12px; height: 12px; }
+  .ag.sm::after { width: 9px; height: 9px; background-size: 6px; }
+  .ag.lg { width: 44px; height: 44px; border-radius: 13px; }
+  .ag.lg svg { width: 22px; height: 22px; }
+  .g-me { background: linear-gradient(135deg, #8b6cf0, #5b3fd6); }
+  .g-compta { background: linear-gradient(135deg, #34c38f, #1d8a4b); }
+  .g-achats { background: linear-gradient(135deg, #ffa45c, #e0611b); }
+  .g-proj { background: linear-gradient(135deg, #4fb3ff, #1a5fc4); }
+  .g-veille { background: linear-gradient(135deg, #f06b9a, #c2255c); }
+  .av { width: 26px; height: 26px; border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-size: 11px; font-weight: 700; flex: none; border: 2px solid #fff; }
+  .stack { display: inline-flex; }
+  .stack > * + * { margin-left: -7px; }
+  .chipf { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 4px; border-radius: 7px; background: #fff; border: 1px solid #e3e6ec; font-size: 12px; white-space: nowrap; }
+  .chipf .fi { width: 13px; height: 16px; font-size: 6.5px; }
+  .chipf svg.ico { width: 13px; height: 13px; }
+  .tool { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #5a6272; background: #f1f3f7; padding: 1px 7px; border-radius: 99px; }
+  .tool svg.ico { width: 12px; height: 12px; }
+  .card2 { background: #fff; border: 1px solid #e6e8ef; border-radius: 14px; padding: 12px 14px; box-shadow: 0 1px 4px rgba(30,40,90,.04); }
+  .h4 { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
+  .h4 .n { background: #eceef3; color: #4a5260; border-radius: 99px; padding: 0 7px; font-size: 11px; }
+
+  /* intent bar */
+  .intent { display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: #fff; border: 1.5px solid var(--ai-line); border-radius: 14px; box-shadow: 0 6px 24px rgba(108,75,224,.10); font-size: 14.5px; color: #8a83a8; }
+  .intent .r { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+  .sugs { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+  .sugs span { padding: 4px 10px; border-radius: 99px; background: #fff; border: 1px solid #e6e1f7; color: #4b32b0; }
+
+  /* ---- G. Missions ---- */
+  .vg { padding: 14px 18px; gap: 12px; }
+  .board { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .col { background: #eef0f6; border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+  .mc { background: #fff; border-radius: 12px; padding: 10px 11px; border: 1px solid #e6e8ef; display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; }
+  .mc b { font-size: 13px; }
+  .mc .who { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11.5px; }
+  .mc .q { background: var(--ai-soft); color: #3d2a92; border-radius: 9px; padding: 7px 9px; font-size: 12px; }
+  .mc .thumb { height: 56px; border-radius: 8px; background: linear-gradient(#eef3fd, #fff); border: 1px solid #e3e8f0; padding: 7px; display: flex; flex-direction: column; gap: 4px; }
+  .mc .thumb i { display: block; height: 4px; border-radius: 2px; background: #dde3ee; }
+  .mc .row { gap: 6px; flex-wrap: wrap; }
+  .live { display: inline-flex; align-items: center; gap: 5px; color: var(--ai); font-weight: 600; font-size: 11.5px; }
+  .live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ai-2); box-shadow: 0 0 0 3px rgba(139,108,240,.25); }
+  .mc.done { opacity: .75; }
+
+  /* ---- H. Équipe ---- */
+  .vh { padding: 14px 18px; gap: 12px; position: relative; }
+  .humans { display: flex; gap: 10px; }
+  .hc { display: flex; align-items: center; gap: 9px; background: #fff; border: 1px solid #e6e8ef; border-radius: 12px; padding: 8px 12px; font-size: 12.5px; }
+  .hc small { display: block; color: var(--muted); font-size: 11.5px; }
+  .pres { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); margin-left: -14px; margin-top: 18px; border: 2px solid #fff; }
+  .agents { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: 1fr 1fr; gap: 12px; min-height: 0; }
+  .agc { background: #fff; border: 1px solid #e6e8ef; border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 9px; font-size: 12.5px; position: relative; }
+  .agc .top { display: flex; gap: 11px; align-items: center; }
+  .agc .top b { font-size: 14px; display: block; }
+  .agc .top small { color: var(--muted); font-size: 12px; }
+  .agc .st { display: flex; align-items: center; gap: 7px; padding: 7px 9px; border-radius: 9px; background: #f6f7fa; }
+  .agc .scope { display: flex; flex-wrap: wrap; gap: 5px; }
+  .agc .auto { margin-top: auto; display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
+  .agc.drop { border: 2px dashed var(--ai-2); background: #faf8ff; box-shadow: 0 0 0 6px rgba(139,108,240,.12); }
+  .agc.new { border: 1.5px dashed #c9cfdb; background: transparent; align-items: center; justify-content: center; color: var(--muted); text-align: center; }
+  .drag { position: absolute; z-index: 10; display: flex; align-items: center; gap: 8px; background: #fff; border-radius: 10px; padding: 7px 11px; font-size: 12.5px; box-shadow: 0 12px 30px rgba(0,0,0,.25); transform: rotate(-3deg); }
+  .drag .cur { position: absolute; right: -14px; bottom: -16px; }
+  .drop-hint { position: absolute; left: 14px; right: 14px; bottom: 12px; background: var(--ai); color: #fff; border-radius: 10px; padding: 8px 10px; font-size: 12px; font-weight: 600; display: flex; gap: 6px; align-items: center; }
+
+  /* ---- I. La Une ---- */
+  .vi { padding: 16px 26px; gap: 12px; background: #fbfaf7; }
+  .mast { display: flex; align-items: baseline; gap: 14px; border-bottom: 2px solid #1f2430; padding-bottom: 8px; }
+  .mast h1 { font-family: Georgia, "Times New Roman", serif; font-size: 28px; margin: 0; letter-spacing: -.2px; }
+  .mast .d { color: var(--muted); font-size: 13px; }
+  .mast .r { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+  .paper { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.65fr 1fr; gap: 22px; }
+  .lead h2 { font-family: Georgia, serif; font-size: 23px; line-height: 1.25; margin: 4px 0 8px; }
+  .lead p { font-family: Georgia, serif; font-size: 14px; line-height: 1.65; color: #2c3140; margin: 0 0 10px; }
+  .kick { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--ai); display: flex; align-items: center; gap: 6px; }
+  .emb { display: grid; grid-template-columns: 1.3fr 1fr; gap: 12px; margin: 6px 0 12px; }
+  .chart-t { font-size: 12.5px; font-weight: 700; margin-bottom: 2px; font-family: inherit; }
+  .chart-s { font-size: 11.5px; color: var(--muted); margin-bottom: 6px; }
+  .srcl { font-size: 11px; color: var(--muted); display: flex; gap: 5px; align-items: center; margin-top: 4px; }
+  .night { border-top: 1px solid #e4e1d8; padding-top: 8px; }
+  .nl { display: flex; align-items: center; gap: 9px; padding: 5px 0; font-size: 13px; }
+  .nl .u { margin-left: auto; color: var(--ai); font-size: 12px; }
+  .side-i { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .side-i .card2 { background: #fff; }
+  .dec { display: flex; gap: 9px; align-items: center; padding: 6px 0; border-top: 1px solid #f0f1f4; font-size: 12.5px; }
+  .dec:first-of-type { border-top: 0; }
+
+  /* ---- J. Parapheur ---- */
+  .vj { flex-direction: row; }
+  .queue { width: 300px; flex: none; border-right: 1px solid var(--line); background: #fff; display: flex; flex-direction: column; }
+  .queue .qh { padding: 12px 14px; border-bottom: 1px solid #eef0f3; }
+  .qi { display: flex; gap: 10px; padding: 10px 14px; border-bottom: 1px solid #f1f2f5; font-size: 12.5px; }
+  .qi.on { background: var(--ai-soft); box-shadow: inset 3px 0 0 var(--ai); }
+  .qi b { display: block; font-size: 13px; }
+  .qi small { color: var(--muted); font-size: 11.5px; }
+  .risk { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 99px; white-space: nowrap; }
+  .risk.ext { background: var(--warn-soft); color: #9a5600; }
+  .risk.und { background: var(--ok-soft); color: #1f7a45; }
+  .doc-v { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .dv-h { padding: 14px 20px; border-bottom: 1px solid var(--line); background: #fff; display: flex; gap: 12px; align-items: center; }
+  .dv-b { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 300px; gap: 16px; padding: 16px 20px; }
+  .mailprev { background: #fff; border: 1px solid #e6e8ef; border-radius: 14px; padding: 16px 18px; font-size: 13px; line-height: 1.6; display: flex; flex-direction: column; gap: 8px; }
+  .mailprev .f { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid #f0f1f4; padding-bottom: 6px; }
+  .warnr { display: inline-flex; align-items: center; gap: 4px; color: #9a5600; background: var(--warn-soft); padding: 1px 7px; border-radius: 99px; font-size: 11.5px; font-weight: 600; }
+  .why { display: flex; flex-direction: column; gap: 10px; }
+  .why ul { margin: 0; padding-left: 16px; font-size: 12.5px; line-height: 1.5; }
+  .actbar { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); background: #fff; }
+  .actbar .btn .kbd { margin-left: 4px; }
+
+  /* ---- K. Dossiers qui travaillent ---- */
+  .vk { flex-direction: row; }
+  .rooms { width: 290px; flex: none; padding: 14px; display: flex; flex-direction: column; gap: 10px; border-right: 1px solid var(--line); }
+  .room { background: #fff; border: 1px solid #e6e8ef; border-radius: 14px; padding: 11px 12px; display: flex; flex-direction: column; gap: 7px; font-size: 12.5px; }
+  .room.on { border-color: var(--ai-2); box-shadow: 0 0 0 3px rgba(139,108,240,.15); }
+  .room .t { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13.5px; }
+  .room .t .fo { color: #4aa3f5; }
+  .room .t .fo svg { width: 20px; height: 18px; }
+  .room .m { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11.5px; }
+  .room .new { margin-left: auto; background: var(--ai); color: #fff; border-radius: 99px; padding: 0 7px; font-size: 11px; font-weight: 700; }
+  .rd { flex: 1; min-width: 0; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .rd-h { display: flex; align-items: center; gap: 12px; }
+  .rd-h h2 { margin: 0; font-size: 20px; }
+  .rd-g { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto 1fr; gap: 12px; }
+  .consignes { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 12px; line-height: 1.6; background: #fbfbfd; border: 1px solid #eceef3; border-radius: 9px; padding: 9px 11px; color: #39404e; }
+  .feed-k .fl { display: flex; gap: 9px; align-items: flex-start; padding: 7px 0; border-top: 1px solid #f1f2f5; font-size: 12.5px; }
+  .feed-k .fl:first-of-type { border-top: 0; }
+  .feed-k small { display: block; color: var(--muted); font-size: 11.5px; }
+  .dropzone { grid-column: span 2; display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: center; background: linear-gradient(135deg, #f4f0ff, #eef5ff); border: 1px solid var(--ai-line); border-radius: 14px; padding: 12px 14px; }
+  .mexp { background: #fff; border-radius: 9px; box-shadow: 0 4px 16px rgba(30,40,90,.15); font-size: 11.5px; overflow: hidden; }
+  .mexp .bar { background: #f3f3f3; padding: 5px 9px; font-weight: 600; font-size: 11px; color: #555; display: flex; gap: 6px; align-items: center; }
+  .mexp .r { display: flex; align-items: center; gap: 7px; padding: 5px 9px; border-top: 1px solid #f2f2f2; }
+  .mexp .r .fi { width: 13px; height: 16px; font-size: 6.5px; }
+  .mexp .r svg.ico { width: 13px; height: 13px; }
+  .mexp .r .s { margin-left: auto; display: flex; gap: 5px; align-items: center; color: var(--ai); font-size: 11px; }
+
+  /* ---- L. Interface générée ---- */
+  .vl { flex-direction: row; }
+  .pins { width: 210px; flex: none; border-right: 1px solid var(--line); background: #fff; padding: 14px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  .pins .p { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 9px; }
+  .pins .p.on { background: var(--ai-soft); color: #3d2a92; font-weight: 600; }
+  .pins .p small { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
+  .gen { flex: 1; min-width: 0; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+  .gen-h { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+  .grid-l { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.25fr 1fr; grid-template-rows: auto auto auto; align-content: start; gap: 12px; }
+  .blk { background: #fff; border: 1px solid #e6e8ef; border-radius: 14px; padding: 11px 13px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; min-height: 0; }
+  .blk .bh { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; color: #4a5260; }
+  .blk .bh .src { margin-left: auto; font-weight: 400; color: var(--muted); display: inline-flex; gap: 5px; align-items: center; font-size: 11.5px; }
+  .blk .bh .src a { color: var(--brand); text-decoration: none; }
+  .sheet { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .sheet th { background: #f3f5f8; color: var(--muted); font-weight: 600; text-align: left; padding: 4px 8px; border: 1px solid #e6e9ef; }
+  .sheet td { padding: 4px 8px; border: 1px solid #eef0f4; }
+  .sheet td.n { text-align: right; }
+  .sheet tr.hl td { background: #fff4e5; }
+  .thread .m { display: flex; gap: 8px; padding: 5px 0; }
+  .thread .m small { color: var(--muted); }
+  .acts { grid-column: span 2; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .acts span.sa { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 10px; background: #fff; border: 1px solid var(--ai-line); color: #4b32b0; font-size: 12.5px; }
+
+  /* sync footer common */
+  .foot { display: flex; align-items: center; gap: 10px; padding: 7px 18px; border-top: 1px solid var(--line); background: #fff; font-size: 12px; color: var(--muted); }
+  .foot b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="page">
+  <main class="stage">
+    <div class="stage-title">
+      <h1>8b · Accueil orienté agents : six pistes</h1>
+      <p>La workplace n'est plus un portail vers des applications mais <b>l'endroit où l'on travaille avec des agents</b>. Les applications deviennent les outils que les agents utilisent pour montrer et manipuler documents et informations.</p>
+    </div>
+    <div class="sim" data-sim="g">
+      <span>Piste :</span>
+      <button data-v="missions" class="on">G · Missions</button>
+      <button data-v="equipe">H · Mon équipe, humains et agents</button>
+      <button data-v="une">I · La Une</button>
+      <button data-v="parapheur">J · Le parapheur</button>
+      <button data-v="salles">K · Dossiers qui travaillent</button>
+      <button data-v="genere">L · Vues générées</button>
+    </div>
+
+    <div class="desktop tall" data-apps="explorer,twake,drive" data-active="twake" data-mac-app="Twake Desktop NG">
+      <div class="desk-area">
+        <div class="window home" data-title="Twake Desktop NG" data-icon="logo">
+          <div class="win-body">
+
+            <!-- common top bar -->
+            <div class="tb">
+              <span class="logo"><svg class="ico"><use href="#i-logo"/></svg></span>
+              <span class="ttl" data-g="missions">Missions<small>ce que vous faites avancer, avec qui</small></span>
+              <span class="ttl" data-g="equipe">Mon équipe<small>4 personnes, 4 agents</small></span>
+              <span class="ttl" data-g="une">La Une<small>préparée par votre assistant à 7:30, mise à jour à 14:30</small></span>
+              <span class="ttl" data-g="parapheur">Le parapheur<small>ce que vos agents attendent de vous</small></span>
+              <span class="ttl" data-g="salles">Dossiers qui travaillent<small>vos projets, leurs fichiers, leurs agents</small></span>
+              <span class="ttl" data-g="genere">Vues<small>des écrans fabriqués à la demande</small></span>
+              <span class="spill"><svg class="ico"><use href="#i-check"/></svg>Fichiers à jour sur cet ordinateur</span>
+              <span class="av" style="background:#6c5ce7;width:30px;height:30px">B</span>
+            </div>
+
+            <!-- ============ G. Missions ============ -->
+            <div class="v vg" data-g="missions">
+              <div class="intent"><span class="ag g-me sm"><svg class="ico"><use href="#i-sparkle"/></svg></span>Que faut-il faire avancer ? Décrivez une mission, ou déposez des fichiers ici…<span class="r"><span class="kbd">@</span><span class="kbd">Ctrl K</span><svg class="ico" style="color:var(--ai)"><use href="#i-mic"/></svg></span></div>
+              <div class="sugs"><span>Préparer le comité de jeudi</span><span>Clôturer décembre</span><span>Répondre au devis traiteur</span><span>Faire le point sur le recrutement</span></div>
+              <div class="board">
+                <div class="col">
+                  <div class="h4">À cadrer <span class="n">1</span></div>
+                  <div class="mc"><b>Recruter un·e alternant·e marketing</b>
+                    <div class="who"><span class="ag g-me sm"><svg class="ico"><use href="#i-sparkle"/></svg></span>Votre assistant · demandé à 9:12</div>
+                    <div class="q">« Quel budget mensuel, et qui fait les entretiens avec vous ? »</div>
+                    <div class="row"><span class="btn sm ai">Répondre</span><span class="btn sm">Voir le brouillon d'annonce</span></div></div>
+                  <div class="mc" style="border-style:dashed;background:transparent;color:var(--muted);align-items:center">+ Nouvelle mission</div>
+                </div>
+                <div class="col">
+                  <div class="h4">En cours <span class="n">2</span></div>
+                  <div class="mc"><b>Clôture comptable de décembre</b>
+                    <div class="who"><span class="ag g-compta sm"><svg class="ico"><use href="#i-layers"/></svg></span>Agent Compta · depuis 8:00</div>
+                    <span class="live">Rapproche les factures : 31 sur 48</span><div class="progress"><i style="width:64%;background:var(--ai)"></i></div>
+                    <div class="row"><span class="tool"><svg class="ico"><use href="#i-folder"/></svg>Drive</span><span class="tool"><svg class="ico"><use href="#i-layers"/></svg>Tableur</span><span class="grow"></span><span class="btn sm">Regarder</span></div></div>
+                  <div class="mc"><b>Préparer le comité de jeudi</b>
+                    <div class="who"><span class="stack"><span class="ag g-me sm"><svg class="ico"><use href="#i-sparkle"/></svg></span><span class="av" style="background:#e17055;width:22px;height:22px;font-size:9px">A</span></span>Votre assistant, avec Alice</div>
+                    <span class="live">Écrit l'ordre du jour (étape 3 sur 4)</span>
+                    <div class="row"><span class="chipf"><span class="fi pptx">P</span>Présentation comité</span><span class="chipf"><svg class="ico"><use href="#i-mail"/></svg>Ordre du jour</span></div>
+                    <div class="row"><span class="tool"><svg class="ico"><use href="#i-folder"/></svg>Drive</span><span class="tool"><svg class="ico"><use href="#i-mail"/></svg>Mail</span><span class="tool"><svg class="ico"><use href="#i-cal"/></svg>Agenda</span></div></div>
+                </div>
+                <div class="col">
+                  <div class="h4">À relire <span class="n">2</span></div>
+                  <div class="mc"><b>Synthèse des retours clients</b>
+                    <div class="who"><span class="ag g-veille sm"><svg class="ico"><use href="#i-eye"/></svg></span>Agent Veille · 12 documents lus</div>
+                    <div class="thumb"><i style="width:60%"></i><i style="width:90%"></i><i style="width:80%"></i><i style="width:50%"></i></div>
+                    <div class="row"><span class="chipf"><span class="fi docx">W</span>Synthèse retours.docx</span><svg class="ico st-offline" title="Sur cet ordinateur"><use href="#i-cached"/></svg><span class="grow"></span><span class="btn sm ai">Relire</span></div></div>
+                  <div class="mc"><b>Réponse au devis traiteur</b>
+                    <div class="who"><span class="ag g-achats sm"><svg class="ico"><use href="#i-bolt"/></svg></span>Agent Achats · brouillon prêt</div>
+                    <div class="row"><span class="chipf"><svg class="ico"><use href="#i-mail"/></svg>Re: Devis traiteur</span><span class="risk ext" style="font-size:10.5px">envoi externe</span></div>
+                    <div class="row"><span class="btn sm ai">Approuver…</span><span class="btn sm">Corriger</span></div></div>
+                </div>
+                <div class="col">
+                  <div class="h4">Terminées <span class="n">12</span></div>
+                  <div class="mc done"><b>Veille concurrents (chaque lundi)</b>
+                    <div class="who"><span class="ag g-veille sm"><svg class="ico"><use href="#i-eye"/></svg></span>Agent Veille · lundi 8:00</div>
+                    <div class="row"><span class="chipf"><svg class="ico"><use href="#i-edit"/></svg>Note « Veille S51 »</span></div></div>
+                  <div class="mc done"><b>Classer les photos du séminaire</b>
+                    <div class="who"><span class="ag g-me sm"><svg class="ico"><use href="#i-sparkle"/></svg></span>Votre assistant · hier</div>
+                    <div class="row"><span class="chipf"><svg class="ico"><use href="#i-image"/></svg>Séminaire 2026 (214)</span></div></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- ============ H. Équipe ============ -->
+            <div class="v vh" data-g="equipe">
+              <div class="row" style="gap:16px">
+                <div class="h4" style="margin:0">Humains</div>
+                <div class="humans">
+                  <div class="hc"><span class="av" style="background:#e17055">A</span><span class="pres"></span><div><b>Alice</b><small>dans Présentation comité.pptx</small></div></div>
+                  <div class="hc"><span class="av" style="background:#00a884">P</span><span class="pres"></span><div><b>Paul</b><small>en visio jusqu'à 15:00</small></div></div>
+                  <div class="hc"><span class="av" style="background:#0984e3">C</span><span class="pres" style="background:#c6ccd5"></span><div><b>Claire</b><small>absente · revient lundi</small></div></div>
+                </div>
+              </div>
+              <div class="h4" style="margin:0">Agents <span class="n">4</span><span style="text-transform:none;letter-spacing:0;font-weight:400">· glissez un fichier, un mail ou une fenêtre sur un agent pour lui confier une mission</span></div>
+              <div class="agents">
+                <div class="agc">
+                  <div class="top"><span class="ag lg g-me"><svg class="ico"><use href="#i-sparkle"/></svg></span><div><b>Votre assistant</b><small>personnel · tout votre espace</small></div></div>
+                  <div class="st"><span class="live">Écrit l'ordre du jour du comité</span></div>
+                  <div class="scope"><span class="tool">Drive</span><span class="tool">Mail</span><span class="tool">Agenda</span><span class="tool">Notes</span><span class="tool">Chat</span></div>
+                  <div class="auto"><svg class="ico"><use href="#i-shield"/></svg>Agit avec votre accord</div>
+                </div>
+                <div class="agc">
+                  <div class="top"><span class="ag lg g-compta"><svg class="ico"><use href="#i-layers"/></svg></span><div><b>Agent Compta</b><small>dossier Factures · partagé avec Paul</small></div></div>
+                  <div class="st"><span class="live">Rapproche 31 factures sur 48</span></div>
+                  <div class="scope"><span class="tool">Drive : Factures</span><span class="tool">Tableur</span></div>
+                  <div class="auto"><svg class="ico"><use href="#i-shield"/></svg>Agit seul (annulable) · journal</div>
+                </div>
+                <div class="agc drop">
+                  <div class="top"><span class="ag lg g-achats"><svg class="ico"><use href="#i-bolt"/></svg></span><div><b>Agent Achats</b><small>devis, commandes, fournisseurs</small></div></div>
+                  <div class="st"><svg class="ico" style="color:#b06400"><use href="#i-hand"/></svg>Attend votre accord : 1 réponse</div>
+                  <div class="scope"><span class="tool">Mail</span><span class="tool">Drive : Achats</span><span class="tool">Tableur</span></div>
+                  <div class="drop-hint"><svg class="ico"><use href="#i-plus"/></svg>Déposer pour confier : « traiter ce devis »</div>
+                </div>
+                <div class="agc">
+                  <div class="top"><span class="ag lg g-proj"><svg class="ico"><use href="#i-folder"/></svg></span><div><b>Agent Lancement 2027</b><small>agent du dossier · Alice, Paul, vous</small></div></div>
+                  <div class="st" style="color:var(--muted)">En veille · prochain passage à 18:00</div>
+                  <div class="scope"><span class="tool">Drive : Lancement 2027</span><span class="tool">Chat #lancement</span></div>
+                  <div class="auto"><svg class="ico"><use href="#i-shield"/></svg>Propose seulement</div>
+                </div>
+                <div class="agc">
+                  <div class="top"><span class="ag lg g-veille"><svg class="ico"><use href="#i-eye"/></svg></span><div><b>Agent Veille</b><small>chaque lundi 8:00 · web + Notes</small></div></div>
+                  <div class="st" style="color:var(--muted)">Terminé lundi · note « Veille S51 »</div>
+                  <div class="scope"><span class="tool">Web</span><span class="tool">Notes</span></div>
+                  <div class="auto"><svg class="ico"><use href="#i-shield"/></svg>Lecture et notes seulement</div>
+                </div>
+                <div class="agc new"><svg class="ico xl"><use href="#i-plus"/></svg><b style="color:var(--text)">Recruter un agent</b>À partir d'un modèle (RH, juridique, support…) ou en décrivant son rôle</div>
+              </div>
+              <div class="drag" style="left:600px;top:250px"><span class="fi pdf">PDF</span>Devis-2027-014.pdf<span class="small muted">depuis <span class="only-win">l'Explorateur</span><span class="only-mac">le Finder</span><span class="only-linux">Fichiers</span></span><span class="cur"><svg class="ico" style="width:22px;height:22px;color:#111"><use href="#i-cursor"/></svg></span></div>
+            </div>
+
+            <!-- ============ I. La Une ============ -->
+            <div class="v vi" data-g="une">
+              <div class="mast"><h1>La Une de Ben</h1><span class="d">Mercredi 16 décembre · 3 min de lecture</span><span class="r"><span class="btn sm"><svg class="ico"><use href="#i-play"/></svg>Écouter (3 min)</span><span class="btn sm"><svg class="ico"><use href="#i-sparkle"/></svg>Poser une question</span></span></div>
+              <div class="paper">
+                <div class="lead">
+                  <div class="kick"><svg class="ico" style="width:13px;height:13px"><use href="#i-sparkle"/></svg>À la une</div>
+                  <h2>Le comité de jeudi est prêt, sauf le budget : le marketing dépasse de 12 %</h2>
+                  <p>Alice a terminé la <span class="chipf"><span class="fi pptx">P</span>Présentation comité</span> à 14:31. Les chiffres du <span class="chipf"><span class="fi xlsx">X</span>Budget 2027</span> ne collent plus : la ligne marketing passe de 150 000 € prévus à 168 500 €. Paul vous a demandé de relire avant 17:30.</p>
+                  <div class="emb">
+                    <div class="card2" style="padding:10px 12px">
+                      <div class="chart-t">Dépensé, en % du budget prévu</div>
+                      <div class="chart-s">Budget 2027, par poste</div>
+                      <svg viewBox="0 0 318 118" width="100%" role="img" aria-label="Dépensé en pourcentage du prévu : Marketing 112 %, Produit 94 %, Ventes 88 %, Support 71 %">
+                        <g font-size="11" fill="#4a5260" font-family="inherit">
+                          <text x="0" y="20">Marketing</text><text x="0" y="46">Produit</text><text x="0" y="72">Ventes</text><text x="0" y="98">Support</text>
+                        </g>
+                        <line x1="242" y1="6" x2="242" y2="108" stroke="#9aa1ad" stroke-width="1" stroke-dasharray="3 3"/>
+                        <text x="242" y="117" font-size="10" fill="#6b7380" text-anchor="middle">100 %</text>
+                        <g fill="#297ef2">
+                          <rect x="70" y="11" width="201" height="12" rx="4"><title>Marketing : 112 % (168 500 € sur 150 000 €)</title></rect>
+                          <rect x="70" y="37" width="162" height="12" rx="4"><title>Produit : 94 %</title></rect>
+                          <rect x="70" y="63" width="151" height="12" rx="4"><title>Ventes : 88 %</title></rect>
+                          <rect x="70" y="89" width="122" height="12" rx="4"><title>Support : 71 %</title></rect>
+                        </g>
+                        <text x="276" y="21" font-size="11" font-weight="700" fill="#1f2430">112 %</text>
+                      </svg>
+                      <div class="srcl"><span class="fi xlsx" style="width:11px;height:13px;font-size:6px">X</span>Budget 2027.xlsx, onglet Synthèse · <a href="#" style="color:var(--brand)">ouvrir dans le Tableur</a></div>
+                    </div>
+                    <div class="card2" style="display:flex;flex-direction:column;gap:7px">
+                      <div class="chart-t">Ce qu'il reste à faire</div>
+                      <div class="row small"><span class="btn sm ai">Préparer une réponse à Paul</span></div>
+                      <div class="row small"><span class="btn sm">Ajuster la diapo 8</span></div>
+                      <div class="row small"><span class="btn sm">Bloquer 30 min avant 17:30</span></div>
+                    </div>
+                  </div>
+                  <div class="night">
+                    <div class="kick" style="color:#4a5260">Cette nuit, vos agents ont…</div>
+                    <div class="nl"><span class="ag g-compta sm"><svg class="ico"><use href="#i-layers"/></svg></span>rangé 23 factures dans Factures/2026<span class="u">Annuler</span></div>
+                    <div class="nl"><span class="ag g-veille sm"><svg class="ico"><use href="#i-eye"/></svg></span>résumé 12 retours clients dans <span class="chipf"><span class="fi docx">W</span>Synthèse retours</span><span class="u">Relire</span></div>
+                    <div class="nl"><span class="ag g-me sm"><svg class="ico"><use href="#i-sparkle"/></svg></span>téléchargé les 3 documents du comité sur cet ordinateur, pour le train de demain<span class="u">Voir</span></div>
+                  </div>
+                </div>
+                <div class="side-i">
+                  <div class="card2"><div class="h4">À décider <span class="n">3</span><a href="#" style="margin-left:auto;text-transform:none;letter-spacing:0;color:var(--ai);font-weight:600">Parapheur →</a></div>
+                    <div class="dec"><span class="ag g-achats sm"><svg class="ico"><use href="#i-bolt"/></svg></span><span class="grow">Réponse au devis traiteur</span><span class="risk ext">externe</span></div>
+                    <div class="dec"><span class="ag g-me sm"><svg class="ico"><use href="#i-sparkle"/></svg></span><span class="grow">Budget mensuel de l'alternance ?</span><span class="risk und">question</span></div>
+                    <div class="dec"><span class="ag g-compta sm"><svg class="ico"><use href="#i-layers"/></svg></span><span class="grow">2 factures sans date</span><span class="risk und">à trier</span></div>
+                  </div>
+                  <div class="card2"><div class="h4">Aujourd'hui</div>
+                    <div class="dec"><b style="width:44px">15:00</b><span class="grow">Comité lancement</span><span class="btn sm"><svg class="ico"><use href="#i-video"/></svg></span></div>
+                    <div class="dec"><b style="width:44px">17:30</b><span class="grow">Point budget avec Paul</span></div>
+                  </div>
+                  <div class="card2"><div class="h4">Ce que disent les autres</div>
+                    <div class="dec"><span class="av" style="background:#00a884;width:22px;height:22px;font-size:9px">P</span><span class="grow">#lancement : « tu peux relire le budget ? »</span></div>
+                    <div class="dec"><span class="av" style="background:#0984e3;width:22px;height:22px;font-size:9px">C</span><span class="grow">Devis traiteur reçu (4 860 €)</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- ============ J. Parapheur ============ -->
+            <div class="v vj" data-g="parapheur">
+              <div class="queue">
+                <div class="qh"><b>À valider</b> <span class="muted small">· 5 · le plus ancien : 2 h</span></div>
+                <div class="qi on"><span class="ag g-achats sm"><svg class="ico"><use href="#i-bolt"/></svg></span><div class="grow"><b>Répondre au devis traiteur</b><small>Agent Achats · mail à Claire Petit</small><div style="margin-top:4px"><span class="risk ext">envoi externe</span></div></div></div>
+                <div class="qi"><span class="ag g-compta sm"><svg class="ico"><use href="#i-layers"/></svg></span><div class="grow"><b>Classer 2 factures sans date</b><small>Agent Compta · propose 2026-11</small><div style="margin-top:4px"><span class="risk und">annulable</span></div></div></div>
+                <div class="qi"><span class="ag g-me sm"><svg class="ico"><use href="#i-sparkle"/></svg></span><div class="grow"><b>Partager « Comité 17-12 »</b><small>Votre assistant · avec Alice et Paul</small><div style="margin-top:4px"><span class="risk ext">partage</span></div></div></div>
+                <div class="qi"><span class="ag g-proj sm"><svg class="ico"><use href="#i-folder"/></svg></span><div class="grow"><b>Mettre à jour Rétroplanning.xlsx</b><small>Agent Lancement 2027 · 6 cellules</small><div style="margin-top:4px"><span class="risk und">annulable</span></div></div></div>
+                <div class="qi"><span class="ag g-veille sm"><svg class="ico"><use href="#i-eye"/></svg></span><div class="grow"><b>S'abonner à 2 nouvelles sources</b><small>Agent Veille</small></div></div>
+              </div>
+              <div class="doc-v">
+                <div class="dv-h"><span class="ag lg g-achats"><svg class="ico"><use href="#i-bolt"/></svg></span><div class="grow"><b style="font-size:15px">Agent Achats propose : répondre à Claire Petit (devis traiteur)</b><div class="small muted">Préparé à 13:24 · mission « Réponse au devis traiteur » · 1 sur 5</div></div><span class="btn sm">Ouvrir dans Mail</span></div>
+                <div class="dv-b">
+                  <div class="mailprev">
+                    <div class="f">À <b style="color:var(--text)">Claire Petit &lt;claire@traiteur-dupont.fr&gt;</b><span class="warnr"><svg class="ico" style="width:12px;height:12px"><use href="#i-conflict"/></svg>adresse lue dans un mail, pas écrite par vous</span></div>
+                    <div class="f">Objet <b style="color:var(--text)">Re: Devis traiteur — accord et dégustation</b></div>
+                    <div>Bonjour Claire,<br><br>Merci pour le devis n° 2027-014. Nous le validons pour 120 personnes, avec une <b>option végétarienne pour 20 couverts</b>. Nous serons présents à la dégustation du <b>jeudi 7 janvier à 12:30</b>.<br>Pouvez-vous nous confirmer le montant de l'acompte (30 %) ?<br><br>Bien cordialement,<br>Ben</div>
+                    <div class="row"><span class="chipf"><span class="fi pdf">PDF</span>Bon pour accord — devis 2027-014.pdf</span><span class="small muted">créé par l'agent, signé par vous</span></div>
+                  </div>
+                  <div class="why">
+                    <div class="card2"><div class="h4">Pourquoi</div><ul>
+                      <li>Le devis (4 860 €) tient dans la ligne « Événement » du budget (5 000 €).</li>
+                      <li>Vous avez demandé l'option végétarienne lundi dans #lancement.</li>
+                      <li>La dégustation est libre dans votre agenda.</li></ul>
+                      <div class="row" style="flex-wrap:wrap;gap:5px;margin-top:8px"><span class="chipf"><span class="fi xlsx">X</span>Budget 2027 · F12</span><span class="chipf"><svg class="ico"><use href="#i-chat"/></svg>#lancement, lun.</span><span class="chipf"><svg class="ico"><use href="#i-cal"/></svg>jeu. 7 janv.</span></div></div>
+                    <div class="card2"><div class="h4">Ce qui se passera</div><ul>
+                      <li>Le mail part de votre adresse.</li>
+                      <li>L'événement « Dégustation » est ajouté à l'agenda.</li>
+                      <li>Le bon pour accord est rangé dans Achats/2027.</li></ul></div>
+                  </div>
+                </div>
+                <div class="actbar"><span class="btn ai"><svg class="ico"><use href="#i-check"/></svg>Approuver et envoyer<span class="kbd" style="background:rgba(255,255,255,.2);color:#fff;border:0">A</span></span><span class="btn"><svg class="ico"><use href="#i-edit"/></svg>Corriger…<span class="kbd">C</span></span><span class="btn"><svg class="ico"><use href="#i-x"/></svg>Refuser<span class="kbd">R</span></span><span class="grow"></span><span class="small muted" style="display:flex;gap:6px;align-items:center"><svg class="ico"><use href="#i-lock"/></svg>Envoi externe : toujours soumis à votre accord</span></div>
+              </div>
+            </div>
+
+            <!-- ============ K. Dossiers qui travaillent ============ -->
+            <div class="v vk" data-g="salles">
+              <div class="rooms">
+                <div class="h4" style="margin:0">Vos espaces de projet</div>
+                <div class="room on"><div class="t"><span class="fo"><svg><use href="#i-folder"/></svg></span>Lancement 2027<span class="new">4</span></div><div class="m"><span class="stack"><span class="ag g-proj sm"><svg class="ico"><use href="#i-folder"/></svg></span><span class="av" style="background:#e17055;width:22px;height:22px;font-size:9px">A</span><span class="av" style="background:#00a884;width:22px;height:22px;font-size:9px">P</span></span>agent + 3 personnes · 48 fichiers</div></div>
+                <div class="room"><div class="t"><span class="fo"><svg><use href="#i-folder"/></svg></span>Factures<span class="new">31</span></div><div class="m"><span class="stack"><span class="ag g-compta sm"><svg class="ico"><use href="#i-layers"/></svg></span><span class="av" style="background:#00a884;width:22px;height:22px;font-size:9px">P</span></span>Agent Compta · range ce qui arrive</div></div>
+                <div class="room"><div class="t"><span class="fo"><svg><use href="#i-folder"/></svg></span>Recrutement</div><div class="m"><span class="stack"><span class="ag g-me sm"><svg class="ico"><use href="#i-sparkle"/></svg></span></span>trie les candidatures, prépare les entretiens</div></div>
+                <div class="room"><div class="t"><span class="fo" style="color:#aab2bf"><svg><use href="#i-folder"/></svg></span>Contrats</div><div class="m">pas d'agent · <a href="#" style="color:var(--ai)">en ajouter un</a></div></div>
+                <div class="room" style="border-style:dashed;background:transparent;color:var(--muted);align-items:center">+ Nouvel espace (dossier + agent)</div>
+              </div>
+              <div class="rd">
+                <div class="rd-h"><span class="fo" style="color:#4aa3f5"><svg style="width:30px;height:27px"><use href="#i-folder"/></svg></span><h2>Lancement 2027</h2><span class="stack"><span class="ag g-proj"><svg class="ico"><use href="#i-folder"/></svg></span><span class="av" style="background:#e17055;width:30px;height:30px">A</span><span class="av" style="background:#00a884;width:30px;height:30px">P</span><span class="av" style="background:#6c5ce7;width:30px;height:30px">B</span></span><span class="grow"></span><span class="btn sm"><svg class="ico"><use href="#i-open"/></svg><span class="only-win">Ouvrir dans l'Explorateur</span><span class="only-mac">Ouvrir dans le Finder</span><span class="only-linux">Ouvrir dans Fichiers</span></span><span class="btn sm ai"><svg class="ico"><use href="#i-sparkle"/></svg>Parler à l'agent</span></div>
+                <div class="rd-g">
+                  <div class="dropzone">
+                    <div class="mexp"><div class="bar"><svg class="ico" style="width:13px;height:13px"><use href="#i-explorer"/></svg>Twake Drive › Lancement 2027</div>
+                      <div class="r"><span class="fi pdf">PDF</span>Devis-imprimeur.pdf<span class="s"><svg class="ico"><use href="#i-sparkle"/></svg>lu, rangé dans Achats</span></div>
+                      <div class="r"><span class="fi docx">W</span>CR réunion 15-12.docx<span class="s"><svg class="ico"><use href="#i-sparkle"/></svg>3 tâches créées</span></div>
+                      <div class="r"><span class="fi xlsx">X</span>Rétroplanning.xlsx<svg class="ico st-offline" style="margin-left:auto"><use href="#i-offline"/></svg></div>
+                    </div>
+                    <div><b>Le dossier travaille, même depuis <span class="only-win">l'Explorateur</span><span class="only-mac">le Finder</span><span class="only-linux">Fichiers</span>.</b><div class="small muted" style="margin-top:4px;line-height:1.5">Enregistrez un fichier dans « Lancement 2027 » depuis n'importe quel logiciel : la synchronisation l'envoie, l'agent du dossier le lit, le range, en tire les tâches et prévient l'équipe dans #lancement. Ses résultats reviennent comme des fichiers, sur votre ordinateur.</div></div>
+                  </div>
+                  <div class="card2"><div class="h4">Consignes de l'agent <span style="text-transform:none;letter-spacing:0;font-weight:400">· fichier « Consignes.md » du dossier, modifiable par l'équipe</span></div>
+                    <div class="consignes"># Agent Lancement 2027<br>- Garde Rétroplanning.xlsx à jour avec les CR de réunion.<br>- Tout devis va dans Achats/ et prévient Ben.<br>- Résumé du vendredi dans #lancement.<br>- Ne contacte jamais l'extérieur.</div></div>
+                  <div class="card2 feed-k"><div class="h4">Ce que l'agent a fait <span class="n">4 nouveautés</span></div>
+                    <div class="fl"><span class="ag g-proj sm"><svg class="ico"><use href="#i-folder"/></svg></span><div class="grow">Rétroplanning : jalon « presse » décalé au 24 févr.<small>d'après CR réunion 15-12 · 10:02</small></div><span class="small" style="color:var(--ai)">Annuler</span></div>
+                    <div class="fl"><span class="ag g-proj sm"><svg class="ico"><use href="#i-folder"/></svg></span><div class="grow">3 tâches pour Alice et Paul<small>publiées dans #lancement · 10:03</small></div></div>
+                    <div class="fl"><span class="ag g-proj sm"><svg class="ico"><use href="#i-folder"/></svg></span><div class="grow">Écart de dates repéré entre le plan et la présentation<small>question posée à Alice · 14:35</small></div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- ============ L. Vues générées ============ -->
+            <div class="v vl" data-g="genere">
+              <div class="pins">
+                <div class="h4">Vues épinglées</div>
+                <div class="p on"><svg class="ico"><use href="#i-sparkle"/></svg>Budget du lancement<small>live</small></div>
+                <div class="p"><svg class="ico"><use href="#i-users"/></svg>Recrutement alternance</div>
+                <div class="p"><svg class="ico"><use href="#i-layers"/></svg>Trésorerie du mois</div>
+                <div class="p"><svg class="ico"><use href="#i-cal"/></svg>Ma semaine</div>
+                <div class="h4" style="margin-top:14px">Applications</div>
+                <div class="small muted" style="padding:0 9px;line-height:1.5">Drive, Mail, Agenda, Tableur… restent là pour aller au fond d'une information : chaque bloc d'une vue s'ouvre dans son application.</div>
+              </div>
+              <div class="gen">
+                <div class="intent" style="color:var(--text)"><span class="ag g-me sm"><svg class="ico"><use href="#i-sparkle"/></svg></span>Où en est le budget du lancement, et qu'est-ce qui bloque ?<span class="r"><span class="btn sm"><svg class="ico"><use href="#i-pin"/></svg>Épinglé</span></span></div>
+                <div class="gen-h"><svg class="ico" style="color:var(--ai)"><use href="#i-sparkle"/></svg>Vue fabriquée à 14:32 à partir de 4 sources · se met à jour quand elles changent<span class="grow"></span><a href="#" style="color:var(--ai)">Modifier la vue</a></div>
+                <div class="grid-l">
+                  <div class="blk" style="grid-row:span 2">
+                    <div class="bh"><svg class="ico"><use href="#i-layers"/></svg>Lignes en dépassement<span class="src"><span class="fi xlsx" style="width:11px;height:13px;font-size:6px">X</span>Budget 2027.xlsx · <a href="#">ouvrir dans le Tableur</a></span></div>
+                    <table class="sheet"><tr><th>Poste</th><th>Prévu</th><th>Engagé</th><th>Écart</th></tr>
+                      <tr class="hl"><td>Marketing</td><td class="n">150 000</td><td class="n">168 500</td><td class="n"><b>+18 500</b></td></tr>
+                      <tr><td>Événement</td><td class="n">5 000</td><td class="n">4 860</td><td class="n">−140</td></tr>
+                      <tr><td>Produit</td><td class="n">220 000</td><td class="n">206 800</td><td class="n">−13 200</td></tr>
+                      <tr><td>Ventes</td><td class="n">90 000</td><td class="n">79 200</td><td class="n">−10 800</td></tr></table>
+                    <div class="small muted">Le dépassement marketing est compensé par Produit et Ventes : total à −5 640 €.</div>
+                    <div class="bh" style="margin-top:6px"><svg class="ico"><use href="#i-mail"/></svg>Ce qui en a été dit<span class="src">Mail, Chat · <a href="#">ouvrir le fil</a></span></div>
+                    <div class="thread">
+                      <div class="m"><span class="av" style="background:#00a884;width:22px;height:22px;font-size:9px">P</span><div>« Tu as vu la ligne 42 ? Il faut l'arbitrer jeudi. » <small>· Mail, hier</small></div></div>
+                      <div class="m"><span class="av" style="background:#e17055;width:22px;height:22px;font-size:9px">A</span><div>« Le salon de février explique +15 k€. » <small>· #lancement, 10:40</small></div></div>
+                    </div>
+                  </div>
+                  <div class="blk">
+                    <div class="bh"><svg class="ico"><use href="#i-cal"/></svg>Quand en décider<span class="src">Agenda · <a href="#">ouvrir</a></span></div>
+                    <div class="row"><b>17:30</b>Point budget avec Paul<span class="grow"></span><span class="btn sm">Ajouter Alice</span></div>
+                    <div class="row"><b>Jeu. 15:00</b>Comité lancement</div>
+                  </div>
+                  <div class="blk">
+                    <div class="bh"><svg class="ico"><use href="#i-folder"/></svg>Documents à jour<span class="src">Drive · <a href="#">ouvrir le dossier</a></span></div>
+                    <div class="row" style="flex-wrap:wrap;gap:6px"><span class="chipf"><span class="fi xlsx">X</span>Budget 2027</span><span class="chipf"><span class="fi pptx">P</span>Présentation comité</span><span class="chipf"><span class="fi pdf">PDF</span>Devis salon.pdf</span></div>
+                    <div class="small muted" style="display:flex;gap:5px;align-items:center"><svg class="ico st-offline" style="width:13px;height:13px"><use href="#i-offline"/></svg>Tous sur cet ordinateur</div>
+                  </div>
+                  <div class="acts"><span class="small muted">Actions proposées :</span><span class="sa"><svg class="ico"><use href="#i-edit"/></svg>Rédiger la note d'arbitrage pour jeudi</span><span class="sa"><svg class="ico"><use href="#i-mail"/></svg>Répondre à Paul</span><span class="sa"><svg class="ico"><use href="#i-layers"/></svg>Simuler −10 % sur le salon</span></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="foot"><svg class="ico st-offline"><use href="#i-check"/></svg><b>Twake Drive</b> à jour sur cet ordinateur · 48,2 Go sur 100 Go<span class="grow"></span><span>5 agents · 2 au travail · 3 décisions en attente</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="notes">
+    <h2>Notes de conception</h2>
+    <p class="small muted" style="margin-top:0">Changement de point de vue : l'unité de travail n'est plus l'application mais la <b>mission</b> (ce qu'on veut faire avancer), et l'utilisateur travaille avec des <b>agents</b> comme avec des collègues. Les applications deviennent les outils des agents et les endroits où l'on va au fond d'une information. Agents : avatars carrés à étincelle ; humains : avatars ronds.</p>
+
+    <div data-g="missions"><h3>G · Missions</h3><ul>
+      <li>L'accueil est un <b>tableau de missions</b> : à cadrer (l'agent pose une question), en cours (on voit ce qu'il fait et avec quels outils), à relire (les résultats sont des documents), terminées (y compris les missions récurrentes).</li>
+      <li>Une seule entrée : « Que faut-il faire avancer ? », où l'on écrit ou dépose des fichiers.</li>
+      <li>Les applications apparaissent comme les <b>outils de chaque mission</b> (Drive, Tableur, Mail), et ses résultats comme des fichiers du Drive, déjà sur l'ordinateur.</li>
+      <li>Missions partagées : Alice voit et suit « Préparer le comité ».</li>
+    </ul></div>
+    <div data-g="equipe"><h3>H · Mon équipe, humains et agents</h3><ul>
+      <li>Les agents sont présentés comme des <b>collègues</b> : nom, rôle, périmètre (dossiers, applications), état (« rapproche 31 factures », « attend votre accord »), degré d'autonomie.</li>
+      <li>On <b>confie</b> du travail en glissant un fichier, un mail ou une fenêtre sur un agent, y compris depuis l'explorateur du système : un geste que seule une application de bureau permet.</li>
+      <li>Agents personnels (« votre assistant ») et agents d'équipe (rattachés à un dossier partagé, visibles par Alice et Paul).</li>
+      <li>« Recruter un agent » : à partir d'un modèle ou d'une description ; c'est le futur du Store.</li>
+    </ul></div>
+    <div data-g="une"><h3>I · La Une</h3><ul>
+      <li>Chaque matin, l'assistant écrit <b>un journal de votre travail</b> : l'information importante en titre, des documents et des données vivants dans le texte (le graphique vient du tableur), ce que les agents ont fait cette nuit (annulable), ce qui attend une décision.</li>
+      <li>Version audio (« Écouter, 3 min ») pour le trajet ; « Poser une question » continue la conversation à partir de la Une.</li>
+      <li>La synchro devient un service rendu : « téléchargé les 3 documents du comité sur cet ordinateur, pour le train de demain ».</li>
+      <li>Ton éditorial, pas un tableau de bord : on lit, on ne cherche pas.</li>
+    </ul></div>
+    <div data-g="parapheur"><h3>J · Le parapheur</h3><ul>
+      <li>Si les agents font, le travail humain devient <b>décider</b>. L'accueil est un parapheur : la file de ce que les agents attendent, chaque élément avec son aperçu, <b>pourquoi</b> (avec sources), <b>ce qui se passera</b>.</li>
+      <li>Approuver / Corriger (instruction en langage naturel) / Refuser, au clavier (A, C, R) pour traiter vite.</li>
+      <li>Les risques sont explicites : « envoi externe », « partage », « annulable ». Ici l'adresse vient d'un mail reçu : signalée, car non écrite par l'utilisateur (règle <code>x-user-written</code> de la stack).</li>
+      <li>Les envois externes restent soumis à accord, même si l'utilisateur voudrait « toujours approuver » (plancher de la piste 12 de la page 9).</li>
+    </ul></div>
+    <div data-g="salles"><h3>K · Dossiers qui travaillent</h3><ul>
+      <li>Le pont le plus fort entre la <b>synchro</b> et les <b>agents</b> : un dossier du Drive reçoit un agent. Ce qu'on y dépose, <b>même depuis l'explorateur du système</b>, est lu, rangé, transformé en tâches ; les résultats reviennent comme des fichiers sur l'ordinateur.</li>
+      <li>Les consignes de l'agent sont un <b>fichier du dossier</b> (« Consignes.md »), modifiable par l'équipe et versionné comme le reste.</li>
+      <li>Existe déjà dans la plateforme : un assistant cozy-stack (<code>io.cozy.ai.chat.assistants</code>) a un <code>prompt</code> et un dossier comme base de connaissance, indexé par le RAG. Il manque l'exécution sur événement (déclencheur sur le dossier) et les actions.</li>
+      <li>Accueil = les espaces de projet (dossier + agent + personnes), plutôt que les applications.</li>
+    </ul><p><span class="pill ok">Recommandée</span> : la plus « Twake », elle tire parti du Drive synchronisé et de la stack.</p></div>
+    <div data-g="genere"><h3>L · Vues générées</h3><ul>
+      <li>On ne va plus chercher l'information dans cinq applications : on pose une question, et l'assistant <b>fabrique un écran</b> avec des blocs empruntés aux applications (cellules du tableur, fil de mails, créneaux d'agenda, documents).</li>
+      <li>Chaque bloc dit d'où il vient et s'ouvre dans son application : les applications deviennent les <b>fournisseurs de composants</b> et l'endroit où l'on va au fond.</li>
+      <li>Une vue utile s'<b>épingle</b> et reste à jour : l'accueil devient une collection de vues personnelles.</li>
+      <li>Demande que les applications exposent des composants affichables (MCP Apps, ou les mêmes déclarations que pour les outils WebMCP).</li>
+    </ul></div>
+
+    <h3>Autres idées, non dessinées</h3>
+    <ul>
+      <li><b>Table de projet</b> : un canevas infini partagé, où humains et agents posent documents, notes et tableaux ; on plonge dans un objet pour ouvrir son application.</li>
+      <li><b>Machine à remonter le temps</b> : rejouer ce qui s'est passé sur un projet (qui, humain ou agent, a fait quoi), et revenir à un état antérieur ; le Drive a déjà les versions.</li>
+      <li><b>Mode réunion</b> : l'agent écoute la visio, prend des notes dans le dossier du projet et propose les suites au parapheur.</li>
+    </ul>
+    <h3>Ce qui ne change pas</h3>
+    <ul>
+      <li>Les fichiers restent la mémoire commune des humains et des agents ; la synchro les met sur l'ordinateur, y compris ce que produisent les agents.</li>
+      <li>Confiance (page 9, piste 12) : chaque agent a un périmètre, un degré d'autonomie, un journal ; les planchers ne bougent pas.</li>
+    </ul>
+    <div class="q"><b>Proposition :</b> K (dossiers qui travaillent) comme colonne vertébrale, avec J (parapheur) et G (missions) comme vues de l'accueil ; I (La Une) en option matinale ; H et L plus tard.</div>
+  </aside>
+</div>
+<script src="assets/common.js"></script>
+<script>MK.sim('g');</script>
+</body>
+</html>

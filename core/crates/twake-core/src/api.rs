@@ -22,8 +22,9 @@ const TCP_USER_TIMEOUT: Duration = Duration::from_secs(8);
 /// dead connection is caught by `TCP_USER_TIMEOUT` and the keepalive instead).
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 /// Fields of `io.cozy.files` docs used by the client (changes feed `fields` option).
-const CHANGES_FIELDS: &str =
-    "_id,_rev,_deleted,type,name,dir_id,size,md5sum,mime,trashed,executable,updated_at,path";
+/// `cozyMetadata.favorite` and `referenced_by`: favourites and sharings views of the Drive
+/// window offline (lot 8; nested fields are supported by the stack's `fields`).
+const CHANGES_FIELDS: &str = "_id,_rev,_deleted,type,name,dir_id,size,md5sum,mime,trashed,executable,updated_at,path,cozyMetadata.favorite,referenced_by";
 
 /// Content of an upload: a file streamed from disk (pending folder), with its size and md5,
 /// counted in the transfer registry under the item's inode (byte progress).
@@ -172,15 +173,15 @@ impl Client {
         if status.is_success() {
             return Ok(resp);
         }
+        let retry_after = crate::error::parse_retry_after(
+            resp.headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+        );
         let body = resp.text().unwrap_or_default();
         let body: String = body.chars().take(500).collect();
-        if status.as_u16() == 404 {
-            return Err(Error::NotFound(body));
-        }
-        Err(Error::Http {
-            status: status.as_u16(),
-            body,
-        })
+        // 5xx / 429 / 408 → Unavailable (retried later), 404 → NotFound, others → Http.
+        Err(Error::from_status(status.as_u16(), retry_after, body))
     }
 
     /// Current access token (changes after a refresh).
@@ -270,6 +271,10 @@ impl Client {
         let status = resp.status().as_u16();
         if !resp.status().is_success() {
             let body: String = resp.text().unwrap_or_default().chars().take(200).collect();
+            // A server in trouble is not a refused refresh: retried later, no "sign in again".
+            if matches!(status, 408 | 429 | 500..=599) {
+                return Err(Error::from_status(status, None, body));
+            }
             return Err(Error::Auth(format!(
                 "token refresh refused (HTTP {status}): {body}"
             )));
@@ -478,6 +483,28 @@ impl Client {
         let url = format!("{}/{}", self.files_base(drive), id);
         let body = serde_json::json!({"data": {"type": "io.cozy.files", "id": id,
             "attributes": {"name": name, "dir_id": dir_id}}});
+        let resp = self.send(
+            self.http
+                .patch(url)
+                .header("If-Match", if_match)
+                .header("Content-Type", "application/vnd.api+json")
+                .body(serde_json::to_vec(&body)?),
+        )?;
+        Ok(Self::check(resp)?.json()?)
+    }
+
+    /// Sets the executable bit of file `id` (`PATCH /files/:id`), only if its revision is
+    /// still `if_match`.
+    pub fn set_executable(
+        &self,
+        drive: Option<&str>,
+        id: &str,
+        if_match: &str,
+        executable: bool,
+    ) -> Result<JsonApiFile> {
+        let url = format!("{}/{}", self.files_base(drive), id);
+        let body = serde_json::json!({"data": {"type": "io.cozy.files", "id": id,
+            "attributes": {"executable": executable}}});
         let resp = self.send(
             self.http
                 .patch(url)

@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Écran d'accueil (pistes) — Twake Desktop NG</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<style>
+  /* ---------- main window ---------- */
+  .home { left: 30px; top: 14px; right: 30px; bottom: 14px; }
+  html[data-os="mac"] .home { bottom: 70px; }
+  .home .win-body { overflow: hidden; }
+
+  /* Wallpaper in the spirit of the Twake web home (photo replaced by gradients + mountains) */
+  .wall { position: absolute; inset: 0; color: #fff; overflow: hidden;
+    background: radial-gradient(900px 420px at 85% -10%, #2a56a8 0%, transparent 70%),
+                radial-gradient(800px 500px at 10% 120%, #f6c9a8 0%, transparent 60%),
+                linear-gradient(170deg, #2f63bd 0%, #5d93dc 45%, #a9c9ef 80%, #dbe8f8 100%); }
+  .wall .mount { position: absolute; left: 0; right: 0; bottom: 0; height: 46%; pointer-events: none; }
+  .wall > *:not(.mount) { position: relative; z-index: 1; }
+  .glass { background: rgba(255,255,255,.16); backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,.3); border-radius: 16px; }
+  .glass-w { background: rgba(255,255,255,.93); color: var(--text); border-radius: 16px; box-shadow: 0 8px 30px rgba(20,40,90,.22); }
+  .tw-word { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 17px; letter-spacing: .2px; }
+  .tw-word .logo { background: rgba(255,255,255,.22); }
+  .kbd { font-size: 11px; padding: 2px 6px; border-radius: 5px; background: #eef1f5; color: var(--muted); font-weight: 600; border: 1px solid #dde2ea; }
+
+  .sync-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 9px; border-radius: 99px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+  .sync-pill .sp-dot { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: #fff; }
+
+  /* app tiles (web home style) */
+  .tiles { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 6px; }
+  .tile { width: 80px; display: flex; flex-direction: column; align-items: center; gap: 7px; font-size: 12.5px; text-align: center; position: relative; padding: 6px 0; border-radius: 12px; cursor: pointer; }
+  .tile:hover { background: rgba(255,255,255,.14); }
+  .tile .ti { width: 54px; height: 54px; border-radius: 16px; background: #fff; display: grid; place-items: center; box-shadow: 0 4px 14px rgba(10,30,80,.25); }
+  .tile .ti svg { width: 26px; height: 26px; }
+  .tile .lbl { text-shadow: 0 1px 3px rgba(0,0,0,.35); font-weight: 600; }
+  .tile .cnt { position: absolute; top: 0; right: 12px; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 99px; background: #e0344d; color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; border: 2px solid #fff; }
+  .tile .offb { position: absolute; top: 40px; right: 14px; width: 18px; height: 18px; border-radius: 50%; background: #fff; display: grid; place-items: center; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+  .tile.add .ti { background: rgba(255,255,255,.18); border: 1.5px dashed rgba(255,255,255,.7); box-shadow: none; color: #fff; }
+  html[data-net="off"] .tile.net { opacity: .45; }
+
+  /* ---------- A. Bureau Twake ---------- */
+  .va { display: flex; flex-direction: column; padding: 14px 26px 18px; gap: 14px; }
+  .va-top { display: flex; align-items: center; gap: 12px; }
+  .va-top .ic-btn { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.16); }
+  .va-hero { text-align: center; margin-top: 2px; }
+  .va-hero .hello { font-size: 30px; font-weight: 300; letter-spacing: .3px; }
+  .va-hero .date { font-size: 13px; opacity: .85; margin-top: 2px; }
+  .bigsearch { margin: 14px auto 0; width: 660px; display: flex; align-items: center; gap: 10px; padding: 12px 14px 12px 16px; font-size: 14.5px; color: #7b8494; white-space: nowrap; }
+  .bigsearch .ai-chip { margin-left: auto; display: inline-flex; gap: 5px; align-items: center; color: #6c4be0; background: #f0ebff; border-radius: 99px; padding: 3px 10px; font-size: 12px; font-weight: 600; }
+  .recent-chips { display: flex; gap: 8px; justify-content: center; margin-top: 10px; font-size: 12px; }
+  .recent-chips span { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 99px; }
+  .va-cards { display: grid; grid-template-columns: 1.25fr 1fr .8fr; gap: 14px; margin-top: auto; }
+  .va-cards .glass { padding: 14px 16px; min-height: 0; }
+  .va-cards h4 { margin: 0 0 10px; font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 8px; letter-spacing: .2px; }
+  .va-cards h4 .muted2 { margin-left: auto; font-weight: 400; opacity: .8; font-size: 12px; }
+  .drv-status { display: flex; gap: 12px; align-items: center; background: rgba(255,255,255,.95); color: var(--text); border-radius: 12px; padding: 10px 12px; }
+  .drv-status .big { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; flex: none; }
+  .drv-status b { display: block; font-size: 13.5px; }
+  .drv-status span { font-size: 12px; color: var(--muted); }
+  .offl { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; font-size: 12px; }
+  .offl span { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 6px; border-radius: 99px; background: rgba(255,255,255,.2); }
+  .offl svg.ico { color: var(--ok); width: 14px; height: 14px; background: #fff; border-radius: 50%; }
+  .wbtns { display: flex; gap: 8px; }
+  .wbtn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 9px; font-size: 12.5px; font-weight: 600; background: #fff; color: var(--brand-dark); cursor: pointer; white-space: nowrap; }
+  .wbtn.ghost { background: rgba(255,255,255,.18); color: #fff; }
+  .rlist { display: flex; flex-direction: column; gap: 2px; }
+  .rrow { display: flex; align-items: center; gap: 10px; padding: 6px 6px; border-radius: 8px; font-size: 12.5px; }
+  .rrow:hover { background: rgba(255,255,255,.14); }
+  .rrow .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rrow .t small { display: block; opacity: .75; font-size: 11.5px; }
+  .rrow .ap { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; background: #fff; flex: none; }
+  .rrow .ap svg { width: 13px; height: 13px; }
+  .shortcuts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .shortcuts div { display: flex; flex-direction: column; align-items: center; gap: 5px; font-size: 11.5px; text-align: center; padding: 8px 4px; border-radius: 10px; background: rgba(255,255,255,.12); }
+
+  /* ---------- B. Deux portes ---------- */
+  .vb { position: absolute; inset: 0; background: linear-gradient(180deg, #f4f8fe, #fff 55%); display: flex; flex-direction: column; padding: 22px 30px 18px; gap: 16px; }
+  .vb-head { text-align: center; }
+  .vb-head h2 { margin: 8px 0 4px; font-size: 23px; font-weight: 600; }
+  .vb-head p { margin: 0; color: var(--muted); }
+  .doors { display: grid; grid-template-columns: 1fr 56px 1fr; flex: 1; min-height: 0; }
+  .door { border: 1px solid var(--line); border-radius: 18px; background: #fff; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 2px 10px rgba(30,60,120,.06); }
+  .door h3 { margin: 0; font-size: 17px; display: flex; align-items: center; gap: 10px; }
+  .door h3 .num { width: 26px; height: 26px; border-radius: 50%; background: var(--brand-soft); color: var(--brand-dark); display: grid; place-items: center; font-size: 13px; }
+  .door p { margin: 0; color: #4a5260; line-height: 1.5; font-size: 13.5px; }
+  .door .illu { flex: 1; min-height: 190px; border-radius: 12px; position: relative; overflow: hidden; }
+  .door .foot { display: flex; align-items: center; gap: 10px; }
+  .seam { display: grid; place-items: center; }
+  .seam div { width: 40px; height: 40px; border-radius: 50%; background: #fff; border: 1px solid var(--line); display: grid; place-items: center; font-weight: 700; color: var(--brand); box-shadow: 0 2px 8px rgba(0,0,0,.06); }
+  .illu-exp { background: linear-gradient(160deg, #1e4ea8, #5f93dd); padding: 16px; }
+  .mini-exp { position: absolute; left: 18px; right: 18px; top: 16px; bottom: -6px; background: #fff; border-radius: 8px 8px 0 0; display: grid; grid-template-columns: 140px 1fr; font-size: 11.5px; box-shadow: 0 6px 20px rgba(0,0,0,.25); overflow: hidden; }
+  .mini-exp .me-side { background: #f3f5f8; padding: 8px 6px; display: flex; flex-direction: column; gap: 2px; }
+  .mini-exp .me-side div { padding: 4px 6px; border-radius: 5px; display: flex; align-items: center; gap: 6px; }
+  .mini-exp .me-side .on { background: #dbe8fb; font-weight: 700; }
+  .mini-exp .me-main { padding: 6px 8px; }
+  .mini-exp .me-row { display: flex; align-items: center; gap: 7px; padding: 4px 2px; border-bottom: 1px solid #f0f2f5; }
+  .mini-exp .me-row .fi { width: 15px; height: 18px; font-size: 7px; }
+  .mini-exp .me-row svg.ico { width: 13px; height: 13px; margin-left: auto; }
+  .illu-apps { background: linear-gradient(160deg, #5a2fa8, #c2557a 60%, #f39a62); }
+  .mw { position: absolute; background: #fff; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.3); overflow: hidden; font-size: 10.5px; }
+  .mw .mw-t { height: 18px; background: #f1f1f3; display: flex; align-items: center; gap: 5px; padding: 0 7px; font-weight: 600; font-size: 10px; }
+  .mw .mw-t i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .mw .mw-b { padding: 7px; display: flex; flex-direction: column; gap: 5px; }
+  .mw .bar { height: 6px; border-radius: 3px; background: #e7eaf0; }
+  .mini-tb { position: absolute; left: 0; right: 0; bottom: 0; height: 30px; background: rgba(25,25,30,.82); display: flex; justify-content: center; align-items: center; gap: 6px; }
+  .mini-tb span { width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; }
+  .mini-tb span svg { width: 12px; height: 12px; color: #fff; }
+  .mini-tb span.open { box-shadow: inset 0 -2px 0 #60cdff; }
+  .vb-foot { display: flex; align-items: center; gap: 12px; justify-content: center; font-size: 13px; color: var(--muted); }
+
+  /* ---------- C. Tuiles vivantes ---------- */
+  .vc { position: absolute; inset: 0; background: linear-gradient(160deg, #eaf1fc 0%, #f6f8fc 60%, #fdf3ec 100%); padding: 16px 22px; display: flex; flex-direction: column; gap: 12px; }
+  .vc-top { display: flex; align-items: center; gap: 14px; }
+  .vc-top .hello { font-size: 20px; font-weight: 600; }
+  .vc-top .srch { margin-left: auto; width: 380px; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #fff; border: 1px solid #dde3ec; border-radius: 10px; color: #8a92a0; font-size: 13px; }
+  .bento { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(3, 1fr); gap: 12px; min-height: 0; }
+  .bt { background: #fff; border-radius: 16px; padding: 14px; border: 1px solid #e3e8f0; box-shadow: 0 2px 8px rgba(30,60,120,.05); display: flex; flex-direction: column; gap: 8px; position: relative; overflow: hidden; min-height: 0; }
+  .bt .bh { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; color: #4a5260; }
+  .bt .bh .ai { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; color: #fff; }
+  .bt .bh .ai svg { width: 14px; height: 14px; }
+  .bt .bh .r { margin-left: auto; font-weight: 400; color: var(--muted); font-size: 11.5px; }
+  .bt.w2 { grid-column: span 2; } .bt.h2 { grid-row: span 2; }
+  .bt .big { font-size: 26px; font-weight: 700; line-height: 1; }
+  .bt .ln { font-size: 12.5px; display: flex; gap: 8px; align-items: center; white-space: nowrap; overflow: hidden; }
+  .bt .ln .t { overflow: hidden; text-overflow: ellipsis; }
+  .bt.stale::after { content: "Hors ligne · vu à 14:02"; position: absolute; right: 10px; bottom: 8px; font-size: 10.5px; color: var(--muted); background: #f1f3f6; padding: 2px 7px; border-radius: 99px; }
+  html[data-net="off"] .bt.net { filter: grayscale(.6); opacity: .75; }
+  html[data-net="on"] .bt.stale::after { display: none; }
+  .ring { position: relative; width: 112px; height: 112px; flex: none; }
+  .ring svg { width: 112px; height: 112px; transform: rotate(-90deg); }
+  .ring .c { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; font-size: 11px; color: var(--muted); }
+  .ring .c b { display: block; font-size: 18px; color: var(--text); }
+  .thumbs { display: flex; gap: 10px; flex: 1; min-height: 0; }
+  .thumb { flex: 1; border-radius: 10px; border: 1px solid #e3e8f0; background: #fafbfd; display: flex; flex-direction: column; overflow: hidden; font-size: 11.5px; }
+  .thumb .pv { flex: 1; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .thumb .pv i { height: 5px; border-radius: 3px; background: #e3e7ee; display: block; }
+  .thumb .nm { padding: 6px 8px; border-top: 1px solid #edf0f4; display: flex; align-items: center; gap: 6px; background: #fff; white-space: nowrap; overflow: hidden; }
+  .bt.mini { align-items: center; justify-content: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: #4a5260; }
+  .bt.mini .ai { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: #fff; }
+  .bt.addt { border: 1.5px dashed #c5cede; background: transparent; box-shadow: none; color: var(--muted); }
+
+  /* ---------- D. Ma journée ---------- */
+  .vd { position: absolute; inset: 0; background: #f6f8fb; display: grid; grid-template-rows: auto 1fr; }
+  .vd-top { display: flex; align-items: center; gap: 14px; padding: 12px 22px; background: #fff; border-bottom: 1px solid var(--line); }
+  .strip { display: flex; gap: 4px; }
+  .strip > span { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; color: #fff; position: relative; }
+  .strip > span svg { width: 17px; height: 17px; }
+  .strip > span .cnt { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; border-radius: 99px; background: #e0344d; font-size: 10px; font-weight: 700; display: grid; place-items: center; border: 2px solid #fff; }
+  .vd-top .srch { flex: 1; max-width: 440px; margin-left: auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #f1f4f8; border-radius: 10px; color: #8a92a0; font-size: 13px; }
+  .vd-main { display: grid; grid-template-columns: 1fr 340px; gap: 18px; padding: 16px 22px; min-height: 0; }
+  .feed { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 6px 0; overflow: hidden; display: flex; flex-direction: column; }
+  .feed h4, .side-d h4 { margin: 10px 18px 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .fe { display: grid; grid-template-columns: 48px 30px 1fr auto; gap: 10px; align-items: center; padding: 9px 18px; font-size: 13px; border-top: 1px solid #f0f2f5; }
+  .fe .tm { color: var(--muted); font-size: 12px; }
+  .fe .ap { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: #fff; }
+  .fe .ap svg { width: 15px; height: 15px; }
+  .fe .tx small { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .fe .tx small svg.ico { width: 13px; height: 13px; }
+  .side-d { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .side-d .card { padding: 12px 14px; border-radius: 14px; }
+  .side-d h4 { margin: 0 0 8px; }
+  .att { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid #f0f2f5; font-size: 13px; }
+  .att:first-of-type { border-top: 0; }
+  .meet { background: linear-gradient(135deg, #fff4e8, #fff); border-color: #f6d9b8; }
+
+  /* ---------- E. Palette ---------- */
+  .bgwin { left: 60px; top: 40px; width: 760px; height: 470px; filter: saturate(.85); }
+  .bgwin2 { left: 420px; top: 170px; width: 700px; height: 470px; }
+  .pal { position: absolute; left: 50%; top: 70px; transform: translateX(-50%); width: 660px; background: rgba(255,255,255,.97); border-radius: 16px; box-shadow: 0 24px 70px rgba(0,0,0,.5), 0 0 0 1px rgba(0,0,0,.12); overflow: hidden; z-index: 70; font-size: 13.5px; }
+  html[data-os="mac"] .pal { border-radius: 20px; }
+  .pal-in { display: flex; align-items: center; gap: 12px; padding: 16px 18px; font-size: 19px; border-bottom: 1px solid #eceff3; }
+  .pal-in .caret { width: 2px; height: 22px; background: var(--brand); margin-left: -10px; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .pal-in .scope { margin-left: auto; font-size: 12px; display: flex; gap: 4px; }
+  .pal-in .scope span { padding: 3px 9px; border-radius: 99px; background: #f1f3f6; color: var(--muted); }
+  .pal-in .scope span.on { background: var(--brand-soft); color: var(--brand-dark); font-weight: 600; }
+  .pg { padding: 6px 8px; }
+  .pg .gh { font-size: 11.5px; font-weight: 700; color: var(--muted); padding: 6px 10px 4px; text-transform: uppercase; letter-spacing: .04em; }
+  .pr { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 10px; }
+  .pr.sel { background: #eaf2fe; }
+  .pr .t { flex: 1; min-width: 0; }
+  .pr .t small { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+  .pr .t small svg.ico { width: 13px; height: 13px; }
+  .pr .acts { display: flex; gap: 6px; }
+  .pr .acts span { font-size: 11.5px; padding: 3px 8px; border-radius: 6px; background: #fff; border: 1px solid #dbe2ec; color: #4a5260; white-space: nowrap; }
+  .pr .ap { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: #fff; flex: none; }
+  .pr .ap svg { width: 15px; height: 15px; }
+  .pal-foot { display: flex; align-items: center; gap: 14px; padding: 9px 18px; background: #f6f8fb; border-top: 1px solid #eceff3; font-size: 12px; color: var(--muted); }
+  .pal-foot .st { display: flex; align-items: center; gap: 6px; margin-right: auto; }
+  .hl-q { background: #fff1b8; border-radius: 2px; }
+
+  /* ---------- F. Rail ---------- */
+  .rail { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 58px; padding: 10px 0; border-radius: 20px; background: rgba(250,250,252,.9); backdrop-filter: blur(20px); box-shadow: 0 12px 40px rgba(0,0,0,.4), 0 0 0 1px rgba(0,0,0,.08); display: flex; flex-direction: column; align-items: center; gap: 6px; z-index: 60; }
+  html[data-os="mac"] .rail { top: 46%; }
+  .rail .ri { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: #fff; position: relative; }
+  .rail .ri svg { width: 19px; height: 19px; }
+  .rail .ri .cnt { position: absolute; top: -3px; right: -3px; min-width: 17px; height: 17px; border-radius: 99px; background: #e0344d; font-size: 10px; font-weight: 700; display: grid; place-items: center; border: 2px solid #fff; color: #fff; }
+  .rail .ri.on::before { content: ""; position: absolute; left: -9px; width: 4px; height: 20px; border-radius: 3px; background: var(--brand); }
+  .rail .sep { width: 28px; height: 1px; background: #dde1e8; margin: 3px 0; }
+  .rail .ring-s { width: 40px; height: 40px; position: relative; display: grid; place-items: center; }
+  .rail .ring-s svg.rg { position: absolute; inset: 0; width: 40px; height: 40px; transform: rotate(-90deg); }
+  .rail-tip { position: absolute; left: 78px; background: #1f2430; color: #fff; border-radius: 10px; padding: 10px 12px; font-size: 12.5px; width: 280px; z-index: 61; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+  .rail-tip::before { content: ""; position: absolute; left: -6px; top: 16px; border: 6px solid transparent; border-left: 0; border-right-color: #1f2430; }
+  .rail-tip b { display: block; margin-bottom: 3px; }
+  .rail-tip .wbtns { margin-top: 8px; }
+  .rail-tip .wbtn { padding: 5px 9px; font-size: 11.5px; }
+  .appwin { left: 96px; top: 24px; right: 40px; bottom: 24px; }
+  html[data-os="mac"] .appwin { bottom: 74px; }
+  .mailmock { display: grid; grid-template-columns: 200px 340px 1fr; height: 100%; font-size: 13px; }
+  .mailmock > div { border-right: 1px solid var(--line); padding: 12px; }
+  .mailmock .ml { padding: 10px 8px; border-bottom: 1px solid #f0f2f5; }
+  .mailmock .ml b { display: block; }
+  .mailmock .ml.sel { background: #eef4fe; border-radius: 8px; }
+  .bars i { display: block; height: 8px; border-radius: 4px; background: #eceff4; margin: 9px 0; }
+</style>
+</head>
+<body>
+<div class="page">
+  <main class="stage">
+    <div class="stage-title">
+      <h1>8 · Écran d'accueil : six pistes</h1>
+      <p>Faire comprendre dès l'accueil les deux usages : <b>mes fichiers Twake dans mon ordinateur</b> (synchronisation) et <b>mes applications Twake comme des logiciels</b> (fenêtres PWA).</p>
+    </div>
+    <div class="sim" data-sim="h">
+      <span>Piste :</span>
+      <button data-v="bureau" class="on">A · Bureau Twake</button>
+      <button data-v="portes">B · Deux portes</button>
+      <button data-v="tuiles">C · Tuiles vivantes</button>
+      <button data-v="journee">D · Ma journée</button>
+      <button data-v="palette">E · Palette éclair</button>
+      <button data-v="rail">F · Rail Twake</button>
+    </div>
+    <div class="sim" data-sim="s">
+      <span>État de la synchro :</span>
+      <button data-v="ok" class="on">À jour</button>
+      <button data-v="sync">Synchronisation</button>
+      <button data-v="offline">Hors ligne</button>
+      <button data-v="conflict">Conflit</button>
+    </div>
+
+    <div class="desktop tall" data-apps="explorer,twake,drive" data-active="twake" data-mac-app="Twake Desktop NG">
+      <div class="desk-area">
+
+        <!-- ================= Main window (A–D) ================= -->
+        <div class="window home" data-h="bureau portes tuiles journee" data-title="Twake Desktop NG" data-icon="logo">
+          <div class="win-body">
+
+            <!-- A. Bureau Twake -->
+            <div class="wall va" data-h="bureau">
+              <svg class="mount" viewBox="0 0 1200 300" preserveAspectRatio="none"><path d="M0 210 L140 120 L240 180 L380 70 L520 190 L640 110 L780 200 L930 90 L1060 170 L1200 120 L1200 300 L0 300Z" fill="rgba(255,255,255,.10)"/><path d="M0 250 L180 170 L330 230 L470 150 L640 240 L820 160 L980 230 L1200 180 L1200 300 L0 300Z" fill="rgba(20,50,110,.18)"/></svg>
+              <div class="va-top">
+                <span class="tw-word"><span class="logo"><svg class="ico"><use href="#i-logo"/></svg></span>Twake</span>
+                <span class="grow"></span>
+                <span class="sync-pill glass" data-sync="pill" title="Ouvre l'activité de la synchronisation"></span>
+                <span class="ic-btn"><svg class="ico"><use href="#i-bell"/></svg></span>
+                <span class="avatar av-ben" style="width:32px;height:32px;font-size:13px">B</span>
+              </div>
+              <div class="va-hero">
+                <div class="hello">Bonjour Ben</div>
+                <div class="date">Mercredi 16 décembre · ben.twake.app</div>
+                <div class="bigsearch glass-w"><svg class="ico lg"><use href="#i-search"/></svg>Rechercher un fichier, une application, un contact…<span class="ai-chip"><svg class="ico" style="width:13px;height:13px"><use href="#i-sparkle"/></svg>Demander à l'assistant</span><span class="kbd">Ctrl K</span></div>
+              </div>
+              <div class="tiles" id="tilesA"></div>
+              <div class="va-cards">
+                <div class="glass">
+                  <h4><svg class="ico"><use href="#i-folder"/></svg>Twake Drive sur cet ordinateur<span class="muted2">48,2 Go sur 100 Go</span></h4>
+                  <div class="drv-status" data-sync="card"></div>
+                  <div class="offl"><span><svg class="ico"><use href="#i-offline"/></svg>Contrats</span><span><svg class="ico"><use href="#i-offline"/></svg>Lancement 2027</span><span><svg class="ico"><use href="#i-offline"/></svg>Factures</span><span style="opacity:.8">2,1 Go toujours disponibles hors ligne</span></div>
+                  <div class="wbtns">
+                    <span class="wbtn"><svg class="ico"><use href="#i-open"/></svg><span class="only-win">Ouvrir dans l'Explorateur</span><span class="only-mac">Ouvrir dans le Finder</span><span class="only-linux">Ouvrir dans Fichiers</span></span>
+                    <span class="wbtn ghost"><svg class="ico"><use href="#i-apps"/></svg>Ouvrir l'application Drive</span>
+                  </div>
+                </div>
+                <div class="glass">
+                  <h4><svg class="ico"><use href="#i-history"/></svg>Reprendre<span class="muted2">fichiers et applications</span></h4>
+                  <div class="rlist" id="resume"></div>
+                </div>
+                <div class="glass">
+                  <h4><svg class="ico"><use href="#i-pin"/></svg>Raccourcis</h4>
+                  <div class="shortcuts">
+                    <div><span class="fi folder" style="color:#fff"><svg><use href="#i-folder"/></svg></span>Lancement 2027</div>
+                    <div><span class="fi folder" style="color:#fff"><svg><use href="#i-folder"/></svg></span>Factures</div>
+                    <div><svg class="ico lg"><use href="#i-globe"/></svg>Wiki équipe</div>
+                    <div><svg class="ico lg"><use href="#i-plus"/></svg>Ajouter</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- B. Deux portes -->
+            <div class="vb" data-h="portes">
+              <div class="vb-head">
+                <span class="logo lg" style="width:48px;height:48px;border-radius:13px"><svg class="ico"><use href="#i-logo"/></svg></span>
+                <h2>Votre espace Twake est sur cet ordinateur</h2>
+                <p>Une seule connexion (ben.twake.app), deux façons de l'utiliser.</p>
+              </div>
+              <div class="doors">
+                <div class="door">
+                  <h3><span class="num">1</span>Vos fichiers, dans <span class="only-win">l'Explorateur</span><span class="only-mac">le Finder</span><span class="only-linux">Fichiers</span></h3>
+                  <div class="illu illu-exp">
+                    <div class="mini-exp">
+                      <div class="me-side">
+                        <div><svg class="ico" style="width:13px;height:13px"><use href="#i-disk"/></svg><span class="only-win">Ce PC</span><span class="only-mac">Bureau</span><span class="only-linux">Dossier personnel</span></div>
+                        <div class="on"><span class="logo sm"><svg class="ico"><use href="#i-logo"/></svg></span>Twake Drive</div>
+                        <div><svg class="ico" style="width:13px;height:13px"><use href="#i-download"/></svg>Téléchargements</div>
+                      </div>
+                      <div class="me-main" id="mexp"></div>
+                    </div>
+                  </div>
+                  <p>Ouvrez et enregistrez vos fichiers Twake comme des fichiers de l'ordinateur. Ils se téléchargent quand vous les ouvrez, restent disponibles hors ligne si vous le choisissez, et se synchronisent tout seuls.</p>
+                  <div class="foot"><span data-sync="line" class="small grow"></span><button class="btn primary"><svg class="ico"><use href="#i-open"/></svg>Ouvrir Twake Drive</button></div>
+                </div>
+                <div class="seam"><div>+</div></div>
+                <div class="door">
+                  <h3><span class="num">2</span>Vos applications Twake, comme des logiciels</h3>
+                  <div class="illu illu-apps">
+                    <div class="mw" style="left:22px;top:18px;width:58%;height:62%"><div class="mw-t"><i style="background:#e0344d"></i>Mail</div><div class="mw-b"><div class="bar" style="width:80%"></div><div class="bar" style="width:60%"></div><div class="bar" style="width:72%"></div><div class="bar" style="width:50%"></div></div></div>
+                    <div class="mw" style="left:34%;top:34px;width:52%;height:58%"><div class="mw-t"><i style="background:#f27a0c"></i>Agenda</div><div class="mw-b" style="display:grid;grid-template-columns:repeat(5,1fr);gap:3px"><div class="bar" style="height:22px;background:#ffe3c7"></div><div class="bar" style="height:22px"></div><div class="bar" style="height:22px;background:#d9e8fd"></div><div class="bar" style="height:22px"></div><div class="bar" style="height:22px;background:#ffe3c7"></div><div class="bar" style="height:22px"></div><div class="bar" style="height:22px;background:#d9f2ec"></div><div class="bar" style="height:22px"></div><div class="bar" style="height:22px"></div><div class="bar" style="height:22px;background:#d9e8fd"></div></div></div>
+                    <div class="mini-tb" id="minitb"></div>
+                  </div>
+                  <p>Mail, Agenda, Chat, Drive… s'ouvrent chacune dans sa fenêtre, avec son icône dans <span class="only-win">la barre des tâches</span><span class="only-mac">le Dock</span><span class="only-linux">la vue d'ensemble</span>, déjà connectées. Épinglez celles que vous utilisez tous les jours.</p>
+                  <div class="foot"><span class="grow small muted">11 applications sur votre espace</span><button class="btn"><svg class="ico"><use href="#i-pin"/></svg>Choisir les applications à épingler</button></div>
+                </div>
+              </div>
+              <div class="vb-foot"><svg class="ico" style="color:#6c4be0"><use href="#i-sparkle"/></svg>Astuce : <span class="kbd">Ctrl Espace</span> partout, pour chercher un fichier, ouvrir une application ou demander à l'assistant.<span style="width:18px"></span><a href="#" style="color:var(--brand)">Passer à mon accueil</a></div>
+            </div>
+
+            <!-- C. Tuiles vivantes -->
+            <div class="vc" data-h="tuiles">
+              <div class="vc-top">
+                <span class="logo"><svg class="ico"><use href="#i-logo"/></svg></span>
+                <span class="hello">Bonjour Ben</span><span class="muted small">mercredi 16 décembre</span>
+                <span class="srch"><svg class="ico"><use href="#i-search"/></svg>Rechercher ou demander…<span class="kbd" style="margin-left:auto">Ctrl K</span></span>
+                <span class="avatar av-ben" style="width:30px;height:30px">B</span>
+              </div>
+              <div class="bento">
+                <div class="bt w2 h2">
+                  <div class="bh"><span class="ai" style="background:#297ef2"><svg class="ico"><use href="#i-folder"/></svg></span>Twake Drive · sur cet ordinateur<span class="r">déplacer · redimensionner</span></div>
+                  <div class="row" style="gap:18px;align-items:center;flex:1">
+                    <div class="ring" data-sync="ring"></div>
+                    <div class="grow" style="display:flex;flex-direction:column;gap:8px;min-width:0">
+                      <div data-sync="tile"></div>
+                      <div class="small muted">Toujours disponibles hors ligne</div>
+                      <div class="row" style="flex-wrap:wrap;gap:6px"><span class="pill ok"><svg class="ico" style="width:13px;height:13px"><use href="#i-offline"/></svg>Contrats</span><span class="pill ok"><svg class="ico" style="width:13px;height:13px"><use href="#i-offline"/></svg>Lancement 2027</span><span class="pill ok"><svg class="ico" style="width:13px;height:13px"><use href="#i-offline"/></svg>Factures</span><span class="pill"><svg class="ico" style="width:13px;height:13px"><use href="#i-plus"/></svg>Ajouter</span></div>
+                    </div>
+                  </div>
+                  <div class="small muted" style="margin-top:2px">Derniers fichiers reçus</div>
+                  <div id="driveLast"></div>
+                  <div class="wbtns" style="margin-top:auto"><span class="btn primary sm"><svg class="ico"><use href="#i-open"/></svg><span class="only-win">Explorateur</span><span class="only-mac">Finder</span><span class="only-linux">Fichiers</span></span><span class="btn sm"><svg class="ico"><use href="#i-apps"/></svg>Application Drive</span><span class="btn sm"><svg class="ico"><use href="#i-gear"/></svg>Espace disque</span></div>
+                </div>
+                <div class="bt w2 net">
+                  <div class="bh"><span class="ai" style="background:#f27a0c"><svg class="ico"><use href="#i-cal"/></svg></span>Agenda<span class="r">aujourd'hui</span></div>
+                  <div class="row"><div><div class="big" style="font-size:20px">15:00 Comité lancement</div><div class="small muted" style="margin-top:4px">dans 28 min · Visio · Alice, Paul, Claire</div></div><span class="grow"></span><span class="btn primary sm"><svg class="ico"><use href="#i-video"/></svg>Rejoindre</span></div>
+                  <div class="ln muted"><b style="color:var(--text)">17:30</b> Point budget avec Paul</div>
+                </div>
+                <div class="bt net stale">
+                  <div class="bh"><span class="ai" style="background:#e0344d"><svg class="ico"><use href="#i-mail"/></svg></span>Mail</div>
+                  <div class="big">3 <span style="font-size:13px;font-weight:600;color:var(--muted)">non lus</span></div>
+                  <div class="ln"><b>Claire</b><span class="t muted">Devis traiteur</span></div>
+                  <div class="ln"><b>Paul</b><span class="t muted">Re: budget</span></div>
+                </div>
+                <div class="bt net">
+                  <div class="bh"><span class="ai" style="background:#139e8c"><svg class="ico"><use href="#i-chat"/></svg></span>Chat</div>
+                  <div class="big">2 <span style="font-size:13px;font-weight:600;color:var(--muted)">mentions</span></div>
+                  <div class="ln"><b>#lancement</b><span class="t muted">tu peux relire ?</span></div>
+                  <div class="ln"><b>Alice</b><span class="t muted">merci !</span></div>
+                </div>
+                <div class="bt w2">
+                  <div class="bh"><span class="ai" style="background:#2b6fd6"><svg class="ico"><use href="#i-edit"/></svg></span>Documents récents<span class="r">s'ouvrent aussi hors ligne</span></div>
+                  <div class="thumbs" id="thumbs"></div>
+                </div>
+                <div class="bt mini"><span class="ai" style="background:#f29e0c"><svg class="ico lg"><use href="#i-edit"/></svg></span>Notes</div>
+                <div class="bt mini addt"><svg class="ico lg"><use href="#i-plus"/></svg>Ajouter une tuile</div>
+              </div>
+            </div>
+
+            <!-- D. Ma journée -->
+            <div class="vd" data-h="journee">
+              <div class="vd-top">
+                <span class="logo"><svg class="ico"><use href="#i-logo"/></svg></span><b>Ma journée</b>
+                <div class="strip" id="strip"></div>
+                <span class="srch"><svg class="ico"><use href="#i-search"/></svg>Rechercher ou demander à l'assistant<span class="kbd" style="margin-left:auto">Ctrl K</span></span>
+                <span class="avatar av-ben" style="width:30px;height:30px">B</span>
+              </div>
+              <div class="vd-main">
+                <div class="feed" id="feed"></div>
+                <div class="side-d">
+                  <div class="card meet"><h4>Prochain rendez-vous</h4><b style="font-size:15px">15:00 · Comité lancement</b><div class="small muted" style="margin:3px 0 8px">dans 28 min · 2 documents joints, déjà sur cet ordinateur</div><div class="row"><span class="btn primary sm"><svg class="ico"><use href="#i-video"/></svg>Rejoindre</span><span class="btn sm"><svg class="ico"><use href="#i-open"/></svg>Documents</span></div></div>
+                  <div class="card"><h4>Demande votre attention</h4><div id="attn"></div></div>
+                  <div class="card"><h4>Sur cet ordinateur</h4><div data-sync="line2"></div><div class="progress" style="margin:10px 0 4px"><i style="width:48%"></i></div><div class="small muted">48,2 Go sur 100 Go · 2,1 Go toujours disponibles hors ligne</div></div>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- ================= E. Palette ================= -->
+        <div class="window bgwin" data-h="palette" data-title="Documents" data-icon='<svg class="ico"><use href="#i-explorer"/></svg>'>
+          <div class="win-body"><div style="padding:16px" class="bars"><i style="width:60%"></i><i style="width:80%"></i><i style="width:45%"></i><i style="width:70%"></i><i style="width:55%"></i><i style="width:65%"></i></div></div>
+        </div>
+        <div class="pal" data-h="palette">
+          <div class="pal-in"><svg class="ico lg muted"><use href="#i-search"/></svg>budg<span class="caret"></span>
+            <span class="scope"><span class="on">Tout</span><span>Fichiers</span><span>Applications</span><span>Personnes</span></span></div>
+          <div class="pg">
+            <div class="gh">Fichiers Twake Drive</div>
+            <div class="pr sel"><span class="fi xlsx">X</span><div class="t"><b><span class="hl-q">Budg</span>et 2027.xlsx</b><small data-sync="palfile"></small></div><div class="acts"><span>Entrée : ouvrir</span><span>Afficher dans le dossier</span><span>Partager</span></div></div>
+            <div class="pr"><span class="fi pdf">PDF</span><div class="t"><b><span class="hl-q">Budg</span>et prévisionnel signé.pdf</b><small><svg class="ico st-online"><use href="#i-cloud"/></svg>En ligne seulement · Contrats › 2026</small></div></div>
+            <div class="gh">Dans les applications</div>
+            <div class="pr"><span class="ap" style="background:#e0344d"><svg class="ico"><use href="#i-mail"/></svg></span><div class="t">Re: <span class="hl-q">budg</span>et comité <small>Mail · Paul, hier</small></div></div>
+            <div class="pr"><span class="ap" style="background:#f27a0c"><svg class="ico"><use href="#i-cal"/></svg></span><div class="t">Point <span class="hl-q">budg</span>et avec Paul <small>Agenda · aujourd'hui 17:30</small></div></div>
+            <div class="gh">Actions</div>
+            <div class="pr"><span class="ap" style="background:#2c9e5a"><svg class="ico"><use href="#i-pin"/></svg></span><div class="t">Garder « Budget 2027.xlsx » toujours disponible hors ligne</div></div>
+            <div class="pr"><span class="ap" style="background:linear-gradient(135deg,#8b6cf0,#5b3fd6)"><svg class="ico"><use href="#i-sparkle"/></svg></span><div class="t">Demander à l'assistant : « budg… » <small>Tab pour écrire une question complète</small></div></div>
+          </div>
+          <div class="pal-foot"><span class="st" data-sync="palfoot"></span><span><span class="kbd">↑↓</span> choisir</span><span><span class="kbd">Tab</span> assistant</span><span><span class="kbd">Échap</span> fermer</span></div>
+        </div>
+
+        <!-- ================= F. Rail ================= -->
+        <div class="window appwin" data-h="rail" data-title='Twake Mail <span class="pwa-url" style="font-weight:400;color:var(--muted)">— ben.twake.app</span>' data-icon='<span class="logo sm" style="background:#e0344d"><svg class="ico"><use href="#i-mail"/></svg></span>'>
+          <div class="win-body">
+            <div class="mailmock">
+              <div class="bars"><b>Boîte de réception</b><i style="width:70%"></i><i style="width:55%"></i><i style="width:62%"></i></div>
+              <div><div class="ml sel"><b>Claire</b>Devis traiteur<div class="small muted">1 pièce jointe</div></div><div class="ml"><b>Paul</b>Re: budget<div class="small muted">Tu as vu la ligne 42 ?</div></div><div class="ml"><b>Alice</b>Comité : ordre du jour</div></div>
+              <div class="bars" style="padding:20px"><b>Devis traiteur</b><i style="width:90%"></i><i style="width:80%"></i><i style="width:85%"></i><i style="width:40%"></i></div>
+            </div>
+          </div>
+        </div>
+        <div class="rail" data-h="rail" id="rail"></div>
+        <div class="rail-tip" data-h="rail" data-sync="railtip" style="top:calc(50% + 96px)"></div>
+
+      </div>
+    </div>
+  </main>
+
+  <aside class="notes">
+    <h2>Notes de conception</h2>
+    <p class="small muted" style="margin-top:0">La version actuelle de l'application (`app/`, fenêtre principale) empile : état de la synchro, boutons, grille d'applications, onglets d'activité. Juste, mais austère, et les deux usages y sont au même niveau visuel que les réglages.</p>
+
+    <div data-h="bureau">
+      <h3>A · Bureau Twake</h3>
+      <ul>
+        <li><b>Reprend la home web</b> : fond d'écran (le même que celui choisi sur la home web, synchronisé), salutation, grande recherche, icônes d'applications blanches. L'utilisateur reconnaît « son Twake » au premier coup d'œil.</li>
+        <li>Les deux usages sont deux <b>cartes de même poids</b> sous les applications : « Twake Drive sur cet ordinateur » (état, dossiers hors ligne, bouton vers l'explorateur) et « Reprendre » (fichiers et conversations récents, toutes applications).</li>
+        <li>L'état de la synchro tient aussi dans une <b>pastille en haut à droite</b>, cliquable vers le panneau d'activité ; elle change de couleur selon l'état (voir les boutons d'état).</li>
+        <li>Hors ligne : les applications qui ont besoin du réseau sont grisées, Drive reste vif (badge coche verte = marche hors ligne).</li>
+        <li>Raccourcis : ceux de la home web (même doctype), plus des dossiers du Drive.</li>
+      </ul>
+      <p><span class="pill ok">Recommandée</span> comme accueil par défaut : peu risquée, familière, et la plus proche de l'identité Twake.</p>
+    </div>
+    <div data-h="portes">
+      <h3>B · Deux portes</h3>
+      <ul>
+        <li><b>Pédagogique</b> : deux grandes portes illustrées, « Vos fichiers dans l'Explorateur » et « Vos applications comme des logiciels », avec ce qu'il faut faire en premier (ouvrir le Drive, épingler ses applications).</li>
+        <li>Pensée pour le <b>premier lancement</b> (juste après l'assistant de connexion) et les premiers jours ; ensuite « Passer à mon accueil » bascule sur A (ou C).</li>
+        <li>Les illustrations sont dessinées pour l'OS courant (Explorateur / Finder / Fichiers, barre des tâches / Dock).</li>
+      </ul>
+      <p><span class="pill brand">À combiner</span> avec A : B pour l'accueil des nouveaux, A au quotidien.</p>
+    </div>
+    <div data-h="tuiles">
+      <h3>C · Tuiles vivantes</h3>
+      <ul>
+        <li>Chaque application est une <b>tuile qui montre quelque chose</b> : la tuile Drive est le client de synchro (anneau de progression ou d'espace, dossiers hors ligne, derniers fichiers reçus), Agenda le prochain rendez-vous, Mail et Chat les non-lus.</li>
+        <li>Tuiles déplaçables et redimensionnables, ajout de tuiles (Notes, Contacts, Pass…). Esprit widgets macOS / Windows.</li>
+        <li>Hors ligne : les tuiles réseau gardent leur dernière valeur, marquée « vu à 14:02 ».</li>
+        <li>Coût : chaque tuile lit une API (Drive : le service local ; Agenda, Mail, Chat : leurs API, hors stack Cozy pour Mail et Chat). Démarrer avec Drive + Agenda + documents récents.</li>
+      </ul>
+    </div>
+    <div data-h="journee">
+      <h3>D · Ma journée</h3>
+      <ul>
+        <li>Un <b>fil unique</b> qui mêle synchro et applications : « Alice a modifié Présentation comité.pptx — déjà sur cet ordinateur », une mention dans Chat, un mail avec pièce jointe (« Enregistrer dans Drive »), un conflit à résoudre.</li>
+        <li>Colonne de droite : prochain rendez-vous (avec ses documents, préchargés hors ligne avant la réunion : idée à creuser), ce qui demande une action, l'état du Drive local.</li>
+        <li>La synchro n'est plus un écran technique : elle devient des <b>événements compréhensibles</b> dans la journée de travail.</li>
+        <li>Coût élevé : il faut agréger les notifications de toutes les applications ; à garder comme cible, pas comme premier jet.</li>
+      </ul>
+    </div>
+    <div data-h="palette">
+      <h3>E · Palette éclair</h3>
+      <ul>
+        <li>Pas une fenêtre d'accueil mais un <b>accès instantané</b> : raccourci global (<span class="kbd">Ctrl Espace</span> / <span class="kbd">⌥ Espace</span>), au-dessus de n'importe quelle application, comme Spotlight, Raycast ou PowerToys Run.</li>
+        <li>Un seul champ pour les deux usages : fichiers du Drive (avec leur état local : sur cet ordinateur, en ligne seulement), applications et contenus des applications, actions (« garder hors ligne »), et l'assistant IA (<span class="kbd">Tab</span>).</li>
+        <li>La recherche de fichiers marche <b>hors ligne</b> : index local du service de synchro (SQLite).</li>
+        <li>Complète A, B ou C ; c'est aussi le point d'entrée naturel de l'assistant IA (page 9).</li>
+      </ul>
+      <p><span class="pill ok">Recommandée</span> en complément de l'accueil.</p>
+    </div>
+    <div data-h="rail">
+      <h3>F · Rail Twake</h3>
+      <ul>
+        <li>Une <b>barre verticale flottante</b>, accrochée au bord de l'écran (escamotable), qui est à la fois le lanceur (applications avec leurs non-lus), l'état de la synchro (anneau autour de l'icône Drive) et le bouton de l'assistant.</li>
+        <li>Survol de l'anneau : l'état détaillé et les accès rapides.</li>
+        <li>Rend Twake « présent » comme Teams ou Slack, sans fenêtre d'accueil à ouvrir.</li>
+        <li>Risques : concurrence la barre des tâches et le Dock (doublon), gêne sur petit écran, mal vu sous GNOME (fenêtres toujours au premier plan, ADR 023). Plutôt une option à activer.</li>
+      </ul>
+    </div>
+
+    <h3>Principes communs</h3>
+    <ul>
+      <li>Les deux usages sont nommés <b>par ce que l'utilisateur fait</b> (« vos fichiers dans l'Explorateur », « vos applications ») plutôt que par la technique (synchronisation, PWA).</li>
+      <li>L'état de la synchro est toujours visible mais discret, et devient prioritaire seulement quand il demande une action (conflit, espace disque).</li>
+      <li>Fond d'écran, raccourcis et ordre des applications viennent de la home web : une seule personnalisation pour le web et le bureau.</li>
+      <li>La recherche est une seule entrée pour fichiers, applications et assistant (lien avec la page 9).</li>
+    </ul>
+    <div class="q"><b>À trancher :</b> A + B (premier lancement) + E (raccourci) comme cible v1 ? C et D en évolution, F en option ?</div>
+    <div class="q"><b>À vérifier :</b> lire le fond d'écran et les raccourcis de la home web (doctypes de l'application Accueil) avec le jeton de l'appareil, ou via la session web des applications.</div>
+  </aside>
+</div>
+<script src="assets/common.js"></script>
+<script>
+  const I = MK.ico;
+  const APPS = [
+    ['Drive', 'folder', '#297ef2', 1, 0], ['Mail', 'mail', '#e0344d', 0, 3], ['Chat', 'chat', '#139e8c', 0, 2], ['Agenda', 'cal', '#f27a0c', 0, 0],
+    ['Visio', 'video', '#7b4be0', 0, 0], ['Notes', 'edit', '#f29e0c', 1, 0], ['Contacts', 'users', '#3a7bd5', 1, 0], ['Pass', 'lock', '#3343c8', 1, 0],
+    ['Photos', 'image', '#f2541b', 0, 0], ['Mes papiers', 'open', '#7b4be0', 0, 0], ['Paramètres', 'gear', '#5f6b7a', 0, 0],
+  ];
+  document.getElementById('tilesA').innerHTML = APPS.map(([n, i, c, off, cnt]) =>
+    `<div class="tile${off ? '' : ' net'}"><span class="ti" style="color:${c}">${I(i)}</span><span class="lbl">${n}</span>${cnt ? `<span class="cnt">${cnt}</span>` : ''}${off ? `<span class="offb">${I('offline', 'st-offline').replace('class="ico', 'style="width:13px;height:13px" class="ico')}</span>` : ''}</div>`).join('') +
+    `<div class="tile add"><span class="ti">${I('plus')}</span><span class="lbl">Store</span></div>`;
+
+  document.getElementById('resume').innerHTML = [
+    ['xlsx', 'X', 'Budget 2027.xlsx', 'Modifié ici · 11:05', '#1d8a4b'], ['chat', '', '#lancement', 'Paul vous a mentionné · 14:20', '#139e8c'],
+    ['pptx', 'P', 'Présentation comité.pptx', 'Modifié par Alice · 14:31', '#d4572a'], ['mail', '', 'Devis traiteur', 'Claire · 1 pièce jointe', '#e0344d'],
+  ].map(([t, l, n, s, c]) => `<div class="rrow"><span class="ap" style="color:${c}">${l ? `<b style="font-size:9px">${l}</b>` : I(t)}</span><span class="t">${n}<small>${s}</small></span></div>`).join('');
+
+  document.getElementById('mexp').innerHTML = [['folder', '', 'Contrats', 'offline'], ['xlsx', 'X', 'Budget 2027.xlsx', 'cached'], ['pdf', 'PDF', 'Cahier des charges.pdf', 'online'], ['docx', 'W', 'Plan de lancement.docx', 'offline'], ['pptx', 'P', 'Présentation comité.pptx', 'cached']]
+    .map(([t, l, n, s]) => `<div class="me-row">${t === 'folder' ? '<span class="fi folder" style="width:15px"><svg style="width:15px;height:13px"><use href="#i-folder"/></svg></span>' : `<span class="fi ${t}">${l}</span>`}${n}${I(s === 'online' ? 'cloud' : s, s === 'online' ? 'st-online' : 'st-offline')}</div>`).join('');
+  document.getElementById('minitb').innerHTML = [['folder', '#297ef2', 0], ['mail', '#e0344d', 1], ['cal', '#f27a0c', 1], ['chat', '#139e8c', 0], ['edit', '#f29e0c', 0]]
+    .map(([i, c, o]) => `<span class="${o ? 'open' : ''}" style="background:${c}">${I(i)}</span>`).join('');
+
+  document.getElementById('driveLast').innerHTML = [['pptx', 'P', 'Présentation comité.pptx', 'Alice · 14:31'], ['pdf', 'PDF', 'Devis traiteur.pdf', 'enregistré depuis Mail · 13:10']]
+    .map(([t, l, n, s]) => `<div class="ln" style="padding:3px 0"><span class="fi ${t}">${l}</span><span class="t">${n}</span><span class="muted small" style="margin-left:auto">${s}</span></div>`).join('');
+  document.getElementById('thumbs').innerHTML = [['xlsx', 'X', 'Budget 2027.xlsx', '#e6f4ea'], ['docx', 'W', 'Plan de lancement.docx', '#e8f0fd'], ['pptx', 'P', 'Présentation comité.pptx', '#fdeee6']]
+    .map(([t, l, n, bg]) => `<div class="thumb"><div class="pv" style="background:${bg}"><i style="width:60%"></i><i style="width:85%"></i><i style="width:70%"></i><i style="width:40%"></i></div><div class="nm"><span class="fi ${t}">${l}</span>${n}</div></div>`).join('');
+  document.getElementById('strip').innerHTML = APPS.slice(0, 8).map(([n, i, c, off, cnt]) => `<span title="${n}" style="background:${c}">${I(i)}${cnt ? `<span class="cnt">${cnt}</span>` : ''}</span>`).join('');
+
+  const RAIL = [['logo', 'linear-gradient(135deg,#3d8bfd,#1a5fc4)', 0], 'sep', ['mail', '#e0344d', 3, 1], ['chat', '#139e8c', 2], ['cal', '#f27a0c', 0], ['edit', '#f29e0c', 0], ['users', '#3a7bd5', 0], 'sep', 'drive', 'sep', ['sparkle', 'linear-gradient(135deg,#8b6cf0,#5b3fd6)', 0]];
+
+  // ---- sync states ----
+  const ST = {
+    ok: { ico: 'check', col: '#2c9e5a', t: 'Tout est à jour', s: 'Dernière vérification il y a 1 min', pct: 48, ring: 'Espace', rv: '48 %' },
+    sync: { ico: 'sync', col: '#297ef2', t: 'Synchronisation : 12 fichiers', s: 'Présentation comité.pptx · 3,1 Mo/s', pct: 62, ring: 'Synchro', rv: '62 %' },
+    offline: { ico: 'wifi-off', col: '#7b8494', t: 'Hors ligne : vos fichiers restent là', s: '2 modifications seront envoyées au retour du réseau', pct: 48, ring: 'Hors ligne', rv: '2 ⇡' },
+    conflict: { ico: 'conflict', col: '#d6363b', t: '1 conflit à résoudre', s: 'Budget 2027.xlsx modifié ici et sur le serveur', pct: 100, ring: 'Conflit', rv: '1' },
+  };
+  function renderSync(k) {
+    const s = ST[k];
+    const set = (sel, html) => document.querySelectorAll(`[data-sync="${sel}"]`).forEach(e => e.innerHTML = html);
+    set('pill', `<span class="sp-dot" style="color:${s.col}">${I(s.ico)}</span>${s.t.split(' :')[0]}`);
+    set('card', `<span class="big" style="background:${s.col}1a;color:${s.col}">${I(s.ico, 'lg')}</span><div style="flex:1;min-width:0"><b>${s.t}</b><span>${s.s}</span></div>${k === 'conflict' ? '<span class="btn sm primary">Résoudre…</span>' : k === 'sync' ? '<span class="btn sm">' + I('pause') + '</span>' : ''}`);
+    set('line', `<span style="color:${s.col};display:inline-flex;gap:6px;align-items:center">${I(s.ico)}<b>${s.t}</b></span>`);
+    set('line2', `<div class="row" style="align-items:flex-start"><span style="color:${s.col}">${I(s.ico, 'lg')}</span><div><b>${s.t}</b><div class="small muted">${s.s}</div></div></div>`);
+    set('tile', `<div class="row" style="align-items:flex-start;gap:8px"><span style="color:${s.col}">${I(s.ico, 'lg')}</span><div><b style="font-size:15px">${s.t}</b><div class="small muted">${s.s}</div></div></div>${k === 'conflict' ? '<span class="btn sm primary" style="align-self:flex-start">Résoudre le conflit…</span>' : ''}`);
+    const C = 2 * Math.PI * 48;
+    set('ring', `<svg viewBox="0 0 112 112"><circle cx="56" cy="56" r="48" fill="none" stroke="#edf0f5" stroke-width="10"/><circle cx="56" cy="56" r="48" fill="none" stroke="${s.col}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${C * s.pct / 100} ${C}"/></svg><div class="c"><div><b>${s.rv}</b>${s.ring}</div></div>`);
+    set('palfile', k === 'offline'
+      ? `${I('offline', 'st-offline')}Sur cet ordinateur, s'ouvre hors ligne · Projets › Lancement 2027`
+      : k === 'conflict' ? `${I('conflict', 'st-conflict')}En conflit · Projets › Lancement 2027` : `${I('cached', 'st-offline')}Sur cet ordinateur · Projets › Lancement 2027 · modifié 11:05`);
+    set('palfoot', `<span style="color:${s.col}">${I(s.ico)}</span>Twake Drive : ${s.t.toLowerCase()}`);
+    set('railtip', `<b>Twake Drive : ${s.t.toLowerCase()}</b><span style="opacity:.8">${s.s}</span><div class="wbtns"><span class="wbtn">${I('open')}Ouvrir le dossier</span><span class="wbtn ghost">${I('history')}Activité</span></div>`);
+    // rail
+    const C2 = 2 * Math.PI * 17;
+    document.getElementById('rail').innerHTML = RAIL.map(r => r === 'sep' ? '<span class="sep"></span>'
+      : r === 'drive' ? `<span class="ring-s"><svg class="rg" viewBox="0 0 40 40"><circle cx="20" cy="20" r="17" fill="none" stroke="#e3e7ee" stroke-width="3"/><circle cx="20" cy="20" r="17" fill="none" stroke="${s.col}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${C2 * s.pct / 100} ${C2}"/></svg><span class="ri" style="width:28px;height:28px;border-radius:8px;background:#297ef2">${I('folder').replace('class="ico"', 'class="ico" style="width:15px;height:15px"')}</span></span>`
+      : `<span class="ri${r[3] ? ' on' : ''}" style="background:${r[1]}">${I(r[0])}${r[2] ? `<span class="cnt">${r[2]}</span>` : ''}</span>`).join('');
+    // feed (D)
+    const FEED = [
+      ['14:31', 'pptx', '#d4572a', 'Alice a modifié <b>Présentation comité.pptx</b>', k === 'offline' ? ['cloud', 'st-online', 'Sera mis à jour au retour du réseau'] : ['cached', 'st-offline', 'Déjà à jour sur cet ordinateur'], 'Ouvrir'],
+      ['14:20', 'chat', '#139e8c', 'Paul dans <b>#lancement</b> : « @Ben tu peux relire le budget ? »', null, 'Répondre'],
+      ['13:58', 'docx', '#2b6fd6', 'Vous avez modifié <b>Plan de lancement.docx</b>', k === 'offline' ? ['pending', 'st-pending', 'En attente d\'envoi'] : ['check', 'st-offline', 'Envoyé'], ''],
+      ['13:10', 'mail', '#e0344d', 'Claire : <b>Devis traiteur</b> (1 pièce jointe)', null, 'Enregistrer dans Drive'],
+      ['11:05', 'xlsx', '#1d8a4b', 'Vous avez modifié <b>Budget 2027.xlsx</b>', k === 'conflict' ? ['conflict', 'st-conflict', 'Modifié aussi par Paul : deux versions conservées'] : ['check', 'st-offline', 'Envoyé'], k === 'conflict' ? 'Résoudre…' : ''],
+      ['09:30', 'cal', '#f27a0c', 'Paul vous invite : <b>Point budget</b> à 17:30', null, 'Accepter'],
+    ];
+    const ico2 = (t, c) => ['chat', 'mail', 'cal'].includes(t) ? `<span class="ap" style="background:${c}">${I(t)}</span>` : `<span class="fi ${t}" style="margin-left:3px">${{ pptx: 'P', docx: 'W', xlsx: 'X' }[t]}</span>`;
+    document.getElementById('feed').innerHTML = '<h4>Maintenant</h4>' + FEED.map(([tm, t, c, tx, sub, act], i) =>
+      (i === 3 ? '<h4>Ce matin</h4>' : '') + `<div class="fe"><span class="tm">${tm}</span>${ico2(t, c)}<div class="tx">${tx}${sub ? `<small>${I(sub[0], sub[1])}${sub[2]}</small>` : ''}</div>${act ? `<span class="btn sm${act.startsWith('Résoudre') ? ' primary' : ''}">${act}</span>` : '<span></span>'}</div>`).join('');
+    document.getElementById('attn').innerHTML = [
+      k === 'conflict' ? ['conflict', 'st-conflict', '<b>Budget 2027.xlsx</b> : deux versions à départager', 'Résoudre…'] : null,
+      ['chat', '', '<b>Paul</b> attend votre relecture du budget', 'Ouvrir Chat'],
+      ['share', '', '<b>Alice</b> a partagé le dossier « Comité » avec vous', 'Ajouter à mon Drive'],
+    ].filter(Boolean).map(([i, cl, t, a]) => `<div class="att"><span class="${cl}">${I(i, cl)}</span><div class="grow">${t}<div style="margin-top:6px"><span class="btn sm">${a}</span></div></div></div>`).join('');
+  }
+
+  MK.sim('h', v => {
+    const titles = { bureau: 'Twake Desktop NG', portes: 'Bienvenue — Twake Desktop NG', tuiles: 'Twake Desktop NG', journee: 'Twake Desktop NG' };
+    document.querySelector('.desktop').dataset.active = v === 'rail' ? 'mail' : 'twake';
+  });
+  MK.sim('s', v => {
+    document.documentElement.dataset.net = v === 'offline' ? 'off' : 'on';
+    MK.setNet(v !== 'offline');
+    MK.setTray({ ok: 'ok', sync: 'sync', offline: 'offline', conflict: 'conflict' }[v]);
+    renderSync(v);
+  });
+</script>
+</body>
+</html>
