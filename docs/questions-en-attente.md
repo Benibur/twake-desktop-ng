@@ -3,7 +3,7 @@
 > **Mode d'emploi (2026-12-18).** Les questions H, I.1, J.1, K.1-K.4 « Drive hors ligne » et L sont **reprises dans
 > `point-d-etape.md`** (P1 à P36) : réponds-y **là-bas seulement**. Ici, il reste à répondre aux pistes d'UX de
 > l'autre discussion : **K.1-K.5 « UX »** (accueil, assistant IA, applications hors stack, accueil orienté agents,
-> lanceur) et **M.1-M.7** (Drive web). Écris ta réponse directement sous chaque point (« Réponse : … »).
+> lanceur). Écris ta réponse directement sous chaque point (« Réponse : … »).
 
 
 _Mise à jour : 2026-12-15, après les retours de Ben. Pour chaque point : ma recommandation entre
@@ -133,26 +133,3 @@ Détail : `docs/ux/accueil-et-assistant-ia.md`, maquette pages 8 et 9.
 - **K.4 Accueil orienté agents** (page 8b). Six pistes où l'on collabore avec des agents. Proposé : K « Dossiers qui
   travaillent » (un dossier du Drive reçoit un agent, nourri même depuis l'explorateur) comme colonne vertébrale,
   avec J « Parapheur » et G « Missions » comme vues de l'accueil ; I « La Une » en option. Remplace A à terme ?
-
-## Nouvelles questions (Twake Drive web : explorateur simple et pro, 2026-12-17)
-
-Voir `docs/ux/drive-web.md` § 10 et la maquette interactive (page 10, `maquette/drive-web.html`).
-
-- **M.1 Modèle focus / sélection** : un clic simple sélectionne et la sélection suit les flèches ; dès qu'on
-  sélectionne explicitement (Ctrl+Espace, Ctrl+clic, cases), les flèches ne déplacent plus que le focus. Entrée
-  ouvre l'élément qui a le focus. Ce modèle mixte convient-il ?
-- **M.2 Panneaux en mode Simple** : Détails, Aperçu et Assistant sont des onglets déplaçables comme les dossiers.
-  Les laisser libres en mode Simple, ou les verrouiller à droite ?
-- **M.3 Raccourcis par défaut selon la plateforme** : Ctrl+Espace est pris sous macOS (source de saisie), Ctrl+Maj+P
-  et Ctrl+Maj+N sous Firefox (fenêtre privée). Défauts différents par plateforme, ou un seul jeu qui évite ces touches ?
-- **M.4 Versions nommées protégées de la purge** : la stack sait nommer (attribut `tags`), consulter, restaurer et
-  supprimer une version, mais purge les anciennes selon sa politique de rétention. À ajouter côté cozy-stack ?
-- **M.5 Corbeille par drive** (maquette) ou corbeille unifiée de tous les drives avec une colonne « drive » ?
-- **K.5 Lanceur** (page 10). Raccourci global qui ouvre un champ unique : dossiers, fichiers, tags, personnes,
-  applications, commandes, assistant ; préfixes / # @ > ? combinables. À trancher : raccourci par défaut sous Windows
-  (Alt Espace, déjà pris par le menu de fenêtre et PowerToys Run, ou Ctrl Alt Espace) ; recherche dans le contenu
-  des fichiers en v1 ou plus tard.
-- **M.6 Glisser sans touche entre deux drives** (ou vers un dossier partagé) : déplacer avec confirmation de l'effet
-  sur les accès (maquette), ou copier par défaut comme le Finder entre deux volumes ?
-- **M.7 Ouverture automatique des dossiers survolés** pendant un glisser : délai de 0,9 s, réglage pour la
-  désactiver ?

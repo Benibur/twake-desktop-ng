@@ -869,42 +869,6 @@ ordinaires (plus aucune marque) et chacun a aussi un test unitaire. Détail (cau
   travaillent, vues générées). Piste recommandée : les **dossiers qui travaillent**, qui s'appuient sur les
   assistants de cozy-stack (prompt + dossier comme base de connaissance) et sur le Drive synchronisé. Question K.4.
 
-## 2026-12-17 — Pistes d'UX : Twake Drive web, simple par défaut, pro à la demande
-
-- Demande de Ben : explorer une nouvelle interface de Drive web, aussi simple qu'aujourd'hui par défaut, mais aussi
-  puissante qu'un explorateur avancé grâce aux réglages (5 modes d'affichage, filtre en tapant, clavier complet, fil
-  d'Ariane, panneaux et onglets, versions, corbeille, palette, configuration filtrable, assistant IA, mode RGAA,
-  état mémorisé).
-- Reformulation et suggestions dans `docs/ux/drive-web.md`, avec les arbitrages de Ben : **Espace = visionneuse,
-  Ctrl+Espace = sélection** ; **frappe = filtre** ; **état d'affichage global** (pour l'instant) ; tout raccourci
-  est modifiable.
-- **Une seule maquette, complète et interactive** (page 10, `maquette/drive-web.html` + `assets/dw-data.js`,
-  `assets/drive-web.js`, `assets/drive-web.css`, JS sans build), plutôt que des étapes : Ben itère plus vite sur une
-  version complète. Les options orthogonales y sont des réglages ou des dispositions (Simple / Pro / Accessible,
-  dispositions personnelles enregistrables).
-- Choix de conception :
-  - Le mode Simple n'est pas une autre interface : c'est la même avec moins de choses visibles.
-  - Détails, Aperçu et Assistant sont des onglets comme les autres (glisser sur un bord : nouveau panneau ; au
-    centre : empilé).
-  - Une version consultée est affichée dans un cadre orange avec un bandeau « consultation seule ».
-  - « Restaurer » crée une nouvelle version actuelle.
-  - L'assistant propose des cartes avant → après avec des cases à cocher, et ses actions sont annulables.
-- Modèle focus / sélection trouvé en construisant : avec « les flèches ne déplacent que le focus » pur, un clic puis
-  ↓ laissait la sélection sur la ligne cliquée, et Suppr agissait sur un autre élément que celui encadré.
-  D'où la sélection **implicite** (clic simple, elle suit les flèches) et la sélection **explicite** (Ctrl+Espace,
-  Ctrl+clic, cases : les flèches ne bougent plus que le focus). Entrée ouvre toujours l'élément qui a le focus.
-- Limites du navigateur notées : Ctrl+N/T/W/Tab réservés (onglets sur Alt+T/W), Ctrl+Maj+P réservé par Firefox,
-  `\` demande AltGr en AZERTY (raccourcis de secours Alt+Maj+V/H). Dans Electron, aucune limite.
-- Côté stack : cozy-stack sait déjà télécharger, restaurer, supprimer et étiqueter (`tags`, donc nommer) une
-  ancienne version. Il manque la protection des versions nommées contre la purge (question M.4).
-- Vérifié : deux scénarios Playwright headless (navigation et sélection au clavier, filtre, palette et lignes de
-  commande, versions avec comparaison et restauration, corbeille et restauration, renommer, nouveau dossier,
-  copier-coller, édition du chemin, division et F5, modification d'un raccourci, rangement et audit des partages par
-  l'assistant, dispositions, persistance après rechargement) : tous les contrôles passent, aucune erreur JS.
-  Non vérifié : glisser-déposer des onglets et des fichiers à la souris (codé, non testé en headless), Firefox,
-  Safari, lecteur d'écran réel.
-- Questions M.1 à M.5 (`questions-en-attente.md`).
-
 ## 2026-12-17 — Maquette du lanceur (raccourci global)
 
 - Demande de Ben : un raccourci de l'OS qui ouvre un lanceur à complétion (dossier, fichier, tag, contact,
@@ -932,36 +896,6 @@ ordinaires (plus aucune marque) et chacun a aussi un test unitaire. Détail (cau
   au démarrage, bureau affiché, session encore ouverte à 40 s. Non vérifié : reconstruction des images de base
   (`bin/vm build`) avec le nouveau cloud-init (rendu YAML et fichiers embarqués contrôlés seulement) ; d'ici là,
   après un `bin/vm start <vm>` (état neuf), relancer `bin/vm rdp-setup <vm>`.
-
-## 2026-12-17 (suite) — Drive web : glisser-déposer et presse-papiers
-
-- Demande de Ben : prévoir le glisser-déposer et le copier-coller. La base existait déjà : glisser vers un dossier,
-  le fil d'Ariane, la barre latérale ou l'autre panneau ; Ctrl+C, X et V ; F5 et F6. Ajouts (doc § 4.13) :
-  - **Dépôt depuis le bureau**, dossiers compris (`webkitGetAsEntry`) : téléversement simulé avec les vrais noms.
-  - **Glisser vers le bureau** : téléchargement (`DownloadURL`, Chrome). Vers une autre application : le lien.
-  - **Ouverture automatique** des dossiers et onglets survolés pendant le glisser (0,9 s).
-  - **Étiquette** « Déplacer / Copier vers X · Ctrl : copier » qui suit le pointeur.
-  - **Conflits de noms** : Remplacer (l'existant part dans la corbeille), Garder les deux ou Ignorer.
-  - **Confirmation quand un déplacement change les accès** (drive d'équipe, dossier partagé), avec la proposition
-    « Copier plutôt ».
-  - **Presse-papiers du système** :
-    - Ctrl+C copie aussi les liens, et un format interne pour coller dans un autre onglet ;
-    - Ctrl+V téléverse les fichiers ou images collés (capture d'écran) ;
-    - barre « Coller ici ».
-- Bug trouvé par le test de glisser : un clic redessinait la liste, et la ligne saisie était remplacée par un nouvel
-  élément du DOM. Le glisser ne démarrait donc pas. Une fois corrigé, l'apparition de la barre de sélection
-  au-dessus de la liste décalait les lignes, et le glisser partait de la ligne voisine. Corrections :
-  - un clic met à jour la sélection sur place (`softRefresh`) ;
-  - la barre de sélection devient **flottante** en bas du panneau. Règle retenue : un clic ne décale jamais la
-    liste.
-- Page renumérotée **11** : une autre session a ajouté le lanceur en page 10 pendant ce travail.
-- Vérifié : nouveau scénario Playwright (glisser réel à la souris, dialogue d'accès, conflit « garder les deux »,
-  dépôt de fichiers simulé avec un conflit « remplacer », collage d'une image, ouverture automatique puis dépôt dans un
-  sous-dossier). Tous les contrôles passent, ainsi que les deux scénarios précédents, sans erreur JS.
-  Non vérifié : dépôt réel depuis le bureau (le test utilise un `DataTransfer` synthétique), glisser vers le
-  bureau, presse-papiers réel du système (sous Playwright, le collage du système est simulé par un événement),
-  Firefox.
-- Questions M.6 et M.7.
 
 ## 2026-12-17 — Mesures de charge sur `large` (moteur actuel) et trois points chauds corrigés
 
@@ -1012,3 +946,12 @@ Objectif : essayer sous Windows ce qui ne l'avait été que sous Linux, de faço
   --no-wizard --checks` : **140/141** (le seul échec, « éditeurs en cache », venait du test : `build.json` est indenté ;
   corrigé ensuite, non rejoué en entier). Pendant un premier passage, Windows a redémarré puis s'est éteint de
   lui-même (mises à jour de la version d'évaluation, à 09:22) : VM relancée par `bin/vm-windows up`.
+
+## 2026-12-20 — Exploration « Twake Drive NG » sortie de ce dépôt
+
+L'exploration UX d'une nouvelle interface web de Twake Drive (2026-12-17 → 2026-12-20 : spécification, maquette
+interactive, scénarios Playwright, décisions) vit désormais dans son propre dépôt, `~/dev/twake-drive-ng`
+(maquette publiée sur `https://maquette.tdrive.dev.sonadresse.com`). L'historique complet du travail fait ici est
+conservé dans la branche `archive/drive-web-maquette`. Retiré de `main` à la demande de Ben : page de maquette, spécification,
+entrées du journal et questions M.1-M.7. Lien avec ce projet : la fenêtre Drive de Twake Desktop NG (ADR 018) pourra
+un jour accueillir cette application.

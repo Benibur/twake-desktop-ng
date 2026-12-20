@@ -25,6 +25,9 @@ While a background agent writes in the repo, commit explicit paths only (no `git
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
 See `docs/journal.md`.
 
+The "Twake Drive NG" UX exploration (new Drive web interface) moved to its own repo `~/dev/twake-drive-ng`; its
+history here is kept in branch `archive/drive-web-maquette` (not on `main`).
+
 ## Repository
 - GitHub: https://github.com/Benibur/twake-desktop-ng (public, AGPLv3). Remote `origin`, branch `main`.
 - Commit locally freely; **push only after Ben validates a step** (first push 2026-12-13, design docs).
