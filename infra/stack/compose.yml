@@ -33,6 +33,10 @@ services:
       - stack-etc:/etc/cozy
       - stack-data:/var/lib/cozy
       - ../datasets:/datasets:ro   # test datasets, loaded by bin/stack reset
+      # Twake Drive NG (~/dev/twake-drive-ng): its app folder, read-only, so its build can be installed with
+      # `cozy-stack apps install drive-ng file:///apps/twake-drive-ng/build` (mount the stable parent folder,
+      # not build/, which each build recreates). Added 2026-12-21 with Ben's agreement.
+      - ../../../twake-drive-ng/packages/app:/apps/twake-drive-ng:ro
     networks:
       default:
       dev-hub:
