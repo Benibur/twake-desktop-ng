@@ -12,6 +12,9 @@
 //! the local editor; the lock is a lease renewed by calling `edit.begin` again, and is dropped
 //! when the connection that took it closes) and `cache.keep_fresh {id, duration_s}` (new
 //! server versions of a recently edited document are downloaded into the cache at once).
+//!
+//! For the launcher: `search.names {q, limit?, dir?, type?}` (names of the whole tree, offline
+//! included; `twake_core::search`).
 
 use crate::engine::{Shared, Wake};
 use serde_json::{Value, json};
@@ -514,6 +517,61 @@ fn item_info(store: &Store, shared: &Shared, params: &Value) -> Result<Value, Rp
     Ok(v)
 }
 
+/// Name search for the launcher (`search.names {q, limit?, dir?, type?}`): best matches of the
+/// whole visible tree, or the children of folder `dir` (browsing), with their local state.
+/// Accent-, case- and normalization-insensitive (`twake_core::search`).
+fn search_names(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
+    let t0 = std::time::Instant::now();
+    let q = params["q"].as_str().unwrap_or("");
+    let limit = params["limit"].as_u64().unwrap_or(50).min(500) as usize;
+    let dir = match params["dir"].as_str() {
+        Some(p) => {
+            let d = store
+                .resolve(p)?
+                .ok_or_else(|| err(-32004, "no such folder"))?;
+            if !d.is_dir() {
+                return Err(err(-32602, "not a folder"));
+            }
+            Some(d.ino)
+        }
+        None => None,
+    };
+    let dirs = match params["type"].as_str() {
+        Some("directory") => Some(true),
+        Some("file") => Some(false),
+        None => None,
+        Some(_) => return Err(err(-32602, "\"type\": file | directory")),
+    };
+    let scope = twake_core::search::SearchScope { dir_ino: dir, dirs };
+    let r = store.search_names(q, &scope, limit)?;
+    let mp = shared.mountpoint.lock().unwrap().clone();
+    let mut items = Vec::with_capacity(r.hits.len());
+    for h in &r.hits {
+        let Some(n) = store.node_by_ino(h.ino)? else {
+            continue;
+        };
+        let path = store.path_of(&n)?;
+        let local_path = mp.as_ref().map(|mp| {
+            let mut p = mp.clone();
+            for part in path.split('/').filter(|p| !p.is_empty()) {
+                p.push(twake_core::names::local_name(part).as_ref());
+            }
+            p
+        });
+        let mut v = json!({"id": n.id, "path": path, "local_path": local_path, "name": n.name,
+            "type": if n.is_dir() { "directory" } else { "file" }, "size": n.size, "mime": n.mime,
+            "mtime": n.mtime, "dir_id": n.parent_id, "state": crate::fs::item_state(store, shared, &n)?,
+            "pinned": store.is_pinned(&n)?, "available": !n.is_dir() && store.is_available(&n)?,
+            "score": h.score});
+        add_meta(store, &n, &mut v)?;
+        items.push(v);
+    }
+    Ok(
+        json!({"items": items, "total": r.total, "indexed": r.indexed,
+        "took_ms": t0.elapsed().as_secs_f64() * 1000.0}),
+    )
+}
+
 fn dispatch(
     store: &mut Store,
     shared: &Arc<Shared>,
@@ -613,6 +671,7 @@ fn dispatch(
         "tree.list" => tree_list(store, params)?,
         "files.query" => files_query(store, params)?,
         "item.info" => item_info(store, shared, params)?,
+        "search.names" => search_names(store, shared, params)?,
         "edit.begin" => {
             let n = target_any(store, shared, params)?;
             if n.is_dir() {

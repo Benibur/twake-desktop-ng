@@ -31,6 +31,7 @@ import { diskInfo, filesToOpen, hasTrayHost, launchRaised, netCheck, OFFICE_EXT,
 import { OfficeManager, registerOfficeSchemes } from '../office';
 import { APPS_PARTITION, AppWindows } from '../apps/windows';
 import { startUpdater } from './updater';
+import { Launcher } from './launcher';
 
 // ---------------------------------------------------------------- options
 const argv = process.argv.slice(1);
@@ -39,6 +40,10 @@ const TEST = process.env.TDESK_TEST === '1';
 const SERVICE = flag('service') ?? process.env.TDESK_SERVICE ?? `socket:${defaultSocketPath(os.homedir())}`;
 const TRAY_MODE: 'menu' | 'panel' = (flag('tray-mode') ?? process.env.TDESK_TRAY_MODE ?? (process.platform === 'linux' ? 'menu' : 'panel')) === 'panel' ? 'panel' : 'menu';
 const OPEN = flag('open') ?? process.env.TDESK_OPEN;
+// `--launcher`: show the launcher (GNOME custom shortcut under Wayland, src/main/launcher.ts). Single instance: also
+// in tests when TDESK_SINGLE_INSTANCE=1 (second launch with --launcher).
+const LAUNCHER_ARG = argv.includes('--launcher');
+const SINGLE_INSTANCE = !TEST || process.env.TDESK_SINGLE_INSTANCE === '1';
 if (process.env.TDESK_USER_DATA) app.setPath('userData', process.env.TDESK_USER_DATA);
 if (process.env.TDESK_PASSWORD_STORE) app.commandLine.appendSwitch('password-store', process.env.TDESK_PASSWORD_STORE);
 // GNOME on Wayland refuses focus to a window opened from the tray menu (no xdg-activation token for a click
@@ -49,6 +54,11 @@ if (process.env.TDESK_PASSWORD_STORE) app.commandLine.appendSwitch('password-sto
 // process switches to X11: no window at all, seen in the VM), so the app starts itself again with the flag.
 const RELAUNCH_X11 = process.platform === 'linux' && !!process.env.DISPLAY && (process.env.XDG_SESSION_TYPE === 'wayland' || !!process.env.WAYLAND_DISPLAY)
   && !argv.some(a => a.startsWith('--ozone-platform')) && process.env.TDESK_OZONE !== 'wayland' && !TEST;
+// Fast path of `--launcher` while the app runs: hand over to it at once (no X11 relaunch, no initialisation).
+if (LAUNCHER_ARG && SINGLE_INSTANCE) {
+  if (!app.requestSingleInstanceLock()) app.exit(0);
+  else app.releaseSingleInstanceLock();
+}
 if (RELAUNCH_X11) {
   // AppImage: start the image again (its mount point goes away with this process).
   app.relaunch({ execPath: process.env.APPIMAGE || process.execPath, args: [...argv, '--ozone-platform=x11'] });
@@ -260,6 +270,7 @@ const SIZES: Record<ViewName, { width: number; height: number; title: string }> 
   activity: { width: 440, height: 620, title: 'Activité — Twake Desktop NG' },
   preferences: { width: 900, height: 660, title: 'Préférences — Twake Desktop NG' },
   conflict: { width: 800, height: 700, title: 'Résoudre un conflit — Twake Desktop NG' },
+  launcher: { width: 840, height: 600, title: 'Lanceur — Twake Desktop NG' },
 };
 
 function rendererUrl(view: ViewName): { url?: string; file?: string; query: Record<string, string> } {
@@ -269,6 +280,7 @@ function rendererUrl(view: ViewName): { url?: string; file?: string; query: Reco
 }
 
 function openView(view: ViewName, args: Record<string, string> = {}): BrowserWindow {
+  if (view === 'launcher' && launcher) { launcher.show('open'); return launcher.win!; }
   const existing = windows.get(view);
   if (existing && !existing.isDestroyed()) {
     windowArgs.set(existing.webContents.id, args);
@@ -424,6 +436,7 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
     case 'open-main': return void openMain();
     // Twake applications in their own windows (lot 8, src/apps).
     case 'open-app': return void appWindows?.open(a.slug);
+    case 'open-launcher': return void launcher?.show('main');
     case 'close': return BrowserWindow.fromWebContents(sender!)?.close();
     case 'restart-service': return restartService();
     case 'open-logs': return openFolder(LOG_DIR);
@@ -683,10 +696,29 @@ async function listApps(): Promise<AppsList> {
   }
 }
 
+// ---------------------------------------------------------------- launcher (global shortcut, src/main/launcher.ts)
+let launcher: Launcher | undefined;
+function startLauncher() {
+  launcher = new Launcher({
+    userData: USER_DATA, preload: path.join(__dirname, 'preload.cjs'), test: TEST, log: (event, data) => log(event, { component: 'launcher', ...data }),
+    load: w => { const t = rendererUrl('launcher'); if (t.url) void w.loadURL(t.url); else void w.loadFile(t.file!, { query: t.query }); },
+    config: () => config.get(), setConfig: patch => { config.set(patch); broadcastState(); },
+    mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint,
+    openFolder, openOffice, openUrl: u => void openUrl(u), openApp: (slug, url) => appWindows?.open(slug, url),
+    openView: (v, args) => void openView(v, args), uiAction: a => uiAction(a), appUrl, launchCommand,
+    templates: path.join(__dirname, '..', 'templates'),
+  });
+  launcher.register();
+  void launcher.applyShortcut();
+  // Created hidden once the app is up (a renderer kept ready: shown in a few milliseconds).
+  if (LAUNCHER_ARG || TEST) launcher.create(); else setTimeout(() => launcher?.create(), 3000).unref();
+}
+
 // ---------------------------------------------------------------- lifecycle
-if (!TEST && !RELAUNCH_X11 && !app.requestSingleInstanceLock()) app.quit();
+if (SINGLE_INSTANCE && !RELAUNCH_X11 && !app.requestSingleInstanceLock()) app.quit();
 // Launching the app again (app grid, dock, file manager) brings the main window to the front.
 app.on('second-instance', (_e, args) => {
+  if (args.includes('--launcher')) { log('second-instance', { launcher: true }); return void launcher?.toggle('cli'); }
   const files = filesToOpen(args.slice(1));
   if (files.length) { files.forEach(openOffice); return; }
   if (args.includes('--hidden')) return; // autostart entry while already running
@@ -737,6 +769,7 @@ app.whenReady().then(async () => {
   await startMock();
   client.start();
   createTray();
+  startLauncher();
   startUpdater({ userData: USER_DATA, channel: config.get().updateChannel, log, enabled: !TEST });
   const acc = config.get().account;
   void secrets.describe().then(() => broadcastState()).catch(() => {});
@@ -745,6 +778,7 @@ app.whenReady().then(async () => {
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
   else if (!acc) openView('wizard');
   else if (openedFiles.length) { /* "Ouvrir avec Twake Desktop NG": only the editor */ }
+  else if (LAUNCHER_ARG) launcher!.show('cli');
   else if (!argv.includes('--hidden') && !TEST) openMain(); // started by the user (not the session autostart)
   else if (process.platform === 'linux' && !(await hasTrayHost())) {
     // Pure GNOME without the AppIndicator extension: no tray icon, show the main window anyway.
@@ -791,8 +825,9 @@ app.whenReady().then(async () => {
       apps: appWindows?.testHooks(),
       openApp: (slug: string, url?: string) => { appWindows?.open(slug, url); return true; },
       listApps: () => listApps(),
+      launcher: launcher?.testHooks(),
     };
   }
 });
 
-app.on('before-quit', () => { office?.dispose(); client.stop(); void mockServer?.close(); mock?.dispose(); log('quit'); });
+app.on('before-quit', () => { launcher?.dispose(); office?.dispose(); client.stop(); void mockServer?.close(); mock?.dispose(); log('quit'); });

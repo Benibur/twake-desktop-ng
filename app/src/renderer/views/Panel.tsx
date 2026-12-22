@@ -1,8 +1,8 @@
 // Status panel (Windows/macOS, frameless window anchored to the tray icon), "Activité" window and main
 // window ("Ouvrir Twake Desktop"). Same state and lists; the panel adds the quota line and the quick-access
 // footer, the main window the shortcuts (same order as the tray menu) and the Twake apps launcher.
-import React, { useState } from 'react';
-import { Icon, FolderOpen, Gear, Globe, Laptop } from '@linagora/twake-icons';
+import React, { useEffect, useState } from 'react';
+import { Icon, FolderOpen, Gear, Globe, Laptop, Magnifier } from '@linagora/twake-icons';
 import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import Button from 'cozy-ui/transpiled/react/Buttons';
 import type { UiState } from '../../shared/ipc';
@@ -11,9 +11,25 @@ import { describeActivity, describeOp, quotaLine, statusView, formatBytes } from
 import { BannerBox, Empty, FileBadge, PauseGlyph, PlayGlyph, RowItem, StatusHeader, Wordmark } from '../components';
 import { AppsLauncher } from '../AppsLauncher';
 import { LABELS } from '../../shared/trayMenu';
+import { shortcutKeys } from '../../shared/launcher';
 import { twake, useNow, useRpc } from '../hooks';
 
 type Tab = 'activity' | 'pending' | 'conflicts';
+
+/** Main window: entry to the launcher (global shortcut), with the shortcut that opens it from anywhere. */
+function LauncherEntry({ platform }: { platform: string }) {
+  const [keys, setKeys] = useState<string | null>(null);
+  useEffect(() => {
+    void twake().launcher.shortcut().then(s => setKeys(s.keys));
+    return twake().launcher.onShortcut(s => setKeys(s.keys));
+  }, []);
+  return (
+    <button className="m-search" onClick={() => void twake().action({ type: 'open-launcher' })} data-testid="main-search">
+      <Icon icon={Magnifier} size={16} /><span className="grow">Rechercher un fichier, une application, une commande…</span>
+      {keys && shortcutKeys(keys, platform).map((k, i) => <span key={i} className="kbd">{k}</span>)}
+    </button>
+  );
+}
 
 export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activity' | 'main' }) {
   const [tab, setTab] = useState<Tab>('activity');
@@ -54,6 +70,7 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
       <BannerBox banner={view.banner} onAction={onBanner} />
       {mode === 'main' && (
         <>
+          <LauncherEntry platform={state.platform} />
           <div className="m-actions" data-testid="main-actions">
             <button onClick={() => void twake().action({ type: 'open-prefs' })}><Icon icon={Gear} size={18} />{LABELS.prefs}</button>
             <button onClick={() => void twake().action({ type: 'open-drive' })}><Icon icon={FolderOpen} size={18} />{LABELS.folders}</button>

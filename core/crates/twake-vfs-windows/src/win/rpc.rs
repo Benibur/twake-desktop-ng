@@ -358,6 +358,60 @@ fn item_state(store: &Store, local: &LocalDb, shared: &Shared, n: &Node, abs: &P
     }
 }
 
+/// Name search for the launcher (`search.names {q, limit?, dir?, type?}`): same contract as
+/// `twake-sync` (same index, `twake_core::search`); state and `pinned`/`available` from the
+/// placeholders' attributes.
+fn search_names(
+    store: &Store,
+    local: &LocalDb,
+    shared: &Shared,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let t0 = std::time::Instant::now();
+    let q = params["q"].as_str().unwrap_or("");
+    let limit = params["limit"].as_u64().unwrap_or(50).min(500) as usize;
+    let dir = match params["dir"].as_str() {
+        Some(p) => {
+            let d = store
+                .resolve(p)?
+                .ok_or_else(|| err(-32004, "no such folder"))?;
+            if !d.is_dir() {
+                return Err(err(-32602, "not a folder"));
+            }
+            Some(d.ino)
+        }
+        None => None,
+    };
+    let dirs = match params["type"].as_str() {
+        Some("directory") => Some(true),
+        Some("file") => Some(false),
+        None => None,
+        Some(_) => return Err(err(-32602, "\"type\": file | directory")),
+    };
+    let scope = twake_core::search::SearchScope { dir_ino: dir, dirs };
+    let r = store.search_names(q, &scope, limit)?;
+    let mut items = Vec::with_capacity(r.hits.len());
+    for h in &r.hits {
+        let Some(n) = store.node_by_ino(h.ino)? else {
+            continue;
+        };
+        let abs = local_abs(store, local, shared, &n)?;
+        let a = attrs(&abs);
+        items.push(
+            json!({"id": n.id, "path": store.path_of(&n)?, "local_path": abs,
+            "name": n.name, "type": if n.is_dir() { "directory" } else { "file" },
+            "size": n.size, "mime": n.mime, "mtime": n.mtime, "dir_id": n.parent_id,
+            "state": item_state(store, local, shared, &n, &abs),
+            "pinned": a.is_some_and(|a| a & cf::ATTR_PINNED != 0),
+            "available": !n.is_dir() && a.is_some_and(hydrated), "score": h.score}),
+        );
+    }
+    Ok(
+        json!({"items": items, "total": r.total, "indexed": r.indexed,
+        "took_ms": t0.elapsed().as_secs_f64() * 1000.0}),
+    )
+}
+
 fn tree_list(
     store: &Store,
     local: &LocalDb,
@@ -665,6 +719,7 @@ fn dispatch(
             json!({"paused": pause, "paused_until": until})
         }
         "tree.list" => tree_list(store, local, shared, params)?,
+        "search.names" => search_names(store, local, shared, params)?,
         "cache.list" => {
             let limit = params["limit"].as_u64().unwrap_or(20).min(500) as usize;
             cache_list(store, local, shared, limit)?

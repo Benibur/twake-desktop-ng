@@ -21,6 +21,8 @@ export const DEFAULT_CONFIG = (home = os.homedir()): UiConfig => ({
   officeCollaborative: true,
   updateChannel: 'test',
   logLevel: 'normal',
+  launcherShortcut: '',
+  launcherEnabled: true,
 });
 
 export class ConfigStore {

@@ -1011,3 +1011,34 @@ un jour accueillir cette application.
   → `docs/todo.md` ; recompiler à chaque montée de version du Document Server de production.
 - Place : image `tdesk-x2t-wasm:emsdk-4.0.11` 3,4 Go, volumes `tdesk-x2t-work` 3,2 Go et `tdesk-x2t-emcache`
   0,8 Go (gardés pour les recompilations ; `docker volume rm` pour les libérer).
+
+## 2026-12-22 — Lanceur v1 (raccourci global, sans assistant)
+
+Demande de Ben (point d'étape § 3 « Lanceur v1 ») : maquette page 10 réalisée sans l'IA. Détail : `app/README.md`
+§ « Lanceur », `docs/ux/accueil-et-assistant-ia.md` § 3 (« Ce que fait la v1 »), `core/README.md` (`search.names`).
+
+- **Service** : nouvelle méthode `search.names {q, limit, dir?, type?}` dans `twake-sync` et `twake-vfs` (même module
+  `twake_core::search`). Choix : index des noms **en mémoire**, replié (accents, casse, NFC/NFD, ligatures), partagé
+  par les connexions et rafraîchi par `local_seq` ; pas de table FTS5 (trigrammes sans repli fiable des formes NFD,
+  migration de schéma, base 2 fois plus grosse) ni de `LIKE` (une lecture de table par frappe, sans accents).
+  Mesures : 100 000 éléments synthétiques 2,8 à 3,6 ms par requête d'un mot (premier essai naïf : 10 à 54 ms, un
+  chercheur de sous-chaîne recréé par nom, et `count(*)` + `max()` dans la même requête qui empêchait l'index) ; copie
+  de la base réelle du jeu `large` (115 532 lignes) 2,3 à 7,3 ms, construction 0,29 s (préchauffée par le lanceur).
+- **Interface** : fenêtre sans cadre créée cachée (affichage mesuré 31 à 43 ms la première fois, 7 à 25 ms ensuite),
+  un champ, préfixes `/` et `>`, classement pertinence + fréquence + récence + « même saisie, même choix »
+  (historique local), complétion grise, aperçu avec état local et actions, hors ligne grisé avec la raison,
+  nouveau document (modèles vierges d'ONLYOFFICE). Champ « Rechercher… » ajouté à la fenêtre principale ; pas
+  d'entrée dans le menu de la barre système (ordre fixé par Ben, à lui de dire).
+- **Raccourci** : Windows Ctrl Alt Espace, macOS ⌥ Espace, Linux Super Espace (réglable, conflit → suivant ou
+  message). Wayland : `globalShortcut` n'est pas utilisé (sous XWayland il ne marche que si une fenêtre X11 a le
+  focus) ; portail `GlobalShortcuts` par un petit programme python3-gi, sinon raccourci personnalisé GNOME créé à la
+  demande (évite Super Espace, pris par « changer de source de saisie »), sinon commande `--launcher` à associer.
+  `--launcher` sur l'application lancée passe la main avant toute initialisation (120 à 130 ms jusqu'au lanceur).
+- **Tests** : 18 tests unitaires (`launcher.test.ts`), 5 tests Rust (+ 2 mesures ignorées), `bin/e2e launcher` :
+  58 vérifications (service simulé 38, faux portail 3, faux `gsettings` 6, vrai `twake-sync` de `ui` 11 dont vraie
+  coupure réseau). Captures `app/screenshots/13-lanceur-*`.
+- **Non vérifié** : vrai portail (KDE, GNOME 48+), vrai GNOME (raccourci personnalisé, focus d'une fenêtre ouverte en
+  arrière-plan sous Mutter), Windows (`twake-vfs` compilé seulement) et macOS ; VM non utilisées. Changement de
+  raccourci quand le raccourci GNOME existe : réécrit la liaison (non rejoué en e2e).
+- **Ouvert** : coût mémoire d'un moteur de rendu gardé caché (non mesuré) ; « dernier dossier ouvert » comme dossier
+  par défaut des nouveaux documents faute de lire le dossier ouvert dans l'explorateur.

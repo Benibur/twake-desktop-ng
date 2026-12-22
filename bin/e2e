@@ -22,6 +22,10 @@
 #                                 after a background prefetch; ONLY=launcher,online,views,offline,writes,back,cold (default: all);
 #                                 screenshots 12-* copied
 #                                 to app/screenshots/ (default out: /tmp/tdesk-e2e-apps)
+#        bin/e2e launcher [outdir] launcher (global shortcut): mock service (--launcher, search, /, >, offline, Esc, focus
+#                                 loss, preferences, shortcut conflict), Wayland portal (fake GlobalShortcuts) and GNOME
+#                                 fallback (stand-in gsettings), real twake-sync of instance ui (search.names timings, real
+#                                 network cut); ONLY=mock,portal,gnome,real; screenshots 13-* (default out: /tmp/tdesk-e2e-launcher)
 #        bin/e2e shell            interactive shell in the container (session started)
 # The repository root is mounted at /repo (pnpm workspace: node_modules symlinks point to /repo/node_modules).
 set -euo pipefail
@@ -123,6 +127,20 @@ case "${1:-help}" in
     echo "report: $OUT/report-apps.md"
     exit "$rc"
     ;;
+  launcher)
+    OUT="${2:-/tmp/tdesk-e2e-launcher}"; rm -rf "$OUT"; mkdir -p "$OUT"; chmod 700 "$OUT"; ensure_deps   # holds a token
+    build_sync
+    ( cd app && pnpm build )
+    # Full account of the instance ui (part "real": the real twake-sync mounts its Drive).
+    ( umask 077; bin/stack account ui > "$OUT/token.json" )
+    rc=0
+    run -w /repo/app -e ONLY="${ONLY:-}" -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" \
+      node tests/e2e/launcher/run-launcher-e2e.mjs || rc=$?
+    rm -f "$OUT/token.json"
+    mkdir -p app/screenshots && cp "$OUT"/screenshots/13-*.png app/screenshots/ 2>/dev/null || true
+    echo "report: $OUT/report-launcher.md"
+    exit "$rc"
+    ;;
   shell) OUT=/tmp/tdesk-e2e; mkdir -p "$OUT"; ensure_deps; run -it "$IMG" bash ;;
-  *) sed -n '2,25p' "$0" ;;
+  *) sed -n '2,30p' "$0" ;;
 esac

@@ -190,7 +190,20 @@ export interface ServiceMethods {
   // with `referenced_by` (ref_type: of one type, e.g. io.cozy.sharings). Entries: the descriptive fields of item.info,
   // with `favorite` and `referenced_by` (also given by tree.list and item.info).
   'files.query': [{ view: 'recent' | 'favorites' | 'referenced'; limit?: number; offset?: number; ref_type?: string }, FilesQueryEntry[]];
+  // Launcher (2026-12-22; twake-sync and twake-vfs, same core index): names of the whole tree, offline included,
+  // accent-, case- and normalization-insensitive; best matches first (relevance only: the UI adds its usage
+  // history). `dir`: only the children of that folder (browsing, folders first then by name when q is empty).
+  'search.names': [{ q: string; limit?: number; dir?: string; type?: 'file' | 'directory' }, SearchNamesResult];
 }
+
+/** Match of `search.names`. `state`: as in item.info (online | cached | pinned | pending | syncing | conflict). */
+export interface SearchHit {
+  id: string; path: string; local_path?: string | null; name: string; type: 'directory' | 'file'; size?: number;
+  mime?: string | null; mtime?: number; dir_id?: string | null; state: string; pinned: boolean; available: boolean;
+  /** Relevance, 0 to 1000 (exact name 1000, prefix 900, word start 750, substring 600, all words 400+). */
+  score: number; favorite?: boolean;
+}
+export interface SearchNamesResult { items: SearchHit[]; total: number; indexed: number; took_ms: number }
 
 /** Entry of `files.query`. */
 export interface FilesQueryEntry {
@@ -228,6 +241,7 @@ export type ResultOf<M extends MethodName> = ServiceMethods[M][1];
 export const METHODS: MethodName[] = [
   'status', 'activity', 'ops.list', 'conflicts.list', 'conflicts.resolve', 'pin', 'unpin', 'pause',
   'resume', 'settings.get', 'settings.set', 'tree.list', 'cache.list', 'cache.evict', 'resync', 'item.info',
+  'search.names', 'files.query',
 ];
 
 /** JSON-RPC error codes used by twake-sync. */
