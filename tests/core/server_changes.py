@@ -45,10 +45,14 @@ def main():
     rnd = random.Random(seed)
     inside = lambda p: any(p == "/" + r or p.startswith("/" + r + "/") for r in roots)
     entries = {p: e for p, e in dump["entries"].items() if inside(p)}
-    files = sorted(p for p, e in entries.items() if e["type"] == "file")
+    # Names already lengthened by earlier runs (the seed is fixed: the same items are picked again) are left
+    # alone: one more suffix would pass the server's limit (422).
+    short = lambda p: len(p.rsplit("/", 1)[1].encode()) <= 120
+    files = sorted(p for p, e in entries.items() if e["type"] == "file" and short(p))
     dirs = sorted(p for p, e in entries.items() if e["type"] == "directory")
     depth = lambda p: p.count("/")
-    leaves = sorted(d for d in dirs if depth(d) == 4 and not any(x.startswith(d + "/") for x in dirs if depth(x) == 5))
+    leaves = sorted(d for d in dirs if depth(d) == 4 and short(d)
+                    and not any(x.startswith(d + "/") for x in dirs if depth(x) == 5))
     rnd.shuffle(files)
     rnd.shuffle(leaves)
     scale = n / 500

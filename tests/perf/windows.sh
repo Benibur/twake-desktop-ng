@@ -38,7 +38,10 @@ $st = Join-Path $data "status.json"'
 status() { $PS "$PRE"'; if (Test-Path $st) { Get-Content -Raw $st } else { "{}" }' | tr -d '\r'; }
 state() { status | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read() or "{}"); print(d.get("state",""), d.get("pending_ops",""))' 2>/dev/null || true; }
 start_perf() {
+  # status.json of the previous run removed first: "up to date" must come from THIS process (until 2026-12-22 the (b)
+  # measure could read the previous one at once: its 0.7 s did not include the first cycle).
   $PS "$PRE"'
+Remove-Item -Force -ErrorAction SilentlyContinue $st
 $a = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument ("--headless `"$exe`" --root `"$root`" --data-dir `"$data`" --token-file `"$data\token.json`" --log-file `"$data\twake-vfs.log`" run")
 $p = New-ScheduledTaskPrincipal -UserId (whoami) -LogonType Interactive -RunLevel Limited
 $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit 0
@@ -125,7 +128,6 @@ log "    up to date after $B s"
 
 if [ "${SKIP_D:-0}" != 1 ]; then
   log "(d) server change -> on disk, local deletion -> Twake trash, editor saves"
-  # Few trials: on `large` every engine cycle walks the whole sync root (≈ 20 s, see mesures-performances.md).
   vm_script windows-latency.ps1 -Root '$root' -Data '$data' -Trials "${D_TRIALS:-8}" -Deletes "${D_DELETES:-6}" | tail -1 > "$OUT/d.json"
   python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("    ", json.dumps(d["e"]), json.dumps(d["saves"]))' "$OUT/d.json" || cat "$OUT/d.json"
 fi
