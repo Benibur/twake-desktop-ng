@@ -1,4 +1,3 @@
-
 # Point d'étape — 2026-12-17
 
 _Fichier de travail entre Ben et Claude (session principale « twake-desktop »). Partie 1 : ce qui a été fait depuis
@@ -228,6 +227,8 @@ contenu (après l'index plein texte), assistant.
 - **Raccourci par défaut sous Windows** : Alt Espace est déjà pris (menu de fenêtre, PowerToys Run). Proposition :
   **Ctrl Alt Espace** sous Windows, Super Espace sous Linux (réglable, avec détection de conflit).
 Réponse : ok
+
+
 ## 4. Réponses à tes questions du 2026-12-22 (second passage)
 
 **P2 — fait.** Publiées le 2026-12-22 (pré-versions) :
@@ -253,7 +254,7 @@ partage, mais pas la liste des partages, leurs membres ni leurs droits. Or les v
   automatique P1 = A, le jeton de l'appareil a le droit de les lire) : les vues sont alors justes hors ligne,
   membres et droits compris.
 Nouvelle recommandation : **(b)**, maintenant que P1 = A le permet ; (a) reste le repli.
-Réponse :
+Réponse : b : peux tu me dire comment tu récupères les doctypes tel que les `io.cozy.sharings` en local ? comment les synchronises tu ?
 
 **P14-P18 — ok, noté.** Tes questions sur le moteur :
 - **Moteur** : **tantivy** (bibliothèque Rust du type Lucene, intégrée au service, sans serveur à part), avec un
@@ -270,7 +271,7 @@ Réponse :
 - **Synchroniser ou mettre en miroir des index** : oui en principe (copie des nouveaux segments, fusion), c'est
   efficace en volume ; mais il faut gérer les suppressions, les versions du moteur et le chiffrement. À étudier comme
   étape ultérieure (« index partagé chiffré entre mes appareils ») si le besoin mobile hors ligne se confirme.
-Recommandation : v1 locale à chaque poste ; étude du partage plus tard. Réponse :
+Recommandation : v1 locale à chaque poste ; étude du partage plus tard. Réponse : Ok pour le moment, mais note bien que l'objectif est que tous les index ne puissent se calculer que côté client et que le serveur n'en voit passer que des versions chiffrées, l'objectif étant de progressivement basculer sur une architecture totalement chiffrée en end to end. 
 
 **P37 — la home hors ligne.** Tu as raison : la même interception que pour Drive peut répondre aux requêtes de la
 home avec des données locales. Pour la home, ce sont surtout des listes (applications, connecteurs, réglages,
@@ -278,7 +279,7 @@ actualités) : il suffit de **garder les dernières réponses vues en ligne** et
 (ce que fait déjà la fenêtre Drive pour ses vues). Ce qui ne peut pas marcher hors ligne (installer une application,
 lancer un connecteur) affiche « disponible au retour du réseau ». Recommandation : home utilisable hors ligne en
 lecture seule, de cette façon.
-Réponse :
+Réponse : ok
 
 ## 5. Lanceur v1 : livré (2026-12-22), quatre questions
 
@@ -286,12 +287,12 @@ Fait : raccourci global, champ unique (fichiers et dossiers aussi hors ligne, ap
 et `>`), aperçu, préférences ; affichage en 7 à 43 ms ; recherche des noms en 2 à 12 ms sur 115 000 éléments.
 Vérifié sous Linux (X11 simulé, doubles du portail Wayland et de GNOME) ; Windows et macOS non essayés.
 
-| # | Question | Recommandation | Réponse |
-|---|---|---|---|
-| P41 | Ajouter « Rechercher… » au menu de l'icône (juste après « Ouvrir Twake Desktop NG ») : utile sous Wayland sans raccourci | oui | |
-| P42 | GNOME sous Wayland (pas de raccourci global possible sans le portail, absent de GNOME 46) : proposer de créer le raccourci GNOME **dès la fin de l'assistant** (une notification), et prendre Ctrl Alt Espace par défaut sous GNOME (Super Espace y change la source de saisie) | oui | |
-| P43 | « Nouveau document » : créé dans le dernier dossier ouvert depuis le lanceur, ou dans un dossier choisi par Tab (en attendant de savoir lire le dossier ouvert dans l'explorateur) | oui | |
-| P44 | Fenêtre du lanceur gardée prête en mémoire (un moteur de rendu, environ 50 à 80 Mo, à mesurer) pour s'afficher en moins de 100 ms | oui | |
+| #   | Question                                                                                                                                                                                                                                                                        | Recommandation | Réponse |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ------- |
+| P41 | Ajouter « Rechercher… » au menu de l'icône (juste après « Ouvrir Twake Desktop NG ») : utile sous Wayland sans raccourci                                                                                                                                                        | oui            |  ok     |
+| P42 | GNOME sous Wayland (pas de raccourci global possible sans le portail, absent de GNOME 46) : proposer de créer le raccourci GNOME **dès la fin de l'assistant** (une notification), et prendre Ctrl Alt Espace par défaut sous GNOME (Super Espace y change la source de saisie) | oui            |  ok     |
+| P43 | « Nouveau document » : créé dans le dernier dossier ouvert depuis le lanceur, ou dans un dossier choisi par Tab (en attendant de savoir lire le dossier ouvert dans l'explorateur)                                                                                              | oui            |  ok     |
+| P44 | Fenêtre du lanceur gardée prête en mémoire (un moteur de rendu, environ 50 à 80 Mo, à mesurer) pour s'afficher en moins de 100 ms                                                                                                                                               | oui            |  ok     |
 
 ## 6. Connexion automatique et modifications refusées : livrés (2026-12-22), trois questions
 
@@ -301,11 +302,11 @@ quitte jamais le trousseau ni le processus principal) ; les anciennes installati
 Préférences › Compte ; liste des modifications refusées avec « Réessayer » et « Annuler la modification » (contenu
 local mis dans « Récupérés »). ADR 025.
 
-| # | Question | Recommandation | Réponse |
-|---|---|---|---|
-| P45 | La page de cozy-stack qui demande le code s'intitule « Application non certifiée » : la garder telle quelle pour l'instant, et proposer plus tard à la plateforme une formulation adaptée aux applications de bureau (dans nos contributions) | oui | |
-| P46 | « Annuler la modification » aussi sous Windows (demande un vrai travail dans le service Windows) | plus tard | |
-| P47 | Bug existant : « Déconnecter cet appareil » ne ferme pas la session web côté serveur (cozy-stack exige un jeton d'application). Correction sans toucher au serveur : la faire depuis une page Twake ouverte en arrière-plan dans notre fenêtre, qui détient ce jeton | oui | |
+| #   | Question                                                                                                                                                                                                                                                             | Recommandation | Réponse |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ------- |
+| P45 | La page de cozy-stack qui demande le code s'intitule « Application non certifiée » : la garder telle quelle pour l'instant, et proposer plus tard à la plateforme une formulation adaptée aux applications de bureau (dans nos contributions)                        | oui            |  reformule       |
+| P46 | « Annuler la modification » aussi sous Windows (demande un vrai travail dans le service Windows)                                                                                                                                                                     | plus tard      |  précise |
+| P47 | Bug existant : « Déconnecter cet appareil » ne ferme pas la session web côté serveur (cozy-stack exige un jeton d'application). Correction sans toucher au serveur : la faire depuis une page Twake ouverte en arrière-plan dans notre fenêtre, qui détient ce jeton | oui            | ok       |
 
 ## 7. Drives partagés : risques H1-H5 corrigés (2026-12-22), quatre questions
 
@@ -316,12 +317,12 @@ entre instances interrompu sans doublon (H5), deux drives de même nom (« Proje
 lecture seule : modifications gardées, réessayées toutes les 10 min et dès que les droits reviennent, une alerte par
 drive, notre version dans « Récupérés » (ta décision P35).
 
-| # | Question | Recommandation | Réponse |
-|---|---|---|---|
-| P48 | Afficher les modifications refusées par un drive en lecture seule (« Envoyer maintenant / Annuler ») dans le même écran que les autres modifications refusées | oui | |
-| P49 | Un drive injoignable alors que tout le reste est synchronisé : état « avertissement » (orange) plutôt qu'« erreur » (rouge) | oui | |
-| P50 | Drives imbriqués (un drive à l'intérieur d'un autre) : une seule représentation, à l'intérieur du drive englobant (comme cozy-desktop), plutôt que deux | une seule | |
-| P51 | Dossiers créés et renommages faits hors ligne dans un drive retiré ensuite : les contenus vont déjà dans « Récupérés » ; le dire aussi dans l'activité | oui | |
+| #   | Question                                                                                                                                                      | Recommandation | Réponse |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ------- |
+| P48 | Afficher les modifications refusées par un drive en lecture seule (« Envoyer maintenant / Annuler ») dans le même écran que les autres modifications refusées | oui            |  oui    |
+| P49 | Un drive injoignable alors que tout le reste est synchronisé : état « avertissement » (orange) plutôt qu'« erreur » (rouge)                                   | oui            |  oui    |
+| P50 | Drives imbriqués (un drive à l'intérieur d'un autre) : une seule représentation, à l'intérieur du drive englobant (comme cozy-desktop), plutôt que deux       | une seule      |  2 représentation serait un pb ? les binaires en cache ne seraient là qu'une fois non ? c'est l'avantage du vfs non ?       |
+| P51 | Dossiers créés et renommages faits hors ligne dans un drive retiré ensuite : les contenus vont déjà dans « Récupérés » ; le dire aussi dans l'activité        | oui            |  oui    |
 
 ## 8. Tests fiabilisés, mesures Windows (2026-12-22), une décision
 
@@ -334,6 +335,7 @@ changement du serveur visible en 20 s environ (seuil 2 s). Linux tient les seuil
 chaque cycle, le service Windows reparcourt tout le dossier synchronisé (environ 20 s à cette taille), même quand
 seul le serveur a changé.
 
-| # | Question | Recommandation | Réponse |
-|---|---|---|---|
-| P52 | Revoir le moteur du service Windows : ne parcourir que les dossiers signalés par les notifications du système, reconnaître les fichiers par leur identifiant NTFS au lieu de les ouvrir un par un (changement de fond du moteur Windows) | oui, prochain chantier Windows | |
+| #   | Question                                                                                                                                                                                                                                 | Recommandation                 | Réponse |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------- |
+| P52 | Revoir le moteur du service Windows : ne parcourir que les dossiers signalés par les notifications du système, reconnaître les fichiers par leur identifiant NTFS au lieu de les ouvrir un par un (changement de fond du moteur Windows) | oui, prochain chantier Windows |   ok    |
+
