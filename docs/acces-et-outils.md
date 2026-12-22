@@ -73,6 +73,9 @@ dans `~/.config/tdesk/` (hors dépôt)._
 - **Débrancher la carte réseau** (coupure totale, détectée tout de suite par le système) : `bin/vm net <vm> down|up`
   (Ubuntu, Fedora). SSH et RDP sont coupés aussi, mais **l'écran web reste utilisable** (il ne passe pas par le
   réseau de la VM).
+- **Session Windows déconnectée et verrouillée** (après une connexion RDP fermée : les tests d'interface échouent,
+  « accès refusé ») : la rattacher à l'écran de la VM sans mot de passe, par une tâche SYSTEM :
+  `bin/vm-windows ssh 'schtasks /create /tn TdeskTscon /ru SYSTEM /sc once /st 23:59 /tr "tscon 1 /dest:console" /f; schtasks /run /tn TdeskTscon; Start-Sleep 5; schtasks /delete /tn TdeskTscon /f'`.
 - Installer la dernière version de l'application : `bin/deploy-vms` (Linux), `bin/deploy-windows`.
 
 ## Construire, tester, publier
