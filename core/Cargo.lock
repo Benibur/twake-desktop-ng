@@ -2154,6 +2154,7 @@ dependencies = [
  "base64",
  "libc",
  "md-5",
+ "memchr",
  "reqwest",
  "rusqlite",
  "secret-service",

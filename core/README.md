@@ -323,6 +323,7 @@ JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. C
 | `settings.set` | sous-ensemble de ces champs | les réglages + `{evicted_files, evicted_bytes}` (éviction immédiate) ; clé inconnue ou mauvais type : `-32602`, rien n'est écrit |
 | `tree.list` | `{path \| id, files?: false}` | enfants d'un dossier (dossiers seulement, sauf `files`) : `{id, path, name, type, size, files, pinned, pinned_by_parent, partially_pinned, offline_state: none \| downloading \| up_to_date, progress?, has_children}` ; `size` = total des fichiers du sous-arbre ; depuis le lot 8 aussi `dir_id, rev, md5, mime, mtime` (secondes Unix) : la fenêtre Drive hors ligne en fait des documents `io.cozy.files` |
 | `files.query` | `{view: "recent" \| "favorites" \| "referenced", limit?: 50 (≤ 1000), offset?: 0, ref_type?}` | (2026-12-16, lot 8) les vues de Twake Drive qui ne sont pas un dossier, pour la fenêtre Drive hors ligne : `recent` = fichiers du Drive personnel, les plus récemment modifiés d'abord (date du serveur, ou de la modification locale) ; `favorites` = favoris ; `referenced` = éléments qui ont des références (`ref_type` : d'un seul type, par exemple `io.cozy.sharings` pour les partages). Seulement les éléments visibles du Drive personnel (ni corbeille, ni drives partagés, ni dossiers locaux). Entrées : `{id, path, name, type, size, dir_id, rev, md5, mime, mtime, pinned, available, favorite, referenced_by}`. `tree.list` et `item.info` donnent aussi `favorite` et `referenced_by` (`[{type, id}]`). **À ajouter à `twake-vfs`** (Windows) : sans elle (`-32601`), la fenêtre Drive garde la dernière réponse vue en ligne pour ces vues |
+| `search.names` | `{q, limit?: 50 (≤ 500), dir?, type?: "file" \| "directory"}` | (2026-12-22, lanceur) recherche par **nom** dans toute l'arborescence visible (hors corbeille et éléments cachés du montage), **hors ligne compris**, sans tenir compte des accents, de la casse ni de la forme Unicode (NFC/NFD) : `{items: [{id, path, local_path, name, type, size, mime, mtime, dir_id, state, pinned, available, score, favorite?, referenced_by?}], total, indexed, took_ms}`, meilleurs d'abord. `score` (0 à 1000) : nom exact (ou sans extension) 1000, début du nom 900, début d'un mot 750, ailleurs 600, tous les mots 400+, certains mots dans le nom d'un dossier parent 250+ ; moins un peu pour les noms longs et les éléments profonds. `dir` : seulement les enfants de ce dossier (parcours `/` du lanceur ; `q` vide : dossiers d'abord puis par nom ; `-32004` si inconnu). Même méthode dans `twake-vfs` (Windows), même index (`twake_core::search`) |
 | `cache.list` | `{limit?: 20}` | plus gros fichiers en cache : `{id, path, size, last_open_at, pinned}` |
 | `cache.evict` | `{path \| id}` ou `{all: true}` | `{evicted_files, evicted_bytes}` : « Libérer de l'espace » (retire l'épinglage de l'élément puis ses contenus en cache ; refusé, `-32000`, si un dossier parent est épinglé) ; `all` : tout le cache non épinglé. Les contenus en attente d'envoi ne sont jamais dans le cache |
 | `resync` | — | `{started: true}` : tous les flux sont relus depuis le début au cycle suivant |
@@ -525,6 +526,32 @@ Noms envoyés en NFC ; noms du serveur montrés tels quels, recherche de repli p
 respectée (deux fichiers), avertissement `name_warning` pour les paires de casse et les noms invalides sous Windows ;
 noms impossibles sous Linux (`/`, NUL, `.`, `..`, plus de 255 octets) montrés sous un nom de substitution, nom du
 serveur conservé.
+
+### Recherche par nom (`search.rs`, 2026-12-22, lanceur)
+
+`search.names` sert le lanceur de l'interface (une requête par frappe). SQLite ne sait pas comparer sans les accents
+et un `LIKE '%x%'` relit toute la table à chaque frappe : les noms sont gardés **en mémoire**, repliés une fois (NFD,
+marques combinantes retirées, minuscules, `œ æ ß ø ł đ` développés, apostrophes typographiques), avec le parent de
+chaque ligne. Une requête = un parcours des noms repliés (`memchr::memmem`, chercheurs construits une fois par
+requête), puis un contrôle de visibilité des seuls résultats (ancêtres parcourus en mémoire : rien dans la corbeille,
+rien de caché par le montage). Les mots absents du nom peuvent être dans le nom d'un dossier parent (« lancement
+budget »), avec un mémo par dossier.
+
+- **Index partagé** par toutes les connexions du processus, **rafraîchi incrémentalement** avant chaque requête : les
+  lignes écrites depuis le dernier rafraîchissement (`local_seq`, augmenté par toute écriture d'un élément) sont
+  repliées de nouveau ; une suppression (moins de lignes qu'indexées) le reconstruit. Pas de changement de schéma :
+  la base reste lisible par les versions précédentes.
+- **Mesures** (`cargo test --release -p twake-core search::tests::bench_100k -- --ignored --nocapture`, 100 000
+  éléments synthétiques, conteneur `tdesk-rust:22.04`, serveur partagé de 16 cœurs) : construction 0,25 s (première
+  requête, ou préchauffage par le lanceur à son démarrage) ; puis 2,8 à 3,6 ms par requête d'un mot (« b », « bud »,
+  « budget », « zzz »), 9 à 12 ms à deux mots ; renommage pris en compte en 5 ms (incrémental). **Base réelle du jeu
+  `large`** (copie de la base synchronisée par `tests/core/bench_large.py`, 115 532 lignes, `bench_db` avec
+  `TWAKE_SEARCH_DB=`) : construction 0,29 s ; 2,3 à 2,9 ms par requête d'un mot (« fac », « facture », « ete »,
+  « 日本 »), 7,3 ms pour « rapport 2024 », 7,3 ms pour « a » (68 316 résultats). Mémoire estimée (non mesurée) : environ 80 octets par élément
+  (8 à 10 Mo pour 100 000).
+- **Windows** (`twake-vfs`) : même méthode, même index (`twake_core::search` lit la même base) ; `state`, `pinned`,
+  `available` viennent des attributs des fichiers fantômes comme pour `item.info`. Compilé
+  (`cargo check --target x86_64-pc-windows-gnu`), **pas encore essayé dans la VM Windows**.
 
 ### Rien n'est perdu (ADR 021, `recovery.rs`)
 Au démarrage du montage, le dossier « en attente d'envoi » est rapproché de la file (nouveau fichier jamais fermé :
