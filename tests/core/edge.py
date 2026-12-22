@@ -780,7 +780,7 @@ def nm02(t):
 @scenario("EDGE-NM-03", "names", "long name: 229 UTF-8 bytes of multi-byte characters")
 def nm03(t):
     # 255 bytes is the Linux limit, but the test stack stores files on disk under "<name><random>"
-    # (HTTP 500 "file name too long" above ~245 bytes, see EDGE-ER-01); production uses Swift.
+    # (HTTP 500 "file name too long" above ~245 bytes on the stack of 2026-12-16); production uses Swift.
     name = "é" * 110 + "_long.txt"  # 220 + 9 = 229 bytes
     assert len(name.encode()) == 229, len(name.encode())
     wf(t.p(name), "long"); SVC.settle()
@@ -804,28 +804,42 @@ def nm04(t):
 
 
 # Regression test of BUG-EDGE-5 (fixed 2026-12-16: 5xx retried with a backoff, visible, content readable).
-@scenario("EDGE-ER-01", "errors", "server refuses an upload (HTTP 500: 255-byte name on the test stack)")
+# The refusal is injected by the FaultProxy (2026-12-22): the scenario used to rely on the test stack answering 500 to a
+# 255-byte name, which the rebuilt stack now accepts.
+@scenario("EDGE-ER-01", "errors", "server refuses an upload (HTTP 500, injected): queued, retried, visible, then sent",
+          tags=("restart",))
 def er01(t):
-    name = "é" * 123 + "_long.txt"  # 255 bytes: the stack's disk storage answers 500 (file name too long)
-    wf(t.p(name), "contenu jamais envoyé"); SVC.settle(10)
-    try:
-        t.check(rf(t.p(name)) == "contenu jamais envoyé", "local content still readable in the mount")
-    except OSError as e:
-        t.check(False, f"local content still readable in the mount ({e.strerror})")
-    kept = [f for f in os.listdir(f"{DATA}/pending") if open(f"{DATA}/pending/{f}", "rb").read() == "contenu jamais envoyé".encode()]
-    t.check(kept, f"content still in the pending folder ({kept})")
-    t.check(API.meta(t.r(name)) is None, "not on the server (500)")
-    ops = [o for o in SVC.ops() if o.get("kind") == "upload"]
-    print(f"    upload ops: {[(o.get('state'), o.get('attempts'), (o.get('last_error') or '')[:60]) for o in ops]}")
-    t.check(ops and all(o.get("state") == "pending" and o.get("attempts", 0) >= 1 for o in ops),
-            "the upload stays queued (pending, retried), not parked")
-    s = SVC.status()
-    acts = [a.get("kind") for a in SVC.activity(20)]
-    t.check(s.get("state") == "error" and s.get("error_kind") == "server_unavailable" and s.get("pending_ops", 0) >= 1,
-            f"status: not up to date (state {s.get('state')}, {s.get('error_kind')}, pending {s.get('pending_ops')})")
-    t.check("sync_retry" in acts, f"activity entry for the failure ({acts[:6]})")
-    os.unlink(t.p(name))  # leave nothing stuck for the next scenarios
-    SVC.settle(10)
+    with proxied() as px:
+        px.fail("POST", "Type=file", 500, times=10_000)  # every upload refused until clear()
+        wf(t.p("refusé.txt"), "contenu jamais envoyé")
+        t.check(wait_for(lambda: px.injected), "the server answered 500 to the upload")
+        # Wait for states: the op retried at least once, the status showing the failure.
+        ops = wait_for(lambda: [o for o in SVC.ops() if o.get("kind") == "upload" and o.get("attempts", 0) >= 1], 30) or \
+            [o for o in SVC.ops() if o.get("kind") == "upload"]
+        print(f"    upload ops: {[(o.get('state'), o.get('attempts'), (o.get('last_error') or '')[:60]) for o in ops]}, "
+              f"{len(px.injected)} refusals")
+        t.check(ops and all(o.get("state") == "pending" and o.get("attempts", 0) >= 1 for o in ops),
+                "the upload stays queued (pending, retried), not parked")
+        try:
+            t.check(rf(t.p("refusé.txt")) == "contenu jamais envoyé", "local content still readable in the mount")
+        except OSError as e:
+            t.check(False, f"local content still readable in the mount ({e.strerror})")
+        pending = f"{SVC.data}/pending"
+        kept = [f for f in os.listdir(pending) if open(f"{pending}/{f}", "rb").read() == "contenu jamais envoyé".encode()]
+        t.check(kept, f"content still in the pending folder ({kept})")
+        t.check(API.meta(t.r("refusé.txt")) is None, "not on the server (500)")
+        s = wait_for(lambda: (lambda s: s if s.get("state") == "error" else None)(SVC.status()), 10) or SVC.status()
+        t.check(s.get("state") == "error" and s.get("error_kind") == "server_unavailable" and s.get("pending_ops", 0) >= 1,
+                f"status: not up to date (state {s.get('state')}, {s.get('error_kind')}, pending {s.get('pending_ops')})")
+        acts = [a.get("kind") for a in SVC.activity(20)]
+        t.check("sync_retry" in acts, f"activity entry for the failure ({acts[:6]})")
+        px.clear()  # the server accepts again: sent once, nothing left stuck for the next scenarios
+        SVC.kick()
+        t.check(SVC.settle(60), "up to date once the server accepts the upload")
+        m = API.meta(t.r("refusé.txt"))
+        t.check(m and API.content(m["id"]) == "contenu jamais envoyé".encode(), "server: sent once the refusal ends")
+        t.check(API.ls(t.rpath) == ["refusé.txt"], f"no duplicate ({API.ls(t.rpath)})")
+        t.same_tree()
 
 
 @scenario("EDGE-ER-02", "errors", "server unavailable (503 + Retry-After) on uploads: retried, visible, then sent",

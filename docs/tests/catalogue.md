@@ -114,7 +114,7 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-NM-02 | noms | même nom créé en NFC ici et en NFD (Mac) sur le serveur | ✅ |
 | EDGE-NM-03 | noms | nom long (229 octets UTF-8, caractères multi-octets) | ✅ |
 | EDGE-NM-04 | noms | noms à encoder dans l'URL (`%#&?=+;`), espaces au début et à la fin, émoji, point final, tabulation | ✅ |
-| EDGE-ER-01 | erreurs serveur | le serveur refuse un envoi (HTTP 500 : nom de 255 octets sur la stack de test) : reste en attente, nouvel essai, visible, lisible | ✅ (BUG-EDGE-5 corrigé) |
+| EDGE-ER-01 | erreurs serveur | le serveur refuse un envoi (HTTP 500 injecté par le mandataire de pannes du test, comme ER-02/03) : reste en attente, nouvel essai, visible, lisible, puis envoyé une seule fois quand le serveur accepte | ✅ (BUG-EDGE-5 corrigé) |
 | EDGE-ER-02 | erreurs serveur | 503 + `Retry-After` sur deux envois (mandataire) : état « serveur indisponible », activité `sync_retry`, contenu lisible, envoyé une fois le serveur revenu | ✅ |
 | EDGE-ER-03 | erreurs serveur | 500 puis 429 sur le flux des changements : le moteur réessaie seul (sans action locale) et rattrape | ✅ |
 | EDGE-CR-01 | plantages | service tué (-9) au milieu d'un envoi de 6 Mo (réseau bridé), redémarré | ✅ |
@@ -283,20 +283,22 @@ Tableau d'origine (comportement constaté avant correction) :
 Autres constats, non marqués comme bogues :
 - EDGE-DK-02 : disque des données plein → l'application recevait **EIO** et non **ENOSPC** : corrigé le 2026-12-16
   (ENOSPC, vérifié par le scénario).
-- EDGE-NM-03 / ER-01 : la stack de test (stockage sur disque, fichier temporaire « nom + nombre ») refuse les noms
-  de plus de ~245 octets avec un HTTP 500 ; la production (Swift) n'a pas cette limite.
+- EDGE-NM-03 : la stack de test du 2026-12-16 (stockage sur disque, fichier temporaire « nom + nombre ») refusait
+  les noms de plus de ~245 octets avec un HTTP 500 ; la stack reconstruite les accepte, la production (Swift) aussi.
+  EDGE-ER-01 ne s'appuie plus sur cette limite (2026-12-22).
 - Le seuil d'espace libre du cache (1 Go) éviction le cache en continu sur un petit disque (constaté avec un tmpfs de
   256 Mo) : à rendre proportionnel ou à documenter.
 
 ## 4 bis. Tests instables à fiabiliser
 
-Aucun test instable connu (2026-12-22). Les trois relevés précédents sont fiabilisés (P27) ; cause trouvée pour
-chacun, deux étaient des erreurs du test, une un vrai défaut du produit :
+Aucun test instable connu (2026-12-22). Les quatre relevés sont fiabilisés (P27) ; cause trouvée pour
+chacun : trois erreurs du test, un vrai défaut du produit :
 
 | Date | Suite / vérification | Symptôme | Cause | Correction (2026-12-22) | Preuve |
 |---|---|---|---|---|---|
 | 2026-12-17 | `bin/e2e office`, `[switch]` réouverture en collaboratif, nouvelle clé de session | clés « k0 → k1 → k1 » : vérification en échec | **le test** comparait les deux dernières clés ; or quand l'éditeur ne s'ouvre pas à temps juste après l'envoi (attente de 25 s dépassée, cas prévu), l'application refait `GET /office/:id/open`, qui rend la **même** nouvelle clé (journal du passage en échec : tentative 1 expirée, tentative 2 avec la même clé) | la clé de la session finale est comparée à celle de la session coupée par le réseau ; le détail liste les clés et les nouvelles tentatives d'ouverture | 6 passages `ONLY=switch,div` verts |
 | 2026-12-17 | `bin/e2e apps`, `[views]` import hors ligne de 200 Mo écrit en flux | md5 `1B2M2Y8AsgTpgAmY7PhCfg==` (fichier **vide**) lu juste après l'écriture | **le produit** : `twake-sync` (FUSE) n'enregistrait un fichier écrit qu'à `release`, que le noyau envoie en arrière-plan **après** le retour de `close()` ; un autre processus qui ouvrait le fichier aussitôt voyait l'ancien contenu (vide pour un fichier neuf) | enregistrement au `flush` (synchrone avec `close()`), `release` ne reprend que ce qui a été écrit après ; nouvelle vérification dans `ONLY=write tests/core/run.sh` (5 × 64 Mo copiés puis relus aussitôt) ; diagnostic (taille lue, état du service) dans le test e2e | ancien binaire : **5/5 lus vides** ; nouveau : 5/5 identiques ; 5 passages `bin/e2e apps` complets verts |
+| 2026-12-22 | `ONLY=edge tests/core/run.sh`, EDGE-ER-01 (serveur qui refuse un envoi) | échec sur main : aucun HTTP 500 | **le test** comptait sur la stack de test pour refuser un nom de 255 octets ; la stack reconstruite l'accepte | le refus est provoqué par le mandataire de pannes de `edge.py` (`FaultProxy`, comme ER-02/03 : tout envoi reçoit 500 jusqu'à la levée), mêmes vérifications (envoi en attente et réessayé, état « erreur », activité `sync_retry`, contenu lisible, contenu gardé dans « en attente ») ; puis envoi unique une fois le refus levé (rien ne reste bloqué pour la suite) | 3 passages `EDGE_ONLY=EDGE-ER` verts |
 | 2026-12-16 | `app/tests/unit/oauth.test.ts`, cycle de vie du service (A.2) | troisième faux service jamais lancé, sur GitHub seulement | **le test** : le faux service note ses arguments à sa première ligne de shell ; le troisième était arrêté par `uninstall()` aussitôt lancé, avant que `/bin/sh` ait exécuté cette ligne (machines lentes). Ni ETXTBSY ni fourche de vitest : reproduit à coup sûr en retardant le démarrage du faux service | chaque étape attend que le service lancé se soit signalé (état, pas durée ; diagnostic en cas d'échec) ; `retry: 2` et pauses retirés ; même course corrigée dans le test « spawn mode » | 10 passages du fichier + 5 de toute la suite sous charge CPU (16 boucles) verts ; démarrage retardé de 0,7 s : vert |
 
 Règle : un test instable n'est pas ignoré ; il est listé ici avec son symptôme, puis fiabilisé (attente d'un état plutôt
