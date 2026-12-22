@@ -6,7 +6,19 @@
 //! then **finalize** (confirmed local changes → placeholders marked in sync).
 //!
 //! Local changes do not go through the provider (they are plain NTFS operations): they are
-//! found by comparing the disk with the local base (`vfs.db`):
+//! found by comparing the disk with the local base (`vfs.db`), **only where the system says
+//! something changed** (P52, 2026-12-22): the watcher (`ReadDirectoryChangesW`) gives the
+//! changed paths, and a scan looks at those entries only ([`Engine::scan_paths`]; a folder
+//! that appears or moves is walked with its content). The whole tree is walked only at startup,
+//! after lost notifications (buffer overflow) and, as a safety net, every
+//! [`FULL_SCAN_EVERY`] ([`Engine::scan_full`]). A walk lists each folder in one call with the
+//! NTFS file ids and times of its entries ([`cf::list_dir`]) and opens an entry (to read its
+//! placeholder identity and in-sync state) only when its fingerprint differs from the one
+//! recorded when it was last seen in sync (`Item::stamp`). A wake-up by the server alone does
+//! not scan the disk; the engine's own writes (placeholders created, renamed, updated) record
+//! their fingerprint, so their notifications cost a look at those entries only.
+//!
+//! What a look at an entry finds:
 //! - a placeholder carries its `ino` in its identity, which survives renames and moves (the
 //!   NTFS file id is kept by a rename): found at another path ⇒ rename/move;
 //! - a placeholder that Windows marks *not in sync* ⇒ content modified;
@@ -16,6 +28,15 @@
 //! - an item of the base missing for longer than [`DELETE_GRACE_S`] ⇒ deleted (Twake trash);
 //!   at once (after [`REMOVED_SETTLE`]) when the watcher reported its path as removed (deleted, or
 //!   moved out of the sync root, e.g. to the Recycle Bin).
+//!
+//!   Before trashing an item whose NTFS file id is known, the engine looks the id up: still in
+//!   the sync root under another name, it was moved (notification lost), not deleted.
+//!
+//! Remote changes are applied incrementally too ([`Engine::apply_remote`]): only the nodes of
+//! `twake.db` written since the last application (`local_seq` > `applied_seq`, kept in
+//! `vfs.db`), plus the rows deleted by the feed; a folder that appears is filled breadth first.
+//! The whole remote tree is compared with the disk on the first run, after a resync or a
+//! conflict resolution by the app, after a large batch, and with the periodic full scan.
 //!
 //! After each pull the planner of `twake-core` runs (same rules as `twake-sync`): a content
 //! conflict makes a conflict copy of the local version, which is then placed on disk
@@ -53,6 +74,46 @@ pub const REMOVED_SETTLE: Duration = Duration::from_millis(300);
 const REMOVED_KEEP: Duration = Duration::from_secs(10);
 /// Files written less than this long ago are left for the next scan (copy in progress).
 const SETTLE: Duration = Duration::from_millis(1000);
+/// Safety net: the whole sync root is walked again this often (besides startup and lost
+/// notifications). Cheap (folder listings, no file opened for unchanged entries), but rare.
+const FULL_SCAN_EVERY: Duration = Duration::from_secs(30 * 60);
+/// More notified names than this in one folder: the folder is listed once (file ids and
+/// fingerprints of all its entries) instead of looking at each name.
+const LIST_ABOVE: usize = 4;
+/// More changed nodes than this since the last application: the whole remote tree is
+/// compared (placeholders of a folder created in one call), not node by node.
+const INCREMENTAL_MAX: usize = 3000;
+
+/// Local work for the engine's next scan: notified paths (watcher, RPC) and paths to look at
+/// again (file being written, deletion grace period…).
+#[derive(Default)]
+pub struct Dirty {
+    /// Lowercase relative path (`/`-separated) → (path as given, deep = walk its whole subtree).
+    pub paths: HashMap<String, (String, bool)>,
+    /// Walk the whole tree (startup, lost notifications).
+    pub full: bool,
+}
+
+impl Dirty {
+    pub fn add(&mut self, rel: &str, deep: bool) {
+        let e = self
+            .paths
+            .entry(rel.to_lowercase())
+            .or_insert_with(|| (rel.to_owned(), false));
+        e.1 |= deep;
+    }
+
+    pub fn merge(&mut self, other: Dirty) {
+        self.full |= other.full;
+        for (_, (p, d)) in other.paths {
+            self.add(&p, d);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.full && self.paths.is_empty()
+    }
+}
 
 /// Why the engine wakes up.
 pub enum Wake {
@@ -87,6 +148,14 @@ pub struct Shared {
     scans_cv: Condvar,
     /// Paths (relative, `/`-separated, lowercase) reported removed by the watcher, and when.
     removed: Mutex<HashMap<String, Instant>>,
+    /// Paths to look at in the next scan (watcher, RPC).
+    dirty: Mutex<Dirty>,
+    /// Compare the whole remote tree with the disk at the next application (conflict
+    /// resolved or resync by the app: rows written by another connection).
+    full_apply: AtomicBool,
+    /// `ops.revert` done by the RPC server: (items whose local version is dropped, to place again
+    /// as the server's; rows removed by the revert).
+    reverted: Mutex<(Vec<u64>, Vec<u64>)>,
 }
 
 impl Shared {
@@ -111,7 +180,67 @@ impl Shared {
             scans: Mutex::new((0, 0)),
             scans_cv: Condvar::new(),
             removed: Mutex::new(HashMap::new()),
+            dirty: Mutex::new(Dirty::default()),
+            full_apply: AtomicBool::new(false),
+            reverted: Mutex::new((Vec::new(), Vec::new())),
         }
+    }
+
+    /// A batch of the watcher (empty: notifications were lost). Returns whether the engine
+    /// has something to look at (changes of ignored names alone do not wake it).
+    pub fn note_changes(&self, changes: &[super::watcher::Change]) -> bool {
+        if changes.is_empty() {
+            self.dirty.lock().unwrap().full = true;
+            return true;
+        }
+        let mut removed = Vec::new();
+        let mut relevant = false;
+        {
+            let mut d = self.dirty.lock().unwrap();
+            for c in changes {
+                let rel = c.path.replace('\\', "/");
+                if c.removed {
+                    removed.push(rel.clone());
+                }
+                if ignored(rel.rsplit('/').next().unwrap_or(&rel)) {
+                    continue;
+                }
+                relevant = true;
+                d.add(&rel, false);
+            }
+        }
+        self.note_removed(removed);
+        relevant
+    }
+
+    /// Asks the next scan to look at `rel` (and, if `deep`, at everything below it).
+    pub fn mark_dirty(&self, rel: &str, deep: bool) {
+        self.dirty.lock().unwrap().add(rel, deep);
+    }
+
+    fn take_dirty(&self) -> Dirty {
+        std::mem::take(&mut *self.dirty.lock().unwrap())
+    }
+
+    /// The next application of remote changes compares the whole remote tree with the disk.
+    /// After `ops.revert` (twake-core's `revert_op`, run by the RPC server): `reset` = items
+    /// whose local version is dropped (its content went to « Récupérés »): the engine removes
+    /// them from disk and places the server version again; `gone` = rows the revert removed.
+    pub fn note_reverted(&self, reset: &[u64], gone: &[u64]) {
+        let mut r = self.reverted.lock().unwrap();
+        r.0.extend_from_slice(reset);
+        r.1.extend_from_slice(gone);
+        drop(r);
+        self.wake(Wake::Api);
+    }
+
+    pub fn request_full_apply(&self) {
+        self.full_apply.store(true, Ordering::Relaxed);
+    }
+
+    /// Path relative to the sync root (`/`-separated) of an absolute path inside it.
+    pub fn rel_of(&self, abs: &Path) -> Option<String> {
+        rel_under(&self.root, abs)
     }
 
     /// Records paths the watcher reported as removed from the sync root (relative paths).
@@ -252,18 +381,54 @@ pub struct Engine {
     /// Custom state currently shown per ino (None entries are not stored).
     shown: HashMap<u64, &'static str>,
     warned_names: HashSet<u64>,
+    /// Paths to look at again at the next scan (left by the previous one).
+    retry_paths: Dirty,
+    /// End of the last full scan (None: not done yet since startup).
+    last_full: Option<Instant>,
+    /// `local_seq` of twake.db up to which the remote tree is applied on disk (0: never).
+    applied_seq: i64,
+    /// Compare the whole remote tree at the next application.
+    full_apply: bool,
+    /// Nodes to apply again (creation, move or update that failed, original of a conflict
+    /// copy…): an incremental application only sees nodes written since the last one.
+    revisit: HashSet<u64>,
+    /// Folders of « Récupérés » placed by `place_recovered`, filled breadth first after.
+    new_local_dirs: Vec<(String, String)>,
+    /// Last scan, for status.json: (kind, entries looked at, ms).
+    last_scan: (&'static str, u64, u64),
+    /// The "items" figure: when it was last counted, and whether the tree changed since.
+    last_items: Option<Instant>,
+    items_stale: bool,
 }
 
 #[derive(Default)]
 struct Scan {
     seen: HashSet<u64>,
+    /// Paths (lowercase) already looked at in this scan.
+    visited: HashSet<String>,
     changed: bool,
-    retry: bool,
+    /// Paths to look at again at the next scan.
+    retry: Dirty,
+    /// Items that may be missing from disk (those not `seen` are).
+    candidates: HashMap<u64, Item>,
+    /// Full scan: the local base by lowercase folder path (taken by `walk`).
+    preload: Option<HashMap<String, Vec<Item>>>,
+    /// Folders that could not be listed: what they hold is not "missing".
+    unreadable: Vec<String>,
+    /// Entries looked at (listed or opened), entries opened.
+    entries: u64,
+    opened: u64,
     moves: Vec<(u64, String, String, String, PathBuf)>,
-    modified: Vec<(u64, PathBuf)>,
-    replaced: Vec<(u64, PathBuf)>,
+    modified: Vec<(u64, PathBuf, String)>,
+    replaced: Vec<(u64, PathBuf, String)>,
     hydrate: Vec<PathBuf>,
-    dehydrate: Vec<PathBuf>,
+    dehydrate: Vec<(PathBuf, String)>,
+}
+
+impl Scan {
+    fn retry(&mut self, rel: &str) {
+        self.retry.add(rel, false);
+    }
 }
 
 pub fn now() -> i64 {
@@ -313,6 +478,27 @@ fn join(dir: &str, name: &str) -> String {
 
 fn is_under(rel: &str, dir: &str) -> bool {
     rel.len() > dir.len() && rel.starts_with(dir) && rel.as_bytes()[dir.len()] == b'/'
+}
+
+/// (`dir`, `name`) of a relative path.
+fn split_rel(rel: &str) -> (&str, &str) {
+    rel.rsplit_once('/').unwrap_or(("", rel))
+}
+
+/// `abs` relative to `root` (`/`-separated, case-insensitive prefix like NTFS; `""` for the
+/// root itself), None if outside.
+pub fn rel_under(root: &Path, abs: &Path) -> Option<String> {
+    let (r, s) = (root.to_string_lossy(), abs.to_string_lossy());
+    let r = r.trim_start_matches("\\\\?\\").trim_end_matches('\\');
+    let s = s.trim_start_matches("\\\\?\\").trim_end_matches('\\');
+    if s.len() < r.len() || !s.is_char_boundary(r.len()) || !s[..r.len()].eq_ignore_ascii_case(r) {
+        return None;
+    }
+    let rest = &s[r.len()..];
+    if rest.is_empty() {
+        return Some(String::new());
+    }
+    rest.strip_prefix('\\').map(|p| p.replace('\\', "/"))
 }
 
 /// md5 (server format) of a local file, streamed.
@@ -370,6 +556,19 @@ fn recently_written(md: &std::fs::Metadata) -> bool {
         .is_some_and(|d| d < SETTLE)
 }
 
+/// Same, from a FILETIME (100 ns since 1601) of a directory listing.
+fn recently_written_ft(last_write: i64) -> bool {
+    let now = cf::filetime(0) + now_100ns();
+    now - last_write < SETTLE.as_nanos() as i64 / 100
+}
+
+fn now_100ns() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| (d.as_nanos() / 100) as i64)
+        .unwrap_or(0)
+}
+
 impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -384,7 +583,22 @@ impl Engine {
         custom_states: bool,
         shared: Arc<Shared>,
     ) -> Self {
+        let applied_seq = local
+            .meta_get("applied_seq")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
         Self {
+            retry_paths: Dirty::default(),
+            last_full: None,
+            applied_seq,
+            full_apply: false,
+            revisit: HashSet::new(),
+            last_scan: ("none", 0, 0),
+            last_items: None,
+            new_local_dirs: Vec::new(),
+            items_stale: false,
             root,
             client,
             store,
@@ -447,13 +661,448 @@ impl Engine {
 
     // ---------------------------------------------------------------- local → store
 
-    /// Compares the disk with the local base and queues the local changes.
-    /// Returns (something changed, rescan soon).
-    pub fn scan(&mut self) -> Result<(bool, bool)> {
-        let mut cx = Scan::default();
-        let root = self.root.clone();
-        self.walk(&root, "", ROOT_DIR_ID, &mut cx)?;
+    /// Looks at the given local work (notified paths, or everything) and queues the local
+    /// changes found. Returns whether paths are left to look at again soon (kept for the next
+    /// scan).
+    pub fn scan(&mut self, work: Dirty) -> Result<bool> {
+        let t = Instant::now();
+        let full = work.full;
+        self.local.begin()?;
+        let r = self.scan_inner(work);
+        let c = self.local.commit();
+        let cx = r?;
+        c?;
+        let ms = t.elapsed().as_millis() as u64;
+        self.last_scan = (if full { "full" } else { "paths" }, cx.entries, ms);
+        if full || ms > 1000 {
+            tracing::info!(
+                full,
+                entries = cx.entries,
+                opened = cx.opened,
+                ms,
+                "local scan"
+            );
+        } else {
+            tracing::debug!(entries = cx.entries, opened = cx.opened, ms, "local scan");
+        }
+        let retry = !cx.retry.is_empty();
+        self.retry_paths.merge(cx.retry);
+        Ok(retry)
+    }
 
+    fn scan_inner(&mut self, work: Dirty) -> Result<Scan> {
+        let mut cx = if work.full {
+            self.scan_full()?
+        } else {
+            self.scan_paths(work)?
+        };
+        self.finish_scan(&mut cx)?;
+        Ok(cx)
+    }
+
+    /// Walks the whole sync root (startup, lost notifications, periodic safety net).
+    fn scan_full(&mut self) -> Result<Scan> {
+        let mut cx = Scan::default();
+        // The local base read once (one query instead of one per folder), by folder.
+        let all = self.local.all()?;
+        let mut by_dir: HashMap<String, Vec<Item>> = HashMap::new();
+        for it in &all {
+            by_dir
+                .entry(split_rel(&it.rel).0.to_lowercase())
+                .or_default()
+                .push(it.clone());
+        }
+        cx.preload = Some(by_dir);
+        let root = self.root.clone();
+        self.walk(&root, "", ROOT_DIR_ID, None, true, &mut cx)?;
+        cx.preload = None;
+        for it in all {
+            cx.candidates.entry(it.ino).or_insert(it);
+        }
+        Ok(cx)
+    }
+
+    /// Looks at the notified paths only (and walks the folders that appeared or moved).
+    fn scan_paths(&mut self, work: Dirty) -> Result<Scan> {
+        let mut cx = Scan::default();
+        let mut round: Vec<(String, bool)> = work.paths.into_values().collect();
+        // A notification for the root itself (its attributes): nothing to look at unless deep.
+        if round.iter().any(|(p, d)| p.is_empty() && *d) {
+            return self.scan_full();
+        }
+        round.retain(|(p, _)| !p.is_empty());
+        for _ in 0..64 {
+            if round.is_empty() {
+                break;
+            }
+            // Below a folder walked deep: covered by that walk.
+            let deep: Vec<String> = round
+                .iter()
+                .filter(|(_, d)| *d)
+                .map(|(p, _)| p.to_lowercase())
+                .collect();
+            round.retain(|(p, _)| {
+                let l = p.to_lowercase();
+                !deep.iter().any(|d| is_under(&l, d))
+            });
+            // By folder: lowercase dir → (dir, lowercase name → (name, deep)).
+            type Names = HashMap<String, (String, bool)>;
+            let mut groups: HashMap<String, (String, Names)> = HashMap::new();
+            for (rel, d) in round.drain(..) {
+                let (dir, name) = split_rel(&rel);
+                let e = groups
+                    .entry(dir.to_lowercase())
+                    .or_insert_with(|| (dir.to_owned(), HashMap::new()))
+                    .1
+                    .entry(name.to_lowercase())
+                    .or_insert_with(|| (name.to_owned(), false));
+                e.1 |= d;
+            }
+            let mut next = Vec::new();
+            let mut groups: Vec<(String, Names)> = groups.into_values().collect();
+            groups.sort_by(|a, b| a.0.cmp(&b.0));
+            for (dir, names) in groups {
+                let Some(dir_id) = self.dir_id_of(&dir)? else {
+                    // Folder not known (new, or renamed in the same batch): look at it, walked
+                    // with its content if it is new.
+                    next.push((dir, true));
+                    continue;
+                };
+                if names.len() > LIST_ABOVE {
+                    let only: HashMap<String, bool> =
+                        names.iter().map(|(l, (_, d))| (l.clone(), *d)).collect();
+                    let abs = self.abs(&dir);
+                    self.walk(&abs, &dir, &dir_id, Some(&only), false, &mut cx)?;
+                } else {
+                    let mut names: Vec<(String, bool)> = names.into_values().collect();
+                    names.sort();
+                    for (name, d) in names {
+                        self.visit_path(&dir, &dir_id, &name, d, &mut cx)?;
+                    }
+                }
+            }
+            round = next;
+        }
+        Ok(cx)
+    }
+
+    /// Server id of the folder recorded at `dir` (`""`: the root), if it is known.
+    fn dir_id_of(&self, dir: &str) -> Result<Option<String>> {
+        if dir.is_empty() {
+            return Ok(Some(ROOT_DIR_ID.to_owned()));
+        }
+        let Some(it) = self.local.by_rel(dir)?.filter(|i| i.is_dir) else {
+            return Ok(None);
+        };
+        Ok(self
+            .store
+            .node_by_ino(it.ino)?
+            .filter(|n| !n.trashed && n.is_dir())
+            .map(|n| n.id))
+    }
+
+    /// Looks at one notified entry `dir/name` (gone: the item recorded there is a candidate
+    /// for deletion).
+    fn visit_path(
+        &mut self,
+        dir: &str,
+        dir_id: &str,
+        name: &str,
+        deep: bool,
+        cx: &mut Scan,
+    ) -> Result<()> {
+        let rel = join(dir, name);
+        let known = self.local.by_rel(&rel)?;
+        if let Some(it) = &known {
+            cx.candidates.entry(it.ino).or_insert_with(|| it.clone());
+        }
+        if let Some(e) = cf::stat_entry(&self.abs(&rel)) {
+            self.visit(dir, dir_id, &e, known.as_ref(), deep, cx)?;
+        }
+        Ok(())
+    }
+
+    /// Lists folder `dir_rel` and looks at its entries (`only`: these lowercase names only,
+    /// with their own `deep`); `deep`: sub-folders are walked too.
+    fn walk(
+        &mut self,
+        dir: &Path,
+        dir_rel: &str,
+        dir_id: &str,
+        only: Option<&HashMap<String, bool>>,
+        deep: bool,
+        cx: &mut Scan,
+    ) -> Result<()> {
+        let mut entries = match cf::list_dir(dir) {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::warn!("scan {}: {e:#}", dir.display());
+                cx.unreadable.push(dir_rel.to_owned());
+                if !dir_rel.is_empty() {
+                    cx.retry.add(dir_rel, true);
+                } else {
+                    cx.retry.full = true;
+                }
+                return Ok(());
+            }
+        };
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let kids = match cx.preload.as_mut() {
+            Some(m) => m.remove(&dir_rel.to_lowercase()).unwrap_or_default(),
+            None => self.local.children_of(dir_rel)?,
+        };
+        let known: HashMap<String, Item> = kids
+            .into_iter()
+            .map(|it| (split_rel(&it.rel).1.to_lowercase(), it))
+            .collect();
+        for e in &entries {
+            let lname = e.name.to_lowercase();
+            let d = match only {
+                None => deep,
+                Some(m) => match m.get(&lname) {
+                    Some(d) => *d,
+                    None => continue,
+                },
+            };
+            self.visit(dir_rel, dir_id, e, known.get(&lname), d, cx)?;
+        }
+        for (lname, it) in known {
+            if only.is_none_or(|m| m.contains_key(&lname)) {
+                cx.candidates.entry(it.ino).or_insert(it);
+            }
+        }
+        Ok(())
+    }
+
+    /// Looks at one entry of folder `dir_rel` (server id `dir_id`); `known`: the item recorded
+    /// at its path, if any.
+    fn visit(
+        &mut self,
+        dir_rel: &str,
+        dir_id: &str,
+        e: &cf::DirEntry,
+        known: Option<&Item>,
+        deep: bool,
+        cx: &mut Scan,
+    ) -> Result<()> {
+        let name = e.name.clone();
+        if ignored(&name) {
+            return Ok(());
+        }
+        let rel = join(dir_rel, &name);
+        if !cx.visited.insert(rel.to_lowercase()) {
+            return Ok(());
+        }
+        cx.entries += 1;
+        let abs = self.abs(&rel);
+        let attrs = e.attrs;
+        let is_dir = e.is_dir();
+        // Unchanged since it was last seen in sync here (same file id, times, size): nothing
+        // to open.
+        if let Some(it) = known
+            && it.rel == rel
+            && !it.dirty
+            && it.is_dir == is_dir
+            && e.fid != 0
+            && it.stamp == Some(e.stamp())
+            && !cx.seen.contains(&it.ino)
+        {
+            if !is_dir {
+                cx.seen.insert(it.ino);
+                self.pin_checks(attrs, &abs, true, cx);
+                return Ok(());
+            }
+            if !deep {
+                cx.seen.insert(it.ino);
+                return Ok(());
+            }
+            if let Some(node) = self.store.node_by_ino(it.ino)?.filter(|n| !n.trashed) {
+                cx.seen.insert(it.ino);
+                return self.walk(&abs, &rel, &node.id, None, true, cx);
+            }
+        }
+        cx.opened += 1;
+        let ph = if attrs & cf::ATTR_REPARSE_POINT != 0 {
+            match cf::placeholder_info(&abs) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::debug!("{e:#}");
+                    cx.retry(&rel);
+                    return Ok(());
+                }
+            }
+        } else {
+            None
+        };
+        let mut relabel = false;
+        if let Some(ph) = &ph
+            && let Some(ino) = ph.ino.filter(|i| !cx.seen.contains(i))
+        {
+            match self.store.node_by_ino(ino)? {
+                Some(node) if !node.trashed => {
+                    cx.seen.insert(ino);
+                    let elsewhere_in_db =
+                        node.parent_id.as_deref() != Some(dir_id) || node.name != name;
+                    let tracked = self.local.get(ino)?;
+                    if tracked.is_none() {
+                        // Not in the local base: e.g. restored from the Recycle Bin inside
+                        // a directory created again locally.
+                        self.local.upsert(&Item {
+                            ino,
+                            rel: rel.clone(),
+                            is_dir,
+                            md5: if ph.in_sync { node.md5.clone() } else { None },
+                            rev: node.rev.clone(),
+                            missing_since: None,
+                            dirty: !ph.in_sync,
+                            ..Default::default()
+                        })?;
+                    }
+                    let moved = tracked.as_ref().is_some_and(|it| it.rel != rel);
+                    match &tracked {
+                        Some(it) if it.rel == rel => {}
+                        _ if elsewhere_in_db => cx.moves.push((
+                            ino,
+                            dir_id.to_owned(),
+                            name.clone(),
+                            rel.clone(),
+                            abs.clone(),
+                        )),
+                        _ => self.local.set_rel(ino, &rel)?,
+                    }
+                    // Seen in sync at its place: fingerprint recorded (next walks skip it).
+                    if !(moved && elsewhere_in_db)
+                        && (is_dir || ph.in_sync)
+                        && let Some((fid, stamp)) = ph.stamp
+                        && tracked.as_ref().is_none_or(|t| !t.dirty || is_dir)
+                    {
+                        self.local.set_stamp(ino, fid, stamp)?;
+                    }
+                    if is_dir {
+                        // A folder that moved: its content moved with it (no notification for
+                        // the entries inside), walked to record their new paths.
+                        if deep || moved || tracked.is_none() {
+                            let id = node.id.clone();
+                            self.walk(&abs, &rel, &id, None, true, cx)?;
+                        }
+                    } else {
+                        if !ph.in_sync {
+                            cx.modified.push((ino, abs.clone(), rel.clone()));
+                        }
+                        self.pin_checks(attrs, &abs, ph.in_sync, cx);
+                    }
+                    return Ok(());
+                }
+                _ => {
+                    // Its node is gone or trashed. Still tracked: deleted on the server,
+                    // `apply_remote` removes an in-sync copy. Not tracked (restored from the
+                    // Recycle Bin after a local deletion) or modified: it becomes a new item.
+                    if self.local.get(ino)?.is_some() && (ph.in_sync || is_dir) {
+                        return Ok(());
+                    }
+                    relabel = true;
+                }
+            }
+        }
+        // Not a known placeholder.
+        if !is_dir
+            && !relabel
+            && let Some(it) = self
+                .local
+                .by_rel(&rel)?
+                .filter(|i| !cx.seen.contains(&i.ino) && !i.is_dir)
+        {
+            cx.seen.insert(it.ino);
+            cx.replaced.push((it.ino, abs, rel));
+            return Ok(());
+        }
+        if is_dir {
+            let node = self.store.create_local_dir(dir_id, &name)?;
+            let r = if relabel {
+                cf::set_identity(&abs, node.ino)
+            } else {
+                cf::convert(&abs, node.ino, false)
+            };
+            if let Err(e) = r {
+                tracing::warn!("convert {}: {e:#}", abs.display());
+            }
+            self.local.upsert(&Item {
+                ino: node.ino,
+                rel: rel.clone(),
+                is_dir: true,
+                md5: None,
+                rev: String::new(),
+                missing_since: None,
+                dirty: true,
+                ..Default::default()
+            })?;
+            cx.seen.insert(node.ino);
+            cx.changed = true;
+            tracing::info!(path = rel, "directory created locally");
+            let id = node.id.clone();
+            self.walk(&abs, &rel, &id, None, true, cx)?;
+        } else {
+            if recently_written_ft(e.last_write) {
+                cx.retry(&rel);
+                return Ok(());
+            }
+            let (work, md5, size) = match self.snapshot(&abs) {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::debug!(path = rel, "not readable yet: {e}");
+                    cx.retry(&rel);
+                    return Ok(());
+                }
+            };
+            let node = self.store.create_local_file(dir_id, &name)?;
+            self.store.set_local_content(node.ino, size, &md5)?;
+            self.store
+                .enqueue_upload(node.ino, None, &work, &md5, size)?;
+            self.local.upsert(&Item {
+                ino: node.ino,
+                rel: rel.clone(),
+                is_dir: false,
+                md5: None,
+                rev: String::new(),
+                missing_since: None,
+                dirty: true,
+                ..Default::default()
+            })?;
+            let r = if relabel {
+                cf::set_identity(&abs, node.ino)
+            } else {
+                cf::convert(&abs, node.ino, false)
+            };
+            if let Err(e) = r {
+                // Retried by the next scan ("regular file at a known path").
+                tracing::debug!("convert {}: {e:#}", abs.display());
+                cx.retry(&rel);
+            }
+            cx.seen.insert(node.ino);
+            cx.changed = true;
+            tracing::info!(
+                path = rel,
+                bytes = size,
+                "file created locally: upload queued"
+            );
+        }
+        Ok(())
+    }
+
+    /// "Always keep on this device" / "Free up space" set by Explorer, not carried out yet.
+    fn pin_checks(&self, attrs: u32, abs: &Path, in_sync: bool, cx: &mut Scan) {
+        let not_local = attrs & (cf::ATTR_RECALL_ON_DATA_ACCESS | cf::ATTR_OFFLINE) != 0;
+        if attrs & cf::ATTR_PINNED != 0 && not_local {
+            cx.hydrate.push(abs.to_owned());
+        }
+        if attrs & cf::ATTR_UNPINNED != 0 && !not_local && in_sync {
+            let rel = self.shared.rel_of(abs).unwrap_or_default();
+            cx.dehydrate.push((abs.to_owned(), rel));
+        }
+    }
+
+    /// Second half of a scan: moves, modifications, deletions, pin states.
+    fn finish_scan(&mut self, cx: &mut Scan) -> Result<()> {
         for (ino, parent_id, name, rel, abs) in std::mem::take(&mut cx.moves) {
             let over = self
                 .local
@@ -470,6 +1119,7 @@ impl Engine {
                                 .replace_target(ino, dst.ino, Some((&work, &md5, size)))?;
                         Self::remove_files(obsolete);
                         self.local.remove(dst.ino)?;
+                        cx.candidates.remove(&dst.ino);
                         self.local.set_rel(ino, &rel)?;
                         self.local.set_dirty(ino, true)?;
                         tracing::info!(
@@ -479,7 +1129,7 @@ impl Engine {
                     }
                     Err(e) => {
                         tracing::debug!(path = rel, "rename-over source unreadable for now: {e}");
-                        cx.retry = true;
+                        cx.retry(&rel);
                         continue;
                     }
                 }
@@ -491,48 +1141,91 @@ impl Engine {
             }
             cx.changed = true;
         }
-        for (ino, abs) in std::mem::take(&mut cx.modified) {
-            cx.changed |= self.local_modified(ino, &abs, &mut cx.retry)?;
+        for (ino, abs, rel) in std::mem::take(&mut cx.modified) {
+            let mut retry = false;
+            cx.changed |= self.local_modified(ino, &abs, &mut retry)?;
+            if retry {
+                cx.retry(&rel);
+            }
         }
-        for (ino, abs) in std::mem::take(&mut cx.replaced) {
-            cx.changed |= self.local_modified(ino, &abs, &mut cx.retry)?;
+        for (ino, abs, rel) in std::mem::take(&mut cx.replaced) {
+            let mut retry = false;
+            cx.changed |= self.local_modified(ino, &abs, &mut retry)?;
             if let Err(e) = cf::convert(&abs, ino, false) {
                 tracing::debug!("convert {}: {e:#}", abs.display());
-                cx.retry = true;
+                retry = true;
+            }
+            if retry {
+                cx.retry(&rel);
             }
         }
 
         // Deletions (with a grace period), handled at the highest missing level.
         let t = now();
-        let all = self.local.all()?;
-        let missing: Vec<&Item> = all.iter().filter(|i| !cx.seen.contains(&i.ino)).collect();
-        let missing_dirs: Vec<&str> = missing
-            .iter()
-            .filter(|i| i.is_dir)
-            .map(|i| i.rel.as_str())
-            .collect();
-        for it in &all {
-            if cx.seen.contains(&it.ino) && it.missing_since.is_some() {
-                self.local.set_missing(it.ino, None)?;
+        let unreadable = std::mem::take(&mut cx.unreadable);
+        let in_unreadable = |rel: &str| {
+            unreadable
+                .iter()
+                .any(|d| d.is_empty() || rel == d || is_under(rel, d))
+        };
+        let mut missing: Vec<Item> = Vec::new();
+        for it in cx.candidates.values() {
+            if cx.seen.contains(&it.ino) {
+                if it.missing_since.is_some() {
+                    self.local.set_missing(it.ino, None)?;
+                }
+            } else if !in_unreadable(&it.rel) {
+                missing.push(it.clone());
             }
         }
-        for it in missing {
+        missing.sort_by(|a, b| a.rel.cmp(&b.rel));
+        let missing_dirs: Vec<String> = missing
+            .iter()
+            .filter(|i| i.is_dir)
+            .map(|i| i.rel.clone())
+            .collect();
+        for it in &missing {
             if missing_dirs.iter().any(|d| is_under(&it.rel, d)) {
+                continue;
+            }
+            // Still recorded here? (A move processed above may have changed it.)
+            let Some(cur) = self.local.get(it.ino)? else {
+                continue;
+            };
+            if !cur.rel.eq_ignore_ascii_case(&it.rel) {
                 continue;
             }
             // Reported removed by the watcher: deleted as soon as the notification has settled.
             // Otherwise (a scan that raced an editor's rename sequence...): the grace period.
             let notified = self.shared.removed_ago(&it.rel);
-            let due = match (notified, it.missing_since) {
+            let due = match (notified, cur.missing_since) {
                 (Some(ago), _) => ago >= REMOVED_SETTLE,
                 (None, Some(s)) => t - s >= DELETE_GRACE_S,
                 (None, None) => false,
             };
             if !due {
-                if it.missing_since.is_none() {
+                if cur.missing_since.is_none() {
                     self.local.set_missing(it.ino, Some(t))?;
                 }
-                cx.retry = true;
+                cx.retry(&it.rel);
+                continue;
+            }
+            // Its file id still exists elsewhere in the sync root (under a name that is not
+            // ignored): moved, its notification was lost or not processed yet. Looked at
+            // there, not trashed.
+            if let Some(fid) = cur.fid
+                && let Some(p) = cf::path_of_file_id(&self.root, fid)
+                && let Some(r) = self.shared.rel_of(&p)
+                && !r.is_empty()
+                && !ignored(split_rel(&r).1)
+                && !r.eq_ignore_ascii_case(&it.rel)
+            {
+                tracing::info!(
+                    from = it.rel,
+                    to = r,
+                    "missing item found at another path: looked at there"
+                );
+                cx.retry.add(&r, true);
                 continue;
             }
             if let Some(node) = self.store.node_by_ino(it.ino)?
@@ -555,195 +1248,13 @@ impl Engine {
         for p in std::mem::take(&mut cx.hydrate) {
             self.spawn_hydration(p);
         }
-        for p in std::mem::take(&mut cx.dehydrate) {
+        for (p, rel) in std::mem::take(&mut cx.dehydrate) {
             match cf::dehydrate(&p).and_then(|_| cf::set_pin(&p, CF_PIN_STATE_UNSPECIFIED)) {
                 Ok(()) => tracing::info!(path = %p.display(), "dehydrated (free up space)"),
                 Err(e) => {
                     tracing::debug!("dehydrate {}: {e:#}", p.display());
-                    cx.retry = true;
+                    cx.retry(&rel);
                 }
-            }
-        }
-        Ok((cx.changed, cx.retry))
-    }
-
-    fn walk(&mut self, dir: &Path, dir_rel: &str, dir_id: &str, cx: &mut Scan) -> Result<()> {
-        let rd = match std::fs::read_dir(dir) {
-            Ok(rd) => rd,
-            Err(e) => {
-                tracing::warn!("scan {}: {e}", dir.display());
-                cx.retry = true;
-                return Ok(());
-            }
-        };
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            if ignored(&name) {
-                continue;
-            }
-            let rel = join(dir_rel, &name);
-            let abs = entry.path();
-            let Ok(md) = entry.metadata() else { continue };
-            let attrs = md.file_attributes();
-            let is_dir = attrs & cf::ATTR_DIRECTORY != 0;
-            let ph = if attrs & cf::ATTR_REPARSE_POINT != 0 {
-                match cf::placeholder_info(&abs) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        tracing::debug!("{e:#}");
-                        cx.retry = true;
-                        continue;
-                    }
-                }
-            } else {
-                None
-            };
-            let mut relabel = false;
-            if let Some(ph) = &ph
-                && let Some(ino) = ph.ino.filter(|i| !cx.seen.contains(i))
-            {
-                match self.store.node_by_ino(ino)? {
-                    Some(node) if !node.trashed => {
-                        cx.seen.insert(ino);
-                        let elsewhere_in_db =
-                            node.parent_id.as_deref() != Some(dir_id) || node.name != name;
-                        let tracked = self.local.get(ino)?;
-                        if tracked.is_none() {
-                            // Not in the local base: e.g. restored from the Recycle Bin inside
-                            // a directory created again locally.
-                            self.local.upsert(&Item {
-                                ino,
-                                rel: rel.clone(),
-                                is_dir,
-                                md5: if ph.in_sync { node.md5.clone() } else { None },
-                                rev: node.rev.clone(),
-                                missing_since: None,
-                                dirty: !ph.in_sync,
-                            })?;
-                        }
-                        match tracked {
-                            Some(it) if it.rel == rel => {}
-                            _ if elsewhere_in_db => cx.moves.push((
-                                ino,
-                                dir_id.to_owned(),
-                                name.clone(),
-                                rel.clone(),
-                                abs.clone(),
-                            )),
-                            _ => self.local.set_rel(ino, &rel)?,
-                        }
-                        if is_dir {
-                            let id = node.id.clone();
-                            self.walk(&abs, &rel, &id, cx)?;
-                        } else {
-                            if !ph.in_sync {
-                                cx.modified.push((ino, abs.clone()));
-                            }
-                            let not_local =
-                                attrs & (cf::ATTR_RECALL_ON_DATA_ACCESS | cf::ATTR_OFFLINE) != 0;
-                            if attrs & cf::ATTR_PINNED != 0 && not_local {
-                                cx.hydrate.push(abs.clone());
-                            }
-                            if attrs & cf::ATTR_UNPINNED != 0 && !not_local && ph.in_sync {
-                                cx.dehydrate.push(abs.clone());
-                            }
-                        }
-                        continue;
-                    }
-                    _ => {
-                        // Its node is gone or trashed. Still tracked: deleted on the server,
-                        // `apply_remote` removes an in-sync copy. Not tracked (restored from the
-                        // Recycle Bin after a local deletion) or modified: it becomes a new item.
-                        if self.local.get(ino)?.is_some() && (ph.in_sync || is_dir) {
-                            continue;
-                        }
-                        relabel = true;
-                    }
-                }
-            }
-            // Not a known placeholder.
-            if !is_dir
-                && !relabel
-                && let Some(it) = self
-                    .local
-                    .by_rel(&rel)?
-                    .filter(|i| !cx.seen.contains(&i.ino) && !i.is_dir)
-            {
-                cx.seen.insert(it.ino);
-                cx.replaced.push((it.ino, abs));
-                continue;
-            }
-            if is_dir {
-                let node = self.store.create_local_dir(dir_id, &name)?;
-                let r = if relabel {
-                    cf::set_identity(&abs, node.ino)
-                } else {
-                    cf::convert(&abs, node.ino, false)
-                };
-                if let Err(e) = r {
-                    tracing::warn!("convert {}: {e:#}", abs.display());
-                }
-                self.local.upsert(&Item {
-                    ino: node.ino,
-                    rel: rel.clone(),
-                    is_dir: true,
-                    md5: None,
-                    rev: String::new(),
-                    missing_since: None,
-                    dirty: true,
-                })?;
-                cx.seen.insert(node.ino);
-                cx.changed = true;
-                tracing::info!(path = rel, "directory created locally");
-                let id = node.id.clone();
-                self.walk(&abs, &rel, &id, cx)?;
-            } else {
-                if recently_written(&md) {
-                    cx.retry = true;
-                    continue;
-                }
-                let (work, md5, size) = match self.snapshot(&abs) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        tracing::debug!(path = rel, "not readable yet: {e}");
-                        cx.retry = true;
-                        continue;
-                    }
-                };
-                let node = self.store.create_local_file(dir_id, &name)?;
-                self.store.set_local_content(node.ino, size, &md5)?;
-                self.store
-                    .enqueue_upload(node.ino, None, &work, &md5, size)?;
-                self.local.upsert(&Item {
-                    ino: node.ino,
-                    rel: rel.clone(),
-                    is_dir: false,
-                    md5: None,
-                    rev: String::new(),
-                    missing_since: None,
-                    dirty: true,
-                })?;
-                let r = if relabel {
-                    cf::set_identity(&abs, node.ino)
-                } else {
-                    cf::convert(&abs, node.ino, false)
-                };
-                if let Err(e) = r {
-                    // Retried by the next scan ("regular file at a known path").
-                    tracing::debug!("convert {}: {e:#}", abs.display());
-                    cx.retry = true;
-                }
-                cx.seen.insert(node.ino);
-                cx.changed = true;
-                tracing::info!(
-                    path = rel,
-                    bytes = size,
-                    "file created locally: upload queued"
-                );
             }
         }
         Ok(())
@@ -842,12 +1353,184 @@ impl Engine {
         Ok(false)
     }
 
-    /// Makes the disk match the remote tree for everything not changed locally.
+    /// Makes the disk match the remote tree for everything not changed locally: the nodes
+    /// written since the last application (incremental), or the whole tree (see module doc).
     pub fn apply_remote(&mut self) -> Result<bool> {
+        // Read before the query: rows written in between are seen again next time (harmless).
+        let seq = self.store.local_seq()?;
+        let mut gone = self.store.take_gone();
+        let (reset, reverted_gone) = std::mem::take(&mut *self.shared.reverted.lock().unwrap());
+        gone.extend(reverted_gone);
+        if !reset.is_empty() {
+            self.reset_items(reset)?;
+        }
+        if self.shared.full_apply.swap(false, Ordering::Relaxed) {
+            self.full_apply = true;
+        }
+        let nodes = if self.full_apply || self.applied_seq <= 0 || seq < self.applied_seq {
+            None
+        } else {
+            Some(self.store.changed_since(self.applied_seq)?)
+        }
+        .filter(|n| n.len() <= INCREMENTAL_MAX);
+        if nodes.as_ref().is_some_and(|n| n.is_empty())
+            && gone.is_empty()
+            && self.revisit.is_empty()
+        {
+            return Ok(false);
+        }
+        let t = Instant::now();
+        self.local.begin()?;
+        let full = nodes.is_none();
+        let r = match nodes {
+            None => self.apply_full(),
+            Some(nodes) => self.apply_incremental(nodes, gone),
+        };
+        if r.is_ok() {
+            self.applied_seq = seq;
+            self.local.meta_set("applied_seq", &seq.to_string())?;
+            if full {
+                self.full_apply = false;
+            }
+        }
+        self.local.commit()?;
+        let ms = t.elapsed().as_millis() as u64;
+        if full || ms > 1000 {
+            tracing::info!(full, ms, "remote tree applied");
+        }
+        r
+    }
+
+    /// The whole remote tree compared with the disk (first run, resync, safety net).
+    fn apply_full(&mut self) -> Result<bool> {
+        self.revisit.clear();
+        let (mut changed, visible) =
+            self.apply_tree(VecDeque::from([(ROOT_DIR_ID.to_owned(), String::new())]))?;
+        self.new_local_dirs.clear(); // walked by apply_tree already
+        // Remote deletions: items whose node is gone, trashed or unreachable.
+        for it in self.local.all()? {
+            if visible.contains(&it.ino) {
+                continue;
+            }
+            changed |= self.remove_if_gone(&it)?;
+        }
+        Ok(changed)
+    }
+
+    /// Only the nodes written since the last application, the rows deleted by the feed
+    /// (`gone`) and the nodes to apply again (`revisit`).
+    fn apply_incremental(&mut self, nodes: Vec<Node>, gone: Vec<u64>) -> Result<bool> {
+        let mut changed = false;
+        let mut queue: VecDeque<Node> = nodes.into();
+        let mut del: Vec<u64> = gone;
+        for ino in std::mem::take(&mut self.revisit) {
+            match self.store.node_by_ino(ino)? {
+                Some(n) => queue.push_back(n),
+                None => del.push(ino),
+            }
+        }
+        let mut done = HashSet::new();
+        // New placeholders, by folder (one CfCreatePlaceholders call each).
+        let mut to_create: HashMap<String, Vec<(Node, String)>> = HashMap::new();
+        while let Some(node) = queue.pop_front() {
+            if node.id == ROOT_DIR_ID || !done.insert(node.ino) {
+                continue;
+            }
+            if !self.reachable(&node)? {
+                del.push(node.ino);
+                continue;
+            }
+            let Some(pid) = node.parent_id.clone() else {
+                continue;
+            };
+            // Hidden (empty "shared with me", shortcut of a shared drive) or a duplicate name:
+            // not on disk, as in the full comparison.
+            if self
+                .store
+                .child(&pid, &node.name)?
+                .is_none_or(|c| c.ino != node.ino)
+            {
+                continue;
+            }
+            if !valid_windows_name(&node.name) {
+                if self.warned_names.insert(node.ino) {
+                    tracing::warn!(
+                        name = node.name,
+                        "name not allowed on Windows: kept online only"
+                    );
+                }
+                continue;
+            }
+            let dir_rel = if pid == ROOT_DIR_ID {
+                Some(String::new())
+            } else {
+                match self.store.node_by_id(&pid)? {
+                    Some(p) => match self.local.get(p.ino)? {
+                        Some(i) => Some(i.rel),
+                        None => {
+                            // Folder not on disk yet: placed first, its content with it.
+                            if !done.contains(&p.ino) {
+                                queue.push_back(p);
+                            }
+                            None
+                        }
+                    },
+                    None => None,
+                }
+            };
+            let Some(dir_rel) = dir_rel else {
+                continue;
+            };
+            let rel = join(&dir_rel, &node.name);
+            let mut batch = Vec::new();
+            self.reconcile(&node, &dir_rel, &rel, None, &mut batch, &mut changed)?;
+            if !batch.is_empty() {
+                to_create.entry(dir_rel).or_default().extend(batch);
+            }
+        }
+        // New folders are filled breadth first, like the full comparison.
+        let mut tree = VecDeque::new();
+        let mut dirs: Vec<(String, Vec<(Node, String)>)> = to_create.into_iter().collect();
+        dirs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (dir_rel, batch) in dirs {
+            let failed = self.create_batch(&dir_rel, &batch, &mut changed)?;
+            for (n, rel) in &batch {
+                if n.is_dir() && !failed.contains(&n.id) {
+                    tree.push_back((n.id.clone(), rel.clone()));
+                }
+            }
+        }
+        tree.extend(std::mem::take(&mut self.new_local_dirs));
+        if !tree.is_empty() {
+            changed |= self.apply_tree(tree)?.0;
+        }
+        del.sort_unstable();
+        del.dedup();
+        for ino in del {
+            if let Some(it) = self.local.get(ino)? {
+                changed |= self.remove_if_gone(&it)?;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Remote tree below the given folders (server id, path on disk) made to match on disk,
+    /// breadth first. Returns (changed, inos visible below them).
+    fn apply_tree(
+        &mut self,
+        mut queue: VecDeque<(String, String)>,
+    ) -> Result<(bool, HashSet<u64>)> {
         let mut changed = false;
         let mut visible = HashSet::new();
-        let mut queue = VecDeque::from([(ROOT_DIR_ID.to_owned(), String::new())]);
+        let mut folders = 0u64;
         while let Some((dir_id, dir_rel)) = queue.pop_front() {
+            // A first sync places ~115 000 items: committed now and then, readers (the RPC
+            // server) see the progress.
+            folders += 1;
+            if folders.is_multiple_of(256) {
+                self.local.commit()?;
+                self.local.begin()?;
+            }
             // New remote items of this folder: created on disk in one call at the end of the
             // folder (see `cf::create_placeholders`); names already on disk read once.
             let mut to_create: Vec<(Node, String)> = Vec::new();
@@ -864,79 +1547,16 @@ impl Engine {
                 }
                 let rel = join(&dir_rel, &node.name);
                 visible.insert(node.ino);
-                let mut placed = Some(rel.clone());
-                match self.local.get(node.ino)? {
-                    None if node.is_tmp() => {
-                        // Created on this device (e.g. a conflict copy not placed yet): its
-                        // content is local, there is nothing to fetch from the server.
-                        placed = None;
-                    }
-                    None => {
-                        let names = on_disk.get_or_insert_with(|| {
-                            std::fs::read_dir(self.abs(&dir_rel))
-                                .map(|rd| {
-                                    rd.filter_map(|e| e.ok())
-                                        .map(|e| e.file_name().to_string_lossy().to_lowercase())
-                                        .collect()
-                                })
-                                .unwrap_or_default()
-                        });
-                        if names.contains(&node.name.to_lowercase()) {
-                            // A local item with this name the scan has not registered yet,
-                            // or a case clash: leave it, the next cycles sort it out.
-                            tracing::debug!(path = rel, "remote item: local name already taken");
-                            placed = None;
-                        } else {
-                            // Created below with the other new items of the folder; its
-                            // sub-folder is walked after (breadth first).
-                            to_create.push((node.clone(), rel.clone()));
-                        }
-                    }
-                    Some(it) => {
-                        if it.rel != rel {
-                            let (from, to) = (self.abs(&it.rel), self.abs(&rel));
-                            if std::fs::symlink_metadata(&to).is_ok() {
-                                tracing::warn!(
-                                    from = it.rel,
-                                    to = rel,
-                                    "remote move: destination name taken locally"
-                                );
-                                placed = Some(it.rel.clone());
-                            } else {
-                                match std::fs::rename(&from, &to) {
-                                    Ok(()) => {
-                                        self.local.move_prefix(&it.rel, &rel)?;
-                                        changed = true;
-                                        tracing::info!(
-                                            from = it.rel,
-                                            to = rel,
-                                            "moved/renamed on the server"
-                                        );
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            from = it.rel,
-                                            to = rel,
-                                            "remote move failed: {e}"
-                                        );
-                                        placed = Some(it.rel.clone());
-                                    }
-                                }
-                            }
-                        }
-                        let at = placed.clone().unwrap_or(it.rel.clone());
-                        if !node.is_dir()
-                            && node.md5 != it.md5
-                            && !it.dirty
-                            && self.store.pending_upload(node.ino)?.is_none()
-                        {
-                            changed |= self.remote_content_changed(&node, &at)?;
-                        } else if node.rev != it.rev && !it.dirty {
-                            self.local
-                                .set_synced(node.ino, it.md5.as_deref(), &node.rev)?;
-                        }
-                    }
-                }
+                let placed = self.reconcile(
+                    &node,
+                    &dir_rel,
+                    &rel,
+                    Some(&mut on_disk),
+                    &mut to_create,
+                    &mut changed,
+                )?;
+                // Created below with the other new items of the folder; its sub-folder is
+                // walked after (breadth first).
                 if node.is_dir()
                     && let Some(r) = placed
                 {
@@ -944,92 +1564,322 @@ impl Engine {
                 }
             }
             if !to_create.is_empty() {
-                let nodes: Vec<&Node> = to_create.iter().map(|(n, _)| n).collect();
-                let results = match cf::create_placeholders(&self.abs(&dir_rel), &nodes) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        tracing::warn!("{e:#}");
-                        nodes
-                            .iter()
-                            .map(|_| Err(anyhow::anyhow!("not created")))
-                            .collect()
-                    }
-                };
-                for ((node, rel), res) in to_create.iter().zip(results) {
-                    match res {
-                        Ok(()) => {
-                            self.local.upsert(&Item {
-                                ino: node.ino,
-                                rel: rel.clone(),
-                                is_dir: node.is_dir(),
-                                md5: node.md5.clone(),
-                                rev: node.rev.clone(),
-                                missing_since: None,
-                                dirty: false,
-                            })?;
-                            changed = true;
-                            tracing::debug!(path = rel, "placeholder created");
-                        }
-                        Err(e) => {
-                            tracing::warn!("{e:#}");
-                            // Not on disk: its contents are not walked this time.
-                            queue.retain(|(id, _)| id != &node.id);
-                        }
-                    }
-                }
+                let failed = self.create_batch(&dir_rel, &to_create, &mut changed)?;
+                // Not on disk: its contents are not walked this time.
+                queue.retain(|(id, _)| !failed.contains(id));
             }
         }
-        // Remote deletions: items whose node is gone, trashed or unreachable.
-        for it in self.local.all()? {
-            if visible.contains(&it.ino) {
-                continue;
+        Ok((changed, visible))
+    }
+
+    /// Makes the disk match `node` (visible at `rel`, in folder `dir_rel`): moved/renamed,
+    /// new content, or (not on disk yet) added to `to_create`. `on_disk`: names in the folder,
+    /// read once (None: the name is looked up on disk). Returns where it is on disk (None:
+    /// not placed).
+    fn reconcile(
+        &mut self,
+        node: &Node,
+        dir_rel: &str,
+        rel: &str,
+        on_disk: Option<&mut Option<HashSet<String>>>,
+        to_create: &mut Vec<(Node, String)>,
+        changed: &mut bool,
+    ) -> Result<Option<String>> {
+        let mut placed = Some(rel.to_owned());
+        match self.local.get(node.ino)? {
+            None if node.is_tmp() => {
+                // Created on this device (e.g. a conflict copy not placed yet): its
+                // content is local, there is nothing to fetch from the server. Except what a
+                // revert put into « Récupérés » (`ops.revert`): written from its upload's
+                // content (folders: created), uploaded as any local creation.
+                placed = None;
+                if self.place_recovered(node, rel)? {
+                    *changed = true;
+                    placed = Some(rel.to_owned());
+                }
             }
-            let gone = match self.store.node_by_ino(it.ino)? {
-                None => true,
-                Some(n) => !self.reachable(&n)?,
-            };
-            if !gone {
-                continue;
-            }
-            let abs = self.abs(&it.rel);
-            if std::fs::symlink_metadata(&abs).is_ok() {
-                if it.is_dir {
-                    if has_local_changes(&abs) {
-                        tracing::warn!(
-                            path = it.rel,
-                            "deleted on the server but holds local changes: kept"
-                        );
-                    } else if let Err(e) = remove_tree(&abs) {
-                        tracing::warn!(path = it.rel, "removing: {e}");
-                        continue;
-                    }
+            None => {
+                let taken = match on_disk {
+                    Some(names) => names
+                        .get_or_insert_with(|| {
+                            std::fs::read_dir(self.abs(dir_rel))
+                                .map(|rd| {
+                                    rd.filter_map(|e| e.ok())
+                                        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        })
+                        .contains(&node.name.to_lowercase()),
+                    None => std::fs::symlink_metadata(self.abs(rel)).is_ok(),
+                };
+                if taken {
+                    // A local item with this name the scan has not registered yet,
+                    // or a case clash: leave it, the next cycles sort it out.
+                    tracing::debug!(path = rel, "remote item: local name already taken");
+                    self.revisit.insert(node.ino);
+                    placed = None;
                 } else {
-                    match cf::placeholder_info(&abs) {
-                        Ok(Some(ph)) if ph.in_sync => {
-                            if let Err(e) = std::fs::remove_file(&abs) {
-                                tracing::warn!(path = it.rel, "removing: {e}");
-                                continue;
+                    to_create.push((node.clone(), rel.to_owned()));
+                }
+            }
+            Some(it) => {
+                if it.rel != rel {
+                    let (from, to) = (self.abs(&it.rel), self.abs(rel));
+                    if std::fs::symlink_metadata(&to).is_ok() {
+                        tracing::warn!(
+                            from = it.rel,
+                            to = rel,
+                            "remote move: destination name taken locally"
+                        );
+                        self.revisit.insert(node.ino);
+                        placed = Some(it.rel.clone());
+                    } else {
+                        match std::fs::rename(&from, &to) {
+                            Ok(()) => {
+                                self.local.move_prefix(&it.rel, rel)?;
+                                *changed = true;
+                                tracing::info!(
+                                    from = it.rel,
+                                    to = rel,
+                                    "moved/renamed on the server"
+                                );
+                            }
+                            Err(e) => {
+                                tracing::warn!(from = it.rel, to = rel, "remote move failed: {e}");
+                                self.revisit.insert(node.ino);
+                                placed = Some(it.rel.clone());
                             }
                         }
-                        _ => tracing::warn!(
-                            path = it.rel,
-                            "deleted on the server but modified locally: kept"
-                        ),
                     }
                 }
+                let at = placed.clone().unwrap_or(it.rel.clone());
+                if !node.is_dir()
+                    && node.md5 != it.md5
+                    && !it.dirty
+                    && self.store.pending_upload(node.ino)?.is_none()
+                {
+                    *changed |= self.remote_content_changed(node, &at)?;
+                } else if node.rev != it.rev && !it.dirty {
+                    self.local
+                        .set_synced(node.ino, it.md5.as_deref(), &node.rev)?;
+                }
             }
-            self.local.remove_tree(it.ino, &it.rel)?;
-            changed = true;
-            tracing::info!(path = it.rel, "deleted on the server: removed locally");
         }
-        Ok(changed)
+        Ok(placed)
+    }
+
+    /// A local-only item of « Récupérés » (made by `ops.revert`) not on disk yet: a folder is
+    /// created, a file written from the content of its pending upload; both become placeholders
+    /// not in sync (their creation is queued). True if placed.
+    fn place_recovered(&mut self, node: &Node, rel: &str) -> Result<bool> {
+        let in_recovered = std::iter::once(node.clone())
+            .chain(self.store.ancestors(node)?)
+            .any(|n| {
+                n.is_dir()
+                    && n.parent_id.as_deref() == Some(ROOT_DIR_ID)
+                    && n.name == twake_core::recovery::RECOVERED_DIR_NAME
+            });
+        if !in_recovered {
+            return Ok(false);
+        }
+        let abs = self.abs(rel);
+        if std::fs::symlink_metadata(&abs).is_ok() {
+            tracing::debug!(path = rel, "recovered item: name taken on disk");
+            self.revisit.insert(node.ino);
+            return Ok(false);
+        }
+        let r = if node.is_dir() {
+            std::fs::create_dir(&abs)
+        } else {
+            match self.store.pending_upload(node.ino)? {
+                Some(up) if !up.path.is_empty() => std::fs::copy(&up.path, &abs).map(|_| ()),
+                _ => return Ok(false), // nothing to write (uploaded meanwhile: placed as any)
+            }
+        };
+        if let Err(e) = r {
+            tracing::warn!(path = rel, "recovered item: {e}");
+            self.revisit.insert(node.ino);
+            return Ok(false);
+        }
+        if let Err(e) = cf::convert(&abs, node.ino, false) {
+            tracing::debug!("convert {}: {e:#}", abs.display());
+        }
+        self.local.upsert(&Item {
+            ino: node.ino,
+            rel: rel.to_owned(),
+            is_dir: node.is_dir(),
+            dirty: true,
+            ..Default::default()
+        })?;
+        if node.is_dir() {
+            self.new_local_dirs.push((node.id.clone(), rel.to_owned()));
+        }
+        tracing::info!(path = rel, "recovered item placed (« Récupérés »)");
+        Ok(true)
+    }
+
+    /// Items whose local version a revert dropped: removed from disk (their content was saved
+    /// into « Récupérés » by the revert) and from the local base, then placed again from the
+    /// store (server version) by this application. In use: tried again at the next one.
+    fn reset_items(&mut self, inos: Vec<u64>) -> Result<()> {
+        let mut again = Vec::new();
+        for ino in inos {
+            if let Some(it) = self.local.get(ino)? {
+                let abs = self.abs(&it.rel);
+                if std::fs::symlink_metadata(&abs).is_ok() {
+                    let r = if it.is_dir {
+                        remove_tree(&abs)
+                    } else {
+                        std::fs::remove_file(&abs)
+                    };
+                    if let Err(e) = r {
+                        tracing::warn!(path = it.rel, "revert: local version not removed yet: {e}");
+                        again.push(ino);
+                        continue;
+                    }
+                }
+                self.local.remove_tree(ino, &it.rel)?;
+                tracing::info!(
+                    path = it.rel,
+                    "revert: local version dropped, server version placed"
+                );
+            }
+            self.revisit.insert(ino);
+        }
+        if !again.is_empty() {
+            self.shared.reverted.lock().unwrap().0.extend(again);
+        }
+        Ok(())
+    }
+
+    /// Creates the placeholders of `items` in folder `dir_rel` in one call, records them (with
+    /// their fingerprint: the walks after it, and the notifications of these creations, do not
+    /// open them). Returns the server ids not created (retried at the next application).
+    fn create_batch(
+        &mut self,
+        dir_rel: &str,
+        items: &[(Node, String)],
+        changed: &mut bool,
+    ) -> Result<HashSet<String>> {
+        let nodes: Vec<&Node> = items.iter().map(|(n, _)| n).collect();
+        let results = match cf::create_placeholders(&self.abs(dir_rel), &nodes) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("{e:#}");
+                nodes
+                    .iter()
+                    .map(|_| Err(anyhow::anyhow!("not created")))
+                    .collect()
+            }
+        };
+        let mut failed = HashSet::new();
+        let mut created: Vec<(String, u64)> = Vec::new();
+        for ((node, rel), res) in items.iter().zip(results) {
+            match res {
+                Ok(()) => {
+                    self.local.upsert(&Item {
+                        ino: node.ino,
+                        rel: rel.clone(),
+                        is_dir: node.is_dir(),
+                        md5: node.md5.clone(),
+                        rev: node.rev.clone(),
+                        missing_since: None,
+                        dirty: false,
+                        ..Default::default()
+                    })?;
+                    *changed = true;
+                    created.push((node.name.to_lowercase(), node.ino));
+                    tracing::debug!(path = rel, "placeholder created");
+                }
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    failed.insert(node.id.clone());
+                    self.revisit.insert(node.ino);
+                }
+            }
+        }
+        if !created.is_empty() {
+            match cf::list_dir(&self.abs(dir_rel)) {
+                Ok(entries) => {
+                    let by_name: HashMap<String, &cf::DirEntry> =
+                        entries.iter().map(|e| (e.name.to_lowercase(), e)).collect();
+                    for (lname, ino) in created {
+                        if let Some(e) = by_name.get(&lname) {
+                            self.local.set_stamp(ino, e.fid, e.stamp())?;
+                        }
+                    }
+                }
+                Err(e) => tracing::debug!("{e:#}"),
+            }
+        }
+        Ok(failed)
+    }
+
+    /// Removes from disk an item whose node is gone, trashed or unreachable (kept if it holds
+    /// local changes). True if something changed.
+    fn remove_if_gone(&mut self, it: &Item) -> Result<bool> {
+        let gone = match self.store.node_by_ino(it.ino)? {
+            None => true,
+            Some(n) => !self.reachable(&n)?,
+        };
+        if !gone {
+            return Ok(false);
+        }
+        let abs = self.abs(&it.rel);
+        if std::fs::symlink_metadata(&abs).is_ok() {
+            if it.is_dir {
+                if has_local_changes(&abs) {
+                    tracing::warn!(
+                        path = it.rel,
+                        "deleted on the server but holds local changes: kept"
+                    );
+                } else if let Err(e) = remove_tree(&abs) {
+                    tracing::warn!(path = it.rel, "removing: {e}");
+                    self.revisit.insert(it.ino);
+                    return Ok(false);
+                }
+            } else {
+                // Unchanged: in sync, or (in-sync state cleared for a moment while it is being
+                // hydrated, e.g. by the antivirus right after a rename) same fingerprint as when
+                // it was last seen in sync (no write since).
+                match cf::placeholder_info(&abs) {
+                    Ok(Some(ph))
+                        if ph.in_sync
+                            || (!it.dirty
+                                && it.stamp.is_some()
+                                && ph.stamp.map(|s| s.1) == it.stamp) =>
+                    {
+                        if let Err(e) = std::fs::remove_file(&abs) {
+                            tracing::warn!(path = it.rel, "removing: {e}");
+                            self.revisit.insert(it.ino);
+                            return Ok(false);
+                        }
+                    }
+                    r => tracing::warn!(
+                        path = it.rel,
+                        state = ?r.as_ref().ok().and_then(|p| p.as_ref()).map(|p| (p.in_sync, p.stamp)),
+                        stamp = ?it.stamp,
+                        "deleted on the server but modified locally: kept"
+                    ),
+                }
+            }
+        }
+        self.local.remove_tree(it.ino, &it.rel)?;
+        tracing::info!(path = it.rel, "deleted on the server: removed locally");
+        Ok(true)
     }
 
     fn remote_content_changed(&mut self, node: &Node, rel: &str) -> Result<bool> {
         let abs = self.abs(rel);
         let ph = match cf::placeholder_info(&abs) {
             Ok(Some(ph)) => ph,
-            _ => return Ok(false),
+            Ok(None) => return Ok(false), // replaced locally: the scan sees it
+            Err(e) => {
+                tracing::debug!("{e:#}");
+                self.revisit.insert(node.ino);
+                return Ok(false);
+            }
         };
         if !ph.in_sync {
             return Ok(false); // local change pending: its upload will meet the conflict
@@ -1042,6 +1892,7 @@ impl Engine {
             Ok(()) => {
                 self.local
                     .set_synced(node.ino, node.md5.as_deref(), &node.rev)?;
+                self.record_stamp(node.ino, &abs)?;
                 tracing::info!(
                     path = rel,
                     "content changed on the server: placeholder updated"
@@ -1056,9 +1907,23 @@ impl Engine {
             }
             Err(e) => {
                 tracing::warn!("{e:#} (file in use? retried later)");
+                self.revisit.insert(node.ino);
                 Ok(false)
             }
         }
+    }
+
+    /// Records the fingerprint of the placeholder of `ino` after the engine changed it (in sync):
+    /// the notification of that change then costs one look, and walks skip it.
+    fn record_stamp(&self, ino: u64, abs: &Path) -> Result<()> {
+        if let Ok(Some(ph)) = cf::placeholder_info(abs)
+            && ph.in_sync
+            && ph.ino == Some(ino)
+            && let Some((fid, stamp)) = ph.stamp
+        {
+            self.local.set_stamp(ino, fid, stamp)?;
+        }
+        Ok(())
     }
 
     fn spawn_hydration(&self, path: PathBuf) {
@@ -1119,6 +1984,7 @@ impl Engine {
                 Ok(()) => {
                     self.local
                         .set_synced(it.ino, node.md5.as_deref(), &node.rev)?;
+                    self.record_stamp(it.ino, &abs)?;
                     tracing::info!(path = it.rel, "local change confirmed: in sync");
                 }
                 Err(e) => tracing::debug!("{e:#}"),
@@ -1330,8 +2196,10 @@ impl Engine {
                 {
                     tracing::debug!("convert {}: {e:#}", to.display());
                 }
-                // The original comes back as a placeholder of the server version.
+                // The original comes back as a placeholder of the server version (at the
+                // next application: it is not a changed node).
                 self.local.remove(c.orig_ino)?;
+                self.revisit.insert(c.orig_ino);
             } else {
                 // Our version is only in the upload's snapshot (the file changed since, or is
                 // gone): the copy is written from it.
@@ -1354,6 +2222,7 @@ impl Engine {
                 rev: String::new(),
                 missing_since: None,
                 dirty: true,
+                ..Default::default()
             })?;
             cf::shell_refresh(&to);
             tracing::warn!(
@@ -1368,12 +2237,23 @@ impl Engine {
 
     /// UI figures after a cycle that reached the server: last sync, tree size (when something
     /// changed), quota (every 60 s; needs the `io.cozy.settings` scope).
-    fn after_successful_cycle(&self, changed: bool, last_quota: &mut Option<Instant>) {
+    fn after_successful_cycle(&mut self, changed: bool, last_quota: &mut Option<Instant>) {
         self.shared
             .set_figure("offline_since", serde_json::Value::Null);
         self.shared
             .set_figure("last_sync_at", serde_json::json!(twake_core::util::now_s()));
-        if changed && let Ok(t) = self.store.tree_stats() {
+        // The tree count walks the whole tree (≈ 0.5 s on 115 000 items): at most every 30 s.
+        if changed {
+            self.items_stale = true;
+        }
+        if self.items_stale
+            && self
+                .last_items
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            && let Ok(t) = self.store.tree_stats()
+        {
+            self.items_stale = false;
+            self.last_items = Some(Instant::now());
             self.shared
                 .set_figure("items", serde_json::json!(t.visible_files + t.visible_dirs));
         }
@@ -1426,10 +2306,35 @@ impl Engine {
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
             let mut retry = false;
+            // Local work: notified paths, paths left by the previous scan; the whole tree at
+            // startup, after lost notifications, and every FULL_SCAN_EVERY (with the whole
+            // remote tree: safety net). A wake-up by the server alone does not scan.
             let scan_no = self.shared.scan_started();
-            match self.scan() {
-                Ok((_, r)) => retry = r,
-                Err(e) => tracing::error!("local scan: {e:#}"),
+            let mut work = self.shared.take_dirty();
+            work.merge(std::mem::take(&mut self.retry_paths));
+            if self
+                .last_full
+                .is_none_or(|t| t.elapsed() >= FULL_SCAN_EVERY)
+            {
+                if self.last_full.is_some() {
+                    self.full_apply = true;
+                }
+                work.full = true;
+            }
+            if !work.is_empty() {
+                let full = work.full;
+                match self.scan(work) {
+                    Ok(r) => {
+                        retry = r;
+                        if full {
+                            self.last_full = Some(Instant::now());
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!("local scan: {e:#}");
+                        retry = true;
+                    }
+                }
             }
             self.shared.scan_finished(scan_no);
             // Paused: local changes are still queued, nothing goes to or comes from the server.
@@ -1508,7 +2413,8 @@ impl Engine {
             }
             let mut extra = serde_json::json!({"since_start_s": t0.elapsed().as_secs_f64(), "started_at": started_at,
                     "last_cycle_s": t.elapsed().as_secs_f64(), "pulled": pulled, "pushed": pushed,
-                    "realtime": realtime_up, "hydrating": self.hydrating.lock().unwrap().len()});
+                    "realtime": realtime_up, "hydrating": self.hydrating.lock().unwrap().len(),
+                    "last_scan": {"kind": self.last_scan.0, "entries": self.last_scan.1, "ms": self.last_scan.2}});
             if let (Some(o), Some(e)) = (extra.as_object_mut(), error.as_object()) {
                 o.extend(e.clone());
             }
@@ -1590,5 +2496,68 @@ mod tests {
         assert!(s.removed_ago("projets/vieux/a.txt").is_some()); // below it, case-insensitive
         assert!(s.removed_ago("Projets/Vieux2").is_none());
         assert!(s.removed_ago("Projets").is_none());
+    }
+
+    #[test]
+    fn dirty_paths() {
+        let s = Shared::new(
+            PathBuf::from("C:\\Users\\u\\Twake Drive"),
+            PathBuf::new(),
+            PathBuf::new(),
+            Arc::new(AtomicI64::new(0)),
+        );
+        let ch = |p: &str, removed| super::super::watcher::Change {
+            path: p.into(),
+            removed,
+        };
+        // Ignored names alone do not wake the engine; a removal is remembered.
+        assert!(!s.note_changes(&[ch("Docs\\~$Plan.docx", false)]));
+        assert!(s.note_changes(&[ch("Docs\\Plan.docx", false), ch("Docs\\Vieux.txt", true)]));
+        assert!(s.removed_ago("Docs/Vieux.txt").is_some());
+        s.mark_dirty("docs/plan.docx", true); // same path, other case: deep added
+        let d = s.take_dirty();
+        assert!(!d.full);
+        assert_eq!(d.paths.len(), 2);
+        assert_eq!(
+            d.paths.get("docs/plan.docx"),
+            Some(&("Docs/Plan.docx".to_string(), true))
+        );
+        assert!(s.take_dirty().is_empty());
+        // Lost notifications: everything.
+        assert!(s.note_changes(&[]));
+        assert!(s.take_dirty().full);
+        let mut a = Dirty::default();
+        a.add("x", false);
+        let mut b = Dirty::default();
+        b.add("X", true);
+        b.full = true;
+        a.merge(b);
+        assert!(a.full && a.paths["x"].1);
+    }
+
+    #[test]
+    fn rel_paths() {
+        let root = Path::new("C:\\Users\\u\\Twake Drive");
+        assert_eq!(
+            rel_under(root, Path::new("C:\\Users\\u\\Twake Drive\\Docs\\a.txt")).as_deref(),
+            Some("Docs/a.txt")
+        );
+        assert_eq!(
+            rel_under(root, Path::new("\\\\?\\c:\\users\\u\\twake drive\\Docs")).as_deref(),
+            Some("Docs")
+        );
+        assert_eq!(rel_under(root, root).as_deref(), Some(""));
+        assert_eq!(
+            rel_under(root, Path::new("C:\\Users\\u\\Twake Drive2\\a")),
+            None
+        );
+        assert_eq!(
+            rel_under(root, Path::new("C:\\$Recycle.Bin\\S-1\\$R1.txt")),
+            None
+        );
+        assert_eq!(split_rel("a/b/c.txt"), ("a/b", "c.txt"));
+        assert_eq!(split_rel("c.txt"), ("", "c.txt"));
+        assert!(!recently_written_ft(0));
+        assert!(recently_written_ft(cf::filetime(0) + now_100ns()));
     }
 }

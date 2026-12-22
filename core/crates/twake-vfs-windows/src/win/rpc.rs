@@ -17,10 +17,12 @@
 //!   open in the local editor; a lease renewed by calling `edit.begin` again, dropped when the
 //!   connection that took it closes), `cache.keep_fresh {…, duration_s}` (new server versions
 //!   of a recently edited document are hydrated at once).
-//! - refused changes: `ops.retry {id?}` and `failed_ops` in the status as in `twake-sync`;
-//!   no `ops.revert` (-32601): undoing a local change here also means changing the files on
-//!   disk (placeholders, names, contents), which the engine would otherwise see as new local
-//!   changes; `ops.list` items say `revertible: false`.
+//! - refused changes: `ops.retry {id?}`, `ops.revert {id}` and `failed_ops` in the status as
+//!   in `twake-sync` (P46, 2026-12-22): the revert itself is twake-core's (`revert_op`: item
+//!   back to the server state, local content into « Récupérés »); the engine then rewrites the
+//!   disk at its next application: placeholders renamed/moved back, an item whose local version
+//!   is dropped (new version refused, restore refused) removed and placed again as the server's,
+//!   the « Récupérés » items written from their upload's content (`Shared::note_reverted`).
 
 use super::cf;
 use super::engine::{Shared, Wake};
@@ -266,6 +268,18 @@ fn target(store: &Store, shared: &Shared, params: &Value) -> Result<Node, RpcErr
 
 /// Longest wait of `item.info {local_path}` for the scan of an item just created on disk.
 const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Asks the engine's next scan to look at the item named by `local_path` (or `path`).
+fn mark_param_path(shared: &Shared, params: &Value) {
+    let rel = match (params["local_path"].as_str(), params["path"].as_str()) {
+        (Some(lp), _) => shared.rel_of(Path::new(lp)),
+        (None, Some(p)) => Some(p.trim_start_matches('/').to_owned()),
+        _ => None,
+    };
+    if let Some(rel) = rel.filter(|r| !r.is_empty()) {
+        shared.mark_dirty(&rel, false);
+    }
+}
 
 /// `{"local_path": …}` naming something that exists on disk.
 fn fresh_on_disk(params: &Value) -> bool {
@@ -647,7 +661,8 @@ fn dispatch(
                 };
                 let mut o = serde_json::to_value(&op).unwrap_or_default();
                 o["item_path"] = json!(path);
-                o["revertible"] = json!(false); // no `ops.revert` on Windows (module doc)
+                // `ops.revert` possible (failed ops of a known kind, see twake_core::revert).
+                o["revertible"] = json!(twake_core::revert::revert_blocker(store, &op)?.is_none());
                 v.push(o);
             }
             json!(v)
@@ -659,6 +674,31 @@ fn dispatch(
                 shared.wake(Wake::Api);
             }
             json!({"retried": n})
+        }
+        // A refused change undone instead (P46): see the module doc.
+        "ops.revert" => {
+            let id = params["id"]
+                .as_i64()
+                .ok_or_else(|| err(-32602, "expected \"id\""))?;
+            let mut store = Store::open(&shared.db_path)?;
+            let op = store
+                .op(id)?
+                .ok_or_else(|| err(-32004, format!("no op {id}")))?;
+            let node = store.node_by_ino(op.ino)?;
+            let r = twake_core::revert::revert_op(&mut store, id)?;
+            // Local version dropped: a refused new version of a server file (its content is
+            // now in « Récupérés »), a refused restore (the server's deletion wins).
+            let reset: Vec<u64> = match (op.kind.as_str(), &node) {
+                ("upload", Some(n)) if !n.is_tmp() => vec![op.ino],
+                ("restore", Some(_)) => vec![op.ino],
+                _ => Vec::new(),
+            };
+            tracing::info!(id, kind = op.kind, path = ?r.path, recovered = ?r.recovered_path, "ops.revert");
+            if r.resync {
+                shared.request_full_apply();
+            }
+            shared.note_reverted(&reset, &r.gone);
+            json!({"reverted": r.id, "recovered_path": r.recovered_path, "kind": r.kind})
         }
         "conflicts.list" => {
             let all = params["all"].as_bool().unwrap_or(false);
@@ -686,6 +726,8 @@ fn dispatch(
             let pending = shared.db_path.with_file_name("pending");
             let mut store = Store::open(&shared.db_path)?;
             store.resolve_conflict(id, choice, &pending)?;
+            // Written by this connection: the engine compares the whole tree once.
+            shared.request_full_apply();
             shared.wake(Wake::Api);
             json!({"resolved": id})
         }
@@ -705,6 +747,9 @@ fn dispatch(
             cf::shell_refresh(&abs);
             let path = store.path_of(&n)?;
             store.log_activity(method, json!({"path": path, "id": n.id}))?;
+            if let Some(rel) = shared.rel_of(&abs) {
+                shared.mark_dirty(&rel, true);
+            }
             shared.wake(Wake::Local);
             json!({"id": n.id, "path": path, "pinned": method == "pin"})
         }
@@ -744,6 +789,7 @@ fn dispatch(
             // `settle`: the caller just changed the Twake Drive folder (rename, move): answer
             // after the engine's next scan has recorded it (`twake-sync` records at once).
             if params["settle"].as_bool() == Some(true) {
+                mark_param_path(shared, params);
                 shared.wait_fresh_scan(SCAN_WAIT);
             }
             let n = match target(store, shared, params) {
@@ -753,6 +799,9 @@ fn dispatch(
                 Err(e) if e.code == -32004 && fresh_on_disk(params) => {
                     let t0 = std::time::Instant::now();
                     loop {
+                        // The scan looks at notified paths: this one is (the watcher may not
+                        // have delivered its notification yet).
+                        mark_param_path(shared, params);
                         if !shared.wait_fresh_scan(SCAN_WAIT.saturating_sub(t0.elapsed())) {
                             break Err(e);
                         }
@@ -830,6 +879,7 @@ fn dispatch(
         "resync" => {
             store.log_activity("resync", json!({}))?;
             store.reset_feeds()?;
+            shared.request_full_apply();
             shared.wake(Wake::Api);
             json!({"started": true})
         }

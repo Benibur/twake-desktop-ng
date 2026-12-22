@@ -31,3 +31,16 @@ exige une identité de paquet (MSIX).
 ## Conséquences
 - La CI Windows peut tourner sur Linux (conteneur), la signature Authenticode reste à faire (lot 11).
 - À revoir si la chaîne GNU pose problème (débogage, antivirus, dépendances C) : la cible MSVC reste possible.
+
+## Note du 2026-12-22 (P52, moteur Windows revu)
+Le choix « identité du fichier fantôme = `ino` SQLite » reste ; il est complété par l'**identifiant de fichier NTFS** :
+non comme clé (l'identité Cloud Files la reste), mais dans une **empreinte** (identifiant NTFS, dates de création et
+d'écriture, taille) relevée quand l'entrée est vue synchronisée. Un parcours liste les dossiers
+(`FileIdBothDirectoryInfo`) et n'ouvre que les entrées dont l'empreinte a changé ; avant de mettre à la corbeille un
+élément disparu, son identifiant NTFS est cherché (`OpenFileById`) pour reconnaître un déplacement non signalé. Le
+moteur ne regarde plus que les chemins signalés par `ReadDirectoryChangesW` (parcours complet au démarrage, après un
+débordement, toutes les 30 min) et applique les changements distants de façon incrémentale. Le journal USN n'a pas
+été retenu : il demande l'ouverture du volume (droits d'administrateur pour `FSCTL_QUERY_USN_JOURNAL` sur le volume
+système dans le cas général) et ne dit rien de plus que les notifications pour un service qui tourne ; il resterait
+utile pour les changements faits service arrêté (aujourd'hui : parcours complet du démarrage, 1,8 s sur 115 000
+éléments). Mesures : `docs/environnement/mesures-performances.md` § « Windows : moteur revu ».

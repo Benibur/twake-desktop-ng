@@ -1,6 +1,7 @@
 # Mesures de charge et de performances (instance `large`)
 
-_2026-12-16, agent Claude Code ; Windows (c) et (d) le 2026-12-22 (P28). Non relu par Ben. Client Linux
+_2026-12-16, agent Claude Code ; Windows (c) et (d) le 2026-12-22 (P28), moteur Windows revu le 2026-12-22 (P52).
+Non relu par Ben. Client Linux
 (`twake-sync` + FUSE) ; Windows (`twake-vfs`, Cloud Files) : § « Windows »._
 
 ## En bref
@@ -14,11 +15,11 @@ Tous les seuils de Ben sont tenus avec le moteur actuel (lot 5 et suivants), 50 
 | (c) 1 000 changements (500 sur le poste hors ligne, 500 sur le serveur) → à jour des deux côtés | **22,4 s** (986 changements reçus, 486 opérations envoyées), arbre local identique au serveur, aucune opération mise de côté | 30 s | ✅ |
 | (d) en ligne : changement du serveur visible sur le poste | **0,37 s** (médiane, max 0,42 s) ; renommage 0,44 s | 2 s | ✅ |
 
-Windows (`twake-vfs`, VM, sans latence ajoutée, § « Windows ») : (a) **52 s** pour 114 715 fichiers fantômes (149 s
-avant deux corrections), (b) **0,7 s**, (c) **69,9 s** ❌ (seuil 30 s), (d) **19,6 s** ❌ (seuil 2 s). Cause unique
-trouvée : chaque cycle du moteur Windows commence par **parcourir tout le dossier Cloud Files** (≈ 20 s pour
-115 000 éléments), même quand seul le serveur a changé ; à corriger (parcours incrémental, voir § « Windows »). Sur un
-petit dossier (compte `winui`, 267 éléments), une suppression locale part maintenant en **0,5 s** (3,6 s avant).
+Windows (`twake-vfs`, VM, sans latence ajoutée, § « Windows ») après la refonte du moteur (P52, 2026-12-22) :
+**tous les seuils tenus** — (a) **39,6 s** (52 s avant), (b) **4,0 s** (mesuré de l'extérieur de la VM, dont ≈ 1 s de
+lancement et de relève ; parcours complet du démarrage 1,8 s dans le service), (c) **22,9 s** (69,9 s avant ; arbre
+local identique au serveur), (d) **0,34 s** (19,6 s avant). Le moteur ne regarde plus que les chemins signalés par le
+système, et reconnaît un élément inchangé à son identifiant NTFS et ses dates sans l'ouvrir (§ « Windows : moteur revu »).
 
 Trois **points chauds** trouvés et corrigés côté Linux et fenêtre Drive (détail plus bas) :
 
@@ -211,7 +212,7 @@ changement suivant attend à son tour. Le journal du service montre des cycles d
 (c) n'est « que » 2,3 fois plus lent que le seuil parce qu'il paie peu de parcours. Sur un petit dossier (`winui`), le
 parcours est négligeable et tout est rapide.
 
-Pistes (à faire, non commencées) : (1) parcours **incrémental** : ne parcourir que les dossiers que
+Pistes (faites le 2026-12-22, P52 : § « Windows : moteur revu ») : (1) parcours **incrémental** : ne parcourir que les dossiers que
 `ReadDirectoryChangesW` a signalés (il donne les chemins), le parcours complet restant périodique et au démarrage ;
 (2) ne pas parcourir le disque quand seul le serveur a réveillé le moteur ; (3) ignorer le signal local causé par les
 propres écritures du moteur (fichiers fantômes créés, renommés, marqués synchronisés) ; (4) éviter l'ouverture de
@@ -233,9 +234,67 @@ la suppression attend encore un parcours complet (≈ 25 s ; avant : au moins de
 
 Toujours non mesuré sous Windows : latence réseau ajoutée, fenêtre Drive (même code d'interception que sous Linux).
 
+### Windows : moteur revu (2026-12-22, P52)
+
+```
+tests/perf/windows.sh [dossier]      # ≈ 7 min avec (c) et (d) (25 min avant)
+```
+
+Même méthode et mêmes scénarios que ci-dessus (VM Windows 11, 4 processeurs virtuels, `large`, ≈ 115 500 éléments,
+sans latence ajoutée, service de la branche déployé par `tests/windows/deploy-dev.sh`). Deux corrections du script :
+(b) attendait « à jour » dans le `status.json` **du lancement précédent** (lu aussitôt : les 0,7 s d'avant ne
+comptaient pas le premier cycle ; le fichier est maintenant supprimé avant le lancement) ; `server_changes.py` laisse de
+côté les noms déjà allongés par les passages précédents (graine fixe : les mêmes éléments étaient renommés à chaque
+passage, jusqu'au refus du serveur, 422).
+
+| Mesure | Avant (2026-12-22, P28) | Après (P52) | Seuil |
+|---|---|---|---|
+| (a) synchro initiale → « à jour » (arbre + 115 000 fichiers fantômes) | 52 s | **39,6 s** (4 passages : 39,5 à 39,6 s) ; arbre 11,3 s, fichiers fantômes 26,4 s ; mémoire 45 Mo (pic 82 Mo) | 60 s ✅ |
+| (b) redémarrage sans changement → « à jour » | 0,7 s (mal mesuré, voir plus haut) | **4,0 s** vu de l'extérieur (3 derniers passages ; 5,8 s au premier, avant la lecture de la base locale en une requête) ; dans le service : enregistrement 0,4 s, parcours complet **1,8 s** (115 443 entrées, aucune ouverte) | 5 s ✅ |
+| (c) 1 000 changements → à jour des deux côtés | 69,9 s | **22,9 s** (987 changements reçus, 487 envoyés) ; arbre local **identique** au serveur (115 586 entrées, 0 écart) ; aucune opération mise de côté ; mémoire 49 Mo (pic 170 Mo) | 30 s ✅ |
+| (d) création sur le serveur → sur le disque | 19,6 s | **0,34 s** (médiane, 8 essais, 0,25 à 0,38 s) | 2 s ✅ |
+| (d) renommage sur le serveur → sur le disque | 22,3 s | **0,67 s** (0,28 à 0,69 s) | |
+| (d) mise à la corbeille sur le serveur → disparu du disque | 24,2 s | **0,67 s** (0,67 à 0,70 s) | |
+| suppression locale → corbeille Twake, `large` | 25,1 s (`Remove-Item`), 24,7 s (corbeille de Windows), dossier 24,7 s | **0,63 s**, **0,63 s**, dossier **0,65 s** | |
+| enregistrements d'éditeur (« supprimer puis renommer », Word) | nouvelles versions | nouvelles versions (même identifiant, contenu à jour, pas à la corbeille) | |
+| `tree.list` 10 000 fichiers ; `item.info` | p50 252 ms ; 0,4 ms | p50 236 ms ; 0,6 ms | |
+
+Ce qui a changé dans le moteur (`core/crates/twake-vfs-windows`, README § « Conception ») :
+1. **Regarder seulement ce que le système signale** : les chemins de `ReadDirectoryChangesW` (tampon porté à 1 Mio) sont
+   la liste de travail du parcours ; un dossier apparu ou déplacé est parcouru avec son contenu ; plus de 4 noms
+   signalés dans un dossier : il est listé une fois. Le parcours complet ne reste qu'au démarrage, après un
+   débordement du tampon (notifications perdues) et toutes les 30 min (filet de sécurité). Un réveil par le serveur
+   ne regarde plus le disque.
+2. **Reconnaître sans ouvrir** : le parcours complet liste chaque dossier en un appel
+   (`GetFileInformationByHandleEx(FileIdBothDirectoryInfo)` : identifiant NTFS, dates, taille) et compare une empreinte
+   (identifiant NTFS, création, dernière écriture, taille) à celle relevée quand l'entrée était synchronisée
+   (`vfs.db`, colonnes `stamp`, `fid`) ; seule une entrée différente est ouverte (identité Cloud Files, état
+   synchronisé). Base locale lue en une requête pour tout le parcours.
+3. **Ses propres écritures** : le moteur relève l'empreinte de ce qu'il crée, met à jour ou remet « synchronisé » :
+   leurs notifications ne coûtent qu'un regard sur ces entrées.
+4. **Changements distants appliqués de façon incrémentale** : seuls les nœuds de `twake.db` écrits depuis la dernière
+   application (`local_seq`), au lieu de comparer tout l'arbre (≈ 115 000 lectures) à chaque cycle.
+5. Points chauds trouvés en mesurant : un déplacement ou une suppression de dossier par le serveur relisait toute la
+   table de `vfs.db` (65 ms et 40 ms par élément : 16 s sur (c)) → plage de l'index ; le compte des éléments pour
+   l'interface (≈ 0,5 s sur 115 000 éléments) n'est plus refait qu'une fois toutes les 30 s au plus.
+
+Décomposition de (c) dans le journal du service : redémarrage → parcours complet 4,9 s (405 entrées rouvertes : celles
+changées hors ligne), puis un cycle de 21,2 s (pull de 987 changements, planificateur, application, envoi de 487
+opérations). (d) : le changement arrive par le WebSocket, le cycle qui suit ne regarde pas le disque.
+
+Bug trouvé en mesurant (corrigé) : un fichier supprimé sur le serveur **juste après un renommage** était parfois
+gardé comme « modifié localement » puis renvoyé comme nouveau fichier (l'antivirus le relisait après le renommage, et
+son état « synchronisé » disparaissait un instant pendant cette lecture). Il est maintenant supprimé s'il est
+synchronisé **ou** si son empreinte n'a pas changé depuis qu'il l'était.
+
+Mise à jour depuis une version antérieure : la base locale n'a pas encore d'empreintes ; le premier parcours complet
+ouvre chaque entrée une fois (≈ 20 s sur `large`), les suivants non.
+
 ## Pas mesuré, limites
 
-- **Windows** : (c) et (d) mesurés le 2026-12-22, hors seuil sur `large` (parcours complet à chaque cycle, voir § « Windows »).
+- **Windows** : latence réseau ajoutée (Linux : 50 ms) ; les mesures Windows sont sans latence. Le redémarrage (b)
+  après des changements faits service arrêté n'est pas mesuré (parcours complet du démarrage : 4,9 s avec 405 entrées
+  à rouvrir en (c)).
 - Le rendu de la page Drive et le trajet Electron de l'interception (voir la méthode).
 - La vraie latence d'Internet (ici 50 ms simulées sur un serveur local) et un serveur chargé par d'autres
   utilisateurs ; les contenus (le scénario est « métadonnées seulement », comme décidé) ; le débit d'envoi de

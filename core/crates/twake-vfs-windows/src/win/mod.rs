@@ -228,6 +228,7 @@ pub fn main() -> Result<()> {
             wait_account,
         } => {
             if !pipe::single_instance()? {
+                tracing::warn!("already running in this session: exiting");
                 bail!("twake-vfs run is already running in this session");
             }
             // The Credential Manager may not hold the account yet (wizard still running).
@@ -245,14 +246,19 @@ pub fn main() -> Result<()> {
                     }
                 }
             };
-            run(
+            // A fatal error goes to the log file too (stderr is not kept when the app starts
+            // the service): the app's supervision starts it again.
+            if let Err(e) = run(
                 &root,
                 &data_dir,
                 account,
                 poll,
                 !no_realtime,
                 !no_custom_states,
-            )?
+            ) {
+                tracing::error!("service stopped: {e:#}");
+                return Err(e);
+            }
         }
         Cmd::Account { cmd } => {
             use twake_core::secrets::AccountAction;
@@ -543,14 +549,9 @@ fn run(
         let r = root.to_owned();
         let s = shared.clone();
         std::thread::spawn(move || {
+            // The notified paths are what the engine's next scan looks at.
             watcher::watch(&r, |changes| {
-                s.note_removed(changes.iter().filter(|c| c.removed).map(|c| c.path.clone()));
-                let relevant = changes.is_empty()
-                    || changes.iter().any(|c| {
-                        let name = c.path.rsplit('\\').next().unwrap_or(&c.path);
-                        !engine::ignored(name)
-                    });
-                !relevant || tx.send(engine::Wake::Local).is_ok()
+                !s.note_changes(&changes) || tx.send(engine::Wake::Local).is_ok()
             })
         });
     }

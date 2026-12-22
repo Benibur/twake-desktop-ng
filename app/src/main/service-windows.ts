@@ -9,6 +9,10 @@
 // - Its identity (pid, exe, root) is read from its own API (`status`), so the app can restart a service it did not
 //   start (the one of the Run key). "Relancer le service" = stop (TerminateProcess) + start.
 // - The installer (NSIS) stops it before replacing files; the app starts it again after an update.
+// - Supervised while the app runs (2026-12-22, P52): every `superviseMs` the app checks that the service answers or at
+//   least runs (it does not answer during its initial sync); when no twake-vfs.exe of the user runs any more (it
+//   died, or exited at once), it is started again, at once the first time, then after 2 s, 4 s… up to 5 min while it
+//   keeps dying (counter reset once it answers).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,7 +43,14 @@ export interface WindowsServiceOptions {
   kill?: (pid: number) => void;
   systemRoot?: string;
   log?: (event: string, data?: Record<string, unknown>) => void;
+  /** Period of the supervision (ms; 0: none, tests call `check()`). Default 10 s. */
+  superviseMs?: number;
+  /** Clock of the supervision (tests). */
+  now?: () => number;
 }
+
+/** Longest wait before starting again a service that keeps dying. */
+export const SUPERVISE_MAX_BACKOFF_MS = 5 * 60_000;
 
 /** Command line of the Run key value. */
 export function runCommand(bin: string, args: string[], systemRoot = process.env.SystemRoot || 'C:\\Windows'): string {
@@ -64,6 +75,14 @@ export class WindowsServiceManager {
   readonly logFile: string;
   readonly pidFile: string;
   private readonly exec: Exec;
+  /** Folder of the service that should be running (set by install/restart, cleared by uninstall). */
+  private wanted?: string;
+  private timer?: ReturnType<typeof setInterval>;
+  /** Restarts since the service last answered, and when the next one may happen. */
+  private failures = 0;
+  private nextTry = 0;
+  /** install/restart/stop in progress: the supervision stays out of the way. */
+  private busy = 0;
 
   constructor(private readonly o: WindowsServiceOptions) {
     this.logFile = path.join(o.userData, 'logs', 'twake-vfs.log');
@@ -81,6 +100,11 @@ export class WindowsServiceManager {
 
   /** Writes the Run key (start at logon) and starts the service now unless the right one already runs. */
   async install(mountPoint: string): Promise<{ mode: 'windows'; detail: string }> {
+    this.busy++;
+    try { return await this.doInstall(mountPoint); } finally { this.busy--; this.supervise(mountPoint); }
+  }
+
+  private async doInstall(mountPoint: string): Promise<{ mode: 'windows'; detail: string }> {
     fs.mkdirSync(mountPoint, { recursive: true });
     const cmd = runCommand(this.o.bin, this.args(mountPoint), this.o.systemRoot);
     const r = await this.exec('reg.exe', ['add', RUN_KEY, '/v', RUN_VALUE, '/t', 'REG_SZ', '/d', cmd, '/f']);
@@ -97,16 +121,65 @@ export class WindowsServiceManager {
   }
 
   async restart(mountPoint: string): Promise<void> {
-    await this.stop();
-    this.start(mountPoint);
+    this.busy++;
+    try {
+      await this.stop();
+      this.start(mountPoint);
+    } finally { this.busy--; }
     this.log('service-restart', { mode: 'windows' });
+    this.supervise(mountPoint);
   }
 
   /** Sign-out: no more start at logon, service stopped. */
   async uninstall(): Promise<void> {
+    this.unsupervise();
     await this.exec('reg.exe', ['delete', RUN_KEY, '/v', RUN_VALUE, '/f']);
     await this.stop();
     this.log('service-uninstall', { mode: 'windows' });
+  }
+
+  /** Keeps the service of `mountPoint` running while the app runs (see the module comment). */
+  supervise(mountPoint: string) {
+    this.wanted = mountPoint;
+    const ms = this.o.superviseMs ?? 10_000;
+    if (!this.timer && ms > 0) {
+      this.timer = setInterval(() => { void this.check().catch(e => this.log('service-supervise-error', { error: String(e) })); }, ms);
+      this.timer.unref?.();
+    }
+  }
+
+  unsupervise() {
+    this.wanted = undefined;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  /** One supervision step: what it found or did. */
+  async check(): Promise<'idle' | 'ok' | 'running' | 'waiting' | 'restarted'> {
+    const mp = this.wanted;
+    if (!mp || this.busy) return 'idle';
+    const s = await this.o.probe().catch(() => null);
+    if (s?.pid) { this.failures = 0; this.nextTry = 0; return 'ok'; }
+    // Not answering: still starting (initial sync), or held by another instance of this session (the Run key's)?
+    if (await this.running()) return 'running';
+    if (this.busy || this.wanted !== mp) return 'idle';
+    const now = (this.o.now ?? Date.now)();
+    if (now < this.nextTry) return 'waiting';
+    this.failures++;
+    const backoff = Math.min(SUPERVISE_MAX_BACKOFF_MS, 2000 * 2 ** (this.failures - 1));
+    this.nextTry = now + backoff;
+    this.log('service-died', { failures: this.failures, nextRetryMs: backoff });
+    this.start(mp);
+    return 'restarted';
+  }
+
+  /** Is a twake-vfs.exe of this user running (the one we started, or another one: Run key)? */
+  private async running(): Promise<boolean> {
+    const image = path.win32.basename(this.o.bin);
+    const filters = ['/FI', `IMAGENAME eq ${image}`];
+    if (process.env.USERNAME) filters.push('/FI', `USERNAME eq ${process.env.USERNAME}`);
+    const t = await this.exec('tasklist.exe', [...filters, '/FO', 'CSV', '/NH']);
+    return t.code === 0 && t.out.toLowerCase().includes(image.toLowerCase());
   }
 
   async state(): Promise<string> {

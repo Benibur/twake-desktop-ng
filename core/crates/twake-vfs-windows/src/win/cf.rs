@@ -10,7 +10,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use twake_core::store::Node;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_NOT_A_CLOUD_FILE, GENERIC_READ, HANDLE, HLOCAL, LocalFree,
+    CloseHandle, ERROR_NO_MORE_FILES, ERROR_NOT_A_CLOUD_FILE, GENERIC_READ, HANDLE, HLOCAL,
+    LocalFree,
 };
 use windows::Win32::Storage::CloudFilters::*;
 use windows::Win32::Storage::FileSystem::*;
@@ -112,6 +113,9 @@ pub struct PhInfo {
     /// CF_PIN_STATE value (0 unspecified, 1 pinned, 2 unpinned, 3 excluded, 4 inherit).
     pub pin: i32,
     pub on_disk: i64,
+    /// NTFS file id and [`DirEntry::stamp`] fingerprint of the entry, read on the same handle
+    /// (None if that read failed).
+    pub stamp: Option<(i64, i64)>,
 }
 
 /// Reads the placeholder info of `path`; `Ok(None)` if it is not a placeholder.
@@ -140,11 +144,30 @@ pub fn placeholder_info(path: &Path) -> Result<Option<PhInfo>> {
     let off = std::mem::offset_of!(CF_PLACEHOLDER_STANDARD_INFO, FileIdentity);
     let idlen = (info.FileIdentityLength as usize).min(buf.len() - off);
     let ident = &buf[off..off + idlen];
+    let mut bh = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: valid handle and output struct.
+    let stamp = unsafe { GetFileInformationByHandle(h.0, &mut bh) }
+        .ok()
+        .map(|_| {
+            let ft = |f: windows::Win32::Foundation::FILETIME| {
+                ((f.dwHighDateTime as i64) << 32) | f.dwLowDateTime as i64
+            };
+            let e = DirEntry {
+                name: String::new(),
+                attrs: bh.dwFileAttributes,
+                fid: ((bh.nFileIndexHigh as i64) << 32) | bh.nFileIndexLow as i64,
+                creation: ft(bh.ftCreationTime),
+                last_write: ft(bh.ftLastWriteTime),
+                size: ((bh.nFileSizeHigh as i64) << 32) | bh.nFileSizeLow as i64,
+            };
+            (e.fid, e.stamp())
+        });
     Ok(Some(PhInfo {
         ino: parse_identity(ident),
         in_sync: info.InSyncState == CF_IN_SYNC_STATE_IN_SYNC,
         pin: info.PinState.0,
         on_disk: info.OnDiskDataSize,
+        stamp,
     }))
 }
 
@@ -526,4 +549,195 @@ pub fn ensure_dir(p: &Path) -> Result<PathBuf> {
         bail!("{}: not a directory", p.display());
     }
     Ok(p.to_owned())
+}
+
+/// One entry of a directory, as listed by [`list_dir`]: everything the engine needs to tell
+/// an unchanged item without opening it.
+#[derive(Debug, Clone)]
+pub struct DirEntry {
+    pub name: String,
+    pub attrs: u32,
+    /// NTFS file id (kept by renames and moves inside the volume, new for a new file).
+    pub fid: i64,
+    pub creation: i64,
+    pub last_write: i64,
+    pub size: i64,
+}
+
+impl DirEntry {
+    pub fn is_dir(&self) -> bool {
+        self.attrs & ATTR_DIRECTORY != 0
+    }
+
+    /// Fingerprint of what clears a placeholder's in-sync state (content written, times set
+    /// by a copy or an editor): the file id, creation and last write times, size. Directories:
+    /// file id and creation time only (their last write time changes with their children).
+    pub fn stamp(&self) -> i64 {
+        if self.is_dir() {
+            stamp_of(self.fid, self.creation, 0, -1)
+        } else {
+            stamp_of(self.fid, self.creation, self.last_write, self.size)
+        }
+    }
+}
+
+/// FNV-1a over the fields (stable across versions: stored in `vfs.db`).
+pub fn stamp_of(fid: i64, creation: i64, last_write: i64, size: i64) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in [fid, creation, last_write, size] {
+        for b in v.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h as i64
+}
+
+/// Lists a directory with ONE handle and a few `GetFileInformationByHandleEx(
+/// FileIdBothDirectoryInfo)` calls (64 KiB of entries each): names, attributes, times, sizes
+/// and NTFS file ids, without opening any child (opening each placeholder to read its
+/// identity cost about 20 s per walk of 115 000 items). `.` and `..` are left out.
+pub fn list_dir(dir: &Path) -> Result<Vec<DirEntry>> {
+    let w = wide_path(dir);
+    // SAFETY: valid NUL-terminated path; returned handle is owned by `Handle`.
+    let h = unsafe {
+        CreateFileW(
+            PCWSTR(w.as_ptr()),
+            FILE_LIST_DIRECTORY.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    }
+    .with_context(|| format!("open {}", dir.display()))?;
+    let h = Handle(h);
+    // 8-byte aligned buffer (the records hold i64 fields).
+    let mut buf = vec![0u64; 64 * 1024 / 8];
+    let mut out = Vec::new();
+    let mut class = FileIdBothDirectoryRestartInfo;
+    loop {
+        // SAFETY: valid directory handle, buffer valid for its length.
+        let r = unsafe {
+            GetFileInformationByHandleEx(
+                h.0,
+                class,
+                buf.as_mut_ptr() as *mut _,
+                (buf.len() * 8) as u32,
+            )
+        };
+        class = FileIdBothDirectoryInfo;
+        if let Err(e) = r {
+            if e.code() == ERROR_NO_MORE_FILES.to_hresult() {
+                break;
+            }
+            return Err(e).with_context(|| format!("list {}", dir.display()));
+        }
+        let bytes = buf.as_ptr() as *const u8;
+        let mut off = 0usize;
+        loop {
+            // SAFETY: the call wrote a chain of FILE_ID_BOTH_DIR_INFO records.
+            let info = unsafe { &*(bytes.add(off) as *const FILE_ID_BOTH_DIR_INFO) };
+            let n = info.FileNameLength as usize / 2;
+            // SAFETY: FileName holds FileNameLength bytes of UTF-16.
+            let name = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), n) };
+            let name = String::from_utf16_lossy(name);
+            if name != "." && name != ".." {
+                out.push(DirEntry {
+                    name,
+                    attrs: info.FileAttributes,
+                    fid: info.FileId,
+                    creation: info.CreationTime,
+                    last_write: info.LastWriteTime,
+                    size: info.EndOfFile,
+                });
+            }
+            if info.NextEntryOffset == 0 {
+                break;
+            }
+            off += info.NextEntryOffset as usize;
+        }
+    }
+    Ok(out)
+}
+
+/// One entry, listed from its parent directory (see [`list_dir`]); None if it does not exist.
+pub fn stat_entry(path: &Path) -> Option<DirEntry> {
+    let w = wide_path(path);
+    let mut fd = WIN32_FIND_DATAW::default();
+    // SAFETY: valid path, output struct; the search handle is closed below.
+    let h = unsafe {
+        FindFirstFileExW(
+            PCWSTR(w.as_ptr()),
+            FindExInfoBasic,
+            &mut fd as *mut _ as *mut _,
+            FindExSearchNameMatch,
+            None,
+            FIND_FIRST_EX_FLAGS(0),
+        )
+    }
+    .ok()?;
+    // SAFETY: handle returned by FindFirstFileExW.
+    unsafe {
+        let _ = FindClose(h);
+    }
+    let ft = |f: windows::Win32::Foundation::FILETIME| {
+        ((f.dwHighDateTime as i64) << 32) | f.dwLowDateTime as i64
+    };
+    let n = fd.cFileName.iter().position(|&c| c == 0).unwrap_or(0);
+    Some(DirEntry {
+        name: String::from_utf16_lossy(&fd.cFileName[..n]),
+        attrs: fd.dwFileAttributes,
+        fid: 0, // not given by FindFirstFile: never matches a recorded stamp
+        creation: ft(fd.ftCreationTime),
+        last_write: ft(fd.ftLastWriteTime),
+        size: ((fd.nFileSizeHigh as i64) << 32) | fd.nFileSizeLow as i64,
+    })
+}
+
+/// Current path of the file whose NTFS id is `fid` on the volume of `root`, if it still
+/// exists (deleted files are not found; the id carries a sequence number, so a reused
+/// record is another id). Used before trashing an item missing from its place: found
+/// elsewhere in the sync root, it was moved (a notification was lost), not deleted.
+pub fn path_of_file_id(root: &Path, fid: i64) -> Option<PathBuf> {
+    let vol = open(root, false, false).ok()?;
+    let desc = FILE_ID_DESCRIPTOR {
+        dwSize: std::mem::size_of::<FILE_ID_DESCRIPTOR>() as u32,
+        Type: FileIdType,
+        Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: fid },
+    };
+    // SAFETY: valid volume hint handle and descriptor; the handle is owned by `Handle`.
+    let h = unsafe {
+        OpenFileById(
+            vol.0,
+            &desc,
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        )
+    }
+    .ok()?;
+    let h = Handle(h);
+    let mut buf = vec![0u16; 1024];
+    loop {
+        // SAFETY: valid handle, buffer valid for its length.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(
+                h.0,
+                &mut buf,
+                GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0),
+            )
+        } as usize;
+        if n == 0 {
+            return None;
+        }
+        if n < buf.len() {
+            let s = String::from_utf16_lossy(&buf[..n]);
+            let s = s.strip_prefix("\\\\?\\").unwrap_or(&s).to_owned();
+            return Some(PathBuf::from(s));
+        }
+        buf.resize(n + 1, 0);
+    }
 }
