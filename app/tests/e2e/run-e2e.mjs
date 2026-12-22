@@ -653,6 +653,7 @@ async function testReauth() {
   check('Compte antérieur (portée réduite) dans le coffre du système', /secret-service/.test(save), save.trim());
   const app = await launch('reauth', { TDESK_SERVICE: 'mock:up_to_date', TDESK_TEST_ACCOUNT: JSON.stringify({ url: `https://${INSTANCE}`, name: 'Ui', deviceName: 'Twake Desktop NG (e2e)', clientId: narrow.client_id }) });
   try {
+    for (let i = 0; i < 150 && !(await app.evaluate(() => !!globalThis.__tdesk).catch(() => false)); i++) await sleep(200);
     check('Connexion automatique non disponible (jeton de portée réduite)', (await hook(app, 'autoLogin')) === 'needs-reauth');
     await hook(app, 'openApp', ['drive']);
     await hook(app, 'openApp', ['settings']);

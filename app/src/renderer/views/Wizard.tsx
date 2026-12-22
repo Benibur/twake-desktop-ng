@@ -219,6 +219,8 @@ function AuthStep({ instance, hostname, onBack, onDone, reauth = false }: { inst
     ro.observe(frame.current!);
     return () => ro.disconnect();
   }, [instance.url, attempt]);
+  // The e-mail code hint moves the frame down: the embedded view follows (the observer only sees size changes).
+  useLayoutEffect(() => { if (frame.current) void twake().wizard.setAuthBounds(bounds()); }, [stage]);
   return (
     <section className="wiz-main" data-testid="auth-step" data-stage={stage ?? ''}>
       <h2>{reauth ? 'Ouvrir vos applications Twake sans vous reconnecter' : 'Autorisez Twake Desktop NG'}</h2>
@@ -228,7 +230,7 @@ function AuthStep({ instance, hostname, onBack, onDone, reauth = false }: { inst
       {stage === 'email-code' && (
         <div className="card small row" style={{ alignItems: 'flex-start' }} data-testid="auth-email-code-hint">
           <Icon icon={Lock} size={14} />
-          <span>Vérification par e-mail : votre espace Twake vient d'envoyer un <b>code à 6 chiffres</b> à l'adresse de votre compte. Saisissez-le ci-dessous. Cette confirmation, demandée une seule fois, permet à Twake Desktop NG d'ouvrir vos applications Twake sans nouvelle connexion.</span>
+          <span>Saisissez ci-dessous le <b>code à 6 chiffres</b> reçu par e-mail. Demandé une seule fois, il permet d'ouvrir vos applications Twake sans nouvelle connexion.</span>
         </div>
       )}
       <div className="oauth">
