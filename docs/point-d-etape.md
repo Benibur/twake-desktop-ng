@@ -157,3 +157,73 @@ frontière d'un drive possédé (leur ADR ne le traite pas).
 | P40 | Accueil orienté agents (page 8b, six pistes, ex-K.4 UX) | K « Dossiers qui travaillent » comme colonne vertébrale, avec J « Parapheur » et G « Missions » comme vues de l'accueil, I « La Une » en option ; remplace A à terme ? | plus tard |
 
 par contre implémenter une première version du lanceur serait pertinent.
+## 3. Précisions demandées et suites (2026-12-22)
+
+_Tes réponses sont prises en compte. Lancé le 2026-12-22 : drives partagés (P33-P35), connexion automatique (P30),
+écran des modifications refusées (P26), lanceur v1, moteur Office interchangeable (P29), tests instables (P27),
+mesures Windows (P28), trousseau de la VM Ubuntu (P13). L'IA, les applications hors stack et l'accueil orienté
+agents sont reportés (P38-P40). Spécification du chiffrement mise à jour (P19, P23, P25)._
+
+**P2 — Où serait faite la publication ?** Sur GitHub, dans le dépôt public du projet, onglet « Releases » :
+`https://github.com/Benibur/twake-desktop-ng/releases`, deux publications marquées « pre-release » :
+`x2t-10.0.0.169-tdesk1` (fichier `x2t.zip`, 20 Mo) et `fonts-1-oo10.0.0.169` (`twake-fonts.zip`, 16 Mo), chacune avec
+son empreinte sha512, sa notice de licence et l'adresse des sources (`infra/x2t-wasm`, `infra/fonts`). La CI GitHub et
+`bin/build` les téléchargent et vérifient l'empreinte. Autres possibilités : `builds.tdesk` (derrière Authelia : la CI
+ne peut pas y accéder) ou `updates.tdesk` (jeton : il faudrait le donner à la CI comme secret GitHub).
+Réponse :
+
+**P3 — Renommage hors ligne.** Non, rien à voir avec le dossier Twake Drive ni l'explorateur : là, tout reste
+modifiable hors ligne et part au retour du réseau. La question ne concerne que la **fenêtre Drive (web) hors ligne** :
+quand on y renomme un fichier, Drive envoie tout le document (tous ses attributs). Nous appliquons le nouveau nom et
+le dossier via le dossier Twake Drive. Si la même requête changeait en plus un autre attribut que nous ne savons pas
+appliquer hors ligne (ex. favori), je propose de refuser cette requête-là (message « disponible au retour du réseau »)
+plutôt que d'appliquer le nom et de perdre l'autre changement sans le dire. Cas jamais observé.
+Réponse :
+
+**P6 — Vue « Partages » de la fenêtre Drive hors ligne.** Hors ligne, les listes « Partagés avec moi » / « Partagés
+par moi » de Drive viennent de la dernière réponse vue en ligne, car le service ne connaît pas les membres ni les
+droits des partages. Conséquence : un partage reçu pendant qu'on est hors ligne n'y apparaît qu'au retour du réseau
+(les fichiers, eux, sont bien dans le dossier Twake Drive). Alternative : fabriquer une liste partielle depuis le
+service (sans membres ni droits). Recommandation : dernière liste vue en ligne.
+Réponse :
+
+**P8 — Vignettes dans la fenêtre Drive hors ligne.** En mode grille, Drive affiche des aperçus. Hors ligne : les
+aperçus vus en ligne restent ; pour une image présente sur le poste, l'aperçu est fabriqué sur place ; pour un PDF ou
+une vidéo jamais vus en ligne, on affiche l'icône de son type (fabriquer l'aperçu demanderait un moteur PDF et vidéo
+dans l'application). Recommandation : l'icône suffit.
+Réponse :
+
+**P9 — Mise à jour de la base locale.** À l'installation de cette version, la base locale du service gagne de
+nouvelles informations (favoris, références). Pour les remplir, le service relit **une fois** tout l'historique des
+changements du serveur (métadonnées seulement, aucun contenu retéléchargé), en tâche de fond : quelques minutes pour
+100 000 éléments, synchro normale pendant ce temps. Alternative : remplir au fil des changements (les favoris
+anciens n'apparaîtraient hors ligne qu'après avoir été touchés). Recommandation : relecture unique.
+Réponse :
+
+**P10 — Erreur serveur qui ne cesse pas.** Exemple réel : un nom de fichier trop long pour le stockage du serveur
+fait répondre « erreur 500 » à chaque essai. Aujourd'hui le service réessaie indéfiniment (toutes les 10 min au
+plus) et affiche « Serveur Twake indisponible », ce qui est faux pour tout le reste. Proposition : au bout de 24 h
+d'échecs sur **une même modification**, la classer « refusée par le serveur » : elle apparaît dans la liste des
+modifications refusées (P26) avec « Réessayer », les autres modifications continuent, l'état redevient normal.
+Réponse :
+
+**P14-P18 (index plein texte)** : non remplies. « ok » valide les cinq recommandations du § 2.3.
+Réponse :
+
+**P37 — Reprendre la home web de la stack : jouable ?** Oui : la home est une application Twake installée sur
+l'espace (`home`), comme Drive ; elle s'ouvre déjà dans sa fenêtre depuis le lanceur d'applications. Proposition :
+en faire l'**accueil** de Twake Desktop NG — « Ouvrir Twake » (menu de l'icône) et un clic sur l'application dans la
+barre des tâches / le dock ouvrent la fenêtre « Accueil » (home web) ; la fenêtre actuelle (état de la synchro,
+activité, préférences) reste accessible depuis le menu de l'icône. Hors ligne, la home n'a pas de mode hors ligne :
+message « disponible au retour du réseau » avec un accès à la fenêtre Drive.
+Réponse :
+
+**Lanceur v1** (ta demande ; maquette page 10, `ux/accueil-et-assistant-ia.md` § 3). Périmètre proposé, **sans IA**
+(P38 reporté) : raccourci global, champ unique qui complète au fil de la frappe ; résultats : dossiers et fichiers
+(base locale, donc aussi hors ligne ; état local de chaque fichier), applications Twake, commandes (pause de la
+synchro, préférences, nouveau document dans un dossier) ; préfixes `/` (parcours des dossiers) et `>` (applications
+et commandes) ; aperçu à droite (emplacement, état, actions). Plus tard : `#` tags, `@` personnes, recherche dans le
+contenu (après l'index plein texte), assistant.
+- **Raccourci par défaut sous Windows** : Alt Espace est déjà pris (menu de fenêtre, PowerToys Run). Proposition :
+  **Ctrl Alt Espace** sous Windows, Super Espace sous Linux (réglable, avec détection de conflit).
+Réponse :

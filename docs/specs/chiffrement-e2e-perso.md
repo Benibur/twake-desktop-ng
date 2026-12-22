@@ -1,6 +1,6 @@
 # Spécification — Chiffrement de bout en bout côté client (« coffre personnel »)
 
-_Version 0.1 — 2026-12-17 — Statut : proposé (à valider par Ben avant le lancement du chantier). Chantier prévu dans
+_Version 0.2 — 2026-12-22 — Statut : orientations validées par Ben le 2026-12-22 (voir § 11). Chantier prévu dans
 une discussion dédiée. Première version **sans partage** : chiffrement pour soi seul._
 
 ## 1. But
@@ -105,3 +105,16 @@ clés matérielles (FIDO2 / YubiKey), chiffrement de tout le Drive.
 - **Q6** Stocker l'enveloppe de la clé aussi dans le gestionnaire de mots de passe Twake (Cozy Pass / Bitwarden)
   pour la récupération ? (plus tard, à étudier)
 - **Q7** Préparer dès la v1 le format pour le futur partage (une enveloppe par destinataire) ? (oui, sans l'activer)
+
+## 11. Décisions de Ben (2026-12-22)
+
+- **Unité chiffrée** : l'utilisateur **choisit les dossiers** qu'il veut chiffrer (plusieurs coffres possibles). La
+  vraie difficulté est le partage des clés et leur révocation : la v1 chiffre **uniquement pour l'utilisateur** ; un
+  partage « à la Bitwarden » viendra plus tard.
+- Noms chiffrés : oui. Format age : oui. Verrouillage automatique par défaut, option « rester déverrouillé sur ce
+  poste » : oui.
+- **Gestion des clés (clé de secours, récupération)** : à traiter proprement plus tard ; la v1 ne l'impose pas
+  (risque de perte à afficher clairement à la création d'un coffre).
+- Enveloppe dans le gestionnaire de mots de passe Twake : plus tard.
+- Format prêt pour le partage : oui, mais **le partage exigera une étude solide d'architecture et de sécurité**
+  avant toute implémentation.
