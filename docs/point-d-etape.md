@@ -59,63 +59,63 @@ connectée, dans nos fenêtres **et dans le navigateur**, par un code de session
 jeton gardé dans le trousseau du système donne accès à tout l'espace (comme l'application mobile Twake).
 Option B : rester ainsi, et rendre la session de nos fenêtres persistante même sans « Se souvenir de moi ».
 Recommandation : **A**.
-Réponse :
+Réponse : A
 
 **P2. Publier notre x2t et le paquet de polices libres** (ex-I.1)
 Une « release » GitHub du dépôt public (binaires AGPL, sources : `infra/x2t-wasm`, `infra/fonts` et étiquettes
 ONLYOFFICE citées), adresses et empreintes inscrites dans l'application. Sans cela : x2t de CryptPad, et pas de
 polices libres dans l'installateur Windows de la CI. Recommandation : **oui**.
-Réponse :
+Réponse : précise moi où tu fais cette publication
 
 ### 2.2 Validations rapides (ma recommandation : oui partout)
 
-| # | Sujet | Proposition | Réponse |
-|---|---|---|---|
-| P3 | Renommage hors ligne dans Drive (ex-H.1) | Refuser (« disponible au retour du réseau ») si Drive envoie un changement qu'on ne sait pas vérifier, plutôt que de le perdre | |
-| P4 | Imports hors ligne (ex-H.2) | Pas de limite de taille (désormais écrits en flux) | |
-| P5 | Retour du réseau (ex-H.3) | Drive attend jusqu'à 60 s que tout soit envoyé avant de se recharger (1,7 s en pratique) | |
-| P6 | Vue « Partages » hors ligne (ex-K.1 Drive) | Dernière liste vue en ligne | |
-| P7 | Préchargement de Drive (ex-K.2 Drive) | Paquet de Drive (~28 Mo, registre des applications) + visite cachée, seulement quand Drive change de version | |
-| P8 | Vignettes hors ligne (ex-K.3 Drive) | Icône du type pour les PDF et vidéos jamais vus en ligne | |
-| P9 | Base locale v4 (ex-K.4 Drive) | Relecture complète des flux une fois à la migration (quelques minutes pour 100 000 éléments) | |
-| P10 | Erreur serveur persistante (ex-L.1) | Au bout de 24 h, « refusée par le serveur » (visible, « Réessayer ») | |
-| P11 | Modifications refusées (ex-L.2) | Écran avec la liste et un bouton « Réessayer » | |
-| P12 | Échange de deux noms (ex-L.3) | Nom temporaire `…twake-swap-<n>…` visible une fraction de seconde | |
-| P13 | VM Ubuntu : trousseau | Elle redemande le mot de passe du trousseau « login » à chaque redémarrage : lui donner un mot de passe vide (VM de test seulement) | |
+| #   | Sujet                                      | Proposition                                                                                                                         | Réponse |
+| --- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| P3  | Renommage hors ligne dans Drive (ex-H.1)   | Refuser (« disponible au retour du réseau ») si Drive envoie un changement qu'on ne sait pas vérifier, plutôt que de le perdre      | j'ai peut être mal compris ta question : tu propose d'empecher de modifier le filesystem local si pas de réseau ? si c'est la question, la réponse est forcément que non : il faut pouvoir modifier le VFS local meme s'il n'y a pas de réseau et pousser les modification côté serveur quand le réseau revient. Etait ce la question ? si oui pourquoi voulais tu empecher cette mise à jour ? |
+| P4  | Imports hors ligne (ex-H.2)                | Pas de limite de taille (désormais écrits en flux)                                                                                  | ok |
+| P5  | Retour du réseau (ex-H.3)                  | Drive attend jusqu'à 60 s que tout soit envoyé avant de se recharger (1,7 s en pratique)                                            | ok |
+| P6  | Vue « Partages » hors ligne (ex-K.1 Drive) | Dernière liste vue en ligne                                                                                                         | précise la question |
+| P7  | Préchargement de Drive (ex-K.2 Drive)      | Paquet de Drive (~28 Mo, registre des applications) + visite cachée, seulement quand Drive change de version                        | ok |
+| P8  | Vignettes hors ligne (ex-K.3 Drive)        | Icône du type pour les PDF et vidéos jamais vus en ligne                                                                            | précise la question|
+| P9  | Base locale v4 (ex-K.4 Drive)              | Relecture complète des flux une fois à la migration (quelques minutes pour 100 000 éléments)                                        | précise la question |
+| P10 | Erreur serveur persistante (ex-L.1)        | Au bout de 24 h, « refusée par le serveur » (visible, « Réessayer »)                                                                | précise |
+| P11 | Modifications refusées (ex-L.2)            | Écran avec la liste et un bouton « Réessayer »                                                                                      | ok |
+| P12 | Échange de deux noms (ex-L.3)              | Nom temporaire `…twake-swap-<n>…` visible une fraction de seconde                                                                   | ok |
+| P13 | VM Ubuntu : trousseau                      | Elle redemande le mot de passe du trousseau « login » à chaque redémarrage : lui donner un mot de passe vide (VM de test seulement) | ok |
 
 ### 2.3 Spécification « Index local plein texte » (`specs/index-plein-texte.md`)
 
-| # | Question | Recommandation | Réponse |
-|---|---|---|---|
-| P14 | Garder le texte indexé d'un fichier sorti du cache (retrouvé, réseau nécessaire pour l'ouvrir) | oui, avec plafond | |
-| P15 | Indexer tout le cache (pas seulement épinglés / en attente) | oui | |
-| P16 | Recherche du système GNOME dès la v1 | non, étape 3 | |
-| P17 | Fichiers du coffre : index chiffré plutôt qu'exclu | chiffré | |
-| P18 | OCR en option téléchargeable | oui, plus tard | |
+| #   | Question                                                                                       | Recommandation    | Réponse |
+| --- | ---------------------------------------------------------------------------------------------- | ----------------- | ------- |
+| P14 | Garder le texte indexé d'un fichier sorti du cache (retrouvé, réseau nécessaire pour l'ouvrir) | oui, avec plafond |         |
+| P15 | Indexer tout le cache (pas seulement épinglés / en attente)                                    | oui               |         |
+| P16 | Recherche du système GNOME dès la v1                                                           | non, étape 3      |         |
+| P17 | Fichiers du coffre : index chiffré plutôt qu'exclu                                             | chiffré           |         |
+| P18 | OCR en option téléchargeable                                                                   | oui, plus tard    |         |
 
 ### 2.4 Spécification « Chiffrement de bout en bout, coffre personnel » (`specs/chiffrement-e2e-perso.md`)
 
-| # | Question | Recommandation | Réponse |
-|---|---|---|---|
-| P19 | Unité chiffrée : dossier « coffre » plutôt que tout le Drive | coffre | |
-| P20 | Noms chiffrés | oui | |
-| P21 | Format age (déchiffrable sans notre application) | oui | |
-| P22 | Verrouillage automatique par défaut, option « rester déverrouillé sur ce poste » | oui | |
-| P23 | Clé de secours obligatoire à la création | oui | |
-| P24 | Enveloppe de la clé aussi dans le gestionnaire de mots de passe Twake | plus tard | |
-| P25 | Préparer le format pour un futur partage (sans l'activer) | oui | |
+| #   | Question                                                                         | Recommandation | Réponse |
+| --- | -------------------------------------------------------------------------------- | -------------- | ------- |
+| P19 | Unité chiffrée : dossier « coffre » plutôt que tout le Drive                     | coffre         | l'utilisateur choisi les répertoires qu'il veut chiffrer. La difficulté est d'organiser le partage des clés et leur révocation. Pour l'instant on va faire un chiffrage uniquement pour l'utilisateur et on verra plus tard à faire quelque chose ressemblant au partage pour bitwarden |
+| P20 | Noms chiffrés                                                                    | oui            |  oui       |
+| P21 | Format age (déchiffrable sans notre application)                                 | oui            | oui        |
+| P22 | Verrouillage automatique par défaut, option « rester déverrouillé sur ce poste » | oui            | oui        |
+| P23 | Clé de secours obligatoire à la création                                         | oui            | on verra plus tard à gérer proprement les clés        |
+| P24 | Enveloppe de la clé aussi dans le gestionnaire de mots de passe Twake            | plus tard      |    ok     |
+| P25 | Préparer le format pour un futur partage (sans l'activer)                        | oui            | ok, mais c'est un sujet délicat, une étude solide d'architecture et de sécurité sera nécessaire        |
 
 ### 2.5 Prochaines étapes que je propose (dis lesquelles lancer)
 
-| # | Chantier | Réponse |
-|---|---|---|
-| P26 | Écran des modifications refusées avec « Réessayer » (si P11 ok) | |
-| P27 | Fiabiliser les 3 tests instables listés au catalogue (§ 4 bis) | |
-| P28 | Mesures Windows manquantes (1 000 changements, délai d'apparition) + délai de 3 s des suppressions sous Windows | |
-| P29 | Moteur Office interchangeable (OnlyOffice isolé derrière une interface ; Euro-Office / ElixirOffice plus tard) | |
-| P30 | Connexion automatique des applications (si P1 = A) | |
-| P31 | Passage de l'application à notre x2t et à nos polices (si P2 = oui) | |
-| P32 | Idées et risques retenus de l'analyse cozy-desktop (§ 2.6) | |
+| #   | Chantier                                                                                                        | Réponse |
+| --- | --------------------------------------------------------------------------------------------------------------- | ------- |
+| P26 | Écran des modifications refusées avec « Réessayer » (si P11 ok)                                                 | ok        |
+| P27 | Fiabiliser les 3 tests instables listés au catalogue (§ 4 bis)                                                  | ok        |
+| P28 | Mesures Windows manquantes (1 000 changements, délai d'apparition) + délai de 3 s des suppressions sous Windows | ok        |
+| P29 | Moteur Office interchangeable (OnlyOffice isolé derrière une interface ; Euro-Office / ElixirOffice plus tard)  | ok        |
+| P30 | Connexion automatique des applications (si P1 = A)                                                              | ok        |
+| P31 | Passage de l'application à notre x2t et à nos polices (si P2 = oui)                                             | ok        |
+| P32 | Idées et risques retenus de l'analyse cozy-desktop (§ 2.6)                                                      | ok        |
 
 ### 2.6 Analyse de l'ADR cozy-desktop sur les drives partagés
 
@@ -142,16 +142,18 @@ frontière d'un drive possédé (leur ADR ne le traite pas).
 
 | # | Question | Recommandation | Réponse |
 |---|---|---|---|
-| P33 | Lancer un chantier « drives partagés : risques H1-H5 et moyens », avec les scénarios EDGE-SD (il faut un second compte propriétaire dans l'instance de test `edge`) | oui, en priorité (H3 est une perte de données possible) | |
-| P34 | Un drive injoignable : tout bloquer (leur choix) ou continuer les autres et **reporter seulement les suppressions**, en nommant le drive en cause dans l'état | continuer et reporter les suppressions | |
-| P35 | Drive passé en lecture seule avec des modifications en attente : comme eux (pas de copie de conflit dans le drive, réessai toutes les 10 min, une alerte par drive « Envoyer maintenant / Annuler »), mais notre version locale va dans « Récupérés » (ADR 021) plutôt qu'à la corbeille | oui | |
-| P36 | Partager plus tard nos constats avec l'équipe cozy-desktop (dans le cadre des contributions que tu veux préparer) | oui, plus tard, avec toi | |
+| P33 | Lancer un chantier « drives partagés : risques H1-H5 et moyens », avec les scénarios EDGE-SD (il faut un second compte propriétaire dans l'instance de test `edge`) | oui, en priorité (H3 est une perte de données possible) | ok |
+| P34 | Un drive injoignable : tout bloquer (leur choix) ou continuer les autres et **reporter seulement les suppressions**, en nommant le drive en cause dans l'état | continuer et reporter les suppressions | ok |
+| P35 | Drive passé en lecture seule avec des modifications en attente : comme eux (pas de copie de conflit dans le drive, réessai toutes les 10 min, une alerte par drive « Envoyer maintenant / Annuler »), mais notre version locale va dans « Récupérés » (ADR 021) plutôt qu'à la corbeille | oui | ok |
+| P36 | Partager plus tard nos constats avec l'équipe cozy-desktop (dans le cadre des contributions que tu veux préparer) | oui, plus tard, avec toi | ok |
 
 ### 2.7 Pistes d'UX (venues de l'autre discussion ; détail : `ux/accueil-et-assistant-ia.md`, maquette pages 8 et 9)
 
 | # | Question | Proposition | Réponse |
 |---|---|---|---|
-| P37 | Écran d'accueil (six pistes, ex-K.1 UX) | A « Bureau Twake » (reprend la home web) au quotidien, B « Deux portes » au premier lancement, E « Palette éclair » (Ctrl Espace) en raccourci ; C et D plus tard, F en option | |
-| P38 | Assistant IA, périmètre v1 (douze pistes, ex-K.2 UX) | 1 (panneau ancré), 3 (cartes d'action, modèle des « chat actions » de cozy-stack), 4 (brouillon dans l'application), 12 (autonomie, planchers, journal) ; conséquence : donner aux fenêtres d'applications un pont de type WebMCP (`navigator.modelContext`) | |
-| P39 | Applications hors stack Cozy (Mail, Chat, Agenda), ex-K.3 UX | demander à leurs équipes de déclarer des outils (WebMCP) ; sinon, cartes d'action et pilotage de la page seulement | |
-| P40 | Accueil orienté agents (page 8b, six pistes, ex-K.4 UX) | K « Dossiers qui travaillent » comme colonne vertébrale, avec J « Parapheur » et G « Missions » comme vues de l'accueil, I « La Une » en option ; remplace A à terme ? | |
+| P37 | Écran d'accueil (six pistes, ex-K.1 UX) | A « Bureau Twake » (reprend la home web) au quotidien, B « Deux portes » au premier lancement, E « Palette éclair » (Ctrl Espace) en raccourci ; C et D plus tard, F en option | il faut pour l'instant reprendre la home web fournie par la stack, jouable ? |
+| P38 | Assistant IA, périmètre v1 (douze pistes, ex-K.2 UX) | 1 (panneau ancré), 3 (cartes d'action, modèle des « chat actions » de cozy-stack), 4 (brouillon dans l'application), 12 (autonomie, planchers, journal) ; conséquence : donner aux fenêtres d'applications un pont de type WebMCP (`navigator.modelContext`) | non, on reporte l'ia à plus tard |
+| P39 | Applications hors stack Cozy (Mail, Chat, Agenda), ex-K.3 UX | demander à leurs équipes de déclarer des outils (WebMCP) ; sinon, cartes d'action et pilotage de la page seulement | plus tard |
+| P40 | Accueil orienté agents (page 8b, six pistes, ex-K.4 UX) | K « Dossiers qui travaillent » comme colonne vertébrale, avec J « Parapheur » et G « Missions » comme vues de l'accueil, I « La Une » en option ; remplace A à terme ? | plus tard |
+
+par contre implémenter une première version du lanceur serait pertinent.
