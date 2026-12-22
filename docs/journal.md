@@ -955,3 +955,29 @@ interactive, scénarios Playwright, décisions) vit désormais dans son propre d
 conservé dans la branche `archive/drive-web-maquette`. Retiré de `main` à la demande de Ben : page de maquette, spécification,
 entrées du journal et questions M.1-M.7. Lien avec ce projet : la fenêtre Drive de Twake Desktop NG (ADR 018) pourra
 un jour accueillir cette application.
+
+## 2026-12-22 — Moteur Office interchangeable (P29, ADR 026 proposé)
+
+- **Fait** : refactorisation sans changement de comportement de l'éditeur Office (`app/src/office/`).
+  `OfficeEngine` (`engine.ts`) découpé en cinq parties : éditeurs de la plateforme (détection du build, cache),
+  serveur local imité, éditeur en ligne (configuration, observation, extraction pour la bascule), convertisseur et
+  sa règle d'assortiment, page hôte. Adaptateur OnlyOffice rangé dans `engines/onlyoffice/` : il porte désormais les
+  scripts `Asc` injectés dans l'éditeur en ligne, le compteur de modifications du faux serveur, la règle x2t, les
+  informations de la page locale, et construit lui-même x2t et le jeu de polices. La page hôte (`web/editor.js`) est
+  générique et charge le script du moteur (`editor-onlyoffice.js`, contrat `window.tdOfficeEngine`) ; les fichiers
+  web du moteur sont servis sous `/local/onlyoffice/`. Registre (`registry.ts`, `engines/index.ts`) et sélection :
+  réglage `engine` d'`office.json` (ou `TDESK_OFFICE_ENGINE`), sinon le moteur reconnu dans la réponse de
+  `GET /office/:id/open` (retenu), sinon OnlyOffice.
+- **Pourquoi** `x2t.ts`, `x2t-worker.ts` et `fonts.ts` ne bougent pas : les scripts de construction les lisent par
+  chemin et la branche « notre x2t » (53e7109, non fusionnée) modifie `x2t.ts` ; `git merge-tree` : le code de cette
+  branche se fusionne sans conflit avec celle-ci (conflits seulement dans `README-office.md`, `journal.md`,
+  `todo.md`, déjà présents contre `main`).
+- **Recherche rapide** : Euro-Office = fork d'ONLYOFFICE Docs (Nextcloud, IONOS…, juin 2026), mêmes composants ;
+  ElixirOffice = suite de Gaël Duval sur des forks d'Euro-Office, application Electron et serveur Docker, en bêta.
+  Rien de vérifié sur leurs `api.js`, protocole ou format interne : liste des vérifications dans l'ADR 026. Point
+  clé : cozy-stack ne connaît que la clé `onlyoffice` ; un autre Document Server y arriverait sous ce nom.
+- **Vérifié** : `pnpm typecheck` propre ; `pnpm test` 107/107 (97 existants + 10 nouveaux : registre, sélection,
+  adaptateur) ; `bin/e2e office` (claire, tous les scénarios) **57/57**, journal de l'application :
+  `office-engine {id: onlyoffice, reason: default}` puis `office-engine-detected onlyoffice`.
+- **Pas fait / ouvert** : aucun deuxième moteur ; un seul moteur actif par démarrage ; pas de choix dans les
+  préférences ; la CSP de `editor.html` ne cite que le schéma `oo:`.
