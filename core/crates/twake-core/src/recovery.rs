@@ -388,12 +388,7 @@ fn unsent_tree_changes(store: &Store, feed: &str) -> Result<UnsentTreeChanges> {
              AND o.state IN ('pending', 'conflict', 'failed', 'refused') ORDER BY o.id",
         )?;
         st.query_map(params![feed], |r| {
-            Ok((
-                r.get::<_, i64>(0)? as u64,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-            ))
+            Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<rusqlite::Result<_>>()?
     };
@@ -411,7 +406,8 @@ fn unsent_tree_changes(store: &Store, feed: &str) -> Result<UnsentTreeChanges> {
             out.folders.push(path);
         } else if !n.is_tmp() {
             let from = base_name.unwrap_or(remote_name);
-            out.renames.push(serde_json::json!({"path": path, "from": from}));
+            out.renames
+                .push(serde_json::json!({"path": path, "from": from}));
         }
     }
     Ok(out)
@@ -922,7 +918,10 @@ mod tests {
         assert_eq!(by[0]["ops"], 2);
         // Already alerted: no second alert for this drive.
         s.create_local_dir("dsub", "Autre").unwrap();
-        assert_eq!(s.refuse_pending_of_drive("S1", f64::MAX).unwrap(), (1, false));
+        assert_eq!(
+            s.refuse_pending_of_drive("S1", f64::MAX).unwrap(),
+            (1, false)
+        );
     }
 
     /// P35 (EDGE-SD-08): « Annuler » on refused writes of a drive: contents go to

@@ -122,7 +122,13 @@ impl MirrorSpec {
             Ok(d) => Ok(d),
             Err(e @ Error::Http { status: 403, .. }) => {
                 tracing::info!(doctype = %self.doctype, "mirror: refused by the server ({e}), previous documents kept");
-                set_state(store, &self.doctype, None, "forbidden", Some(&e.to_string()))?;
+                set_state(
+                    store,
+                    &self.doctype,
+                    None,
+                    "forbidden",
+                    Some(&e.to_string()),
+                )?;
                 Ok(MirrorDiff {
                     status: "forbidden".into(),
                     ..Default::default()
@@ -433,7 +439,10 @@ fn seq_string(v: &Value) -> Option<String> {
 fn content_rev(o: &Value) -> String {
     use md5::{Digest, Md5};
     let d = Md5::digest(o.to_string().as_bytes());
-    format!("c-{}", d.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    format!(
+        "c-{}",
+        d.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    )
 }
 
 // ------------------------------------------------------------------------- selector
@@ -553,20 +562,29 @@ mod tests {
         let d = data.clone();
         let (base, log) = testserver::start(Arc::new(move |req: &testserver::Request| {
             assert_eq!(req.target, SHARINGS_LISTING);
-            (200, json!({"data": *d.lock().unwrap()}).to_string().into_bytes())
+            (
+                200,
+                json!({"data": *d.lock().unwrap()}).to_string().into_bytes(),
+            )
         }));
         let c = client(base);
         let mut s = Store::open_in_memory().unwrap();
         let spec = MirrorSpec::sharings();
         assert!(state(&s, SHARINGS).unwrap().is_none());
         let r = spec.refresh(&c, &mut s).unwrap();
-        assert_eq!((r.upserted.len(), r.deleted.len(), r.status.as_str()), (2, 0, "ok"));
+        assert_eq!(
+            (r.upserted.len(), r.deleted.len(), r.status.as_str()),
+            (2, 0, "ok")
+        );
         assert_eq!(docs(&s, SHARINGS).unwrap().len(), 2);
         // Nothing changed: nothing written.
         let r = spec.refresh(&c, &mut s).unwrap();
         assert_eq!((r.upserted.len(), r.unchanged), (0, 2));
         // s2 turned read-only (new revision), s1 gone, s3 new.
-        *data.lock().unwrap() = vec![sharing("s2", "2-b", false, true), sharing("s3", "1-c", false, false)];
+        *data.lock().unwrap() = vec![
+            sharing("s2", "2-b", false, true),
+            sharing("s3", "1-c", false, false),
+        ];
         let r = spec.refresh(&c, &mut s).unwrap();
         let mut up = r.upserted.clone();
         up.sort();
@@ -601,7 +619,12 @@ mod tests {
             if *r2.lock().unwrap() {
                 (403, br#"{"errors":[{"status":"403"}]}"#.to_vec())
             } else {
-                (200, json!({"data": [sharing("s1", "1-a", true, false)]}).to_string().into_bytes())
+                (
+                    200,
+                    json!({"data": [sharing("s1", "1-a", true, false)]})
+                        .to_string()
+                        .into_bytes(),
+                )
             }
         }));
         let c = client(base);
@@ -613,7 +636,10 @@ mod tests {
         let r = spec.refresh(&c, &mut s).unwrap();
         assert_eq!(r.status, "forbidden");
         let st = state(&s, SHARINGS).unwrap().unwrap();
-        assert_eq!((st.status.as_str(), st.docs, st.synced_at), ("forbidden", 1, at));
+        assert_eq!(
+            (st.status.as_str(), st.docs, st.synced_at),
+            ("forbidden", 1, at)
+        );
         assert!(st.error.is_some());
     }
 
@@ -644,11 +670,8 @@ mod tests {
         }));
         let c = client(base);
         let mut s = Store::open_in_memory().unwrap();
-        let spec = MirrorSpec::changes(
-            "io.cozy.contacts",
-            Some(json!({"trashed": {"$ne": true}})),
-        )
-        .unwrap();
+        let spec = MirrorSpec::changes("io.cozy.contacts", Some(json!({"trashed": {"$ne": true}})))
+            .unwrap();
         let r = spec.refresh(&c, &mut s).unwrap();
         let mut ids: Vec<_> = docs(&s, "io.cozy.contacts")
             .unwrap()
@@ -676,9 +699,18 @@ mod tests {
         let d = json!({"a": 1, "b": {"c": "x"}, "t": [1, 2], "z": null});
         assert!(matches(&d, &json!({"a": 1, "b.c": "x"})));
         assert!(!matches(&d, &json!({"a": 2})));
-        assert!(matches(&d, &json!({"q": {"$exists": false}, "a": {"$gt": 0, "$lt": 2}})));
-        assert!(matches(&d, &json!({"$or": [{"a": 5}, {"b.c": {"$in": ["x", "y"]}}]})));
-        assert!(matches(&d, &json!({"a": {"$nin": [2, 3]}, "b.c": {"$ne": "y"}})));
+        assert!(matches(
+            &d,
+            &json!({"q": {"$exists": false}, "a": {"$gt": 0, "$lt": 2}})
+        ));
+        assert!(matches(
+            &d,
+            &json!({"$or": [{"a": 5}, {"b.c": {"$in": ["x", "y"]}}]})
+        ));
+        assert!(matches(
+            &d,
+            &json!({"a": {"$nin": [2, 3]}, "b.c": {"$ne": "y"}})
+        ));
         assert!(check_selector(&json!({"a": {"$regex": "x"}})).is_err());
         assert!(check_selector(&json!({"$nor": []})).is_err());
         assert!(check_doctype("io.cozy.contacts").is_ok());

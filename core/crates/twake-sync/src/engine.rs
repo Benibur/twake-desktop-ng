@@ -703,7 +703,9 @@ impl Engine {
                         } else {
                             let feeds: Vec<String> =
                                 down.iter().map(|d| drive_feed(&d.sharing_id)).collect();
-                            store.pending_ops_outside(&feeds).unwrap_or((pending, retrying))
+                            store
+                                .pending_ops_outside(&feeds)
+                                .unwrap_or((pending, retrying))
                         };
                         if !down.is_empty() {
                             let names: Vec<String> = down
@@ -923,7 +925,11 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
             // shared folder are refused locally from now on, EACCES).
             tracing::info!(folder = %name, read_only, "shared folder: our rights changed");
             store.log_activity(
-                if read_only { "share_read_only" } else { "share_writable" },
+                if read_only {
+                    "share_read_only"
+                } else {
+                    "share_writable"
+                },
                 serde_json::json!({"name": name, "sharing_id": sid, "kind": "folder"}),
             )?;
         }

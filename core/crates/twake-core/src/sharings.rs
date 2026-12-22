@@ -2,9 +2,9 @@
 //! read for the sync (our rights in each shared folder and drive, P35) and for the Drive
 //! window offline (« Partagés avec moi / par moi », sharing badges of the items).
 
+use crate::Result;
 use crate::mirror::{self, SHARINGS};
 use crate::store::Store;
-use crate::Result;
 use serde_json::Value;
 
 /// Which sharings `sharings.list` returns.
@@ -120,9 +120,18 @@ mod tests {
         assert_eq!(member_read_only(&rw["attributes"], me), Some(false));
         // A folder sharing without a synchronized rule: read-only for us.
         assert_eq!(member_read_only(&one_way["attributes"], me), Some(true));
-        assert_eq!(member_read_only(&one_way["attributes"], "https://x.example"), None);
-        assert_eq!(owner_name(&drive_ro["attributes"]).as_deref(), Some("Alice"));
-        assert_eq!(owner_name(&one_way["attributes"]).as_deref(), Some("Claire"));
+        assert_eq!(
+            member_read_only(&one_way["attributes"], "https://x.example"),
+            None
+        );
+        assert_eq!(
+            owner_name(&drive_ro["attributes"]).as_deref(),
+            Some("Alice")
+        );
+        assert_eq!(
+            owner_name(&one_way["attributes"]).as_deref(),
+            Some("Claire")
+        );
         assert!("drives".parse::<Filter>().is_ok() && "x".parse::<Filter>().is_err());
     }
 }
