@@ -22,7 +22,7 @@ ou les noms de la première colonne). « Verrou » : la suite prend `flock /tmp/
 | Suite (`bin/test`) | Ce qu'elle couvre | Lancer à la main | Où | Durée | Données |
 |---|---|---|---|---|---|
 | `lint` | shellcheck des scripts, syntaxe des aides Python de test, JSON valides | voir `bin/test` | serveur, CI (`lint`) | 5 s | — |
-| `rust-unit` | `cargo test` : 67 tests de `twake-core` (planificateur et règles de conflit `planner.rs` 13, base SQLite `store.rs` 17, file d'opérations `ops.rs` 6, noms `names.rs` 3, drives `drives.rs` 3, rattrapage `recovery.rs` 2, jetons `api.rs` 3 et `secrets.rs` 2, cache, réseau, verrou d'édition…) et des tests Windows (`twake-vfs-windows`, exécutés dans la VM) | `docker run … tdesk-rust:22.04 cargo test` (`core/README.md`) | serveur ; VM Windows pour la partie Windows | 30 s (+1 min de compilation) | aucune (bases temporaires, serveur simulé) |
+| `rust-unit` | `cargo test` : 88 tests de `twake-core` au 2026-12-22 (planificateur et règles de conflit `planner.rs` 16, base SQLite `store.rs` 17, file d'opérations `ops.rs` 14, noms `names.rs` 3, drives `drives.rs` 7, rattrapage `recovery.rs` 4, flux `sync.rs` 3, jetons `api.rs` 3 et `secrets.rs` 2, cache, réseau, verrou d'édition…) et des tests Windows (`twake-vfs-windows`, exécutés dans la VM) | `docker run … tdesk-rust:22.04 cargo test` (`core/README.md`) | serveur ; VM Windows pour la partie Windows | 30 s (+1 min de compilation) | aucune (bases temporaires, serveur simulé) |
 | `rust-clippy` | lints Rust, avertissements = erreurs (Linux) | `cargo clippy --release -p twake-core -p twake-sync -- -D warnings` | serveur ; CI (Windows, MSVC) | 10 s | — |
 | `app-unit` | typecheck + 83 tests Vitest de l'appli : `apps.test.ts` (19 : hôtes, Mango, réponses hors ligne de Drive, écritures hors ligne), `oauth.test.ts` (16 : PKCE, état du retour, coffre, cycle de vie du service), `office.test.ts` (19 : éditeurs, heuristique D2 bis, journal anti-plantage, verrou d'édition, F.1/F.3), `present.test.ts` (9 : textes du panneau et du menu), `service.test.ts` (9 : client JSON-RPC, socket 600, reconnexion), `windows.test.ts` (11 : tube nommé, clé Run, mises à jour NSIS, associations) | `pnpm --filter twake-desktop-ng-app test` | serveur, CI (`app`) | 10 s | service simulé |
 
@@ -40,7 +40,7 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 | `core-nm` | hors ligne et connexion limitée vus par NetworkManager (bus simulé, 17) | `ONLY=nm …` | 40 s | `claire` |
 | `core-inval` | invalidation du cache du noyau, mesure (ADR 022) | `ONLY=inval TRIALS=10 …` | 1-2 min | `claire` |
 | `core-drives` | déplacements entre Drive personnel et drives partagés (ADR 019, 26) | `ONLY=drives …` | 1 min | jeu `sharing` (`bob`, `alice`) |
-| **`core-edge`** | **cas particuliers de synchro `EDGE-*`** (§ 2) : 35 scénarios, échecs connus marqués | `ONLY=edge [EDGE_ONLY=EDGE-MV] tests/core/run.sh <dossier>` | 2-3 min | instance **`edge`**, vide, réservée (`bin/stack reset edge`) |
+| **`core-edge`** | **cas particuliers de synchro `EDGE-*`** (§ 2) : 46 scénarios dont 9 de drives partagés `EDGE-SD-*` (2026-12-22), échecs connus marqués | `ONLY=edge [EDGE_ONLY=EDGE-MV] tests/core/run.sh <dossier>` | 3-5 min | instance **`edge`**, vide, réservée, et **`edge2`** propriétaire des drives (`bin/stack reset edge`) |
 | `core-keyring` (hors `all`) | compte dans le Secret Service, rafraîchissement du jeton | `ONLY=keyring …` | 30 s | `ui` |
 | `core-bigfile` (hors `all`) | envoi en flux de 2 Gio, mémoire bornée, progression (9) | `ONLY=bigfile SIZE_MB=2048 …` (dossier sur disque) | 3-5 min | `claire` |
 | `core-revoke` (hors `all`, **destructif**) | drive retiré avec des modifications non envoyées → « Récupérés » (9) | `ONLY=revoke …` puis `bin/stack reset sharing` | 1 min | jeu `sharing` |
@@ -75,6 +75,14 @@ Chaque scénario travaille dans `/<exécution>/<id>` de l'instance `edge` ; le s
 `--poll 0 --no-realtime` et les deux côtés divergent par `pause` → changements → `resume`. Chaque scénario finit
 par la comparaison **base locale == montage == serveur** du dossier. Résultat du 2026-12-16 : voir la colonne
 (dernier passage complet : 37 réussis, 0 échec, 0 échec connu).
+
+Drives partagés (EDGE-SD-*, 2026-12-22) : l'instance **`edge2`** (créée avec `edge` par `bin/stack reset edge`)
+possède des drives partagés avec `edge` en écriture, créés neufs avant chaque exécution par
+`tests/core/edge_drives.py` (invitation lue dans Mailpit, acceptée par `edge`) et supprimés après : « Drive A » et
+« Drive B » (même propriétaire), « Drive Retiré » (`edge` en est retiré), « Drive Lecture » (passé en lecture
+seule), deux « Projet ». Chaque scénario travaille dans son dossier `<exécution>-<id>` du drive, créé par le
+propriétaire ; la comparaison porte sur ce dossier (serveur vu par `edge2` == montage). Sans `edge2`, ces
+scénarios échouent avec un message qui le dit.
 
 Erreurs serveur provoquées (EDGE-ER-02/03) : un **mandataire HTTP** (`FaultProxy`, dans `edge.py`, bibliothèque
 standard) tourne dans le conteneur devant l'instance (https) et répond à certaines requêtes par 5xx / 429 (avec
@@ -121,6 +129,15 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-TR-01 | gros arbres | arborescence de 60 niveaux créée localement | ✅ (3 s) |
 | EDGE-TR-02 | gros arbres | 1 000 fichiers écrits dans un dossier puis `rm -r` | ✅ (≈ 30 s d'envoi, `rm -r` = 1 opération) |
 | EDGE-AU-01 | jetons | appareil déconnecté sur la plateforme (client OAuth révoqué) avec des changements non envoyés : état `auth_expired`, rien de perdu, tout part après reconnexion | ✅ |
+| EDGE-SD-01 | drives | dossier (avec fichiers et sous-dossier) rangé par son propriétaire dans un drive : les fichiers arrivent chez le membre (listage par la route du drive, H1) | ✅ (2026-12-22) |
+| EDGE-SD-02 | drives | fichier épinglé déplacé du drive A au drive B (même propriétaire) par un autre client : même inode, toujours épinglé, rien de retéléchargé (H2) | ✅ (2026-12-22) |
+| EDGE-SD-02b | drives | idem de B vers A (l'autre ordre de lecture des flux, H2) | ✅ (2026-12-22) |
+| EDGE-SD-03 | drives | dossier avec fichier déplacé de A à B par un autre client, puis fichier modifié localement : envoyé par les routes de B (H2) | ✅ (2026-12-22) |
+| EDGE-SD-04 | perte de données | fichier en cache sorti d'un drive hors ligne, puis membre retiré du drive avant l'envoi : le fichier reste à sa destination et est envoyé ; un fichier rangé dans le drive revient à sa place (H3) | ✅ (2026-12-22) |
+| EDGE-SD-05 | drives | flux du drive A en 502 (mandataire) : Drive personnel et drive B continuent, état `drive_unavailable` nommant « Drive A », déplacement B → A retenu puis retrouvé avec le même inode (H4, P34) | ✅ (2026-12-22) |
+| EDGE-SD-06 | drives | déplacement Drive personnel → drive d'une autre instance dont la réponse est perdue (le mandataire transmet puis répond 502), repris : un seul exemplaire, aucun refus (H5) | ✅ (2026-12-22) |
+| EDGE-SD-07 | noms | deux drives nommés « Projet » : « Projet » et « Projet (2) », chacun avec son contenu (M1) | ✅ (2026-12-22) |
+| EDGE-SD-08 | drives | drive passé en lecture seule avec deux modifications en attente : gardées (`refused`), une alerte, pas de copie de conflit, conflit → « Récupérés », « Envoyer maintenant », droits revenus → envoi, « Annuler » → « Récupérés » (P35) | ✅ (2026-12-22) |
 
 ## 3. Matrice des risques
 
@@ -180,10 +197,13 @@ priorité).
 
 ### Drives partagés et partages retirés
 - Couvert : `sharing-in-container.sh` (lecture seule, membre en écriture), `core-drives`, `core-revoke` (drive
-  retiré, « Récupérés »), `drives.rs` (3), `recovery.rs::removed_drive_keeps_unsent_changes`.
-- Manques : ⚠ **dossier partagé** (pas drive) retiré avec des modifications en attente ; droits passés d'écriture à
-  lecture seule pendant qu'une modification attend ; propriétaire qui supprime le drive (et non retire le membre) ;
-  conflit dans un drive entre deux membres (bob et alice).
+  retiré, « Récupérés »), `drives.rs` (7), `recovery.rs` (4), EDGE-SD-01…08 (2026-12-22 : dossier entré dans un
+  drive, déplacements entre deux drives d'un propriétaire dans les deux ordres, drive retiré avant l'envoi d'un
+  déplacement, drive injoignable, déplacement entre instances repris, drives de même nom, droits passés en lecture
+  seule avec des modifications en attente).
+- Manques : ⚠ **dossier partagé** (pas drive) retiré avec des modifications en attente ; propriétaire qui supprime
+  le drive (et non retire le membre) ; conflit dans un drive entre deux membres (bob et alice) ; drives imbriqués
+  (M3) ; drive dont la racine est un fichier (B1) ; coût des flux de drives d'organisation (M4).
 
 ### Gros arbres, performances
 - Couvert : mesures 100 000 éléments (`bench_large.py`), envoi de 2 Gio (`core-bigfile`), EDGE-TR-01/02, cache du
@@ -330,7 +350,8 @@ du disque côté Linux) ou notre modèle (identité = identifiant serveur).
 | plusieurs erreurs de synchro, états d'erreur | `multiple_sync_problems`, `sync_state` | couvert EDGE-ER-01/02/03 (BUG-EDGE-5 corrigé : `sync_retry`, `sync_error`, `failed_ops`) ; plusieurs erreurs à la fois non |
 | ADR 016 : un seul envoyeur, verrou, bascules | ADR 016 | couvert `e2e-office`, `core-editlock`, `vm-windows.mjs` ; macOS non |
 | ADR 019 : déplacement entre drives, même / autre instance, dossier, hors ligne, rename-over → EXDEV | ADR 019 | couvert `core-drives`, `drives.rs` |
-| ADR 019 : déplacement vers un drive retiré entre-temps | ADR 019 | non couvert |
+| ADR 019 : déplacement vers un drive retiré entre-temps | ADR 019 | couvert EDGE-SD-04 (hors du drive et vers le drive) |
+| ADR cozy-desktop « Shared drives » : risques H1-H5, M1, M2 (`analyses/adr-cozy-desktop-drives-partages.md`) | analyse 2026-12-17 | couverts EDGE-SD-01…08 (2026-12-22) ; M3-M6, B1-B7 non |
 | ADR 020 : NFC/NFD, casse, noms Windows, noms impossibles sous Linux | ADR 020 | couvert `core-names`, `names.rs`, EDGE-NM-* ; suffixe Windows/macOS non (pas fait) |
 | ADR 021 : arrêt brutal, « Récupérés », drive retiré | ADR 021 | couvert `core-recovery`, `core-revoke` ; dossier partagé retiré non |
 | ADR 022 : invalidation du cache du noyau | ADR 022 | couvert `core-inval` |

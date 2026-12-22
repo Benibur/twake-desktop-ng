@@ -1,5 +1,5 @@
 // Generates the "pruned set" of OnlyOffice editor files that Twake Desktop NG downloads from the connected
-// platform's OnlyOffice server and caches for the local (offline) editor: src/office/onlyoffice/manifest.json.
+// platform's OnlyOffice server and caches for the local (offline) editor: src/office/engines/onlyoffice/manifest.json.
 // Fonts are not listed: they are taken from the server's AllFonts.js at download time.
 // Source: the file tree of a Document Server (the test stack's container by default), relative paths only.
 // A path missing on another server version is skipped at download time (404), and a file the editor asks for
@@ -12,7 +12,7 @@ import path from 'node:path';
 
 const container = process.argv[2] || 'tdesk-stack-onlyoffice-1';
 const ROOT = '/var/www/onlyoffice/documentserver';
-const out = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../src/office/onlyoffice/manifest.json');
+const out = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../src/office/engines/onlyoffice/manifest.json');
 const list = execFileSync('docker', ['exec', container, 'sh', '-c',
   `cd ${ROOT} && find web-apps sdkjs dictionaries/fr_FR dictionaries/en_US -type f -printf '%s %p\\n'`], { encoding: 'utf8', maxBuffer: 64 << 20 });
 const version = execFileSync('docker', ['exec', container, 'dpkg-query', '-W', '-f', '${Version}', 'onlyoffice-documentserver'], { encoding: 'utf8' }).trim();

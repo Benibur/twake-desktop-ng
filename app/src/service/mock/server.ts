@@ -10,6 +10,8 @@ import { RPC_ERRORS } from '../contract';
 import type { ActivityEntry, CachedFile, Conflict, PendingOp, ServiceEvent, ServiceSettings, SyncStatus, TreeNode } from '../contract';
 import { SCENARIOS, TREE, buildScenario } from './scenarios';
 import type { FolderSeed, ScenarioName } from './scenarios';
+import { relevance } from '../../shared/launcher';
+import type { SearchHit } from '../contract';
 
 class Fail extends Error { constructor(readonly code: number, msg: string) { super(msg); } }
 
@@ -105,7 +107,10 @@ export class MockService {
   }
 
   private emit(e: ServiceEvent) { this.subscribers.forEach(cb => cb(e)); }
-  private snapshot(): SyncStatus { return { ...this.status, at: now(), pending_ops: this.ops.length, conflicts: this.openConflicts().length }; }
+  private snapshot(): SyncStatus {
+    const failed = this.ops.filter(o => o.state === 'failed').length;
+    return { ...this.status, at: now(), pending_ops: this.ops.length - failed, conflicts: this.openConflicts().length, failed_ops: failed };
+  }
   private pushStatus() { this.emit({ type: 'status', status: this.snapshot() }); }
   private openConflicts() { return this.conflicts.filter(c => c.state === 'open'); }
 
@@ -127,7 +132,31 @@ export class MockService {
         if (typeof p.after_id === 'number') return this.activity.filter(a => a.id > (p.after_id as number)).slice(0, limit);
         return [...this.activity].reverse().slice(0, limit);
       }
-      case 'ops.list': return this.ops;
+      // Like twake-sync: the pending ops; with `all`, also the ones set aside (refused for good: `failed`).
+      case 'ops.list': return p.all ? this.ops : this.ops.filter(o => o.state !== 'failed');
+      case 'ops.retry': {
+        const ids = this.ops.filter(o => o.state === 'failed' && (p.id === undefined || o.id === p.id)).map(o => o.id);
+        // The mock server accepts them this time: sent at once.
+        for (const id of ids) {
+          const o = this.ops.find(x => x.id === id)!;
+          this.ops = this.ops.filter(x => x !== o);
+          this.addActivity(o.kind === 'upload' ? 'uploaded' : o.kind === 'move' ? 'moved' : 'uploaded', { path: o.item_path ?? '' });
+        }
+        this.pushStatus();
+        return { retried: ids.length };
+      }
+      case 'ops.revert': {
+        if (typeof p.id !== 'number') throw new Fail(RPC_ERRORS.INVALID_PARAMS, 'expected "id"');
+        const o = this.ops.find(x => x.id === p.id);
+        if (!o) throw new Fail(RPC_ERRORS.NOT_FOUND, 'no such op');
+        if (o.state !== 'failed') throw new Fail(RPC_ERRORS.SERVICE, 'op is not failed');
+        this.ops = this.ops.filter(x => x !== o);
+        const name = (o.item_path ?? '').split('/').pop() ?? '';
+        const recovered = o.kind === 'upload' ? `/Récupérés/${name}` : null;
+        this.addActivity('sync_reverted', { path: o.item_path ?? '', kind: o.kind, recovered_path: recovered });
+        this.pushStatus();
+        return { reverted: o.id, kind: o.kind, recovered_path: recovered };
+      }
       case 'conflicts.list': return p.all ? this.conflicts : this.openConflicts();
       case 'conflicts.resolve': {
         const c = this.conflicts.find(x => x.id === p.id);
@@ -199,6 +228,7 @@ export class MockService {
         if (!n) throw new Fail(RPC_ERRORS.NOT_FOUND, 'no such item');
         return n.children.filter(c => c.type === 'directory').map(c => toTreeNode(c));
       }
+      case 'search.names': return this.searchNames(p);
       case 'cache.list': return [...this.cache].sort((a, b) => b.size - a.size).slice(0, Number(p.limit ?? 20));
       case 'cache.evict': {
         const victims = this.cache.filter(c => !c.pinned && (p.all || c.path === p.path));
@@ -230,6 +260,33 @@ export class MockService {
       case '': throw new Fail(RPC_ERRORS.INVALID_REQUEST, 'invalid request: no method');
       default: throw new Fail(RPC_ERRORS.METHOD_NOT_FOUND, `method not found: ${method}`);
     }
+  }
+
+  /** `search.names` (launcher): same contract as twake-sync, over the mock tree. Local state: pinned below a pinned
+   *  folder, a pending and a conflicted file of the mockup, cached when in the cache list, else online only. */
+  private searchNames(p: Record<string, unknown>) {
+    const t0 = Date.now();
+    const q = String(p.q ?? ''), limit = Math.min(500, Number(p.limit ?? 50));
+    let pool: { n: Node; pinned: boolean }[] = [];
+    const walk = (n: Node, pinned: boolean) => { for (const c of n.children) { const pin = pinned || c.pinned; pool.push({ n: c, pinned: pin }); walk(c, pin); } };
+    if (typeof p.dir === 'string') {
+      const d = findNode(this.root, p.dir);
+      if (!d || d.type !== 'directory') throw new Fail(RPC_ERRORS.NOT_FOUND, 'no such folder');
+      const pinned = p.dir.split('/').filter(Boolean).some((_, i, a) => findNode(this.root, '/' + a.slice(0, i + 1).join('/'))?.pinned);
+      pool = d.children.map(c => ({ n: c, pinned: pinned || c.pinned }));
+    } else walk(this.root, false);
+    if (p.type) pool = pool.filter(x => x.n.type === p.type);
+    const scored = pool.flatMap(x => { const r = relevance(x.n.name, q); return r === null ? [] : [{ ...x, score: r }]; });
+    if (typeof p.dir === 'string' && !q) scored.sort((a, b) => Number(b.n.type === 'directory') - Number(a.n.type === 'directory') || a.n.name.localeCompare(b.n.name, 'fr'));
+    else scored.sort((a, b) => b.score - a.score || a.n.name.length - b.n.name.length);
+    const items: SearchHit[] = scored.slice(0, limit).map(({ n, pinned, score }) => {
+      const cached = this.cache.some(c => c.path === n.path);
+      const state = n.name === 'Plan de lancement.docx' ? 'pending' : n.name === 'Rétroplanning.xlsx' ? 'conflict' : pinned ? 'pinned' : cached ? 'cached' : 'online';
+      const parent = findNode(this.root, n.path.split('/').slice(0, -1).join('/') || '/');
+      return { id: n.id, path: n.path, name: n.name, type: n.type, size: n.size, mtime: now() - 3600, dir_id: parent?.id ?? null, mime: null,
+        state, pinned, available: n.type === 'file' && state !== 'online', score };
+    });
+    return { items, total: scored.length, indexed: pool.length, took_ms: Date.now() - t0 };
   }
 
   dispose() { this.timers.forEach(clearTimeout); this.subscribers.clear(); }

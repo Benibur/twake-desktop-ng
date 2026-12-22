@@ -8,8 +8,18 @@ type Fetch = typeof fetch;
 
 export const REDIRECT_URI = 'http://localhost/twake-desktop-ng/oauth/callback';
 export const SOFTWARE_ID = 'github.com/Benibur/twake-desktop-ng';
-/** Files (sync), settings (quota, public name), apps (Applications Twake). */
-export const SCOPE = 'io.cozy.files io.cozy.settings:GET io.cozy.apps:GET';
+/** Full scope (`*`, ADR 025, option A chosen by Ben on 2026-12-22): besides the sync (files), the quota and the list of
+ *  applications, it lets the device mint single-use session codes (`POST /auth/session_code`) so that the Twake
+ *  applications open already signed in, in our windows and in the browser. cozy-stack asks the user once to confirm
+ *  it with a 6-digit code sent by e-mail (client not certified as "flagship"), on the authorize page itself. */
+export const SCOPE = '*';
+/** Scope requested before ADR 025 (installs made before 2026-12-22): sync, quota, applications. No session codes. */
+export const LEGACY_SCOPE = 'io.cozy.files io.cozy.settings:GET io.cozy.apps:GET';
+
+/** True when a token of this scope can mint session codes (maximal permission set). */
+export function hasFullScope(scope: string | undefined | null): boolean {
+  return (scope ?? '').trim() === '*';
+}
 
 /** "ben.twake.app", "https://ben.twake.app/drive" -> "https://ben.twake.app"; "ben" -> "https://ben.twake.app". */
 export function normalizeAddress(input: string): string | null {
@@ -117,4 +127,61 @@ export async function revokeClient(url: string, clientId: string, registrationTo
     method: 'DELETE', headers: { Authorization: `Bearer ${registrationToken}` },
   });
   if (!r.ok && r.status !== 404) throw new Error(`Révocation refusée (${r.status})`);
+}
+
+// ---------------------------------------------------------------- session codes (ADR 025)
+/** Why no session code could be made: `scope` = the device token is not of full scope (install made before ADR 025,
+ *  re-authorization needed); `refused` = the space refused it (other 4xx); `network` / `server` = try again later. */
+export type SessionCodeFailure = 'scope' | 'refused' | 'network' | 'server';
+export class SessionCodeError extends Error {
+  constructor(readonly reason: SessionCodeFailure, message: string) { super(message); }
+}
+
+/** Single-use code that opens a web session of the space (`POST /auth/session_code` with the device token, valid one
+ *  minute, cleared at first use). Never logged, never stored: it goes only into the URL that is opened. */
+export async function createSessionCode(url: string, accessToken: string, fetchImpl: Fetch = fetch): Promise<string> {
+  let r: Response;
+  try {
+    r = await fetchImpl(`${url}/auth/session_code`, {
+      method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }, signal: AbortSignal.timeout(10_000),
+    });
+  } catch (e) { throw new SessionCodeError('network', `session code: ${(e as Error).message}`); }
+  if (r.status >= 500 || r.status === 429) throw new SessionCodeError('server', `session code refused (${r.status})`);
+  // 401: a token without the maximal permission set (or a client not certified): re-authorization needed. A 403 is
+  // the passphrase variant asking for 2FA: never expected with a token.
+  if (r.status === 401 || r.status === 403) throw new SessionCodeError('scope', `session code refused (${r.status})`);
+  if (!r.ok) throw new SessionCodeError('refused', `session code refused (${r.status})`);
+  const j = (await r.json().catch(() => ({}))) as { session_code?: string };
+  if (!j.session_code) throw new SessionCodeError('refused', 'session code: empty answer');
+  return j.session_code;
+}
+
+/** `url` with `session_code=<code>` added to its query (the fragment — Twake apps route with it — is kept). */
+export function withSessionCode(url: string, code: string): string {
+  const u = new URL(url);
+  u.searchParams.set('session_code', code);
+  return u.toString();
+}
+
+/** `url` without its session code: what may be logged, recorded or shown. */
+export function stripSessionCode(url: string): string {
+  if (!url.includes('session_code')) return url;
+  try {
+    const u = new URL(url);
+    if (!u.searchParams.has('session_code')) return url;
+    u.searchParams.delete('session_code');
+    return u.toString();
+  } catch { return url.replace(/([?&])session_code=[^&#]*&?/, '$1').replace(/[?&](#|$)/, '$1'); }
+}
+
+/** The login page of the space a Twake application was sent to (lost or expired web session): the application address
+ *  it should come back to, or null when `target` is not such a page. Only addresses of the space's applications are
+ *  returned (`isAppUrl`), never another site. */
+export function loginRedirectTarget(target: string, spaceOrigin: string, isAppUrl: (u: string) => boolean): string | null {
+  let u: URL;
+  try { u = new URL(target); } catch { return null; }
+  if (`${u.protocol}//${u.host}` !== spaceOrigin || u.pathname !== '/auth/login') return null;
+  const back = u.searchParams.get('redirect');
+  if (!back) return null;
+  try { return new URL(back).protocol === 'https:' && isAppUrl(back) ? back : null; } catch { return null; }
 }

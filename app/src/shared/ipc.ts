@@ -2,8 +2,9 @@
 import type { Conflict, MethodName, ParamsOf, ResultOf, ServiceEvent, SyncStatus } from '../service/contract';
 
 // 'main': the main window ("Ouvrir Twake Desktop": state, shortcuts, Twake apps, activity), always reopenable.
-export type ViewName = 'main' | 'wizard' | 'panel' | 'activity' | 'preferences' | 'conflict';
-export type PrefsTab = 'offline' | 'cache' | 'net' | 'account' | 'adv';
+// 'launcher': the launcher of the global shortcut (frameless, created hidden at start, src/main/launcher.ts).
+export type ViewName = 'main' | 'wizard' | 'panel' | 'activity' | 'preferences' | 'conflict' | 'launcher';
+export type PrefsTab = 'offline' | 'cache' | 'net' | 'account' | 'launcher' | 'adv';
 
 export interface Account {
   url: string;
@@ -28,7 +29,16 @@ export interface UiConfig {
   officeCollaborative: boolean;
   updateChannel: 'test' | 'stable';
   logLevel: 'normal' | 'debug';
+  /** Launcher shortcut (Electron accelerator); '' = default of the OS (src/shared/launcher.ts). */
+  launcherShortcut: string;
+  launcherEnabled: boolean;
+  /** The re-authorization for the automatic sign-in of the applications was offered once (ADR 025). */
+  autoLoginOffered?: boolean;
 }
+
+/** Automatic sign-in of the Twake applications (ADR 025): `full` = session codes available; `needs-reauth` = the
+ *  device token has the narrower scope of an install made before ADR 025; `unknown` = no account or not known yet. */
+export type AutoLoginState = 'full' | 'needs-reauth' | 'unknown';
 
 export interface UiState {
   status: SyncStatus | null;
@@ -41,8 +51,9 @@ export interface UiState {
   serviceDescription: string;
   keyringBackend: string;
   hostname: string;
-  /** Window arguments (e.g. preferences tab, conflict id). */
+  /** Window arguments (e.g. preferences tab, conflict id, wizard `mode: reauth`). */
   args: Record<string, string>;
+  autoLogin?: AutoLoginState;
 }
 
 /** A Twake application installed on the user's space (GET /apps/), for the launcher of the main window. */
@@ -59,10 +70,42 @@ export type UiAction =
   | { type: 'open-prefs'; tab?: PrefsTab } | { type: 'open-conflicts'; id?: number } | { type: 'open-activity' }
   | { type: 'close' } | { type: 'restart-service' } | { type: 'open-logs' } | { type: 'diagnostic' }
   | { type: 'open-path'; path: string } | { type: 'open-url'; url: string } | { type: 'logout' } | { type: 'quit' }
-  | { type: 'open-main' } | { type: 'open-app'; slug: string };
+  | { type: 'open-main' } | { type: 'open-app'; slug: string } | { type: 'open-launcher' } | { type: 'reauthorize' };
+
+/** What the launcher asks the main process to open (src/main/launcher.ts). */
+export type LauncherRun =
+  | { type: 'open'; kind: 'file' | 'folder'; path: string; localPath?: string | null }
+  | { type: 'reveal'; path: string; localPath?: string | null }
+  | { type: 'drive-web'; dirId?: string | null }
+  | { type: 'app'; slug: string; browser?: boolean }
+  | { type: 'command'; id: string }
+  | { type: 'new-document'; dir: string; ext: 'docx' | 'xlsx' | 'pptx'; name: string };
+
+/** How the launcher's global shortcut works in this session (Preferences › Lanceur). */
+export interface LauncherShortcut {
+  /** global: Electron globalShortcut (Windows, macOS, X11); portal: GlobalShortcuts portal (Wayland); gnome: GNOME
+   *  custom shortcut running `--launcher` (Wayland fallback); none. */
+  method: 'global' | 'portal' | 'gnome' | 'none';
+  /** Accelerator in use (Electron syntax), null when none works. */
+  accelerator: string | null;
+  ok: boolean;
+  /** Keys as shown (the portal may report the trigger chosen by the user). */
+  keys: string | null;
+  error?: string;
+  note?: string;
+  /** Command bound by the Wayland fallback. */
+  command?: string;
+  gnome?: { available: boolean; installed: boolean; accelerator: string | null; free?: string | null; conflicts?: Record<string, string> };
+}
+
+
+/** Page shown in the wizard's embedded authorization view. `email-code`: cozy-stack asks for the 6-digit code sent by
+ *  e-mail that confirms the full scope (ADR 025). */
+export type WizardStage = 'login' | 'email-code' | 'consent' | 'other';
 
 export type WizardEvent =
   | { type: 'auth-url'; url: string }
+  | { type: 'auth-stage'; stage: WizardStage }
   | { type: 'auth-done'; account: Account }
   | { type: 'auth-error'; message: string };
 
@@ -83,9 +126,25 @@ export interface TwakeBridge {
   netCheck(): Promise<NetCheck>;
   /** Twake applications of the connected space (launcher of the main window). */
   apps(): Promise<AppsList>;
+  launcher: {
+    /** The window is being shown (reset, focus the field; `query`: text to start with). */
+    onShow(cb: (e: { query: string; source: string }) => void): () => void;
+    onHidden(cb: () => void): () => void;
+    /** First frame painted after a show: the main process measures the delay. */
+    shown(): Promise<number>;
+    hide(): Promise<void>;
+    history(): Promise<import('./launcher').UsageHistory>;
+    use(key: string, info: Omit<import('./launcher').UsageEntry, 'n' | 'last'>, query: string): Promise<import('./launcher').UsageHistory>;
+    run(r: LauncherRun): Promise<string | null>;
+    shortcut(): Promise<LauncherShortcut>;
+    setShortcut(accelerator: string): Promise<LauncherShortcut>;
+    gnome(install: boolean): Promise<LauncherShortcut>;
+    onShortcut(cb: (s: LauncherShortcut) => void): () => void;
+  };
   wizard: {
     checkAddress(address: string): Promise<AddressCheck>;
-    startAuth(url: string, bounds: Bounds): Promise<void>;
+    /** `reauth`: new authorization of the connected device (same client, full scope, ADR 025). */
+    startAuth(url: string, bounds: Bounds, reauth?: boolean): Promise<void>;
     setAuthBounds(bounds: Bounds): Promise<void>;
     cancelAuth(): Promise<void>;
     systemChecks(): Promise<SystemChecks>;
@@ -116,4 +175,15 @@ export const IPC = {
   wizStartService: 'tdesk:wiz-start-service',
   wizFinish: 'tdesk:wiz-finish',
   wizEvent: 'tdesk:wiz-event',
+  launcherShow: 'tdesk:launcher-show',
+  launcherHidden: 'tdesk:launcher-hidden',
+  launcherShown: 'tdesk:launcher-shown',
+  launcherHide: 'tdesk:launcher-hide',
+  launcherHistory: 'tdesk:launcher-history',
+  launcherUse: 'tdesk:launcher-use',
+  launcherRun: 'tdesk:launcher-run',
+  launcherShortcut: 'tdesk:launcher-shortcut',
+  launcherSetShortcut: 'tdesk:launcher-set-shortcut',
+  launcherGnome: 'tdesk:launcher-gnome',
+  launcherShortcutChanged: 'tdesk:launcher-shortcut-changed',
 } as const;

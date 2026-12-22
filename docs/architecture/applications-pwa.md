@@ -19,7 +19,7 @@ hypothèse que le prototype doit confirmer.
 |---|---|
 | Fenêtres | Une `BrowserWindow` par application, sur l'adresse web de l'application (`https://ben-drive.twake.app/`), sans barre d'adresse, avec Précédent, Recharger, un menu et le domaine dans le titre. Rien de Twake Desktop NG n'est exposé au contenu web (pas d'IPC). |
 | Session | **Une partition persistante unique** (`persist:twake-apps`) pour toutes les applications Twake, distincte des fenêtres de Twake Desktop NG, de l'éditeur Office et de l'assistant. |
-| Connexion | **Garder la session web ouverte pendant l'assistant** : la page de connexion de l'étape OAuth est chargée dans la partition des applications (aujourd'hui en mémoire) ; le cookie de session, valable tant qu'il sert au moins une fois tous les 30 jours, ouvre ensuite toutes les applications sans second login. Les applications gardent leur **propre jeton** (injecté par la plateforme dans leur page) ; le jeton OAuth de l'appareil ne leur est jamais donné. |
+| Connexion | (2026-12-22, ADR 025 : **codes de session** fabriqués avec le jeton de l'appareil de portée `*`, voir § 3.3 ; ce qui suit reste le repli) **Garder la session web ouverte pendant l'assistant** : la page de connexion de l'étape OAuth est chargée dans la partition des applications (aujourd'hui en mémoire) ; le cookie de session, valable tant qu'il sert au moins une fois tous les 30 jours, ouvre ensuite toutes les applications sans second login. Les applications gardent leur **propre jeton** (injecté par la plateforme dans leur page) ; le jeton OAuth de l'appareil ne leur est jamais donné. |
 | Liens | Lien vers une autre application Twake de l'espace → sa fenêtre ; pages de connexion de l'espace → même fenêtre ; tout le reste → navigateur par défaut. Les *intents* (iframes d'autres applications) fonctionnent tels quels. |
 | Lanceur | Liste des applications installées (`GET /apps/`, déjà autorisé au jeton de l'appareil), icônes mises en cache ; épinglage dans l'OS (raccourci Windows, `.desktop` Linux, Dock macOS à vérifier). |
 | Drive hors ligne | **Option C : la fenêtre Drive charge l'application web Twake Drive inchangée, et Twake Desktop NG intercepte ses requêtes (`protocol.handle('https')` sur sa partition)** : en ligne, tout passe au serveur ; hors ligne, les réponses viennent du service de synchronisation (SQLite, cache de contenu) et d'un cache des dernières réponses. **Vérifié en Electron 45, sans aucun réseau : Drive inchangé affiche son arborescence à partir de réponses locales.** |
@@ -174,7 +174,17 @@ L'interception de l'option C n'est installée **que sur `persist:twake-apps`**.
 | S2. Code de session à partir du jeton de l'appareil | Comme l'application mobile : `POST /auth/session_code`, puis `?session_code=` dans l'adresse | Jamais de page de connexion | Exige un jeton de **portée maximale** d'un client **certifié** : certification par code e-mail, et un jeton qui peut tout faire stocké sur le poste. Refusé aujourd'hui [vérifié : 401] |
 | S3. Connexion séparée dans la première fenêtre | Rien de spécial | Simple | Second login : contraire à la maquette |
 
-**Proposé : S1.** Conséquences : « Déconnecter cet appareil » supprime aussi la session web
+**Mise à jour du 2026-12-22 : Ben a choisi la connexion automatique (point d'étape P1 = option A, ADR 025).** S2 est
+réalisé sans changement côté serveur : l'assistant demande la portée `*`, confirmée une fois par le code à 6 chiffres
+reçu par e-mail (le client devient « certifié ») ; un code de session est fabriqué avec le jeton de l'appareil avant
+d'ouvrir une application sans session web dans la partition, ou dans le navigateur, et quand une fenêtre est renvoyée
+vers la page de connexion (session perdue). S1 reste en place (la page de connexion de l'assistant est toujours dans la
+partition) et sert de repli aux installations antérieures tant qu'elles n'ont pas été réautorisées (Préférences ›
+Compte). Vérifié (`bin/e2e app`, `bin/e2e apps`, scénario `autologin`) : Drive s'ouvre sans page de connexion depuis une
+partition vide, après un redémarrage, après une session terminée côté serveur ; le code donné au navigateur ouvre une
+session une seule fois ; aucun code dans les journaux.
+
+Texte d'origine — **Proposé : S1.** Conséquences : « Déconnecter cet appareil » supprime aussi la session web
 (`DELETE /auth/login` avec le cookie) et vide la partition (`clearStorageData`) ; si la session a expiré, la
 fenêtre montre la page de connexion de l'espace, et la connexion faite là profite à toutes les fenêtres.
 **Évolution à proposer à la plateforme** (comme l'API des sessions OnlyOffice) : autoriser un client

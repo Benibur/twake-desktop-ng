@@ -22,6 +22,10 @@
 //              200 MB upload on the server (md5), deleted file gone from Drive
 //   cold       Drive never opened on this computer (copies removed, web session kept): background prefetch (package
 //              of the current Drive version + hidden visit), real cut, Drive opens offline (folders, Récents, PDF)
+//   autologin  (ADR 025) full-scope account of alice (token-full.json, made on the host with the e-mail code read in
+//              Mailpit): empty partition → Drive opens signed in by a session code (no login page), after a restart
+//              too; session ended on the server (cookie kept) → restored silently; « browser » open (simulated): the
+//              address carries a single-use code that opens a session once; no code in the app's logs
 // Screenshots: $OUT/screenshots/12-*.png       Report: $OUT/report-apps.md
 import { _electron as electron } from '@playwright/test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -33,7 +37,7 @@ const OUT = process.env.OUT || '/out';
 const SHOTS = path.join(OUT, 'screenshots');
 const LOGS = path.join(OUT, 'logs');
 for (const d of [SHOTS, LOGS]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); }
-const ONLY = (process.env.ONLY || 'launcher,online,views,offline,writes,back,cold').split(',').filter(Boolean);
+const ONLY = (process.env.ONLY || 'launcher,online,views,offline,writes,back,cold,autologin').split(',').filter(Boolean);
 const TOKEN = path.join(OUT, 'token.json');
 const tok = JSON.parse(fs.readFileSync(TOKEN, 'utf8'));
 const INSTANCE = tok.instance; // https://alice.cozy.tdesk.dev.sonadresse.com
@@ -84,13 +88,15 @@ function startMount() {
 
 // ---------------------------------------------------------------- app
 let app = null;
-async function launch(label, fresh = false) {
-  if (fresh) fs.rmSync(USER_DATA, { recursive: true, force: true });
+let appUserData = USER_DATA;
+async function launch(label, fresh = false, { userData = USER_DATA, token = TOKEN } = {}) {
+  if (fresh) fs.rmSync(userData, { recursive: true, force: true });
+  appUserData = userData;
   app = await electron.launch({
     executablePath: path.resolve('node_modules/electron/dist/electron'), args: ['--no-sandbox', '.'],
-    env: { ...process.env, TDESK_TEST: '1', TDESK_USER_DATA: USER_DATA, TDESK_SERVICE: `socket:${SOCK}`, TDESK_OPEN: 'main',
+    env: { ...process.env, TDESK_TEST: '1', TDESK_USER_DATA: userData, TDESK_SERVICE: `socket:${SOCK}`, TDESK_OPEN: 'main',
       TDESK_TEST_ACCOUNT: JSON.stringify({ url: INSTANCE, name: 'Alice', deviceName: 'Twake Desktop NG (e2e apps)' }),
-      TDESK_TEST_TOKEN_FILE: TOKEN, TDESK_MOUNT_POINT: MNT },
+      TDESK_TEST_TOKEN_FILE: token, TDESK_MOUNT_POINT: MNT },
   });
   app.label = label;
   app.startedAt = new Date().toISOString();
@@ -101,14 +107,14 @@ async function launch(label, fresh = false) {
 }
 async function closeApp() {
   if (!app) return;
-  try { fs.copyFileSync(path.join(USER_DATA, 'logs', 'app.jsonl'), path.join(LOGS, `${app.label}.app.jsonl`)); } catch { /* none */ }
+  try { fs.copyFileSync(path.join(appUserData, 'logs', 'app.jsonl'), path.join(LOGS, `${app.label}.app.jsonl`)); } catch { /* none */ }
   const done = app.close().then(() => true, () => true);
   if (!(await Promise.race([done, sleep(8000).then(() => false)]))) { try { app.process().kill('SIGKILL'); } catch { /* gone */ } }
   app = null;
 }
 const hook = (fn, ...args) => app.evaluate((_e, [f, a]) => globalThis.__tdesk[f](...a), [fn, args]);
 const apps = (fn, ...args) => app.evaluate((_e, [f, a]) => globalThis.__tdesk.apps[f](...a), [fn, args]);
-const appLog = () => { try { return fs.readFileSync(path.join(USER_DATA, 'logs', 'app.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(e => e.ts >= app.startedAt); } catch { return []; } };
+const appLog = () => { try { return fs.readFileSync(path.join(appUserData, 'logs', 'app.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(e => e.ts >= app.startedAt); } catch { return []; } };
 const exec = (slug, js) => apps('exec', slug, js);
 const win = async slug => (await apps('state')).windows.find(w => w.slug === slug);
 
@@ -873,7 +879,63 @@ async function scCold() {
   await waitFor(async () => !(await apps('state')).offline, 40000, 200);
 }
 
-const SC = { launcher: scLauncher, online: scOnline, views: scViews, offline: scOffline, writes: scWrites, back: scBack, cold: scCold };
+/** ADR 025: the Twake applications open signed in with single-use session codes minted with the device token. */
+async function scAutologin() {
+  const FULL = path.join(OUT, 'token-full.json');
+  if (!fs.existsSync(FULL)) { check('Compte de portée complète d\'alice fourni (token-full.json)', false, 'absent : voir le journal de bin/e2e apps'); return; }
+  const full = JSON.parse(fs.readFileSync(FULL, 'utf8'));
+  check('Compte de portée complète d\'alice obtenu (code reçu par e-mail lu dans Mailpit)', full.scope === '*', `portée ${full.scope}`);
+  await closeApp();
+  if (!networkUp()) restoreNetwork();
+  const UD = '/tmp/apps-ud-autologin';
+  await launch('autologin-1', true, { userData: UD, token: FULL });
+  check('Connexion automatique disponible (jeton de portée complète)', (await hook('autoLogin')) === 'full');
+  check('Partition vide au départ : aucune session web', !(await apps('hasWebSession')));
+  // Drive from an empty partition: never the login page.
+  const seen = new Set();
+  await hook('openApp', 'drive');
+  const opened = await waitFor(async () => { const w = await win('drive'); if (w) seen.add(new URL(w.url || 'about:blank').pathname); return w && w.url.startsWith(APP('drive')) && (await text('drive')).includes('Mon Drive'); }, 40000, 200);
+  const codes = appLog().filter(e => e.event === 'session-code');
+  check('Drive s\'ouvre connecté par un code de session, sans page de connexion', !!opened && codes.length >= 1 && ![...seen].includes('/auth/login'),
+    `${codes.length} code(s) ; chemins vus : ${[...seen].join(' ')}`);
+  check('L\'adresse de la fenêtre ne garde pas le code', !(await win('drive')).url.includes('session_code'), (await win('drive')).url.split('#')[0]);
+  const cookies = (await apps('cookies')).filter(c => c.name.startsWith('sess-'));
+  check('Session web posée dans la partition (cookie de session)', cookies.length === 1, JSON.stringify(cookies));
+  await shot('drive', '12-apps-15-connexion-automatique.png');
+  // Session ended on the server, its cookie kept: the redirect to the login page is replaced by a fresh code.
+  const ex = await apps('expireSession', 'drive');
+  check('Session web terminée côté serveur (cookie gardé)', ex.status === 204 && ex.kept === 1, JSON.stringify(ex));
+  const before = appLog().filter(e => e.event === 'app-session-restored').length;
+  await apps('close', 'drive');
+  await hook('openApp', 'drive');
+  const restored = await waitFor(async () => appLog().filter(e => e.event === 'app-session-restored').length > before && (await text('drive')).includes('Mon Drive'), 40000, 250);
+  check('Session perdue : rétablie sans page de connexion (nouveau code)', !!restored, `${appLog().filter(e => e.event === 'app-session-restored').length - before} rétablissement(s)`);
+  // Browser (simulated): the address carries a single-use code.
+  await hook('openUrl', APP('drive'));
+  const ext = (await hook('externalOpened')).pop() ?? '';
+  const code = new URL(ext || 'https://x/').searchParams.get('session_code');
+  check('« Ouvrir dans le navigateur » : adresse de Drive avec un code de session', !!code && ext.startsWith(APP('drive')), ext.replace(/session_code=[^&#]+/, 'session_code=…'));
+  const r1 = code ? await fetch(ext, { redirect: 'manual' }) : null;
+  const sess = (r1?.headers.getSetCookie?.() ?? []).some(c => c.startsWith('sess-'));
+  const r2 = code ? await fetch(ext, { redirect: 'manual' }) : null;
+  check('Navigateur simulé : le code ouvre une session une seule fois', r1?.status === 303 && sess && r2?.status === 302 && (r2.headers.get('location') ?? '').includes('/auth/login'),
+    `1er : ${r1?.status} ${sess ? 'cookie sess-' : 'sans cookie'} ; 2e : ${r2?.status}`);
+  // Restart: same partition (cookie persisted or not, the application opens signed in).
+  await closeApp();
+  await launch('autologin-2', false, { userData: UD, token: FULL });
+  const persisted = await apps('hasWebSession');
+  const n0 = appLog().filter(e => e.event === 'session-code').length;
+  await hook('openApp', 'drive');
+  const again = await waitFor(async () => (await text('drive')).includes('Mon Drive') && !(await win('drive')).url.includes('/auth/login'), 40000, 250);
+  check('Après un redémarrage : Drive s\'ouvre connecté', !!again, persisted ? 'cookie de session gardé par la partition' : `cookie perdu au redémarrage : ${appLog().filter(e => e.event === 'session-code').length - n0} nouveau(x) code(s)`);
+  metrics.autologin = { sessionCookiePersisted: persisted };
+  // Never a code in the logs.
+  const logs = fs.readFileSync(path.join(UD, 'logs', 'app.jsonl'), 'utf8');
+  check('Aucun code de session dans les journaux de l\'application', !/session_code=[A-Za-z0-9]/.test(logs) && !(code && logs.includes(code)));
+  await closeApp();
+}
+
+const SC = { launcher: scLauncher, online: scOnline, views: scViews, offline: scOffline, writes: scWrites, back: scBack, cold: scCold, autologin: scAutologin };
 for (const name of ONLY) {
   cur = name;
   console.log(`\n# ${name}`);

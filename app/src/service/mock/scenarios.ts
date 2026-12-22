@@ -2,7 +2,7 @@
 // and on the "small" dataset of the test stack.
 import type { ActivityEntry, Conflict, PendingOp, SyncStatus } from '../contract';
 
-export const SCENARIOS = ['up_to_date', 'syncing', 'offline', 'conflict', 'error', 'paused', 'starting'] as const;
+export const SCENARIOS = ['up_to_date', 'syncing', 'offline', 'conflict', 'error', 'paused', 'starting', 'refused'] as const;
 export type ScenarioName = (typeof SCENARIOS)[number];
 
 const MB = 1024 * 1024;
@@ -12,14 +12,14 @@ export interface FolderSeed { name: string; size: number; children?: FolderSeed[
 
 /** Drive tree (folders with sizes) used by tree.list and the pinning screens. */
 export const TREE: FolderSeed[] = [
-  { name: 'Administratif', size: 1.2 * GB, files: [{ name: 'Facture-2026-11.pdf', size: 210 * 1024 }] },
-  { name: 'Documents', size: 3.4 * GB, files: [{ name: 'Rapport annuel 2025.pdf', size: 48 * MB }] },
+  { name: 'Administratif', size: 1.2 * GB, files: [{ name: 'Facture-2026-11.pdf', size: 210 * 1024 }, { name: 'Budget prévisionnel signé.pdf', size: 320 * 1024 }, { name: 'Plan de communication.pdf', size: 1.4 * MB }] },
+  { name: 'Documents', size: 3.4 * GB, files: [{ name: 'Rapport annuel 2025.pdf', size: 48 * MB }, { name: 'Revue budgétaire T3.pptx', size: 2.1 * MB }, { name: 'Été 2026 — notes.md', size: 4 * 1024 }] },
   { name: 'Photos', size: 38.9 * GB, children: [{ name: '2026', size: 38.9 * GB }] },
   {
     name: 'Projets', size: 4.1 * GB, children: [
       { name: 'Lancement 2027', size: 620 * MB, files: [
         { name: 'Plan de lancement.docx', size: 84 * 1024 }, { name: 'Budget 2027.xlsx', size: 51 * 1024 },
-        { name: 'Présentation comité.pptx', size: 7.8 * MB }] },
+        { name: 'Présentation comité.pptx', size: 7.8 * MB }, { name: 'Rétroplanning.xlsx', size: 38 * 1024 }, { name: 'Consignes.md', size: 2 * 1024 }] },
       { name: 'Archives', size: 3.5 * GB },
     ],
   },
@@ -117,6 +117,22 @@ export function buildScenario(name: ScenarioName, now: number): ScenarioData {
         ],
         ops: [op(61, '/Photos/2026/Vacances-2026-0412.mov', { kind: 'download' })], conflicts: [],
       };
+    case 'refused': {
+      // Changes refused for good by the server (P26): read-only shared folder, destination gone, refused name.
+      const ops = [
+        op(81, '/Partagés avec moi/Compta 2027/Budget révisé.xlsx', { state: 'failed', attempts: 1, last_error: 'HTTP 403: {"errors":[{"status":"403","title":"Forbidden"}]}', revertible: true }),
+        op(82, '/Projets/Archives 2025/Compte rendu.md', { kind: 'move', state: 'failed', attempts: 1, last_error: '404: item or destination not found on the server', revertible: true }),
+        op(83, '/Documents/Notes:réunion?.txt', { state: 'failed', attempts: 1, last_error: 'HTTP 422: {"errors":[{"status":"422","title":"Unprocessable Entity","detail":"Invalid file name"}]}', revertible: true }),
+      ];
+      return {
+        status: { ...base, failed_ops: ops.length },
+        activity: [
+          ...ops.map((o, i) => ({ at: min(10 + i), kind: 'sync_error', data: { path: o.item_path ?? '', kind: o.kind, error: o.last_error ?? '' } })),
+          ...okActivity.slice(0, 2),
+        ],
+        ops, conflicts: [],
+      };
+    }
     case 'paused':
       return {
         status: { ...base, state: 'paused', paused: true, pending_ops: 2, paused_until: now + 112 * 60 },

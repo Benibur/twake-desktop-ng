@@ -1,3 +1,4 @@
+
 # Point d'étape — 2026-12-17
 
 _Fichier de travail entre Ben et Claude (session principale « twake-desktop »). Partie 1 : ce qui a été fait depuis
@@ -170,7 +171,7 @@ agents sont reportés (P38-P40). Spécification du chiffrement mise à jour (P19
 son empreinte sha512, sa notice de licence et l'adresse des sources (`infra/x2t-wasm`, `infra/fonts`). La CI GitHub et
 `bin/build` les téléchargent et vérifient l'empreinte. Autres possibilités : `builds.tdesk` (derrière Authelia : la CI
 ne peut pas y accéder) ou `updates.tdesk` (jeton : il faudrait le donner à la CI comme secret GitHub).
-Réponse :
+Réponse : ok
 
 **P3 — Renommage hors ligne.** Non, rien à voir avec le dossier Twake Drive ni l'explorateur : là, tout reste
 modifiable hors ligne et part au retour du réseau. La question ne concerne que la **fenêtre Drive (web) hors ligne** :
@@ -178,37 +179,37 @@ quand on y renomme un fichier, Drive envoie tout le document (tous ses attributs
 le dossier via le dossier Twake Drive. Si la même requête changeait en plus un autre attribut que nous ne savons pas
 appliquer hors ligne (ex. favori), je propose de refuser cette requête-là (message « disponible au retour du réseau »)
 plutôt que d'appliquer le nom et de perdre l'autre changement sans le dire. Cas jamais observé.
-Réponse :
+Réponse : ha, oui, l'app drive ouverte dans un browser (et non en tant qu'app du desktop) ne peut pas modifier les fichiers en mode hors ligne.
 
 **P6 — Vue « Partages » de la fenêtre Drive hors ligne.** Hors ligne, les listes « Partagés avec moi » / « Partagés
 par moi » de Drive viennent de la dernière réponse vue en ligne, car le service ne connaît pas les membres ni les
 droits des partages. Conséquence : un partage reçu pendant qu'on est hors ligne n'y apparaît qu'au retour du réseau
 (les fichiers, eux, sont bien dans le dossier Twake Drive). Alternative : fabriquer une liste partielle depuis le
 service (sans membres ni droits). Recommandation : dernière liste vue en ligne.
-Réponse :
+Réponse : je commence à comprendre, mais que veux tu dire par "le service ne connaît pas les membres ni les droits des partages." reformule moi l'ensemble de la question.
 
 **P8 — Vignettes dans la fenêtre Drive hors ligne.** En mode grille, Drive affiche des aperçus. Hors ligne : les
 aperçus vus en ligne restent ; pour une image présente sur le poste, l'aperçu est fabriqué sur place ; pour un PDF ou
 une vidéo jamais vus en ligne, on affiche l'icône de son type (fabriquer l'aperçu demanderait un moteur PDF et vidéo
 dans l'application). Recommandation : l'icône suffit.
-Réponse :
+Réponse : l'icone suffit
 
 **P9 — Mise à jour de la base locale.** À l'installation de cette version, la base locale du service gagne de
 nouvelles informations (favoris, références). Pour les remplir, le service relit **une fois** tout l'historique des
 changements du serveur (métadonnées seulement, aucun contenu retéléchargé), en tâche de fond : quelques minutes pour
 100 000 éléments, synchro normale pendant ce temps. Alternative : remplir au fil des changements (les favoris
 anciens n'apparaîtraient hors ligne qu'après avoir été touchés). Recommandation : relecture unique.
-Réponse :
+Réponse : relecture unique en effet
 
 **P10 — Erreur serveur qui ne cesse pas.** Exemple réel : un nom de fichier trop long pour le stockage du serveur
 fait répondre « erreur 500 » à chaque essai. Aujourd'hui le service réessaie indéfiniment (toutes les 10 min au
 plus) et affiche « Serveur Twake indisponible », ce qui est faux pour tout le reste. Proposition : au bout de 24 h
 d'échecs sur **une même modification**, la classer « refusée par le serveur » : elle apparaît dans la liste des
 modifications refusées (P26) avec « Réessayer », les autres modifications continuent, l'état redevient normal.
-Réponse :
+Réponse : Ok pour ta proposition. 
 
 **P14-P18 (index plein texte)** : non remplies. « ok » valide les cinq recommandations du § 2.3.
-Réponse :
+Réponse : ok, peux tu me dire quelle moteur d'indexation tu comptes utiliser ? est ce un index qui serait partageable avec un autre terminal, par ex u mobile, pour qu'il puisse faire une recherche plein texte sans avoir eu à calculer l'index ? est il possible de synchroniser efficacement des index ? ou de les mirorrer ?
 
 **P37 — Reprendre la home web de la stack : jouable ?** Oui : la home est une application Twake installée sur
 l'espace (`home`), comme Drive ; elle s'ouvre déjà dans sa fenêtre depuis le lanceur d'applications. Proposition :
@@ -216,7 +217,7 @@ en faire l'**accueil** de Twake Desktop NG — « Ouvrir Twake » (menu de l'ic�
 barre des tâches / le dock ouvrent la fenêtre « Accueil » (home web) ; la fenêtre actuelle (état de la synchro,
 activité, préférences) reste accessible depuis le menu de l'icône. Hors ligne, la home n'a pas de mode hors ligne :
 message « disponible au retour du réseau » avec un accès à la fenêtre Drive.
-Réponse :
+Réponse : ok, mais pour le hors ligne, en quoi en a t elle besoin puisque tu peux intercepter toutes ces requêtes vers le serveur et y répondre avec des données locales. 
 
 **Lanceur v1** (ta demande ; maquette page 10, `ux/accueil-et-assistant-ia.md` § 3). Périmètre proposé, **sans IA**
 (P38 reporté) : raccourci global, champ unique qui complète au fil de la frappe ; résultats : dossiers et fichiers
@@ -226,4 +227,98 @@ et commandes) ; aperçu à droite (emplacement, état, actions). Plus tard : `#`
 contenu (après l'index plein texte), assistant.
 - **Raccourci par défaut sous Windows** : Alt Espace est déjà pris (menu de fenêtre, PowerToys Run). Proposition :
   **Ctrl Alt Espace** sous Windows, Super Espace sous Linux (réglable, avec détection de conflit).
+Réponse : ok
+## 4. Réponses à tes questions du 2026-12-22 (second passage)
+
+**P2 — fait.** Publiées le 2026-12-22 (pré-versions) :
+`https://github.com/Benibur/twake-desktop-ng/releases/tag/x2t-v10.0.0.169%2Btdesk1` et
+`https://github.com/Benibur/twake-desktop-ng/releases/tag/fonts-v1%2Boo10.0.0.169`. Téléchargement vérifié (empreintes
+sha512 identiques). L'application utilise désormais notre x2t ; l'installateur Windows de la CI embarque les polices
+libres.
+
+**P3 — précision.** Pas tout à fait : dans un **navigateur ordinaire**, Drive ne marche pas du tout hors ligne (rien à
+faire de notre côté). Dans la **fenêtre Drive de Twake Desktop NG**, les écritures hors ligne **marchent** (créer,
+importer, renommer, déplacer, corbeille), et le dossier Twake Drive aussi. La question ne portait que sur un cas rare
+de cette fenêtre (une requête qui change le nom **et** un autre attribut). Je considère ta réponse comme un « ok » ;
+dis-moi si tu vois les choses autrement.
+
+**P6 — reformulation.** Un « partage » sur Twake, ce n'est pas seulement des fichiers : c'est aussi une fiche
+(`io.cozy.sharings`) qui dit **qui** partage **quoi** avec **qui**, et avec quels droits (lecture ou écriture). Le
+service de synchro ne copie aujourd'hui que les **fichiers** (`io.cozy.files`) : il sait qu'un dossier vient d'un
+partage, mais pas la liste des partages, leurs membres ni leurs droits. Or les vues « Partagés avec moi » et
+« Partagés par moi » de Drive sont construites à partir de ces fiches. Hors ligne, deux possibilités :
+- (a) montrer la **dernière liste vue en ligne** (gardée par la fenêtre Drive) : simple, mais un partage reçu
+  pendant la coupure n'y apparaît qu'au retour du réseau ;
+- (b) faire **copier aussi les fiches de partage par le service** (elles sont petites ; avec la connexion
+  automatique P1 = A, le jeton de l'appareil a le droit de les lire) : les vues sont alors justes hors ligne,
+  membres et droits compris.
+Nouvelle recommandation : **(b)**, maintenant que P1 = A le permet ; (a) reste le repli.
 Réponse :
+
+**P14-P18 — ok, noté.** Tes questions sur le moteur :
+- **Moteur** : **tantivy** (bibliothèque Rust du type Lucene, intégrée au service, sans serveur à part), avec un
+  comparatif rapide avec SQLite FTS5 en début de chantier.
+- **Partager l'index avec un autre terminal (mobile)** : techniquement possible (un index tantivy est fait de
+  « segments » immuables qu'on peut copier et fusionner ; on pourrait les déposer, chiffrés, dans un dossier caché du
+  Drive), mais je le déconseille en v1 :
+  - chaque poste n'indexe que **ce qu'il a téléchargé** : l'index d'un poste ne couvre pas tout le Drive ; un index
+    complet obligerait un poste à tout télécharger ;
+  - l'index **contient le texte** des documents : le déposer sur le serveur revient à y mettre leur contenu
+    (inacceptable pour le coffre chiffré, sauf index chiffré, et alors seuls nos clients peuvent le lire) ;
+  - le format dépend de la version de tantivy : le mobile devrait embarquer le même moteur ;
+  - en ligne, le mobile a déjà la **recherche plein texte du serveur** (cozy-stack, si elle est activée).
+- **Synchroniser ou mettre en miroir des index** : oui en principe (copie des nouveaux segments, fusion), c'est
+  efficace en volume ; mais il faut gérer les suppressions, les versions du moteur et le chiffrement. À étudier comme
+  étape ultérieure (« index partagé chiffré entre mes appareils ») si le besoin mobile hors ligne se confirme.
+Recommandation : v1 locale à chaque poste ; étude du partage plus tard. Réponse :
+
+**P37 — la home hors ligne.** Tu as raison : la même interception que pour Drive peut répondre aux requêtes de la
+home avec des données locales. Pour la home, ce sont surtout des listes (applications, connecteurs, réglages,
+actualités) : il suffit de **garder les dernières réponses vues en ligne** et de les resservir, en lecture seule
+(ce que fait déjà la fenêtre Drive pour ses vues). Ce qui ne peut pas marcher hors ligne (installer une application,
+lancer un connecteur) affiche « disponible au retour du réseau ». Recommandation : home utilisable hors ligne en
+lecture seule, de cette façon.
+Réponse :
+
+## 5. Lanceur v1 : livré (2026-12-22), quatre questions
+
+Fait : raccourci global, champ unique (fichiers et dossiers aussi hors ligne, applications, commandes, préfixes `/`
+et `>`), aperçu, préférences ; affichage en 7 à 43 ms ; recherche des noms en 2 à 12 ms sur 115 000 éléments.
+Vérifié sous Linux (X11 simulé, doubles du portail Wayland et de GNOME) ; Windows et macOS non essayés.
+
+| # | Question | Recommandation | Réponse |
+|---|---|---|---|
+| P41 | Ajouter « Rechercher… » au menu de l'icône (juste après « Ouvrir Twake Desktop NG ») : utile sous Wayland sans raccourci | oui | |
+| P42 | GNOME sous Wayland (pas de raccourci global possible sans le portail, absent de GNOME 46) : proposer de créer le raccourci GNOME **dès la fin de l'assistant** (une notification), et prendre Ctrl Alt Espace par défaut sous GNOME (Super Espace y change la source de saisie) | oui | |
+| P43 | « Nouveau document » : créé dans le dernier dossier ouvert depuis le lanceur, ou dans un dossier choisi par Tab (en attendant de savoir lire le dossier ouvert dans l'explorateur) | oui | |
+| P44 | Fenêtre du lanceur gardée prête en mémoire (un moteur de rendu, environ 50 à 80 Mo, à mesurer) pour s'afficher en moins de 100 ms | oui | |
+
+## 6. Connexion automatique et modifications refusées : livrés (2026-12-22), trois questions
+
+Fait : l'assistant demande les droits complets (code à 6 chiffres reçu par e-mail, une fois) ; chaque application
+s'ouvre déjà connectée, dans nos fenêtres et dans le navigateur, par un code à usage unique (le jeton de l'appareil ne
+quitte jamais le trousseau ni le processus principal) ; les anciennes installations peuvent s'autoriser depuis
+Préférences › Compte ; liste des modifications refusées avec « Réessayer » et « Annuler la modification » (contenu
+local mis dans « Récupérés »). ADR 025.
+
+| # | Question | Recommandation | Réponse |
+|---|---|---|---|
+| P45 | La page de cozy-stack qui demande le code s'intitule « Application non certifiée » : la garder telle quelle pour l'instant, et proposer plus tard à la plateforme une formulation adaptée aux applications de bureau (dans nos contributions) | oui | |
+| P46 | « Annuler la modification » aussi sous Windows (demande un vrai travail dans le service Windows) | plus tard | |
+| P47 | Bug existant : « Déconnecter cet appareil » ne ferme pas la session web côté serveur (cozy-stack exige un jeton d'application). Correction sans toucher au serveur : la faire depuis une page Twake ouverte en arrière-plan dans notre fenêtre, qui détient ce jeton | oui | |
+
+## 7. Drives partagés : risques H1-H5 corrigés (2026-12-22), quatre questions
+
+Fait, chacun avec son scénario de test (EDGE-SD, 9/9) : plus de perte quand un drive est retiré après un déplacement
+hors ligne (H3), fichiers des dossiers entrés dans un drive (H1), déplacements entre drives sans suppression puis
+recréation (H2), un drive injoignable ne bloque plus les autres et il est nommé (H4, ta décision P34), déplacement
+entre instances interrompu sans doublon (H5), deux drives de même nom (« Projet » et « Projet (2) »), drive passé en
+lecture seule : modifications gardées, réessayées toutes les 10 min et dès que les droits reviennent, une alerte par
+drive, notre version dans « Récupérés » (ta décision P35).
+
+| # | Question | Recommandation | Réponse |
+|---|---|---|---|
+| P48 | Afficher les modifications refusées par un drive en lecture seule (« Envoyer maintenant / Annuler ») dans le même écran que les autres modifications refusées | oui | |
+| P49 | Un drive injoignable alors que tout le reste est synchronisé : état « avertissement » (orange) plutôt qu'« erreur » (rouge) | oui | |
+| P50 | Drives imbriqués (un drive à l'intérieur d'un autre) : une seule représentation, à l'intérieur du drive englobant (comme cozy-desktop), plutôt que deux | une seule | |
+| P51 | Dossiers créés et renommages faits hors ligne dans un drive retiré ensuite : les contenus vont déjà dans « Récupérés » ; le dire aussi dans l'activité | oui | |

@@ -200,7 +200,8 @@ async function scAssets() {
   check('polices : jeu libre de l\'application (AllFonts.js régénéré), aucune police prise sur le serveur', !!fp && fp.files > 50 && r.fonts === 0 && served === 0
     && !(fs.existsSync(path.join(r.dir, 'fonts')) && fs.readdirSync(path.join(r.dir, 'fonts')).length), fp ? `${fp.files} polices, jeu ${fp.version} (${fp.dir}) ; 0 police téléchargée` : 'pas de jeu de polices (pnpm fetch-fonts)');
   const x = await office('x2t');
-  check('x2t-wasm : ressource versionnée de l\'application', x.version === '9.3.2+4' && fs.existsSync(path.join(x.dir, 'x2t.wasm')), `${x.version}, formats ${x.formats.join(' ')}, ${x.dir}`);
+  const pinned = fs.readFileSync('src/office/x2t.ts', 'utf8').match(/version: '([^']+)'/)[1];
+  check('x2t-wasm : ressource versionnée de l\'application', x.version === pinned && fs.existsSync(path.join(x.dir, 'x2t.wasm')), `${x.version}, formats ${x.formats.join(' ')}, ${x.dir}`);
   const again = Date.now(); await office('prefetch', 'https://onlyoffice.cozy.tdesk.dev.sonadresse.com');
   check('2e passage : rien à retélécharger (cache par version)', Date.now() - again < 3000, `${Date.now() - again} ms`);
   await closeApp();

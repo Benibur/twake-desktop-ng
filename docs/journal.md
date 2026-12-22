@@ -955,3 +955,164 @@ interactive, scénarios Playwright, décisions) vit désormais dans son propre d
 conservé dans la branche `archive/drive-web-maquette`. Retiré de `main` à la demande de Ben : page de maquette, spécification,
 entrées du journal et questions M.1-M.7. Lien avec ce projet : la fenêtre Drive de Twake Desktop NG (ADR 018) pourra
 un jour accueillir cette application.
+
+## 2026-12-22 — Moteur Office interchangeable (P29, ADR 026 proposé)
+
+- **Fait** : refactorisation sans changement de comportement de l'éditeur Office (`app/src/office/`).
+  `OfficeEngine` (`engine.ts`) découpé en cinq parties : éditeurs de la plateforme (détection du build, cache),
+  serveur local imité, éditeur en ligne (configuration, observation, extraction pour la bascule), convertisseur et
+  sa règle d'assortiment, page hôte. Adaptateur OnlyOffice rangé dans `engines/onlyoffice/` : il porte désormais les
+  scripts `Asc` injectés dans l'éditeur en ligne, le compteur de modifications du faux serveur, la règle x2t, les
+  informations de la page locale, et construit lui-même x2t et le jeu de polices. La page hôte (`web/editor.js`) est
+  générique et charge le script du moteur (`editor-onlyoffice.js`, contrat `window.tdOfficeEngine`) ; les fichiers
+  web du moteur sont servis sous `/local/onlyoffice/`. Registre (`registry.ts`, `engines/index.ts`) et sélection :
+  réglage `engine` d'`office.json` (ou `TDESK_OFFICE_ENGINE`), sinon le moteur reconnu dans la réponse de
+  `GET /office/:id/open` (retenu), sinon OnlyOffice.
+- **Pourquoi** `x2t.ts`, `x2t-worker.ts` et `fonts.ts` ne bougent pas : les scripts de construction les lisent par
+  chemin et la branche « notre x2t » (53e7109, non fusionnée) modifie `x2t.ts` ; `git merge-tree` : le code de cette
+  branche se fusionne sans conflit avec celle-ci (conflits seulement dans `README-office.md`, `journal.md`,
+  `todo.md`, déjà présents contre `main`).
+- **Recherche rapide** : Euro-Office = fork d'ONLYOFFICE Docs (Nextcloud, IONOS…, juin 2026), mêmes composants ;
+  ElixirOffice = suite de Gaël Duval sur des forks d'Euro-Office, application Electron et serveur Docker, en bêta.
+  Rien de vérifié sur leurs `api.js`, protocole ou format interne : liste des vérifications dans l'ADR 026. Point
+  clé : cozy-stack ne connaît que la clé `onlyoffice` ; un autre Document Server y arriverait sous ce nom.
+- **Vérifié** : `pnpm typecheck` propre ; `pnpm test` 107/107 (97 existants + 10 nouveaux : registre, sélection,
+  adaptateur) ; `bin/e2e office` (claire, tous les scénarios) **57/57**, journal de l'application :
+  `office-engine {id: onlyoffice, reason: default}` puis `office-engine-detected onlyoffice`.
+- **Pas fait / ouvert** : aucun deuxième moteur ; un seul moteur actif par démarrage ; pas de choix dans les
+  préférences ; la CSP de `editor.html` ne cite que le schéma `oo:`.
+
+## 2026-12-16 (nuit) — x2t compilé par nous en WebAssembly (décision B.5)
+
+- Fait : `infra/x2t-wasm/` (image de la chaîne, `build.sh`, `versions.env`, `patches/core-wasm.patch`, `stubs/`,
+  `compare.mjs`) et `bin/build x2t`. x2t **10.0.0.169** compilé depuis ONLYOFFICE/core (même build que le Document
+  Server de la stack), ressource de l'appli `10.0.0.169+tdesk1` à la place du x2t 9.3.2+4 de CryptPad.
+  Compilation propre (volume vide) : 23 min 30 s sur 10 cœurs ; x2t.wasm 54,6 Mo (8,1 Mo en brotli), x2t.js 113 Ko.
+  Détail : `app/README-office.md` § 4 bis.
+- Méthode reprise de CryptPad **v9.3.0+0**, leur dernière version construite depuis ONLYOFFICE/core (9.3.0.140) ;
+  leurs versions 9.3.2 partent d'Euro-Office (CMake + vcpkg), inutilisables pour nous. Leur correctif a été
+  relu fichier par fichier et réduit : une partie de leur `base.pri` était un vieux fichier 8.3 gardé par erreur de
+  fusion, et leur ajout de sources à `DocxFormatLib.pro` les compilerait deux fois en 10.0.
+- Impasses : (1) core 10.0 a sorti libxml2 de l'arbre (`fetch.py`) et ajouté une IPC locale (asio) à
+  `kernel_network` → exclue pour wasm ; (2) OpenSSL : `./config` + `emmake make` (CryptPad) compile en fait avec
+  gcc (seuls les en-têtes servaient) → `emconfigure ./Configure linux-generic32` et `CROSS_COMPILE` vidé ;
+  (3) `wasm-opt -Os` : la passe `inlining-optimizing` a tourné plus d'1 h 20 sur une seule fonction sans finir
+  (trouvé avec `BINARYEN_PASS_DEBUG`) → `--one-caller-inline-max-function-size=200`, l'optimisation prend 1 à
+  2 min ; (4) qmake ajoute `-fPIC` aux bibliothèques statiques → retiré.
+- Vérifié : `infra/x2t-wasm/compare.mjs` sur 18 documents (jeu `small`, fixtures du prototype, fichiers de test de
+  core, docx avec image webp de CryptPad ; docx, xlsx, pptx, odt, odp, xls, ppt) : 17 convertis par les deux x2t,
+  format interne lu par l'autre build dans les deux sens, texte identique entre les deux et à l'original ;
+  `Example.docx` (formules, tests de core) échoue avec les deux (débordement de pile chez nous, accès mémoire hors
+  limites chez CryptPad). `bin/e2e office` avec notre x2t : 55/55 (125 conversions docx, xlsx, pptx dans les deux sens, la plus
+  longue 113 ms ; initialisation du module 0,3 s contre ~0,13 s pour celui de CryptPad). `pnpm test` : 77/77, `pnpm typecheck` propre.
+- Non vérifié : Windows (x2t pas encore dans l'installateur), conversions vers PDF/images (impossibles sans moteur
+  JS, comme chez CryptPad), rendu des polices (x2t ne reçoit toujours pas de polices).
+- Ouvert : **publier le zip** et renseigner `X2T.url` avant de fusionner dans main (sinon `fetch-x2t` échoue en CI)
+  → `docs/todo.md` ; recompiler à chaque montée de version du Document Server de production.
+- Place : image `tdesk-x2t-wasm:emsdk-4.0.11` 3,4 Go, volumes `tdesk-x2t-work` 3,2 Go et `tdesk-x2t-emcache`
+  0,8 Go (gardés pour les recompilations ; `docker volume rm` pour les libérer).
+
+## 2026-12-22 — Lanceur v1 (raccourci global, sans assistant)
+
+Demande de Ben (point d'étape § 3 « Lanceur v1 ») : maquette page 10 réalisée sans l'IA. Détail : `app/README.md`
+§ « Lanceur », `docs/ux/accueil-et-assistant-ia.md` § 3 (« Ce que fait la v1 »), `core/README.md` (`search.names`).
+
+- **Service** : nouvelle méthode `search.names {q, limit, dir?, type?}` dans `twake-sync` et `twake-vfs` (même module
+  `twake_core::search`). Choix : index des noms **en mémoire**, replié (accents, casse, NFC/NFD, ligatures), partagé
+  par les connexions et rafraîchi par `local_seq` ; pas de table FTS5 (trigrammes sans repli fiable des formes NFD,
+  migration de schéma, base 2 fois plus grosse) ni de `LIKE` (une lecture de table par frappe, sans accents).
+  Mesures : 100 000 éléments synthétiques 2,8 à 3,6 ms par requête d'un mot (premier essai naïf : 10 à 54 ms, un
+  chercheur de sous-chaîne recréé par nom, et `count(*)` + `max()` dans la même requête qui empêchait l'index) ; copie
+  de la base réelle du jeu `large` (115 532 lignes) 2,3 à 7,3 ms, construction 0,29 s (préchauffée par le lanceur).
+- **Interface** : fenêtre sans cadre créée cachée (affichage mesuré 31 à 43 ms la première fois, 7 à 25 ms ensuite),
+  un champ, préfixes `/` et `>`, classement pertinence + fréquence + récence + « même saisie, même choix »
+  (historique local), complétion grise, aperçu avec état local et actions, hors ligne grisé avec la raison,
+  nouveau document (modèles vierges d'ONLYOFFICE). Champ « Rechercher… » ajouté à la fenêtre principale ; pas
+  d'entrée dans le menu de la barre système (ordre fixé par Ben, à lui de dire).
+- **Raccourci** : Windows Ctrl Alt Espace, macOS ⌥ Espace, Linux Super Espace (réglable, conflit → suivant ou
+  message). Wayland : `globalShortcut` n'est pas utilisé (sous XWayland il ne marche que si une fenêtre X11 a le
+  focus) ; portail `GlobalShortcuts` par un petit programme python3-gi, sinon raccourci personnalisé GNOME créé à la
+  demande (évite Super Espace, pris par « changer de source de saisie »), sinon commande `--launcher` à associer.
+  `--launcher` sur l'application lancée passe la main avant toute initialisation (120 à 130 ms jusqu'au lanceur).
+- **Tests** : 18 tests unitaires (`launcher.test.ts`), 5 tests Rust (+ 2 mesures ignorées), `bin/e2e launcher` :
+  58 vérifications (service simulé 38, faux portail 3, faux `gsettings` 6, vrai `twake-sync` de `ui` 11 dont vraie
+  coupure réseau). Captures `app/screenshots/13-lanceur-*`.
+- **Non vérifié** : vrai portail (KDE, GNOME 48+), vrai GNOME (raccourci personnalisé, focus d'une fenêtre ouverte en
+  arrière-plan sous Mutter), Windows (`twake-vfs` compilé seulement) et macOS ; VM non utilisées. Changement de
+  raccourci quand le raccourci GNOME existe : réécrit la liaison (non rejoué en e2e).
+- **Ouvert** : coût mémoire d'un moteur de rendu gardé caché (non mesuré) ; « dernier dossier ouvert » comme dossier
+  par défaut des nouveaux documents faute de lire le dossier ouvert dans l'explorateur.
+
+## 2026-12-22 — Connexion automatique des applications (P30, ADR 025) et modifications refusées (P26)
+
+- **Connexion automatique (option A de P1, ADR 025)** : l'assistant demande la portée `*` ; cozy-stack demande alors,
+  une fois, le code à 6 chiffres envoyé par e-mail, sur sa propre page dans le cadre de l'assistant (détectée :
+  l'assistant affiche une explication au-dessus). Avant d'ouvrir une application sans session web dans la partition,
+  ou dans le navigateur, un code de session (`POST /auth/session_code`, jeton de l'appareil) est ajouté à l'adresse ;
+  une fenêtre renvoyée vers la page de connexion (session perdue) reçoit un nouveau code. Codes jamais journalisés ni
+  gardés. Installations antérieures : « Autoriser… » dans Préférences › Compte (même client, la synchro continue :
+  l'ancien jeton reste valable, le service reprend le nouveau à son prochain refus), proposé une fois à la première
+  fenêtre d'application.
+- Constaté sur la stack : le code ouvre une session (303 + cookie `sess-…`, cookie **de session**, sans durée), une
+  seule fois (réutilisé : renvoi vers `/auth/login`) ; le parcours complet marche aussi sans navigateur
+  (`app/tests/e2e/full-account.mjs` : inscription, mot de passe haché comme la page, code lu dans Mailpit, accord).
+- **Modifications refusées (P26)** : liste dans la fenêtre principale (raison en français d'après l'erreur du service,
+  « Réessayer » une ou toutes, « Annuler la modification » si `revertible`), bandeau « Voir les modifications
+  refusées ». `twake-sync` gagne `ops.revert` (l'élément reprend l'état du serveur, la version locale va dans
+  « Récupérés », activité `sync_reverted`, `core/src/revert.rs`) ; `twake-vfs` gagne `ops.retry` et `failed_ops` mais
+  **pas** `ops.revert` (annuler suppose de modifier les fichiers Cloud Files sur le disque : non simulé, le bouton est
+  masqué sous Windows).
+- Tests : unitaires (codes de session, `AutoLogin`, raisons, contrat simulé) ; `bin/e2e app` (assistant avec le code
+  e-mail lu dans Mailpit par un assistant côté hôte, `refused`, `reauth`, `flow`) ; `bin/e2e apps` scénario
+  `autologin` ; `bin/e2e app-real` (câblage des RPC sur le vrai service).
+- Impasse : provoquer un vrai refus sur l'instance `ui` par un nom refusé du serveur (retour à la ligne) : le montage
+  refuse déjà ce nom (`EINVAL`), donc aucun refus possible par là ; l'annulation de chaque type est couverte par les
+  tests de `twake-core`.
+- Ouvert : (1) « Déconnecter cet appareil » envoie `DELETE /auth/login` sans jeton d'application : la plateforme
+  refuse (401, « logout only from client-side apps »), la session web reste dans la liste des connexions du compte
+  jusqu'à expiration (la partition est bien vidée) — antérieur à ce travail ; (2) une création refusée (403, 422) puis « annulée » est recréée dans
+  « Récupérés » sous le même nom : si la cause est le nom, elle peut être refusée de nouveau (le bon geste est alors de
+  la renommer).
+
+## 2026-12-22 — Drives partagés : risques H1-H5, M1 et P35 corrigés (chantier P33)
+
+Suite de l'analyse de l'ADR cozy-desktop (`analyses/adr-cozy-desktop-drives-partages.md`, état de chaque risque au
+§ 6) et des décisions de Ben P33, P34, P35. Chaque risque a son scénario `EDGE-SD-NN` (`tests/core/edge.py`).
+
+- **Données de test** : nouvelle instance `edge2` (créée avec `edge` par `bin/stack reset edge`, ou seule par
+  `reset edge2`), propriétaire de drives partagés avec `edge`, **créés neufs à chaque exécution** de
+  `ONLY=edge tests/core/run.sh` par `tests/core/edge_drives.py` (invitation lue dans Mailpit ; quand `edge2` connaît
+  déjà l'adresse de `edge`, le courrier mène directement à l'acceptation, sans découverte) puis supprimés. Les noms
+  des dossiers racines portent l'heure de l'exécution : un drive dont `edge` a été retiré n'est plus listé, donc pas
+  nettoyé, et son dossier resterait en conflit de nom. Jeux `alice`, `bob`, `claire` non touchés.
+- **H1** (dossier entré dans un drive sans ses fichiers) : vérifié sur la stack (le flux du drive ne donne que les
+  dossiers, pour un dossier rangé par le propriétaire comme pour un passage d'un drive à l'autre) ; un dossier
+  inconnu reçu d'un flux de drive est listé par la route du drive, dans la même transaction que la page.
+- **H2** (ordre des flux) : suppressions des flux de drives différées (`deferred_deletes`, schéma v6) et appliquées
+  après tous les flux du tour, seulement aux lignes encore attribuées au flux qui les signale ; un dossier arrivé
+  par un autre flux emmène ses descendants. Décision : on ne diffère pas le flux personnel (aucun identifiant commun
+  avec un drive d'un autre compte ; les drives qu'on possède sont dans ce même flux).
+- **H3** (perte possible) : au retrait d'un drive, ce qui en a été sorti avant l'envoi du déplacement reste à sa
+  destination comme nouvel élément (contenu en attente, sinon copie du cache) ; ce qui y avait été rangé revient à
+  sa place. Un fichier sorti du drive sans contenu sur le poste ne peut pas être gardé : compté `unavailable`.
+- **H4** (P34) : un flux de drive en 5xx (ou refusé mais encore listé) est sauté, le reste continue, l'état dit
+  `drive_unavailable` avec le nom du drive ; seules les suppressions des autres drives du même propriétaire
+  attendent. **H5** : un déplacement entre drives repris vérifie la destination avant de recommencer ; le
+  planificateur ne restaure plus la source pendant ce temps (sinon : doublon). **M1** : « Projet », « Projet (2) ».
+- **P35** : 403 d'un drive → opération `refused` (nouvel état, hors `pending_ops` et hors `failed_ops` : l'écran
+  « modifications refusées » de l'autre chantier ne les voit pas), essai toutes les 10 min et dès que la
+  découverte voit le drive redevenu inscriptible, une alerte `write_refused` par drive, RPC `drives.refused`,
+  `drives.refused.send`, `drives.refused.cancel` ; conflit dans un drive en lecture seule → « Récupérés/<drive> ».
+  Appli : seulement les types (`app/src/service/contract.ts`), pas d'écran (d'autres agents travaillent sur
+  `app/src`).
+- **Piège de test** : `FaultProxy` sait maintenant transmettre la requête puis remplacer la réponse (`forward=True`),
+  pour simuler une réponse perdue après que le serveur a fait le travail (EDGE-SD-06).
+- Vérifié : tests unitaires `twake-core` 88 (dont 10 nouveaux), clippy Linux et Windows (`x86_64-pc-windows-gnu`,
+  `twake-core` + `twake-vfs-windows`) `-D warnings`, `cargo fmt`, `bin/test fast` ; `ONLY=edge` complet avec les
+  drives : 44/46, puis `EDGE_ONLY=EDGE-SD` 9/9 après correction du test EDGE-SD-08 (il comptait les « Récupérés »
+  laissés par une exécution précédente : il ne regarde plus que ce qu'il ajoute, et les supprime) ; suite
+  `tests/core/run.sh` par défaut, `ONLY=drives` (27) et `ONLY=sharing` (33) sans échec. EDGE-ER-01
+  échoue indépendamment de ce chantier : la stack de test (image mise à jour le 2026-12-21) accepte maintenant un nom
+  de 255 octets, le 500 attendu ne vient plus (à revoir par le chantier de stabilisation des tests).
+- Non fait : M3 (drives imbriqués : question de Ben toujours ouverte), M4 (mesure), M5-M6, B1-B7 ; écran de
+  l'alerte P35 dans l'appli ; Windows (les drives ne sont pas branchés dans `twake-vfs-windows`).

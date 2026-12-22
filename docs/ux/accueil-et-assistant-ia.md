@@ -214,6 +214,31 @@ un raccourci GNOME qui lance `twake-desktop --launcher` ; Alt Espace est déjà 
 PowerToys Run), d'où une détection de conflit ; recherche serveur des fichiers partagés et du contenu selon l'ADR 008
 de cozy-stack (en cours).
 
+### Ce que fait la v1 (2026-12-22, sans assistant)
+
+Réalisé dans l'application (détail : `app/README.md` § « Lanceur ») ; captures `app/screenshots/13-lanceur-*`.
+
+- **Ouverture** : raccourci global (Windows Ctrl Alt Espace, macOS ⌥ Espace, Linux Super Espace, réglable dans
+  Préférences › Lanceur, conflit détecté → raccourci suivant ou message), `twake-desktop-ng --launcher`, champ
+  « Rechercher… » de la fenêtre principale. Fenêtre préchargée et cachée : 31 à 43 ms à la première ouverture, 7 à
+  25 ms ensuite (mesuré dans le conteneur de test). Échap ou clic ailleurs la ferment.
+- **Résultats** : dossiers et fichiers (nom, recherche locale du service `search.names` : 2 à 7 ms sur 115 000
+  éléments, hors ligne compris, sans accents ni casse), applications Twake, commandes (pause / reprise, préférences,
+  dossier Twake Drive, activité, nouveau document texte / tableur / présentation, conflits). Classement pertinence +
+  fréquence + récence + « même saisie, même choix » ; meilleur résultat, complétion grise acceptée par Tab.
+- **Préfixes** : `/` (parcours au clavier, Tab entre, ⌫ remonte) et `>` (applications et commandes) ; `#`, `@`, `?`
+  répondent « bientôt ».
+- **Aperçu** : emplacement, état local, taille, date, « Toujours disponible hors ligne » (Ctrl D), actions avec leurs
+  raccourcis (↵ ouvrir — éditeur Twake pour docx/xlsx/pptx —, Ctrl ↵ afficher dans l'explorateur ou ouvrir dans
+  Twake Drive, ⇧ ↵ afficher dans Twake Drive).
+- **Hors ligne** : ce qui est en ligne seulement est grisé avec « réseau nécessaire » ; applications autres que
+  Drive « a besoin du réseau ».
+- **Wayland** : portail `GlobalShortcuts` s'il existe (KDE, GNOME 48+) ; sinon, sous GNOME, l'application propose de
+  créer le raccourci personnalisé qui lance `--launcher` (en évitant Super Espace, pris par « changer de source de
+  saisie ») ; sinon la commande à associer est affichée. Portail et GNOME vérifiés avec des doubles seulement.
+- **Pas encore** : contexte de l'explorateur (dossier ouvert, sélection), tags, personnes, recherche dans le contenu,
+  phrase → action, assistant ; toutes les actions d'un résultat (→) ; entrée dans le menu de la barre système.
+
 ## Questions pour Ben
 
 - **K.1 Accueil.** A + B (premier lancement) + E (raccourci) comme cible ? C et D plus tard, F en option ?

@@ -16,8 +16,10 @@
 //! 10 min, or the server's `Retry-After`), logged once in the activity (`sync_retry`), the
 //! other ops go on (BUG-EDGE-5); 412 → the server changed meanwhile: replanned after the next
 //! pull (the planner decides), parked as `conflict` after 3 attempts; 409 on a creation/rename
-//! → the local name gets a conflict suffix; 403 → read-only (shared folder or drive): parked
-//! `failed`, logged in the activity; 413 → quota: stays pending, logged; any other error is
+//! → the local name gets a conflict suffix; 403 → read-only: in a shared drive, kept
+//! `refused` and tried again every 10 min (rights may come back; one `write_refused` alert per
+//! drive, « Envoyer maintenant / Annuler », P35), elsewhere (shared folder) parked `failed`,
+//! logged in the activity; 413 → quota: stays pending, logged; any other error is
 //! permanent: parked `failed` and logged (`sync_error`), never silent. Held ops (`not_before`:
 //! rm -r collapsing, retry backoff) are skipped.
 //!
@@ -51,7 +53,12 @@ pub struct RunStats {
     pub held: u64,
     /// Ops answered a transient server error (5xx, 429…): held for a backoff.
     pub retrying: u64,
+    /// Writes refused by a shared drive (403): kept, tried again later (P35).
+    pub refused: u64,
 }
+
+/// Delay before a write refused by a shared drive is tried again (rights may come back).
+pub const REFUSED_RETRY_S: f64 = 600.0;
 
 /// Backoff before retrying an op after a transient server error: 2 s, 4 s, 8 s … capped at
 /// 10 min, plus up to 25 % jitter (many clients hitting a recovering server); a `Retry-After`
@@ -102,6 +109,97 @@ enum Outcome {
     RetryAlone,
     /// Transient server error: held for a backoff.
     Retry,
+    /// Refused by a shared drive: kept, tried again later.
+    Refused,
+}
+
+/// What a retried move across drives checks first (H5): the server copies across instances
+/// then destroys the source, and the answer may have been lost; sending again would make a
+/// second copy (« nom (2) »), or a 404 if the source is already gone.
+#[derive(Debug, Clone)]
+struct MoveCheck {
+    /// Routes of each side: shared drive of another account (`Some(sharing id)`) or the
+    /// personal routes (personal drive, a drive we own).
+    source_drive: Option<String>,
+    dest_drive: Option<String>,
+    /// Name of the item on the server (the move keeps it, with a suffix on a clash).
+    name: String,
+    md5: Option<String>,
+    /// Across instances (new id at the destination) or not (same id, only `dir_id` changes).
+    across: bool,
+}
+
+/// `candidate` is `name` or what the server makes of it on a clash (« a (2).txt »).
+fn same_or_suffixed(candidate: &str, name: &str, is_dir: bool) -> bool {
+    if candidate == name {
+        return true;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if !is_dir && i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    candidate
+        .strip_suffix(ext)
+        .and_then(|c| c.strip_prefix(stem))
+        .and_then(|c| c.strip_prefix(" ("))
+        .and_then(|c| c.strip_suffix(')'))
+        .is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
+/// H5: the move of `id` into `dest_dir` already done by an earlier attempt whose answer was
+/// lost? Returns the item at the destination then (adopted like the answer of the move).
+/// Across instances: a copy at the destination (same name or suffixed, same md5 for a file)
+/// while the source is gone; a file whose source is still there (the server failed to destroy
+/// it) is completed by trashing the source (restorable). A folder whose source still exists
+/// is moved again (its copy may be partial).
+fn already_moved(
+    c: &Client,
+    v: &MoveCheck,
+    id: &str,
+    is_dir: bool,
+    dest_dir: &str,
+) -> Result<Option<FileDoc>> {
+    let gone = |e: &Error| matches!(e, Error::NotFound(_) | Error::Http { status: 403, .. });
+    if !v.across {
+        return match c.file_meta(v.dest_drive.as_deref(), id) {
+            Ok(f) => {
+                let d = f.into_doc()?;
+                Ok((d.dir_id.as_deref() == Some(dest_dir) && !d.is_in_trash()).then_some(d))
+            }
+            Err(e) if gone(&e) => Ok(None),
+            Err(e) => Err(e),
+        };
+    }
+    let source = match c.file_meta(v.source_drive.as_deref(), id) {
+        Ok(f) => Some(f.into_doc()?).filter(|d| !d.is_in_trash()),
+        Err(e) if gone(&e) => None,
+        Err(e) => return Err(e),
+    };
+    let Some(copy) = c
+        .list_dir(v.dest_drive.as_deref(), dest_dir)?
+        .into_iter()
+        .find(|d| {
+            d.is_dir() == is_dir
+                && same_or_suffixed(d.name.as_deref().unwrap_or(""), &v.name, is_dir)
+                && (is_dir || d.md5sum == v.md5)
+        })
+    else {
+        return Ok(None);
+    };
+    match source {
+        None => {
+            tracing::warn!(id, new = %copy.id, "move across drives already done (answer lost): adopted");
+            Ok(Some(copy))
+        }
+        Some(src) if !is_dir => {
+            tracing::warn!(id, new = %copy.id, "move across drives half done (source kept by the server): source trashed");
+            if let Err(e) = c.trash(v.source_drive.as_deref(), id, &src.rev) {
+                tracing::warn!(id, "could not trash the source of the move: {e}");
+            }
+            Ok(Some(copy))
+        }
+        Some(_) => Ok(None),
+    }
 }
 
 /// A prepared request (no store access needed to execute it).
@@ -129,6 +227,9 @@ enum Req {
         dest: Option<(String, String)>,
         dest_dir: String,
         dest_zone: Option<Zone>,
+        /// A previous attempt ended without a clear answer (network cut, 5xx): the server
+        /// may have done (part of) the move already. Checked before sending again (H5).
+        verify: Option<MoveCheck>,
     },
     Mkdir {
         drive: Option<String>,
@@ -189,7 +290,13 @@ impl Req {
                 dest,
                 dest_dir,
                 dest_zone,
+                verify,
             } => {
+                if let Some(v) = verify
+                    && let Some(doc) = already_moved(c, v, id, *is_dir, dest_dir)?
+                {
+                    return Ok(doc);
+                }
                 let r = c.drive_move(
                     source.as_ref().map(|(i, d)| (i.as_str(), d.as_str())),
                     id,
@@ -263,6 +370,8 @@ pub fn run_pending(client: &Client, store: &mut Store, ctx: &Ctx<'_>) -> Result<
             ops.push(op);
         }
     }
+    // Writes refused by a shared drive, due for their periodic retry (P35).
+    ops.extend(store.due_refused_ops(now)?);
     // Restores first: the items they bring back are the targets of the other ops.
     ops.sort_by_key(|o| (o.kind != "restore", o.id));
     let mut batch: Vec<Op> = Vec::new();
@@ -442,6 +551,7 @@ fn count(stats: &mut RunStats, o: Outcome, op: &Op, retry: &mut Vec<Op>) {
         Outcome::Replan => stats.replan += 1,
         Outcome::RetryAlone => retry.push(op.clone()),
         Outcome::Retry => stats.retrying += 1,
+        Outcome::Refused => stats.refused += 1,
     }
 }
 
@@ -613,6 +723,19 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                         Some(z) => Ok(Some((z.instance.clone(), z.sharing_id.clone()))),
                     }
                 };
+                let routes = |z: &Option<Zone>| {
+                    z.as_ref()
+                        .filter(|z| z.member)
+                        .map(|z| z.sharing_id.clone())
+                };
+                let verify = (op.attempts > 0).then(|| MoveCheck {
+                    source_drive: routes(&from),
+                    dest_drive: routes(&to),
+                    name: node.remote.name.clone(),
+                    md5: node.remote.md5.clone(),
+                    across: across_instances
+                        && from.as_ref().map(|z| &z.instance) != to.as_ref().map(|z| &z.instance),
+                });
                 return Ok(Prep::Send(Req::DriveMove {
                     source: side(&from)?,
                     id: node.id.clone(),
@@ -620,6 +743,7 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                     dest: side(&to)?,
                     dest_dir: parent,
                     dest_zone: to,
+                    verify,
                 }));
             }
             if store
@@ -867,6 +991,33 @@ fn on_forbidden(store: &Store, op: &Op, status: u16, body: &str) -> Result<Outco
         store.op_error(op.id, "pending", &format!("413: {body}"))?;
         store.log_activity("quota_exceeded", serde_json::json!({"path": path}))?;
         return Ok(Outcome::Deferred);
+    }
+    // In a shared drive (P35): kept and tried again, one alert per drive. A deletion is not
+    // (the item already came back), nor a move across drives that the server rejected.
+    let drive = node
+        .as_ref()
+        .and_then(|n| drive_of(&n.feed))
+        .map(str::to_owned);
+    if let Some(sid) = drive.filter(|_| op.kind != "trash") {
+        tracing::warn!(op = op.id, kind = %op.kind, "403 in a shared drive: kept, tried again later");
+        let first = store.refuse_op(
+            op.id,
+            &sid,
+            &format!("{status}: {body}"),
+            now_f() + REFUSED_RETRY_S,
+        )?;
+        if first {
+            let share = store.shares()?.into_iter().find(|s| s.sharing_id == sid);
+            store.log_activity(
+                "write_refused",
+                serde_json::json!({"drive": share.as_ref().map(|s| s.name.clone()),
+                    "sharing_id": sid, "read_only": share.map(|s| s.read_only), "path": path,
+                    "retry_in_s": REFUSED_RETRY_S,
+                    "reason": "the shared drive refuses our changes (read-only?): kept on this \
+                               device, tried again every 10 minutes"}),
+            )?;
+        }
+        return Ok(Outcome::Refused);
     }
     tracing::error!(op = op.id, kind = %op.kind, "403: not allowed (read-only share?)");
     store.op_error(op.id, "failed", &format!("{status}: {body}"))?;
@@ -1398,6 +1549,166 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), 2);
     }
 
+    /// A member drive "S1" of alice (sub-folder dsub) next to the personal tree of `initial`.
+    fn with_member_drive(s: &mut Store, read_only: bool) {
+        use crate::store::Share;
+        use crate::store::tests::{dir as dir_change, file, initial, page};
+        initial(s);
+        s.upsert_share(&Share {
+            sharing_id: "S1".into(),
+            kind: "drive".into(),
+            root_id: "droot".into(),
+            name: "Drive Équipe".into(),
+            read_only,
+            owner: Some("Alice".into()),
+            instance: Some("https://alice.example".into()),
+        })
+        .unwrap();
+        s.ensure_drive_root("S1", "droot", "Drive Équipe").unwrap();
+        let p = page(&format!(
+            r#"{{"last_seq":"2-d","pending":0,"results":[{},{}]}}"#,
+            dir_change("dsub", "1-s", "droot", "Sub", "/Sub", "1-d"),
+            file("dfile", "1-x", "dsub", "plan.txt", "2-d"),
+        ));
+        s.apply_page("drive:S1", &p).unwrap();
+    }
+
+    /// P35 (EDGE-SD-08): writes refused by a shared drive (403) are kept, `refused`, tried
+    /// again later, with one `write_refused` alert per drive (not per change); elsewhere a
+    /// 403 stays a `failed` op.
+    #[test]
+    fn writes_refused_by_a_drive_are_kept_and_retried() {
+        let (base, log) = testserver::start(Arc::new(|_req| {
+            (403, br#"{"errors":[{"status":"403"}]}"#.to_vec())
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        with_member_drive(&mut s, false);
+        let dir = std::env::temp_dir().join(format!("tdesk-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = dir.join("w");
+        std::fs::write(&w, b"mine").unwrap();
+        let f = s.node_by_id("dfile").unwrap().unwrap();
+        s.set_local_content(f.ino, 4, &md5_base64(b"mine")).unwrap();
+        s.enqueue_upload(
+            f.ino,
+            Some("1-x"),
+            w.to_str().unwrap(),
+            &md5_base64(b"mine"),
+            4,
+        )
+        .unwrap();
+        let n = s.create_local_file("dsub", "nouveau.txt").unwrap();
+        let w2 = dir.join("w2");
+        std::fs::write(&w2, b"new").unwrap();
+        s.enqueue_upload(n.ino, None, w2.to_str().unwrap(), &md5_base64(b"new"), 3)
+            .unwrap();
+        let r = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((r.refused, r.failed), (2, 0));
+        assert_eq!((s.refused_ops().unwrap(), s.pending_ops().unwrap()), (2, 0));
+        let alerts: Vec<_> = s
+            .activity_recent(10)
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.kind == "write_refused")
+            .collect();
+        assert_eq!(alerts.len(), 1, "one alert per drive");
+        assert_eq!(alerts[0].data["drive"], "Drive Équipe");
+        // Not tried again before their time…
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().refused, 0);
+        assert_eq!(log.lock().unwrap().len(), 2);
+        assert!(
+            s.next_held_op().unwrap().unwrap() > now_f() + 500.0,
+            "in 10 min"
+        );
+        // … unless asked (« Envoyer maintenant », drive writable again): refused again,
+        // still no second alert.
+        s.requeue_refused(Some("S1")).unwrap();
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().refused, 2);
+        assert_eq!(
+            s.activity_recent(20)
+                .unwrap()
+                .iter()
+                .filter(|a| a.kind == "write_refused")
+                .count(),
+            1
+        );
+        // A new save of a refused file waits with it (not sent at once).
+        s.enqueue_upload(
+            f.ino,
+            Some("1-x"),
+            w.to_str().unwrap(),
+            &md5_base64(b"mine"),
+            4,
+        )
+        .unwrap();
+        assert_eq!(s.refused_ops().unwrap(), 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// H5 (EDGE-SD-06): a move into a drive of another instance whose answer was lost is not
+    /// sent again when the copy is already at the destination and the source is gone: the
+    /// copy is adopted (no duplicate, no « refused »).
+    #[test]
+    fn retried_cross_instance_move_adopts_the_copy_already_made() {
+        let (base, log) = testserver::start(Arc::new(|req| {
+            match (req.method.as_str(), req.target.as_str()) {
+                ("GET", "/files/f1") => (404, br#"{"errors":[{"status":"404"}]}"#.to_vec()),
+                ("GET", t) if t.starts_with("/sharings/drives/S1/dsub") => (
+                    200,
+                    br#"{"data":{"type":"io.cozy.files","id":"dsub","attributes":{"type":"directory"}},
+                      "included":[{"type":"io.cozy.files","id":"other","meta":{"rev":"1-o"},
+                        "attributes":{"type":"file","name":"a.txt","dir_id":"dsub","size":"3","md5sum":"zzz"}},
+                      {"type":"io.cozy.files","id":"copy1","meta":{"rev":"1-c"},
+                        "attributes":{"type":"file","name":"a (2).txt","dir_id":"dsub","size":"3","md5sum":"x"}}]}"#
+                        .to_vec(),
+                ),
+                (m, t) => panic!("unexpected {m} {t}"),
+            }
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        with_member_drive(&mut s, false);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_move(f.ino, "dsub", "a.txt").unwrap();
+        // First attempt: no answer (the connection was cut after the server did the move).
+        let op = s.ops(true).unwrap()[0].clone();
+        s.op_error(op.id, "pending", "network: connection reset")
+            .unwrap();
+        // Meanwhile the personal feed reports the source as destroyed.
+        s.apply_page(
+            "personal",
+            &crate::store::tests::page(
+                r#"{"last_seq":"9-a","pending":0,"results":[{"id":"f1","seq":"9-a","deleted":true}]}"#,
+            ),
+        )
+        .unwrap();
+        let (plan, _) = s.plan("Bob").unwrap();
+        assert_eq!(
+            plan.restores, 0,
+            "no restore of the source (would duplicate)"
+        );
+        let r = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((r.done, r.failed), (1, 0), "{r:?}");
+        let n = s.node_by_ino(f.ino).unwrap().unwrap();
+        assert_eq!((n.id.as_str(), n.feed.as_str()), ("copy1", "drive:S1"));
+        assert!(
+            !log.lock()
+                .unwrap()
+                .iter()
+                .any(|t| t.contains("/sharings/drives/move"))
+        );
+        // The server's name (« a (2).txt ») differs from ours: a rename follows.
+        assert_eq!(s.ops(true).unwrap()[0].kind, "move");
+        assert!(super::same_or_suffixed("a (2).txt", "a.txt", false));
+        assert!(!super::same_or_suffixed("a (x).txt", "a.txt", false));
+        assert!(super::same_or_suffixed(
+            "Dossier.v2 (3)",
+            "Dossier.v2",
+            true
+        ));
+    }
+
     #[test]
     fn uploads_run_in_parallel() {
         // Each request sleeps 300 ms: 8 uploads in batches of 4 take ~0.6 s, not 2.4 s.
@@ -1634,6 +1945,51 @@ mod tests {
         assert_eq!(s.local_content_path(&node).unwrap().as_deref(), p.to_str());
         assert_eq!(s.retry_failed_ops(None).unwrap(), 1);
         assert_eq!(s.pending_ops().unwrap(), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// `ops.revert`: a creation refused for good (403, read-only) is undone instead of
+    /// retried: the file leaves its folder for « Récupérés » with its content, created there
+    /// by the next run (the refused op is gone, nothing is lost).
+    #[test]
+    fn refused_creation_reverted_into_recovered() {
+        let refuse = Arc::new(Mutex::new(true));
+        let refuse2 = refuse.clone();
+        let (base, log) = testserver::start(Arc::new(move |req| {
+            if *refuse2.lock().unwrap() {
+                return (403, br#"{"errors":[{"status":"403"}]}"#.to_vec());
+            }
+            if req.target.contains("Type=directory") {
+                return (
+                    201,
+                    br#"{"data":{"type":"io.cozy.files","id":"rec","attributes":{"type":"directory","name":"R","dir_id":"io.cozy.files.root-dir"},"meta":{"rev":"1-r"}}}"#.to_vec(),
+                );
+            }
+            (
+                201,
+                file_json("srv", "1-s", "n.txt", 5, &md5_base64(b"hello")),
+            )
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-revert-{}", std::process::id()));
+        let (ino, p) = new_local_file(&mut s, &dir);
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().failed, 1);
+        let id = s.ops(false).unwrap()[0].id;
+        let r = crate::revert::revert_op(&mut s, id).unwrap();
+        let rp = r.recovered_path.unwrap();
+        assert!(rp.starts_with("/Récupérés/n (récupéré "), "{rp}");
+        assert_eq!(s.resolve(&rp).unwrap().unwrap().ino, ino);
+        assert_eq!(s.failed_ops().unwrap(), 0);
+        *refuse.lock().unwrap() = false;
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.done, st.failed), (2, 0), "{st:?}");
+        // (This fake server answers other names: renames follow, not the point here.)
+        let left = s.ops(false).unwrap();
+        assert!(left.iter().all(|o| o.kind == "move"), "{left:?}");
+        let reqs = log.lock().unwrap().join("\n");
+        assert!(reqs.contains("Type=directory"), "Récupérés created: {reqs}");
+        let _ = p;
         std::fs::remove_dir_all(dir).ok();
     }
 

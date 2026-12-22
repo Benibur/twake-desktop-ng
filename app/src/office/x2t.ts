@@ -6,21 +6,28 @@
 //     each with its own format version), produced and read by sdkjs;
 //   - an x2t build can serve an editor build iff it reads and writes the internal format versions that editor
 //     produces: checked at runtime on every extraction (internalFormat() of the engine) against X2T.formats;
-//   - preferred: x2t built from ONLYOFFICE/core at the SAME major.minor as the platform's editors ("exact");
-//     accepted: another version whose formats match ("format-compatible", e.g. x2t 9.3.2 with editors 10.0.0,
-//     verified on the test stack); otherwise the local editor is refused for that build (the document stays
-//     in the online editor, and the switch falls back to the last saved version) and the error is logged.
+//   - preferred: x2t built from ONLYOFFICE/core at the SAME major.minor as the platform's editors ("exact",
+//     our build 10.0.0.169 with the editors 10.0.0-169 of the test stack); accepted: another version whose
+//     formats match ("format-compatible", e.g. CryptPad's x2t 9.3.2 with editors 10.0.0, verified on the test
+//     stack); otherwise the local editor is refused for that build (the document stays in the online editor,
+//     and the switch falls back to the last saved version) and the error is logged.
 import { utilityProcess } from 'electron';
 import type { UtilityProcess } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Converter, OfficeExt } from './engine';
 
-/** The x2t-wasm build shipped with the app (scripts/fetch-x2t.mjs downloads it into vendor/x2t/<version>/). */
+/**
+ * The x2t-wasm build shipped with the app: compiled by us from ONLYOFFICE/core (`bin/build x2t`, infra/x2t-wasm,
+ * app/README-office.md § 4 bis); scripts/fetch-x2t.mjs installs it into vendor/x2t/<version>/ from the local build
+ * (.tdesk-out/x2t/<version>/x2t.zip) or from `url` once published.
+ */
 export const X2T = {
-  version: '9.3.2+4',
-  source: 'https://github.com/cryptpad/onlyoffice-x2t-wasm/releases/tag/v9.3.2%2B4',
-  sha512: '8fa965d86ef81c8615f2cc7c67eb0da270f88c573d137dcf82bb5b54d7ffacd66adb0e29f16b46a537279fc1c9ddf13ebc2b6e2f491c08cc4f266e6669763af6',
+  version: '10.0.0.169+tdesk1',
+  source: 'ONLYOFFICE/core v10.0.0.169 compiled to WebAssembly by Twake Desktop NG (infra/x2t-wasm)',
+  /** Published copy of x2t.zip (GitHub pre-release, 2026-12-22). */
+  url: 'https://github.com/Benibur/twake-desktop-ng/releases/download/x2t-v10.0.0.169%2Btdesk1/x2t.zip',
+  sha512: '5e141f9cbc71857f2968b065c4e86c47820a1c9e7b850da1a49c5fe5283eba369193e3e49b6f25888b987e7c325267d1fd4dbeb4dfe0cf8e8c99fcec31140325',
   /** Internal formats read and written by this build (verified: round trips of the three editors 10.0.0). */
   formats: ['DOCY;v5', 'XLSY;v2', 'PPTY;v1'],
 };

@@ -9,8 +9,10 @@
 #                           (read-write) and claire (read-only), invitations accepted via Mailpit
 #   reset large             only (re)create the dedicated instance "large" and load 100 000 elements into it
 #                           (alice, bob and claire are left untouched)
-#   reset edge              only (re)create the dedicated, EMPTY instance "edge" (sync edge-case suite,
-#                           tests/core/edge.py: throwaway, never shared with another suite)
+#   reset edge              only (re)create the dedicated, EMPTY instances "edge" (sync edge-case suite,
+#                           tests/core/edge.py: throwaway, never shared with another suite) and "edge2"
+#                           (owner of the shared drives that tests/core/edge_drives.py shares with edge at
+#                           each run); `reset edge2` recreates edge2 only
 #   reset win | ui | winui  only (re)create the dedicated instance "win" (Windows VM tests, lot 4), "ui"
 #                           (Electron UI e2e tests, lot 6: OAuth wizard) or "winui" (Windows product: installed
 #                           app, OAuth wizard in the Windows VM) and load the full "small" tree into
@@ -23,8 +25,8 @@
 #   cli <args…>             run `cozy-stack <args…>` inside the stack container
 # Instances: alice, bob, claire -> https://<name>.cozy.tdesk.dev.sonadresse.com (outside the SSO).
 # Extra instances: large (performance tests, dataset "large"), win (Windows VM, dataset "small"),
-# ui (UI e2e tests, dataset "small"), winui (Windows app in the VM, dataset "small"), edge (sync edge cases, empty),
-# created by `reset <name>` only.
+# ui (UI e2e tests, dataset "small"), winui (Windows app in the VM, dataset "small"), edge and edge2 (sync edge
+# cases, empty), created by `reset <name>` only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
@@ -33,7 +35,7 @@ CONF_DIR="$HOME/.config/tdesk"
 ENV_FILE="$CONF_DIR/stack.env"
 DOMAIN_SUFFIX="cozy.tdesk.dev.sonadresse.com"
 INSTANCES=(alice bob claire)
-EXTRA_INSTANCES=(large win ui winui edge)  # created on demand by `reset <name>`, never by a plain `reset`
+EXTRA_INSTANCES=(large win ui winui edge edge2)  # created on demand by `reset <name>`, never by a plain `reset`
 dc() { docker compose -f infra/stack/compose.yml --env-file "$ENV_FILE" "$@"; }
 rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
 need_env() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/stack init' first." >&2; exit 1; }; }
@@ -81,19 +83,23 @@ case "$cmd" in
   reset)
     need_env
     dataset="${1:-small}"
-    if [ "$dataset" = win ] || [ "$dataset" = ui ] || [ "$dataset" = winui ] || [ "$dataset" = edge ]; then
+    case "$dataset" in win|ui|winui|edge|edge2) dedicated=1;; *) dedicated=0;; esac
+    if [ "$dedicated" = 1 ]; then
       # Dedicated instance for the Windows VM (lot 4) or the UI tests (lot 6): only this one is
-      # destroyed and recreated.
+      # destroyed and recreated (edge: edge and edge2, the owner of the drives shared with edge).
       wait_stack
-      ensure_password "$dataset"
-      d="$dataset.$DOMAIN_SUFFIX"
-      name="$(python3 -c "import sys; print(sys.argv[1].capitalize())" "$dataset")"
-      cli instances destroy --force "$d" >/dev/null 2>&1 || true
-      cli instances add "$d" --apps drive,settings,home --locale fr \
-        --email "$dataset@example.invalid" --public-name "$name" --passphrase "$(envval "PASSWORD_$dataset")" >/dev/null
-      cli features flags --domain "$d" '{"drive.office.enabled": true, "drive.office.write": true}' >/dev/null
-      echo "instance $d recreated"
-      [ "$dataset" != edge ] || exit 0   # empty: the edge-case suite creates what it needs
+      names="$dataset"; [ "$dataset" != edge ] || names="edge edge2"
+      for n in $names; do
+        ensure_password "$n"
+        d="$n.$DOMAIN_SUFFIX"
+        name="$(python3 -c "import sys; print(sys.argv[1].capitalize())" "$n")"
+        cli instances destroy --force "$d" >/dev/null 2>&1 || true
+        cli instances add "$d" --apps drive,settings,home --locale fr \
+          --email "$n@example.invalid" --public-name "$name" --passphrase "$(envval "PASSWORD_$n")" >/dev/null
+        cli features flags --domain "$d" '{"drive.office.enabled": true, "drive.office.write": true}' >/dev/null
+        echo "instance $d recreated"
+      done
+      case "$dataset" in edge|edge2) exit 0;; esac   # empty: the edge-case suite creates what it needs
       cli files import --domain "$d" --from /datasets/small/tree --to /
       echo "dataset small loaded into $d"
       exit 0
@@ -149,5 +155,5 @@ print(json.dumps({"version": 1, "instance": sys.argv[1], "client_id": c["client_
   "registration_access_token": c.get("registration_access_token", ""), "access_token": sys.argv[3], "refresh_token": sys.argv[4],
   "scope": sys.argv[5], "updated_at": time.time()}))' "https://$d" "$client" "$tok" "$ref" "$*"
     ;;
-  *) sed -n '2,26p' "$0" ;;
+  *) sed -n '2,30p' "$0" ;;
 esac

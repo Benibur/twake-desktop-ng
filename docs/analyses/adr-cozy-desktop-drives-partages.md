@@ -6,6 +6,10 @@ cité ici `adr.md:NNN`. Vérifications : cozy-stack à jour (`5e3f156`, 2026-12-
 lecture seule : rien n'a été modifié ni testé en direct pour ce document ; chaque constat dit comment il a été
 vérifié._
 
+_Mise à jour du 2026-12-22 : chantier P33-P35 (décisions de Ben). H1 à H5, M1 et M2 sont corrigés et couverts par
+les scénarios EDGE-SD-01 à 08 ; état de chaque risque au § 6. Les constats « chez nous » du § 3 décrivent le code
+du 2026-12-17._
+
 ## 1. Résumé de leur ADR
 
 **Contexte (`adr.md:11-139`).** Les fichiers d'un drive partagé ne sont pas répliqués chez le membre : tout passe
@@ -326,3 +330,33 @@ partage un drive avec `edge2`), soit lancer ces scénarios sur le jeu `sharing` 
    chemin n'a pas pu être calculé (B3) ; (c) un flux par instance propriétaire servant tous les drives du membre
    (`adr.md:899-900`, M4) ; (d) la boîte de dialogue de Drive web sur l'historique lors d'un déplacement vers une
    autre instance (décision 6.2 de Ben).
+
+## 6. Suite donnée (2026-12-22)
+
+Décisions de Ben du 2026-12-22 (`point-d-etape.md` § 2.6) : P33 (chantier lancé), P34 (un drive injoignable :
+continuer les autres zones, ne différer que les suppressions), P35 (drive passé en lecture seule : pas de copie de
+conflit dans le drive, notre version dans « Récupérés », nouvel essai toutes les 10 min, une alerte par drive
+« Envoyer maintenant / Annuler »).
+
+Données de test : l'instance `edge2` (créée par `bin/stack reset edge`, avec `edge`) possède des drives partagés
+avec `edge`, créés neufs à chaque exécution de `ONLY=edge tests/core/run.sh` par `tests/core/edge_drives.py`
+(invitations acceptées via Mailpit), puis supprimés : « Drive A », « Drive B » (même propriétaire), « Drive
+Retiré », « Drive Lecture », et deux « Projet ». Les jeux `alice`, `bob`, `claire` ne sont pas touchés.
+
+| Risque | Cause | Correction | Test | Résultat |
+|---|---|---|---|---|
+| **H1** dossier entré dans un drive sans ses fichiers | la stack ne réécrit que les dossiers et filtre le flux du drive par chemin | un dossier reçu d'un flux de drive et **inconnu** de la base est listé par `GET /sharings/drives/:id/:dir` (toutes les pages, sous-dossiers inconnus aussi), son contenu ajouté à la page, appliqué dans la même transaction ; pas au premier tirage d'un drive (déjà complet) ; un échec de listage fait échouer la lecture du flux (`sync.rs::list_entered_folders`, `api.rs::list_dir`) | `sync.rs::folder_entering_a_drive_is_listed`, **EDGE-SD-01** (dossier déplacé par le propriétaire depuis son Drive personnel) | ✅ |
+| **H2** déplacement entre deux drives du même propriétaire selon l'ordre des flux | chaque page appliquée seule, suppressions comprises | **ingestion en deux temps** : les suppressions des flux de drives vont dans `deferred_deletes` (schéma v6) et ne sont appliquées qu'après la lecture de tous les flux du tour, seulement aux lignes encore attribuées au flux qui les a signalées ; une création dans un autre flux annule la suppression en attente. Un dossier arrivé par un autre flux emmène ses descendants (`feed` mis à jour), y compris les fichiers que le flux de destination ne renvoie pas | `drives.rs::move_between_two_drives_keeps_the_rows_whatever_the_feed_order`, **EDGE-SD-02 / 02b** (fichier épinglé, les deux ordres : même inode, toujours épinglé, rien de retéléchargé), **EDGE-SD-03** (dossier, puis modification locale envoyée par les routes du bon drive) | ✅ |
+| **H3** drive retiré avant l'envoi d'un déplacement hors du drive | `retire_share` supprimait toutes les lignes du flux | au retrait, ce qui a été sorti du drive (déplacement non envoyé) reste à sa destination comme **nouvel élément** : dossiers recréés, fichiers envoyés avec leur modification en attente ou, à défaut, la copie du cache ; un fichier dont le contenu n'est pas sur le poste ne peut pas être gardé (compté `unavailable`, activité `moved_out_kept`). Ce qui avait été rangé **dans** le drive revient à sa place sur le serveur ; un élément créé ailleurs puis rangé dans le drive suit les créations du drive (« Récupérés ») | `recovery.rs::removed_drive_keeps_what_was_moved_out`, **EDGE-SD-04** | ✅ |
+| **H4** un drive injoignable bloque tout | une erreur 5xx d'un flux de drive faisait échouer tout le cycle | un flux de drive en 5xx/429 (ou refusé 403/404 alors que le drive est encore listé) est **sauté** : Drive personnel et autres drives continuent (planification et envois compris) ; les suppressions des autres drives **du même propriétaire** attendent (l'élément a pu partir dans le drive illisible) ; état `error`, `error_kind: drive_unavailable`, liste `drives_unavailable` qui nomme le drive, activité `drive_unavailable` / `drive_available`, nouvel essai avec délai croissant | `drives.rs::deletions_wait_while_a_drive_of_the_same_owner_is_unreadable`, **EDGE-SD-05** (502 sur le flux du drive A : fichier personnel envoyé, nouveau fichier du drive B reçu, déplacement B → A retenu puis retrouvé avec le même inode) | ✅ |
+| **H5** reprise d'un déplacement entre instances interrompu | une reprise refaisait la copie (« nom (2) ») ou recevait 404 ; la suppression de la source arrivée par le flux faisait restaurer puis recréer l'élément | un déplacement entre drives déjà tenté (`attempts > 0`) vérifie d'abord : même instance → l'élément est-il déjà dans le dossier de destination ; entre instances → source disparue et copie (même nom ou nom suffixé, même md5 pour un fichier) à la destination : la copie est adoptée ; source encore là (destruction ratée côté serveur) : la source est mise à la corbeille, la copie adoptée (fichiers seulement). Le planificateur ne restaure pas un élément dont un tel déplacement est en cours | `ops.rs::retried_cross_instance_move_adopts_the_copy_already_made`, **EDGE-SD-06** (mandataire qui transmet le déplacement puis répond 502) | ✅ |
+| **M1** deux drives de même nom | aucune désambiguïsation | nom local unique sous « Drives partagés » : le premier enregistré garde le nom, les suivants « Nom (2) »… (comparaison sans casse ni normalisation), stable d'une découverte à l'autre ; le flux ne renomme plus la racine d'après le dossier du propriétaire ; les retraits passent avant les nouveaux drives | `drives.rs::drives_with_the_same_name_get_distinct_local_names`, **EDGE-SD-07** | ✅ |
+| **M2 / P35** drive passé en lecture seule avec des modifications en attente | 403 → `failed` définitif ; copie de conflit envoyée dans le drive | 403 d'un drive → opération **`refused`** (gardée, contenu lisible), nouvel essai toutes les 10 min, tout de suite quand la découverte voit le drive redevenir inscriptible (activité `drive_writable`) ; **une** alerte `write_refused` par drive ; un refus déclenche une découverte (droits à jour). Conflit dans un drive en lecture seule : pas de copie de conflit, la version du serveur reste, la nôtre part dans « Récupérés/<drive> » (activité `recovered`). RPC `drives.refused`, `drives.refused.send` (« Envoyer maintenant »), `drives.refused.cancel` (« Annuler » : contenus dans « Récupérés/<drive> », éléments revenus à la version du serveur) ; état `refused_ops`, `drives_refused` | `ops.rs::writes_refused_by_a_drive_are_kept_and_retried`, `planner.rs::read_only_drive_conflict_goes_to_recovered`, `recovery.rs::cancelled_refused_writes_are_recovered`, **EDGE-SD-08** | ✅ (service) ; écran de l'appli non fait (types dans `contract.ts`) |
+| M3 drives imbriqués | — | non traité | — | ouvert (question de Ben toujours posée) |
+| M4 coût des flux d'organisation | — | non mesuré | — | ouvert |
+| M5, M6, B1-B7 | — | non traités | — | ouverts |
+
+Limites connues : la suppression d'un drive retiré efface encore sans trace les renommages et dossiers vides créés
+hors ligne dans ce drive (rien de leur contenu n'est perdu : les fichiers passent par « Récupérés ») ; un élément
+créé hors ligne dans un dossier lui-même créé hors ligne, le tout rangé dans un drive retiré, peut rester orphelin (cas
+très rare, non testé) ; l'écran « refusées » de l'appli n'affiche pas encore les refus des drives.

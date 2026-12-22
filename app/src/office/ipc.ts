@@ -36,4 +36,6 @@ export interface HostInfo {
   config?: Record<string, unknown>;
   ui: ChromeState;
   credit: { label: string; notice: string };
+  /** Same-origin path of the engine's part of the host page (OfficeEngine.editorScript). */
+  editorScript?: string;
 }

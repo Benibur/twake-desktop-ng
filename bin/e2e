@@ -2,10 +2,12 @@
 # Twake Desktop NG — run end-to-end tests in the graphical Linux test container (tdesk-e2e).
 # Usage: bin/e2e build            build the tdesk-e2e:22.04 image
 #        bin/e2e temoin [outdir]  harness self-test with the "témoin" Electron app (default out: /tmp/tdesk-e2e)
-#        bin/e2e app [outdir]     Electron UI (app/): wizard with OAuth against the test stack (instance ui),
+#        bin/e2e app [outdir]     Electron UI (app/): wizard with OAuth against the test stack (instance ui, full
+#                                 scope confirmed by the e-mail code read in Mailpit by a host helper, ADR 025),
 #                                 tray menu over D-Bus, panel, preferences and conflicts against the mock
-#                                 service, then "flow": first run with the REAL twake-sync started by the app
-#                                 (ONLY=wizard,tray,panel,prefs,conflicts,flow); screenshots copied to
+#                                 service, refused changes (P26, mock), re-authorization of an older install
+#                                 (narrow token of ui), then "flow": first run with the REAL twake-sync started by the app
+#                                 (ONLY=wizard,tray,panel,prefs,conflicts,refused,reauth,flow); screenshots copied to
 #                                 app/screenshots/ (default out: /tmp/tdesk-e2e-app)
 #        bin/e2e app-real [outdir] Electron UI and its service client against the REAL twake-sync (core/, built
 #                                 in tdesk-rust:22.04), mounting the Drive of instance ui (default out: /tmp/tdesk-e2e-real)
@@ -19,9 +21,15 @@
 #                                 for the run, then deleted), network return (server state checked), office documents,
 #                                 error reports blocked; Drive views offline (recent, favourites, sharings, thumbnails,
 #                                 200 MB download with ranges and upload, file deleted elsewhere), cold start offline
-#                                 after a background prefetch; ONLY=launcher,online,views,offline,writes,back,cold (default: all);
+#                                 after a background prefetch; automatic sign-in with a full-scope account of alice
+#                                 (ADR 025, made on the host: e-mail code read in Mailpit);
+#                                 ONLY=launcher,online,views,offline,writes,back,cold,autologin (default: all);
 #                                 screenshots 12-* copied
 #                                 to app/screenshots/ (default out: /tmp/tdesk-e2e-apps)
+#        bin/e2e launcher [outdir] launcher (global shortcut): mock service (--launcher, search, /, >, offline, Esc, focus
+#                                 loss, preferences, shortcut conflict), Wayland portal (fake GlobalShortcuts) and GNOME
+#                                 fallback (stand-in gsettings), real twake-sync of instance ui (search.names timings, real
+#                                 network cut); ONLY=mock,portal,gnome,real; screenshots 13-* (default out: /tmp/tdesk-e2e-launcher)
 #        bin/e2e shell            interactive shell in the container (session started)
 # The repository root is mounted at /repo (pnpm workspace: node_modules symlinks point to /repo/node_modules).
 set -euo pipefail
@@ -58,6 +66,13 @@ case "${1:-help}" in
     rc=0
     # Passed by name (-e VAR): the value stays out of the docker command line.
     export TDESK_UI_PASSWORD="$UI_PASSWORD"
+    # ADR 025: host helper reading the e-mail codes in Mailpit (the container cannot reach it); narrow account of an
+    # install made before ADR 025, for the re-authorization suite (revoked by the test).
+    rm -rf "$OUT/rpc"; mkdir -p "$OUT/rpc"
+    node app/tests/e2e/mailpit.mjs serve "$OUT" > "$OUT/mailpit-helper.log" 2>&1 &
+    HELPER=$!
+    trap 'touch "$OUT/rpc/stop"; wait $HELPER 2>/dev/null || true; rm -f "$OUT/narrow.json"' EXIT
+    if [ -z "${ONLY:-}" ] || [[ ",$ONLY," == *,reauth,* ]]; then ( umask 077; bin/stack account "${INST%%.*}" > "$OUT/narrow.json" ) || true; fi
     run -w /repo/app -e ONLY="${ONLY:-}" -e TDESK_UI_PASSWORD -e TDESK_E2E_INSTANCE="${TDESK_E2E_INSTANCE:-ui.cozy.tdesk.dev.sonadresse.com}" \
       -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" node tests/e2e/run-e2e.mjs || rc=$?
     mkdir -p app/screenshots && cp "$OUT"/screenshots/*.png app/screenshots/ 2>/dev/null || true
@@ -109,6 +124,11 @@ case "${1:-help}" in
     ( umask 077; bin/stack account alice > "$OUT/token.json" )
     TDESK_APPS_PASSWORD="$(sed -n 's/^PASSWORD_alice=//p' "$HOME/.config/tdesk/stack.env")"
     export TDESK_APPS_PASSWORD
+    # ADR 025: full-scope account of alice, authorized like the wizard (e-mail code read in Mailpit, on the host).
+    if [ -z "${ONLY:-}" ] || [[ ",$ONLY," == *,autologin,* ]]; then
+      ( umask 077; node app/tests/e2e/full-account.mjs https://alice.cozy.tdesk.dev.sonadresse.com "$TDESK_APPS_PASSWORD" > "$OUT/token-full.json" ) \
+        || { echo "full-scope account of alice: failed" >&2; rm -f "$OUT/token-full.json"; }
+    fi
     # Host-side helper: changes on the server while the container's network is cut (file deleted elsewhere).
     mkdir -p "$OUT/rpc"
     node app/tests/e2e/apps/helper.mjs "$OUT" "$OUT/token.json" > "$OUT/helper.log" 2>&1 &
@@ -118,11 +138,25 @@ case "${1:-help}" in
     run -w /repo/app -e ONLY="${ONLY:-}" -e TDESK_APPS_PASSWORD \
       -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" node tests/e2e/apps/run-apps-e2e.mjs || rc=$?
     touch "$OUT/rpc/stop"; wait $HELPER 2>/dev/null || true
-    rm -f "$OUT/token.json"
+    rm -f "$OUT/token.json" "$OUT/token-full.json"
     mkdir -p app/screenshots && cp "$OUT"/screenshots/12-*.png app/screenshots/ 2>/dev/null || true
     echo "report: $OUT/report-apps.md"
     exit "$rc"
     ;;
+  launcher)
+    OUT="${2:-/tmp/tdesk-e2e-launcher}"; rm -rf "$OUT"; mkdir -p "$OUT"; chmod 700 "$OUT"; ensure_deps   # holds a token
+    build_sync
+    ( cd app && pnpm build )
+    # Full account of the instance ui (part "real": the real twake-sync mounts its Drive).
+    ( umask 077; bin/stack account ui > "$OUT/token.json" )
+    rc=0
+    run -w /repo/app -e ONLY="${ONLY:-}" -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" \
+      node tests/e2e/launcher/run-launcher-e2e.mjs || rc=$?
+    rm -f "$OUT/token.json"
+    mkdir -p app/screenshots && cp "$OUT"/screenshots/13-*.png app/screenshots/ 2>/dev/null || true
+    echo "report: $OUT/report-launcher.md"
+    exit "$rc"
+    ;;
   shell) OUT=/tmp/tdesk-e2e; mkdir -p "$OUT"; ensure_deps; run -it "$IMG" bash ;;
-  *) sed -n '2,25p' "$0" ;;
+  *) sed -n '2,30p' "$0" ;;
 esac

@@ -44,6 +44,14 @@ export interface SyncStatus {
   retry_at?: number | null;
   /** Changes refused for good by the server (kept on this device; activity `sync_error`, `ops.retry`). */
   failed_ops?: number;
+  /** Changes refused by a shared drive (read-only?), kept and retried every 10 min (P35). One alert per drive:
+   * `drives.refused` → `DriveRefused[]`, actions `drives.refused.send {sharing_id}` (« Envoyer maintenant ») and
+   * `drives.refused.cancel {sharing_id}` (« Annuler »: contents to « Récupérés/<drive> », server version back). */
+  refused_ops?: number;
+  drives_refused?: DriveRefused[];
+  /** Shared drives that cannot be read (owner's server down, refused while listed): the rest goes on,
+   * error_kind = drive_unavailable (H4). */
+  drives_unavailable?: { sharing_id: string; name: string; status: number; since: number; error: string }[];
   /** Unix time of the last successful sync cycle. */
   last_sync_at?: number;
   /** Unix time at which the service went offline. */
@@ -74,7 +82,9 @@ export interface ActivityEntry {
    * ({path, local_destination}: crossed moves, the server tree wins), pin, unpin,
    * pause, resume, pinned_downloaded.
    * Also (twake-sync): uploaded, downloaded, created, renamed, moved, trashed, evicted, resync, moved_to_drive
-   * (moved into a shared drive of another instance: {path, drive, owner, instance, history: false}). PROPOSED
+   * (moved into a shared drive of another instance: {path, drive, owner, instance, history: false}),
+   * drive_unavailable / drive_available ({drive, sharing_id, status}), write_refused ({drive, sharing_id, path}: one
+   * per drive), drive_writable, refused_cancelled ({drive, changes, recovered}), recovered, moved_out_kept. PROPOSED
    * (mock): prefetch_suspended.
    */
   kind: string;
@@ -95,6 +105,8 @@ export interface PendingOp {
   size?: number;
   // PROPOSED: transfer progress of a running upload.
   progress_bytes?: number;
+  /** twake-sync (P26): a `failed` op can be undone by `ops.revert` (absent: the service cannot revert, e.g. twake-vfs). */
+  revertible?: boolean;
 }
 
 export type ConflictChoice = 'keep_both' | 'mine' | 'server';
@@ -161,6 +173,10 @@ export interface ServiceMethods {
   status: [Record<string, never> | undefined, SyncStatus];
   activity: [{ limit?: number; after_id?: number } | undefined, ActivityEntry[]];
   'ops.list': [{ all?: boolean } | undefined, PendingOp[]];
+  // Changes refused for good by the server (state `failed`, P26): sent again (all, or one), or undone — the item goes
+  // back to the server state and the local version, if any, is kept in « Récupérés » (nothing is lost).
+  'ops.retry': [{ id?: number } | undefined, { retried: number }];
+  'ops.revert': [{ id: number }, { reverted: number; kind?: string; recovered_path: string | null }];
   'conflicts.list': [{ all?: boolean } | undefined, Conflict[]];
   'conflicts.resolve': [{ id: number; choice: ConflictChoice }, { resolved: number }];
   pin: [{ id?: string; path?: string }, { id: string; path: string; pinned: boolean }];
@@ -190,7 +206,20 @@ export interface ServiceMethods {
   // with `referenced_by` (ref_type: of one type, e.g. io.cozy.sharings). Entries: the descriptive fields of item.info,
   // with `favorite` and `referenced_by` (also given by tree.list and item.info).
   'files.query': [{ view: 'recent' | 'favorites' | 'referenced'; limit?: number; offset?: number; ref_type?: string }, FilesQueryEntry[]];
+  // Launcher (2026-12-22; twake-sync and twake-vfs, same core index): names of the whole tree, offline included,
+  // accent-, case- and normalization-insensitive; best matches first (relevance only: the UI adds its usage
+  // history). `dir`: only the children of that folder (browsing, folders first then by name when q is empty).
+  'search.names': [{ q: string; limit?: number; dir?: string; type?: 'file' | 'directory' }, SearchNamesResult];
 }
+
+/** Match of `search.names`. `state`: as in item.info (online | cached | pinned | pending | syncing | conflict). */
+export interface SearchHit {
+  id: string; path: string; local_path?: string | null; name: string; type: 'directory' | 'file'; size?: number;
+  mime?: string | null; mtime?: number; dir_id?: string | null; state: string; pinned: boolean; available: boolean;
+  /** Relevance, 0 to 1000 (exact name 1000, prefix 900, word start 750, substring 600, all words 400+). */
+  score: number; favorite?: boolean;
+}
+export interface SearchNamesResult { items: SearchHit[]; total: number; indexed: number; took_ms: number }
 
 /** Entry of `files.query`. */
 export interface FilesQueryEntry {
@@ -226,8 +255,9 @@ export type ResultOf<M extends MethodName> = ServiceMethods[M][1];
 
 /** Methods the renderer may call through the preload bridge (everything above). */
 export const METHODS: MethodName[] = [
-  'status', 'activity', 'ops.list', 'conflicts.list', 'conflicts.resolve', 'pin', 'unpin', 'pause',
+  'status', 'activity', 'ops.list', 'ops.retry', 'ops.revert', 'conflicts.list', 'conflicts.resolve', 'pin', 'unpin', 'pause',
   'resume', 'settings.get', 'settings.set', 'tree.list', 'cache.list', 'cache.evict', 'resync', 'item.info',
+  'search.names', 'files.query',
 ];
 
 /** JSON-RPC error codes used by twake-sync. */
@@ -247,4 +277,16 @@ export const RPC_ERRORS = {
 export function defaultSocketPath(home: string, platform: string = process.platform, localAppData = process.env.LOCALAPPDATA): string {
   if (platform === 'win32') return `pipefile:${localAppData || `${home}\\AppData\\Local`}\\TwakeDesktop\\twake-sync.pipe`;
   return `${home}/.local/share/twake-desktop/twake-sync.sock`;
+}
+
+/** Writes refused by one shared drive (`drives.refused`, P35): the alert « Envoyer maintenant / Annuler ». */
+export interface DriveRefused {
+  sharing_id: string;
+  name: string;
+  read_only: boolean;
+  ops: number;
+  /** Paths of the items concerned. */
+  items: string[];
+  /** Unix time of the next automatic retry. */
+  next_retry?: number | null;
 }

@@ -13,6 +13,9 @@ de synchronisation (`twake-sync`) par son API locale JSON-RPC et affiche ce qu'i
 | Panneau riche ancré à l'icône (Windows, macOS) | `src/renderer/views/Panel.tsx` | `barre-systeme.html` |
 | Préférences (Hors ligne, Cache et espace disque, Réseau, Compte, Avancé) | `src/renderer/views/Preferences.tsx` | `preferences.html` |
 | Résolution des conflits (liste, modifié des deux côtés, supprimé sur le serveur) | `src/renderer/views/Conflict.tsx` | `conflit.html` |
+| Lanceur (raccourci global : dossiers, fichiers, applications, commandes) et Préférences › Lanceur | `src/renderer/views/Launcher.tsx`, `LauncherPrefs.tsx`, `src/main/launcher.ts` | `lanceur.html` |
+
+| Modifications refusées par le serveur (P26 : raison en français, « Réessayer », « Annuler la modification ») | `src/renderer/RefusedChanges.tsx` (fenêtre principale) | — |
 
 Captures (Linux, conteneur `tdesk-e2e`) : `screenshots/` (`01-` assistant, `02-` menu, `03-` Activité,
 `04-` panneau, `05-` préférences, `06-` conflits, `07-` avec le vrai `twake-sync`, `08-` éditeur Office,
@@ -93,6 +96,11 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 | `--sync-bin=` | `TDESK_SYNC_BIN` | chemin de `twake-sync` (compte dans le coffre, service) |
 | — | `TDESK_SERVICE_MODE` | `systemd` ou `spawn` (processus détaché) ; défaut : systemd si `systemctl --user` répond |
 | — | `TDESK_MOCK_ANIMATE=1` | le scénario `syncing` progresse puis se termine |
+| `--launcher` | — | ouvre le lanceur ; l'application déjà lancée le reçoit (instance unique) : commande du raccourci GNOME sous Wayland |
+| — | `TDESK_SINGLE_INSTANCE=1` | instance unique aussi en test (seconde instance `--launcher`) |
+| — | `TDESK_LAUNCHER_KEEP=1` | le lanceur ne se ferme pas à la perte du focus |
+| — | `TDESK_LAUNCHER_PORTAL=0` | ne pas essayer le portail GlobalShortcuts (Wayland) |
+| — | `TDESK_LAUNCHER_OPEN=1` | en test, ouvrir vraiment les fichiers choisis dans le lanceur (sinon notés seulement) |
 | — | `TDESK_TEST=1` | crochets de test (`globalThis.__tdesk`), panneau qui ne se ferme pas à la perte du focus |
 
 ## Connexion (OAuth 2, `src/main/oauth.ts`)
@@ -107,7 +115,16 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
    de session web Twake (« Se souvenir de moi ») est gardé et ouvre ensuite les applications sans seconde connexion ;
    le jeton OAuth de l'appareil ne va jamais dans une page. La redirection vers l'adresse
    de rappel est interceptée (`webRequest.onBeforeRequest`), jamais chargée : pas de serveur local.
-4. `POST /auth/access_token` (code + `code_verifier`). Portée : `io.cozy.files io.cozy.settings:GET io.cozy.apps:GET`.
+4. `POST /auth/access_token` (code + `code_verifier`). Portée : **`*`** (ADR 025, depuis le 2026-12-22 ; avant :
+   `io.cozy.files io.cozy.settings:GET io.cozy.apps:GET`). cozy-stack demande alors, une fois, le **code à 6 chiffres
+   reçu par e-mail** sur sa page d'autorisation ; l'assistant l'explique au-dessus du cadre (étape `email-code`).
+   **Connexion automatique des applications** (`src/main/autologin.ts`) : avant d'ouvrir une application Twake sans
+   session web dans la partition, ou dans le navigateur, `POST /auth/session_code` avec le jeton de l'appareil, puis
+   `https://<application>/?session_code=…` (code à usage unique, jamais journalisé ni gardé). Session perdue (renvoi
+   vers `/auth/login`) : nouveau code, au plus une fois par minute et par fenêtre. Installation antérieure (portée
+   réduite) : Préférences › Compte › « Autoriser… » (même client, la synchro continue), proposé aussi une fois à la
+   première fenêtre d'application. Tests : la page de code est remplie avec le code lu dans Mailpit par un assistant
+   côté hôte (`tests/e2e/mailpit.mjs serve`) ; `tests/e2e/full-account.mjs` fait le même parcours sans navigateur.
 5. Le compte (`instance`, `client_id`, `client_secret`, `registration_access_token`, jetons d'accès et de
    rafraîchissement) est enregistré **dans le coffre du système**, là où le service le lit (ADR 015, schéma dans
    `core/README.md` § « Compte et jetons ») : l'interface lance `twake-sync account save` (JSON sur l'entrée
@@ -171,6 +188,72 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   clics réels, bandeau, cookies, `prefetch`, `memory`) ; journal `apps-online-request` des requêtes de Drive en
   ligne (tests seulement). Pas de préchargement automatique en test (l'e2e l'appelle).
 
+## Lanceur (raccourci global, v1 sans assistant, `src/main/launcher.ts`)
+
+Maquette page 10 (`maquette/lanceur.html`), pistes : `docs/ux/accueil-et-assistant-ia.md` § 3. Logique pure et testée
+dans `src/shared/launcher.ts` (préfixes, repli des accents, classement, complétion, commandes, raccourci par OS) ;
+fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des noms par le service
+(`search.names`, `core/README.md`).
+
+- **Fenêtre** : sans cadre, transparente autour du panneau (ombre et coins dessinés en CSS), toujours au-dessus, hors
+  de la barre des tâches, **créée cachée** 3 s après le démarrage (tout de suite avec `--launcher`) : l'afficher ne
+  coûte qu'un `show()`. Centrée en haut de l'écran sous le pointeur. Fermée par Échap, à la perte du focus, ou après
+  une action. Ouverte par le raccourci global, `--launcher`, le champ « Rechercher… » de la fenêtre principale, la
+  commande « Ouvrir le lanceur » des Préférences. Coût : un moteur de rendu de plus gardé en mémoire.
+- **Un seul champ**, résultats au fil de la frappe :
+  - sans préfixe : **dossiers et fichiers** (service, `search.names` : toute l'arborescence, hors ligne compris,
+    accents/casse/NFC-NFD ignorés ; mots dans le désordre, un mot peut être dans le nom d'un dossier parent),
+    **applications Twake** (liste du lanceur de la fenêtre principale, gardée dans `apps.json`), **commandes** ;
+    groupes « Meilleur résultat », Dossiers, Fichiers, Applications, Commandes ;
+  - `/` : **parcours des dossiers** au clavier (jetons « Twake Drive › Projets › … », Tab entre dans le dossier choisi,
+    ⌫ sur le champ vide remonte et resélectionne le dossier d'où l'on vient, le texte filtre le dossier) ;
+  - `>` : applications et commandes : pause / reprise de la synchro, préférences, réglage du raccourci, ouvrir le
+    dossier Twake Drive, activité, fenêtre principale, Twake dans le navigateur, résoudre les conflits (s'il y en a),
+    **nouveau document** texte / feuille de calcul / présentation (« >nouveau document Compte rendu » le nomme ;
+    créé dans le dernier dossier ouvert depuis le lanceur, ou Tab pour choisir le dossier en mode `/` ; documents
+    vierges d'ONLYOFFICE, `src/main/templates`, ouverts dans l'éditeur Twake) ;
+  - `#`, `@`, `?` : annoncés « bientôt » (tags, personnes, assistant).
+- **Classement** : pertinence (même échelle côté service et côté interface : nom exact 1000, début 900, début de mot
+  750, ailleurs 600, tous les mots 400+) + **usage** : fréquence (log) × récence (demi-vie 7 jours) + la même saisie
+  ramène ce qui avait été choisi (« bud » → le fichier ouvert la dernière fois avec « bud »). Historique local
+  `<userData>/launcher-history.json` (300 éléments, 300 saisies au plus ; jamais envoyé). À l'ouverture : « Récents »
+  (historique), « Modifiés récemment » (`files.query recent`), applications.
+- **Complétion grise** du meilleur résultat, acceptée par Tab (ou →) : le champ prend le nom exact.
+- **Aperçu** à droite : emplacement, **état local** (sur cet ordinateur, toujours disponible hors ligne, en ligne
+  seulement, en attente d'envoi, en conflit), taille, date, interrupteur « Toujours disponible hors ligne » (Ctrl D,
+  `pin`/`unpin`), actions avec raccourcis. Fichier : ↵ ouvrir (docx/xlsx/pptx dans l'éditeur Twake, le reste avec
+  l'application par défaut, par le dossier Twake Drive), Ctrl ↵ afficher dans le gestionnaire de fichiers, ⇧ ↵ afficher
+  dans Twake Drive (fenêtre Drive, dossier parent). Dossier : ↵ gestionnaire de fichiers, Ctrl ↵ Twake Drive, Tab
+  entrer. Application : ↵ sa fenêtre, Ctrl ↵ le navigateur.
+- **Hors ligne** : la recherche marche (base locale) ; un fichier en ligne seulement est grisé avec « réseau
+  nécessaire », ↵ explique au lieu d'ouvrir ; les applications autres que Drive sont marquées « a besoin du réseau » ;
+  pied « Hors ligne · index local depuis … ». Service arrêté : applications et commandes seulement, avec un message.
+- **Raccourci global** (Préférences › Lanceur : saisie au clavier, retour au défaut, état et méthode) :
+  - Windows **Ctrl Alt Espace** (Alt Espace = menu de fenêtre et PowerToys Run), macOS **⌥ Espace**, Linux **Super
+    Espace** ; si le raccourci par défaut est pris (l'enregistrement échoue), le suivant (Ctrl Alt Espace) avec une
+    note ; aucun libre ou raccourci choisi pris → message « déjà utilisé par une autre application » ;
+  - **X11, Windows, macOS** : `globalShortcut` d'Electron ;
+  - **Wayland** : une application ne peut pas capter une touche elle-même (sous XWayland, où l'application tourne par
+    défaut, une capture X11 ne marche que si une fenêtre X11 a le focus : elle n'est donc pas utilisée). D'abord le
+    **portail `GlobalShortcuts`** de xdg-desktop-portal s'il existe (KDE Plasma, GNOME 48+) : petit programme
+    `src/main/launcher-portal.py` (python3-gi, livré dans le bundle et lancé par `python3 -c`) qui garde la session
+    du portail ouverte et signale chaque activation ; sinon, sous GNOME, l'application **propose de créer un raccourci
+    personnalisé GNOME** (gsettings, `custom-keybindings/twake-desktop-ng-launcher/`) qui lance
+    `twake-desktop-ng --launcher`, en évitant un raccourci déjà pris dans GNOME (Super Espace = « changer de source de
+    saisie » par défaut → Ctrl Alt Espace) ; « Retirer » le supprime ; sinon (autres bureaux Wayland) la commande à
+    associer soi-même est affichée ;
+  - `--launcher` sur une application déjà lancée : la seconde instance passe la main au tout début de son démarrage
+    (pas de relance sous X11) ; mesuré 120 à 130 ms de la commande au lanceur affiché (conteneur).
+- **Mesures** (conteneur `tdesk-e2e`, Xvfb) : affichage (show → première image peinte avec le nouveau contenu) 31 à
+  43 ms à la première ouverture, 7 à 25 ms ensuite ; recherche dans le service 1 à 3 ms sur le jeu simulé ; mesures
+  sur 100 000 éléments dans `core/README.md`.
+- Crochets de test (`TDESK_TEST=1`) : `__tdesk.launcher.show/hide/visible/timings/opened/shortcut/apply/history/gnome`.
+- **Limites** : la sélection de l'explorateur, les tags, les personnes, le contenu des fichiers et l'assistant ne
+  sont pas faits (v1) ; le portail et le raccourci GNOME ne sont vérifiés qu'avec des doubles (faux portail D-Bus,
+  faux `gsettings`), pas sur un vrai GNOME/KDE ; Windows et macOS non essayés (pas de VM utilisée) ; pas d'entrée
+  dans le menu de la barre système (ordre fixé par Ben) ; le focus d'une fenêtre ouverte par un processus en
+  arrière-plan peut être refusé par certains gestionnaires de fenêtres (non observé sous openbox).
+
 ## Service de synchronisation (`src/main/service.ts`)
 
 - Binaire `twake-sync` cherché dans cet ordre : `--sync-bin=` / `TDESK_SYNC_BIN`, `resources/` de l'application
@@ -231,6 +314,8 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
 | `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error`, `starting` | en-tête, icône, menu |
 | `activity` | `{limit?, after_id?}` | `[{id, at, kind, data}]`, les plus récentes d'abord | onglet « Activité récente », sous-menu |
 | `ops.list` | `{all?}` | `[{id, kind, state, attempts, last_error, not_before, item_path, …}]` | onglet « En attente » |
+| `ops.retry` | `{id?}` | `{retried}` | « Modifications refusées » : « Réessayer » (une, toutes) |
+| `ops.revert` | `{id}` | `{reverted, kind, recovered_path}` ; `-32000` si non annulable, `-32601` sous Windows (`twake-vfs`) | « Annuler la modification » (affiché si `ops.list {all}` donne `revertible: true`) |
 | `conflicts.list` | `{all?}` | `[{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution}]` | onglet « Conflits », dialogue |
 | `conflicts.resolve` | `{id, choice: keep_both \| mine \| server}` | `{resolved}` | dialogue de conflit |
 | `pin` / `unpin` | `{path}` ou `{id}` | `{id, path, pinned}` | assistant (étape 4), Préférences › Hors ligne |
@@ -323,6 +408,11 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
   `tests/e2e/apps/run-apps-e2e.mjs` et le rapport `report-apps.md` ; captures `screenshots/12-apps-*`. La suite
   `wizard` de `bin/e2e app` vérifie aussi que Drive s'ouvre sans seconde connexion après l'assistant
   (`TDESK_E2E_INSTANCE=alice.cozy.tdesk.dev.sonadresse.com` pour la lancer sur `alice`).
+- **Lanceur** (`bin/e2e launcher`, `ONLY=mock,portal,gnome,real`) : `tests/e2e/launcher/run-launcher-e2e.mjs` ; service
+  simulé (`--launcher` en seconde instance, délai d'affichage, recherche, accents, complétion, historique, `/`, `>`,
+  nouveau document, applications, hors ligne, Échap, perte du focus, Préférences, conflit de raccourci entre deux
+  clients X11) ; Wayland avec un faux portail (`fake-portal.py`) et un faux `gsettings` (`fake-gsettings.py`) ; vrai
+  `twake-sync` de l'instance `ui` (temps de `search.names`, ouverture, vraie coupure réseau). Captures `13-lanceur-*`.
 - **VM Ubuntu** : `tests/demo/install-ubuntu-app.sh` (application, `twake-sync`, extension Nautilus) puis
   `tests/demo/vm-flow.sh` (assistant piloté par le protocole DevTools, `tests/e2e/vm-wizard.mjs`).
 

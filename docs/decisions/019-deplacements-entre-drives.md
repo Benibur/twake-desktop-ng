@@ -39,3 +39,11 @@ cozy-stack fournit `POST /sharings/drives/move` (`docs/shared-drives.md`). Véri
   cozy-stack si besoin). La source est détruite par le serveur, pas mise à la corbeille.
 - Tests : `ONLY=drives tests/core/run.sh` (27 vérifications) ; jeu `sharing` complété d'un second drive
   « Drive Projets » (bob en écriture).
+
+_Note du 2026-12-22 (chantier P33, `analyses/adr-cozy-desktop-drives-partages.md` § 6)_ : un déplacement entre
+drives **repris** après une réponse perdue (coupure, 5xx) vérifie d'abord si le serveur l'a déjà fait (même
+instance : l'élément est-il déjà dans le dossier de destination ; entre instances : source disparue et copie de
+même nom ou suffixée, même md5) et adopte alors la copie au lieu de la refaire (EDGE-SD-06). Un drive retiré avant
+l'envoi d'un déplacement hors du drive ne fait plus disparaître l'élément : il est recréé à sa destination avec son
+contenu local (EDGE-SD-04). Un déplacement entre deux drives du même propriétaire fait par un autre appareil garde
+la ligne quel que soit l'ordre de lecture des flux (EDGE-SD-02/03).

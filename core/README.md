@@ -24,7 +24,7 @@ des manques ».
 
 | Crate | Rôle |
 |---|---|
-| `crates/twake-core` (bibliothèque) | `api` (client HTTP bloquant, reqwest + rustls ; Drive personnel et drives partagés ; envois en flux), `store` (SQLite WAL, modèle à trois états, file d'opérations, conflits, activité, réglages, partages), `planner` (règles du planificateur et des conflits), `sync` (ingestion des flux de changements), `cache` (cache de contenu, promotion depuis le dossier « en attente d'envoi », éviction LRU, espace libre, ancienneté), `ops` (exécuteur de la file : envois en parallèle, création de dossier, renommage/déplacement, déplacement entre drives, corbeille, restauration), `drives` (zones et déplacements entre drives), `names` (noms entre systèmes), `recovery` (rapprochement après plantage, partages retirés, « Récupérés »), `settings` (réglages du service), `transfer` (progression, limites de débit), `netwatch` (détection du réseau : rtnetlink, NetworkManager, connexion limitée), `realtime` (WebSocket `/realtime/`, tungstenite + rustls), `model`, `util` |
+| `crates/twake-core` (bibliothèque) | `api` (client HTTP bloquant, reqwest + rustls ; Drive personnel et drives partagés ; envois en flux), `store` (SQLite WAL, modèle à trois états, file d'opérations, conflits, activité, réglages, partages), `planner` (règles du planificateur et des conflits), `sync` (ingestion des flux de changements), `cache` (cache de contenu, promotion depuis le dossier « en attente d'envoi », éviction LRU, espace libre, ancienneté), `ops` (exécuteur de la file : envois en parallèle, création de dossier, renommage/déplacement, déplacement entre drives, corbeille, restauration), `drives` (zones et déplacements entre drives), `names` (noms entre systèmes), `recovery` (rapprochement après plantage, partages retirés, « Récupérés »), `revert` (annulation d'une modification refusée par le serveur, `ops.revert`), `settings` (réglages du service), `transfer` (progression, limites de débit), `netwatch` (détection du réseau : rtnetlink, NetworkManager, connexion limitée), `realtime` (WebSocket `/realtime/`, tungstenite + rustls), `model`, `util` |
 | `crates/twake-sync` (binaire) | CLI (`sync`, `ls`, `stats`, `changed-since`, `ops`, `push`, `dump`, `mount`, `pin`, `unpin`, `conflicts`, `rpc`), moteur de synchro du montage (`engine.rs`), API locale JSON-RPC (`rpc.rs`), système de fichiers FUSE (`fs.rs`, crate `fuser` 0.20 en Rust pur, sans libfuse : il faut seulement `fusermount3`) et invalidation du cache du noyau (`kcache.rs`) |
 
 ## Construire et tester
@@ -313,8 +313,9 @@ JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. C
 |---|---|---|
 | `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error` (et `starting`). Depuis l'intégration du lot 6 : `transfer {items, uploads, downloads, done_bytes, total_bytes, eta_s?}` (absent au repos ; les envois progressent octet par octet depuis le 2026-12-15), `last_sync_at`, `offline_since` (hors ligne seulement), `quota {used_bytes, total_bytes}` (portée `io.cozy.settings`, `GET /settings/disk-usage`, relu toutes les 60 s), `items`, `pinned_bytes`, `db_bytes`, `paused_until`, `error_kind` (`auth_expired`, `disk_full`, `service`, `server_unavailable` depuis le 2026-12-16 : erreur 5xx / 429, nouvel essai à `retry_at`), `failed_ops` (modifications refusées pour de bon, 2026-12-16) ; depuis le 2026-12-15 : `metered` (connexion limitée), `prefetch_suspended`, `kernel_cache {known_inodes, notifications}` |
 | `activity` | `{limit?: 50 (≤ 500), after_id?}` | entrées `{id, at, kind, data}`, les plus récentes d'abord (ou à partir de `after_id`, dans l'ordre) |
-| `ops.list` | `{all?: false}` | opérations en attente (avec `all` : aussi mises de côté) `{id, kind, ino, base_rev, size, state, attempts, last_error, not_before, item_path, progress_bytes?, …}` (`progress_bytes` : octets déjà envoyés de l'envoi en cours) |
+| `ops.list` | `{all?: false}` | opérations en attente (avec `all` : aussi mises de côté) `{id, kind, ino, base_rev, size, state, attempts, last_error, not_before, item_path, progress_bytes?, revertible, …}` (`progress_bytes` : octets déjà envoyés de l'envoi en cours ; `revertible` (2026-12-22) : `ops.revert` possible, c'est-à-dire opération `failed` d'un type connu, hors création dans « Récupérés ») |
 | `ops.retry` | `{id?}` | remet en file les opérations `failed` (toutes, ou `id`) ; `{retried}` (2026-12-16) |
+| `ops.revert` | `{id}` | (2026-12-22, `twake-sync`) **annule la modification locale** d'une opération `failed` : l'élément revient à l'état du serveur, l'opération quitte la file, et un contenu local qui serait perdu part dans « Récupérés » (rien n'est perdu, ADR 021). Résultat `{reverted: id, recovered_path, kind}` (`recovered_path` : chemin dans le Drive de ce qui a été mis dans « Récupérés », ou `null`). Erreurs : `-32004` opération inconnue ; `-32000` (message en anglais) si elle n'est pas `failed` ou ne peut pas être annulée ; `-32602` sans `id`. Entrée d'activité `sync_reverted {path, kind, recovered_path}`. Par type : envoi d'un **nouveau fichier** → le fichier part dans « Récupérés » sous « nom (récupéré AAAA-MM-JJ).ext » (même contenu, création relancée là, Drive personnel) ; **nouvelle version** → le contenu local est envoyé comme nouveau fichier dans « Récupérés », l'élément reprend la version du serveur ; **`mkdir`** → le dossier et tout ce qui a été créé dedans partent dans « Récupérés » sous « nom (récupéré AAAA-MM-JJ) » (leurs créations suivent ; les éléments du serveur déplacés dedans reviennent à leur place) ; **`move`** (renommage, déplacement, aussi entre drives) → nom et dossier du serveur (un élément local qui a pris ce nom entre-temps reçoit un suffixe de conflit du planificateur) ; **`trash`** → l'élément revient, avec le contenu supprimé avec lui (`rm -r`) ; mise à la corbeille d'un élément remplacé par un renommage par-dessus (plus de ligne locale) : abandonnée et flux relus depuis le début (comme `resync`) pour le faire réapparaître ; **`restore`** → la suppression du serveur l'emporte, l'élément (et son sous-arbre) retourne à la corbeille, contenus non envoyés dans « Récupérés » (« Récupérés/<dossier> » pour un dossier), autres modifications locales abandonnées, conflits ouverts fermés ; **`meta`** → bit exécutable du serveur. Non annulables (`revertible: false`) : création dans « Récupérés » lui-même, restauration de « Récupérés », type inconnu : les relancer (`ops.retry`) |
 | `conflicts.list` | `{all?: false}` | `{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution, modified_by, local: {modified_at, size}, remote: {modified_at, size, trashed, modified_by}}` (`local` = la copie de conflit, faite du contenu de cet appareil ; `remote` = la version du serveur ; `kind` ∈ `content`, `name`, `deleted_remote` ; `modified_by` : auteur d'après le serveur, `null` s'il ne le dit pas, voir plus bas) |
 | `conflicts.resolve` | `{id, choice: "keep_both" \| "mine" \| "server"}` | `{resolved: id}` ; pour `deleted_remote` : `keep_both`/`mine` gardent l'élément restauré, `server` le remet à la corbeille (la version locale dans son historique) |
 | `pin`, `unpin` | `{id}` ou `{path}` (chemin dans le Drive) | `{id, path, pinned}` |
@@ -323,6 +324,7 @@ JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. C
 | `settings.set` | sous-ensemble de ces champs | les réglages + `{evicted_files, evicted_bytes}` (éviction immédiate) ; clé inconnue ou mauvais type : `-32602`, rien n'est écrit |
 | `tree.list` | `{path \| id, files?: false}` | enfants d'un dossier (dossiers seulement, sauf `files`) : `{id, path, name, type, size, files, pinned, pinned_by_parent, partially_pinned, offline_state: none \| downloading \| up_to_date, progress?, has_children}` ; `size` = total des fichiers du sous-arbre ; depuis le lot 8 aussi `dir_id, rev, md5, mime, mtime` (secondes Unix) : la fenêtre Drive hors ligne en fait des documents `io.cozy.files` |
 | `files.query` | `{view: "recent" \| "favorites" \| "referenced", limit?: 50 (≤ 1000), offset?: 0, ref_type?}` | (2026-12-16, lot 8) les vues de Twake Drive qui ne sont pas un dossier, pour la fenêtre Drive hors ligne : `recent` = fichiers du Drive personnel, les plus récemment modifiés d'abord (date du serveur, ou de la modification locale) ; `favorites` = favoris ; `referenced` = éléments qui ont des références (`ref_type` : d'un seul type, par exemple `io.cozy.sharings` pour les partages). Seulement les éléments visibles du Drive personnel (ni corbeille, ni drives partagés, ni dossiers locaux). Entrées : `{id, path, name, type, size, dir_id, rev, md5, mime, mtime, pinned, available, favorite, referenced_by}`. `tree.list` et `item.info` donnent aussi `favorite` et `referenced_by` (`[{type, id}]`). **À ajouter à `twake-vfs`** (Windows) : sans elle (`-32601`), la fenêtre Drive garde la dernière réponse vue en ligne pour ces vues |
+| `search.names` | `{q, limit?: 50 (≤ 500), dir?, type?: "file" \| "directory"}` | (2026-12-22, lanceur) recherche par **nom** dans toute l'arborescence visible (hors corbeille et éléments cachés du montage), **hors ligne compris**, sans tenir compte des accents, de la casse ni de la forme Unicode (NFC/NFD) : `{items: [{id, path, local_path, name, type, size, mime, mtime, dir_id, state, pinned, available, score, favorite?, referenced_by?}], total, indexed, took_ms}`, meilleurs d'abord. `score` (0 à 1000) : nom exact (ou sans extension) 1000, début du nom 900, début d'un mot 750, ailleurs 600, tous les mots 400+, certains mots dans le nom d'un dossier parent 250+ ; moins un peu pour les noms longs et les éléments profonds. `dir` : seulement les enfants de ce dossier (parcours `/` du lanceur ; `q` vide : dossiers d'abord puis par nom ; `-32004` si inconnu). Même méthode dans `twake-vfs` (Windows), même index (`twake_core::search`) |
 | `cache.list` | `{limit?: 20}` | plus gros fichiers en cache : `{id, path, size, last_open_at, pinned}` |
 | `cache.evict` | `{path \| id}` ou `{all: true}` | `{evicted_files, evicted_bytes}` : « Libérer de l'espace » (retire l'épinglage de l'élément puis ses contenus en cache ; refusé, `-32000`, si un dossier parent est épinglé) ; `all` : tout le cache non épinglé. Les contenus en attente d'envoi ne sont jamais dans le cache |
 | `resync` | — | `{started: true}` : tous les flux sont relus depuis le début au cycle suivant |
@@ -338,7 +340,11 @@ publié dans `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe` (les clients le lisen
 conserver » est l'état d'épinglage du fichier fantôme (`pin`, `unpin`, `cache.evict` le posent, le moteur télécharge
 ou libère) ; `tree.list` et `cache.list` lisent les attributs des fichiers ; `settings.set` garde `cache_limit_bytes`
 sans l'appliquer (Windows gère l'espace des fichiers non épinglés) ; `status` donne en plus `pid`, `exe`, `root`,
-`version`, `parked_ops` (envois refusés deux fois par le serveur ; les conflits de contenu donnent une copie de conflit, comme sous Linux). Client :
+`version`, `parked_ops` (envois refusés deux fois par le serveur ; les conflits de contenu donnent une copie de conflit, comme sous Linux).
+Modifications refusées (2026-12-22) : `failed_ops` dans `status` et `ops.retry {id?}` comme sous Linux ; **pas
+d'`ops.revert`** (`-32601`) : sous Windows, annuler une modification locale veut dire aussi changer les fichiers sur le
+disque (fichiers fantômes, noms, contenus), que le moteur verrait sinon comme de nouvelles modifications locales ;
+`ops.list` donne `revertible: false`. Client :
 `twake-vfs rpc <méthode> ['<params JSON>'] [--follow]`. Compte : `twake-vfs account save | show [--secrets] |
 delete | refresh` (même code que `twake-sync`, `twake_core::secrets::account_command`).
 | `subscribe` | `{after_id?}` | `{subscribed: true}`, puis des notifications `{"method": "event", "params": …}` jusqu'à la déconnexion |
@@ -355,7 +361,8 @@ ou d'`error_kind` déclenche aussi un événement `status`. Depuis le 2026-12-15
 (ancien chemin), `moved` aussi `from_drive`, `to_drive`, `same_id` (déplacement entre drives), `downloaded` porte `by` ;
 nouveaux types `name_warning` (`name`, `reasons` : `windows`, `case`, `clashes_with`), `recovered`, `upload_lost`,
 `share_removed` (`name`, `kind`, `recovered`), `prefetch_suspended` / `prefetch_resumed`, `conflict` avec
-`kind: deleted_remote`. Événement `{"type": "conflicts", "conflicts": [...]}` (même contenu que `conflicts.list`)
+`kind: deleted_remote` ; depuis le 2026-12-16 : `sync_retry`, `sync_error` (modification refusée pour de bon) ; depuis
+le 2026-12-22 : `sync_reverted` (`path`, `kind`, `recovered_path` : modification refusée annulée, `ops.revert`). Événement `{"type": "conflicts", "conflicts": [...]}` (même contenu que `conflicts.list`)
 quand la liste des conflits ouverts change (nouveau, résolu, auteur trouvé).
 
 ## Compte et jetons (coffre du système, ADR 015)
@@ -526,12 +533,39 @@ respectée (deux fichiers), avertissement `name_warning` pour les paires de cass
 noms impossibles sous Linux (`/`, NUL, `.`, `..`, plus de 255 octets) montrés sous un nom de substitution, nom du
 serveur conservé.
 
+### Recherche par nom (`search.rs`, 2026-12-22, lanceur)
+
+`search.names` sert le lanceur de l'interface (une requête par frappe). SQLite ne sait pas comparer sans les accents
+et un `LIKE '%x%'` relit toute la table à chaque frappe : les noms sont gardés **en mémoire**, repliés une fois (NFD,
+marques combinantes retirées, minuscules, `œ æ ß ø ł đ` développés, apostrophes typographiques), avec le parent de
+chaque ligne. Une requête = un parcours des noms repliés (`memchr::memmem`, chercheurs construits une fois par
+requête), puis un contrôle de visibilité des seuls résultats (ancêtres parcourus en mémoire : rien dans la corbeille,
+rien de caché par le montage). Les mots absents du nom peuvent être dans le nom d'un dossier parent (« lancement
+budget »), avec un mémo par dossier.
+
+- **Index partagé** par toutes les connexions du processus, **rafraîchi incrémentalement** avant chaque requête : les
+  lignes écrites depuis le dernier rafraîchissement (`local_seq`, augmenté par toute écriture d'un élément) sont
+  repliées de nouveau ; une suppression (moins de lignes qu'indexées) le reconstruit. Pas de changement de schéma :
+  la base reste lisible par les versions précédentes.
+- **Mesures** (`cargo test --release -p twake-core search::tests::bench_100k -- --ignored --nocapture`, 100 000
+  éléments synthétiques, conteneur `tdesk-rust:22.04`, serveur partagé de 16 cœurs) : construction 0,25 s (première
+  requête, ou préchauffage par le lanceur à son démarrage) ; puis 2,8 à 3,6 ms par requête d'un mot (« b », « bud »,
+  « budget », « zzz »), 9 à 12 ms à deux mots ; renommage pris en compte en 5 ms (incrémental). **Base réelle du jeu
+  `large`** (copie de la base synchronisée par `tests/core/bench_large.py`, 115 532 lignes, `bench_db` avec
+  `TWAKE_SEARCH_DB=`) : construction 0,29 s ; 2,3 à 2,9 ms par requête d'un mot (« fac », « facture », « ete »,
+  « 日本 »), 7,3 ms pour « rapport 2024 », 7,3 ms pour « a » (68 316 résultats). Mémoire estimée (non mesurée) : environ 80 octets par élément
+  (8 à 10 Mo pour 100 000).
+- **Windows** (`twake-vfs`) : même méthode, même index (`twake_core::search` lit la même base) ; `state`, `pinned`,
+  `available` viennent des attributs des fichiers fantômes comme pour `item.info`. Compilé
+  (`cargo check --target x86_64-pc-windows-gnu`), **pas encore essayé dans la VM Windows**.
+
 ### Rien n'est perdu (ADR 021, `recovery.rs`)
 Au démarrage du montage, le dossier « en attente d'envoi » est rapproché de la file (nouveau fichier jamais fermé :
 gardé en place ; fichier existant modifié jamais fermé : « Récupérés » ; inchangé : supprimé ; envoi sans contenu :
 retiré, `upload_lost`). Drive partagé retiré (absent de la liste **et** refusé par son flux en 403/404 : les deux signaux sont exigés) : envois
 non faits dans « Récupérés/<drive> », puis lignes, flux et cache supprimés, `share_removed`. La découverte des
-partages a lieu aussi au retour du réseau.
+partages a lieu aussi au retour du réseau. Modification refusée pour de bon puis annulée par l'utilisateur
+(`ops.revert`, `revert.rs`, 2026-12-22) : le contenu local qui serait perdu part dans « Récupérés » (voir l'API).
 
 ### Connexion limitée, envois en flux, réglages
 - NetworkManager `Metered` (lu au départ, suivi par `PropertiesChanged`) : oui/probablement oui ⇒ plus de

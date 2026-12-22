@@ -7,8 +7,8 @@ import { classifyServerChange, settleAndClassify } from '../../src/office/heuris
 import { Journal } from '../../src/office/journal';
 import { drivePathOf, EditLock, keepFresh, parseGetfattr, setSyncService } from '../../src/office/mount';
 import { ApiStore, MountStore } from '../../src/office/stores';
-import { AssetCache, assetPath, parseApiJs, parseFontFiles } from '../../src/office/onlyoffice/assets';
-import { binContains, internalFormatOf } from '../../src/office/onlyoffice/format';
+import { AssetCache, assetPath, parseApiJs, parseFontFiles } from '../../src/office/engines/onlyoffice/assets';
+import { binContains, internalFormatOf } from '../../src/office/engines/onlyoffice/format';
 import { authorOf, conflictName, md5b64, OO_SERVER_SLUG } from '../../src/office/platform';
 import type { PlatformApi } from '../../src/office/platform';
 import type { FileMeta } from '../../src/office/platform';
@@ -189,8 +189,8 @@ describe('helpers', () => {
     }
   });
   it('x2t version-matching rule', () => {
-    expect(x2tCompat('10.0.0-169', 'DOCY;v5')).toEqual({ ok: true, level: 'format' });
-    expect(x2tCompat('9.3.1', 'XLSY;v2')).toEqual({ ok: true, level: 'exact' });
+    expect(x2tCompat('10.0.0-169', 'DOCY;v5')).toEqual({ ok: true, level: 'exact' });
+    expect(x2tCompat('9.3.1', 'XLSY;v2')).toEqual({ ok: true, level: 'format' });
     expect(x2tCompat('10.0.0', 'DOCY;v6').ok).toBe(false);
     expect(x2tCompat('10.0.0', null).ok).toBe(false);
   });

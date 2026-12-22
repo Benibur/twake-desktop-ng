@@ -390,6 +390,15 @@ sur macOS, il est placé dans le conteneur du groupe d'applications partagé ave
 - Un fichier distant modifié et présent localement : s'il est épinglé ou en cache, on télécharge la
   nouvelle version (le cahier des charges demande de rafraîchir les fichiers conservés). S'il est en
   cours d'édition locale, c'est un conflit (§ 4.5).
+- _Précisé le 2026-12-22 (drives partagés, `analyses/adr-cozy-desktop-drives-partages.md` § 6)_ : un tour lit
+  **tous** les flux (Drive personnel, puis chaque drive) avant d'appliquer les **suppressions** signalées par les flux
+  de drives (un flux de drive signale comme supprimé tout ce qui sort du drive, y compris un élément passé dans un
+  autre drive du même propriétaire, qui garde son identifiant) : la ligne, son inode, son cache et son épinglage
+  suivent l'élément quel que soit l'ordre de lecture. Un dossier qui arrive par un autre flux emmène ses
+  descendants ; un dossier inconnu reçu d'un flux de drive est **listé** par la route du drive (le flux n'en donne
+  pas les fichiers). Un drive illisible (5xx, ou refusé alors qu'il est encore listé) n'arrête plus le reste : il
+  est nommé dans l'état (`drive_unavailable`) et seules les suppressions des autres drives du même propriétaire
+  attendent (décision P34).
 
 ### 4.3 Changements locaux
 
@@ -464,6 +473,14 @@ l'opération au planificateur, qui la traite comme un conflit potentiel.
   (noms échangés par un nom temporaire : a→t, b→a, t→b) est cassée en passant d'abord un des éléments par un nom
   temporaire (`a.twake-swap-<n>.txt`), sans conflit (BUG-EDGE-2). Une restauration attend celle d'un dossier
   parent lui aussi à la corbeille (BUG-EDGE-6). Les dossiers créés le sont avant leur contenu (déjà le cas).
+- _Précisé le 2026-12-22 (P35)_ : un **403 dans un drive partagé** (droits passés en lecture seule, par exemple)
+  ne met plus l'opération en `failed` : elle est gardée (`refused`, contenu lisible), réessayée toutes les 10 min
+  et tout de suite quand le drive redevient inscriptible, avec **une** alerte par drive (`write_refused`) et deux
+  actions : « Envoyer maintenant » (`drives.refused.send`) et « Annuler » (`drives.refused.cancel` : contenus dans
+  « Récupérés/<drive> », éléments revenus à la version du serveur). Dans un drive en lecture seule, un conflit de
+  contenu ne fait pas de copie de conflit (elle serait refusée) : la version du serveur reste, la nôtre va dans
+  « Récupérés/<drive> » (ADR 021). Un déplacement entre drives repris après une réponse perdue vérifie d'abord la
+  destination (pas de doublon).
 - L'état « en attente d'envoi » de l'Explorateur et du panneau vient directement de cette file.
 
 ### 4.7 Cas particuliers à traiter

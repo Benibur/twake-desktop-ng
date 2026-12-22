@@ -378,7 +378,14 @@ vraie coupure réseau (`bin/e2e office`).
    récente bâtie sur des composants d'Euro-Office, AGPLv3). Conséquence dès maintenant : le serveur
    local imité, le convertisseur et l'intégration à la fenêtre d'édition sont écrits derrière une
    **interface « moteur Office »**, sans dépendance à OnlyOffice en dehors de l'adaptateur. Inscrit dans
-   `docs/todo.md`.
+   `docs/todo.md`. **Fait le 2026-12-22** (P29, ADR 026 proposé) : interface en cinq parties (éditeurs de la
+   plateforme, serveur local imité, éditeur en ligne et bascule, convertisseur, page hôte), adaptateur OnlyOffice
+   rangé dans `app/src/office/engines/onlyoffice/`, registre des moteurs ; moteur choisi d'après ce que sert la
+   plateforme, avec un réglage qui le force ; comportement inchangé (`app/README-office.md` § 2 bis). Pour
+   Euro-Office (fork d'ONLYOFFICE Docs, mêmes composants) et ElixirOffice (forks des composants d'Euro-Office,
+   application de bureau et serveur Docker, bêta), la liste de ce qu'un adaptateur doit fournir et ce qui reste à
+   vérifier sont dans l'ADR 026 ; point clé : cozy-stack ne connaît que la clé `onlyoffice`, un Document Server
+   d'un autre moteur y arriverait sous ce nom (reconnaissance par `api.js`).
 3. **Retour en collaboratif** : **automatique** quand il n'y a pas de divergence (comme la maquette).
 4. **Perte en cas d'échec de la récupération** : Ben pense que la récupération du document dans le
    client (mémoire de l'éditeur en ligne) est faisable. Le point est noté, **sans contournement pour

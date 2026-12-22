@@ -17,6 +17,10 @@
 //!   open in the local editor; a lease renewed by calling `edit.begin` again, dropped when the
 //!   connection that took it closes), `cache.keep_fresh {…, duration_s}` (new server versions
 //!   of a recently edited document are hydrated at once).
+//! - refused changes: `ops.retry {id?}` and `failed_ops` in the status as in `twake-sync`;
+//!   no `ops.revert` (-32601): undoing a local change here also means changing the files on
+//!   disk (placeholders, names, contents), which the engine would otherwise see as new local
+//!   changes; `ops.list` items say `revertible: false`.
 
 use super::cf;
 use super::engine::{Shared, Wake};
@@ -191,6 +195,8 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
         // "Conflit" state in Explorer.
         let open = store.conflicts(true).map(|c| c.len()).unwrap_or(0);
         o.insert("conflicts".into(), json!(open));
+        // Among them, ops refused for good (`failed`, `sync_error` in the activity): `ops.retry`.
+        o.insert("failed_ops".into(), json!(store.failed_ops().unwrap_or(0)));
         o.insert("edit_locks".into(), json!(shared.edit_locks.len()));
         o.insert("paused".into(), json!(paused));
         let offline = shared.offline_since.load(Ordering::Relaxed) != 0;
@@ -356,6 +362,60 @@ fn item_state(store: &Store, local: &LocalDb, shared: &Shared, n: &Node, abs: &P
         Some(a) if hydrated(a) && a & cf::ATTR_DIRECTORY == 0 => "cached".into(),
         _ => "online".into(),
     }
+}
+
+/// Name search for the launcher (`search.names {q, limit?, dir?, type?}`): same contract as
+/// `twake-sync` (same index, `twake_core::search`); state and `pinned`/`available` from the
+/// placeholders' attributes.
+fn search_names(
+    store: &Store,
+    local: &LocalDb,
+    shared: &Shared,
+    params: &Value,
+) -> Result<Value, RpcError> {
+    let t0 = std::time::Instant::now();
+    let q = params["q"].as_str().unwrap_or("");
+    let limit = params["limit"].as_u64().unwrap_or(50).min(500) as usize;
+    let dir = match params["dir"].as_str() {
+        Some(p) => {
+            let d = store
+                .resolve(p)?
+                .ok_or_else(|| err(-32004, "no such folder"))?;
+            if !d.is_dir() {
+                return Err(err(-32602, "not a folder"));
+            }
+            Some(d.ino)
+        }
+        None => None,
+    };
+    let dirs = match params["type"].as_str() {
+        Some("directory") => Some(true),
+        Some("file") => Some(false),
+        None => None,
+        Some(_) => return Err(err(-32602, "\"type\": file | directory")),
+    };
+    let scope = twake_core::search::SearchScope { dir_ino: dir, dirs };
+    let r = store.search_names(q, &scope, limit)?;
+    let mut items = Vec::with_capacity(r.hits.len());
+    for h in &r.hits {
+        let Some(n) = store.node_by_ino(h.ino)? else {
+            continue;
+        };
+        let abs = local_abs(store, local, shared, &n)?;
+        let a = attrs(&abs);
+        items.push(
+            json!({"id": n.id, "path": store.path_of(&n)?, "local_path": abs,
+            "name": n.name, "type": if n.is_dir() { "directory" } else { "file" },
+            "size": n.size, "mime": n.mime, "mtime": n.mtime, "dir_id": n.parent_id,
+            "state": item_state(store, local, shared, &n, &abs),
+            "pinned": a.is_some_and(|a| a & cf::ATTR_PINNED != 0),
+            "available": !n.is_dir() && a.is_some_and(hydrated), "score": h.score}),
+        );
+    }
+    Ok(
+        json!({"items": items, "total": r.total, "indexed": r.indexed,
+        "took_ms": t0.elapsed().as_secs_f64() * 1000.0}),
+    )
 }
 
 fn tree_list(
@@ -587,9 +647,18 @@ fn dispatch(
                 };
                 let mut o = serde_json::to_value(&op).unwrap_or_default();
                 o["item_path"] = json!(path);
+                o["revertible"] = json!(false); // no `ops.revert` on Windows (module doc)
                 v.push(o);
             }
             json!(v)
+        }
+        // Changes refused for good: sent again, all of them or the one `id`.
+        "ops.retry" => {
+            let n = store.retry_failed_ops(params["id"].as_i64())?;
+            if n > 0 {
+                shared.wake(Wake::Api);
+            }
+            json!({"retried": n})
         }
         "conflicts.list" => {
             let all = params["all"].as_bool().unwrap_or(false);
@@ -665,6 +734,7 @@ fn dispatch(
             json!({"paused": pause, "paused_until": until})
         }
         "tree.list" => tree_list(store, local, shared, params)?,
+        "search.names" => search_names(store, local, shared, params)?,
         "cache.list" => {
             let limit = params["limit"].as_u64().unwrap_or(20).min(500) as usize;
             cache_list(store, local, shared, limit)?

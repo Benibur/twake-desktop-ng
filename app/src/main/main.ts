@@ -14,7 +14,7 @@ import type { ActivityEntry, Conflict, MethodName, ServiceEvent, SyncStatus } fr
 import { MockService, serveMock } from '../service/mock/server';
 import type { ScenarioName } from '../service/mock/scenarios';
 import { IPC } from '../shared/ipc';
-import type { AppsList, Bounds, PrefsTab, RpcReply, TwakeApp, UiAction, UiConfig, UiState, ViewName, WizardEvent } from '../shared/ipc';
+import type { AppsList, Bounds, PrefsTab, RpcReply, TwakeApp, UiAction, UiConfig, UiState, ViewName, WizardEvent, WizardStage } from '../shared/ipc';
 import { deviceName, driveMoveNotice, statusView } from '../shared/present';
 import { buildLinuxMenu, buildPanelContextMenu, tooltip } from '../shared/trayMenu';
 import type { TrayAction, TrayItem } from '../shared/trayMenu';
@@ -27,10 +27,13 @@ import { setSyncService } from '../office/mount';
 import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
+import { AutoLogin } from './autologin';
+import { slugOfUrl, spaceHosts } from '../apps/hosts';
 import { diskInfo, filesToOpen, hasTrayHost, launchRaised, netCheck, OFFICE_EXT, setLaunchAtLogin, systemChecks } from './system';
 import { OfficeManager, registerOfficeSchemes } from '../office';
 import { APPS_PARTITION, AppWindows } from '../apps/windows';
 import { startUpdater } from './updater';
+import { Launcher } from './launcher';
 
 // ---------------------------------------------------------------- options
 const argv = process.argv.slice(1);
@@ -39,6 +42,10 @@ const TEST = process.env.TDESK_TEST === '1';
 const SERVICE = flag('service') ?? process.env.TDESK_SERVICE ?? `socket:${defaultSocketPath(os.homedir())}`;
 const TRAY_MODE: 'menu' | 'panel' = (flag('tray-mode') ?? process.env.TDESK_TRAY_MODE ?? (process.platform === 'linux' ? 'menu' : 'panel')) === 'panel' ? 'panel' : 'menu';
 const OPEN = flag('open') ?? process.env.TDESK_OPEN;
+// `--launcher`: show the launcher (GNOME custom shortcut under Wayland, src/main/launcher.ts). Single instance: also
+// in tests when TDESK_SINGLE_INSTANCE=1 (second launch with --launcher).
+const LAUNCHER_ARG = argv.includes('--launcher');
+const SINGLE_INSTANCE = !TEST || process.env.TDESK_SINGLE_INSTANCE === '1';
 if (process.env.TDESK_USER_DATA) app.setPath('userData', process.env.TDESK_USER_DATA);
 if (process.env.TDESK_PASSWORD_STORE) app.commandLine.appendSwitch('password-store', process.env.TDESK_PASSWORD_STORE);
 // GNOME on Wayland refuses focus to a window opened from the tray menu (no xdg-activation token for a click
@@ -49,6 +56,11 @@ if (process.env.TDESK_PASSWORD_STORE) app.commandLine.appendSwitch('password-sto
 // process switches to X11: no window at all, seen in the VM), so the app starts itself again with the flag.
 const RELAUNCH_X11 = process.platform === 'linux' && !!process.env.DISPLAY && (process.env.XDG_SESSION_TYPE === 'wayland' || !!process.env.WAYLAND_DISPLAY)
   && !argv.some(a => a.startsWith('--ozone-platform')) && process.env.TDESK_OZONE !== 'wayland' && !TEST;
+// Fast path of `--launcher` while the app runs: hand over to it at once (no X11 relaunch, no initialisation).
+if (LAUNCHER_ARG && SINGLE_INSTANCE) {
+  if (!app.requestSingleInstanceLock()) app.exit(0);
+  else app.releaseSingleInstanceLock();
+}
 if (RELAUNCH_X11) {
   // AppImage: start the image again (its mount point goes away with this process).
   app.relaunch({ execPath: process.env.APPIMAGE || process.execPath, args: [...argv, '--ozone-platform=x11'] });
@@ -89,6 +101,17 @@ const serviceManager: ManagedService | undefined = !SYNC_BIN ? undefined
   });
 if (TEST && process.env.TDESK_TEST_ACCOUNT && !config.get().account) config.set({ account: JSON.parse(process.env.TDESK_TEST_ACCOUNT) });
 
+/** The stored account with its tokens (OS secret store; tests without a secret store: the e2e token file). */
+async function loadAccountSecrets() {
+  let sec = await secrets.load().catch(() => null);
+  if (!sec && TEST && process.env.TDESK_TEST_TOKEN_FILE) {
+    try { sec = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8')); } catch { /* none */ }
+  }
+  return sec;
+}
+// Automatic sign-in of the Twake applications (ADR 025): single-use session codes minted with the device token.
+const autoLogin = new AutoLogin({ instance: () => config.get().account?.url ?? null, loadToken: loadAccountSecrets, log });
+autoLogin.onChange(() => broadcastState());
 // ---------------------------------------------------------------- office editor (lot 7, src/office)
 let office: OfficeManager | undefined;
 let appWindows: AppWindows | undefined;
@@ -235,7 +258,7 @@ function uiState(args: Record<string, string> = {}): UiState {
   return {
     status: hub.status, connected: hub.connected, conflicts: hub.conflicts, config: config.get(), platform: process.platform,
     trayMode: TRAY_MODE, appVersion: app.getVersion(), serviceDescription: client.transport.describe(),
-    keyringBackend: secrets.backend(), hostname: os.hostname(), args,
+    keyringBackend: secrets.backend(), hostname: os.hostname(), args, autoLogin: autoLogin.state(),
   };
 }
 
@@ -244,7 +267,7 @@ function broadcastState() {
   clearTimeout(stateTimer);
   stateTimer = setTimeout(() => {
     const s = uiState();
-    const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config, keyringBackend: s.keyringBackend };
+    const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config, keyringBackend: s.keyringBackend, autoLogin: s.autoLogin };
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.state, partial);
     updateTray();
   }, 50);
@@ -260,6 +283,7 @@ const SIZES: Record<ViewName, { width: number; height: number; title: string }> 
   activity: { width: 440, height: 620, title: 'Activité — Twake Desktop NG' },
   preferences: { width: 900, height: 660, title: 'Préférences — Twake Desktop NG' },
   conflict: { width: 800, height: 700, title: 'Résoudre un conflit — Twake Desktop NG' },
+  launcher: { width: 840, height: 600, title: 'Lanceur — Twake Desktop NG' },
 };
 
 function rendererUrl(view: ViewName): { url?: string; file?: string; query: Record<string, string> } {
@@ -269,6 +293,7 @@ function rendererUrl(view: ViewName): { url?: string; file?: string; query: Reco
 }
 
 function openView(view: ViewName, args: Record<string, string> = {}): BrowserWindow {
+  if (view === 'launcher' && launcher) { launcher.show('open'); return launcher.win!; }
   const existing = windows.get(view);
   if (existing && !existing.isDestroyed()) {
     windowArgs.set(existing.webContents.id, args);
@@ -416,14 +441,16 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
       const url = appUrl('drive');
       return url ? openUrl(url) : undefined;
     }
-    case 'apps': { const url = appUrl('home'); return url ? openUrl(url) : undefined; }
-    case 'open-twake': { const acc = config.get().account; return acc ? openUrl(acc.url) : undefined; }
+    // The home application rather than the space's root address: the session code is read by the applications.
+    case 'apps': case 'open-twake': { const url = appUrl('home'); return url ? openUrl(url) : undefined; }
     case 'open-prefs': return void openView('preferences', a.tab ? { tab: a.tab } : {});
     case 'open-conflicts': return void openView('conflict', a.id !== undefined ? { id: String(a.id) } : {});
     case 'open-activity': return void openView('activity');
     case 'open-main': return void openMain();
     // Twake applications in their own windows (lot 8, src/apps).
-    case 'open-app': return void appWindows?.open(a.slug);
+    case 'open-app': return void openApp(a.slug);
+    case 'open-launcher': return void launcher?.show('main');
+    case 'reauthorize': return void openView('wizard', { mode: 'reauth' });
     case 'close': return BrowserWindow.fromWebContents(sender!)?.close();
     case 'restart-service': return restartService();
     case 'open-logs': return openFolder(LOG_DIR);
@@ -453,9 +480,44 @@ async function openFolder(p: string) {
   return raised ? '' : shell.openPath(p);
 }
 async function openUrl(u: string) {
-  const raised = !TEST && await launchRaised(u, 'url');
-  log('open-url', { host: new URL(u).host, via: raised ? 'gtk-launch' : 'shell' });
-  return raised ? undefined : shell.openExternal(u);
+  // A Twake application of the space opens already signed in (ADR 025): fresh single-use session code, only in the
+  // address given to the browser (never logged; the host only is).
+  const signed = isTwakeAppUrl(u) ? await autoLogin.signedUrl(u) : null;
+  const target = signed ?? u;
+  if (TEST && signed) {
+    // Tests: the browser is simulated (the e2e opens the address itself, as a browser would).
+    testExternal.push(target);
+    log('open-url', { host: new URL(u).host, via: 'test', signed: true });
+    return undefined;
+  }
+  const raised = !TEST && await launchRaised(target, 'url');
+  log('open-url', { host: new URL(u).host, via: raised ? 'gtk-launch' : 'shell', signed: !!signed });
+  return raised ? undefined : shell.openExternal(target);
+}
+/** Addresses given to the simulated browser (tests only, in memory). */
+const testExternal: string[] = [];
+/** An application of the connected space (`https://alice-drive.twake.app/…`), not the space's own pages. */
+function isTwakeAppUrl(u: string): boolean {
+  const acc = config.get().account;
+  if (!acc) return false;
+  return !!slugOfUrl(spaceHosts(acc.url), u);
+}
+
+/** Opens a Twake application in its window. An install made before ADR 025 (token without the full scope) is
+ *  offered, once, the authorization that lets the applications open without signing in again. */
+function openApp(slug: string, url?: string) {
+  appWindows?.open(slug, url);
+  if (autoLogin.state() !== 'needs-reauth' || config.get().autoLoginOffered) return;
+  config.set({ autoLoginOffered: true });
+  log('autologin-offered');
+  if (TEST) return; // no modal dialog in the tests (Preferences › Compte is checked instead)
+  void dialog.showMessageBox({
+    type: 'question', title: 'Twake Desktop NG', buttons: ['Autoriser…', 'Plus tard'], defaultId: 0, cancelId: 1,
+    message: 'Ouvrir vos applications Twake sans vous reconnecter ?',
+    detail: 'Autorisez une fois de plus Twake Desktop NG sur votre espace Twake (un code à 6 chiffres vous sera envoyé par e-mail) : '
+      + 'vos applications s\'ouvriront ensuite déjà connectées, ici et dans le navigateur. La synchronisation continue pendant ce temps. '
+      + 'Vous pourrez aussi le faire plus tard dans Préférences › Compte.',
+  }).then(r => { if (r.response === 0) openView('wizard', { mode: 'reauth' }); });
 }
 
 async function logout() {
@@ -480,7 +542,7 @@ async function logout() {
 
 // ---------------------------------------------------------------- OAuth (wizard step 2)
 let authView: WebContentsView | undefined;
-let authFlow: { url: string; client: OAuthClient; state: string; verifier: string; sender: Electron.WebContents } | undefined;
+let authFlow: { url: string; client: OAuthClient; state: string; verifier: string; sender: Electron.WebContents; reauth: boolean } | undefined;
 
 function sendWizard(ev: WizardEvent) {
   const w = windows.get('wizard');
@@ -497,13 +559,22 @@ function closeAuthView() {
   authFlow = undefined;
 }
 
-async function startAuth(url: string, bounds: Bounds, sender: Electron.WebContents) {
+async function startAuth(url: string, bounds: Bounds, sender: Electron.WebContents, reauth = false) {
   closeAuthView();
-  const oauthClient = await registerClient(url, deviceName(os.hostname()), app.getVersion());
+  let oauthClient: OAuthClient;
+  if (reauth) {
+    // Re-authorization of this device with the full scope (ADR 025): same OAuth client (same entry in the account's
+    // connected devices), new tokens. The current ones keep working meanwhile: the sync is never interrupted.
+    const sec = await secrets.load();
+    if (!sec || sec.instance !== url) throw new Error('Compte introuvable dans le coffre de secrets du système.');
+    oauthClient = { client_id: sec.client_id, client_secret: sec.client_secret, registration_access_token: sec.registration_access_token, client_name: config.get().account?.deviceName ?? deviceName(os.hostname()) };
+  } else {
+    oauthClient = await registerClient(url, deviceName(os.hostname()), app.getVersion());
+    log('oauth-registered', { url, client_id: oauthClient.client_id });
+  }
   const pkce = makePkce();
   const state = crypto.randomBytes(16).toString('hex');
-  authFlow = { url, client: oauthClient, state, verifier: pkce.verifier, sender };
-  log('oauth-registered', { url, client_id: oauthClient.client_id });
+  authFlow = { url, client: oauthClient, state, verifier: pkce.verifier, sender, reauth };
   // The login page runs in the persistent partition of the Twake application windows (ADR 018, S1): the Twake web
   // session cookie ("remember me") opens the applications without a second login. The OAuth token of the device
   // obtained here never reaches those pages (OS secret store, ADR 015).
@@ -519,15 +590,30 @@ async function startAuth(url: string, bounds: Bounds, sender: Electron.WebConten
   w.contentView.addChildView(authView);
   authView.setBounds(bounds);
   authView.webContents.on('did-navigate', (_e, u) => sendWizard({ type: 'auth-url', url: u }));
+  // Which page of the space is shown: the wizard explains the e-mail code step (ADR 025).
+  authView.webContents.on('did-finish-load', () => void authStage());
   const target = authorizeUrl(url, oauthClient.client_id, state, pkce.challenge);
   sendWizard({ type: 'auth-url', url: target });
   await authView.webContents.loadURL(target);
+}
+
+/** Page shown by the embedded view: login, e-mail code of the full-scope confirmation (cozy-stack's
+ *  `confirm_flagship` page), consent. Read in an isolated world (nothing is exposed to the page). */
+async function authStage() {
+  const wc = authView?.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  const stage = await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: `document.getElementById('confirm-flagship-form') ? 'email-code'
+    : document.getElementById('login-form') || document.getElementById('password') ? 'login'
+    : document.querySelector('form[action*="/auth/authorize"]') ? 'consent' : 'other'` }]).catch(() => 'other') as WizardStage;
+  log('oauth-stage', { stage });
+  sendWizard({ type: 'auth-stage', stage });
 }
 
 async function finishAuth(res: { code: string } | { error: string }) {
   const flow = authFlow!;
   closeAuthView();
   if ('error' in res) { sendWizard({ type: 'auth-error', message: res.error }); log('oauth-error', { error: res.error }); return; }
+  if (flow.reauth) return finishReauth(flow, res.code);
   try {
     const tokens = await exchangeCode(flow.url, flow.client, res.code, flow.verifier);
     await secrets.save({
@@ -540,12 +626,31 @@ async function finishAuth(res: { code: string } | { error: string }) {
     const account = { url: flow.url, name: check.name, clientId: flow.client.client_id, deviceName: flow.client.client_name };
     config.set({ account });
     log('oauth-done', { url: flow.url, client_id: flow.client.client_id, scope: tokens.scope, keyring: secrets.backend() });
+    await autoLogin.refresh();
     sendWizard({ type: 'auth-done', account });
     // The web session of the wizard's login page opens Drive: prefetched for offline use right away.
     if (!TEST) setTimeout(() => void appWindows?.prefetchDrive('login'), 5000).unref();
     updateTray();
   } catch (e) {
     log('oauth-error', { error: String(e) });
+    sendWizard({ type: 'auth-error', message: (e as Error).message });
+  }
+}
+
+/** End of a re-authorization (ADR 025): the new tokens replace the old ones in the secret store, same client. The sync
+ *  service takes them at its next refused request (it reads the store before refreshing, ADR 015). On any error the
+ *  old tokens stay: nothing changes for the sync. */
+async function finishReauth(flow: NonNullable<typeof authFlow>, code: string) {
+  try {
+    const tokens = await exchangeCode(flow.url, flow.client, code, flow.verifier);
+    const old = await secrets.load();
+    if (!old || old.client_id !== flow.client.client_id) throw new Error('Le compte enregistré a changé pendant l\'autorisation.');
+    await secrets.save({ ...old, access_token: tokens.access_token, refresh_token: tokens.refresh_token ?? old.refresh_token, scope: tokens.scope });
+    log('oauth-reauthorized', { url: flow.url, client_id: flow.client.client_id, scope: tokens.scope });
+    await autoLogin.refresh();
+    sendWizard({ type: 'auth-done', account: config.get().account! });
+  } catch (e) {
+    log('oauth-error', { error: String(e), reauth: true });
     sendWizard({ type: 'auth-error', message: (e as Error).message });
   }
 }
@@ -569,8 +674,8 @@ function registerIpc() {
   ipcMain.handle(IPC.net, () => netCheck(config.get().account?.url));
   ipcMain.handle(IPC.apps, () => listApps());
   ipcMain.handle(IPC.wizCheck, (_e, addr: string) => checkAddress(addr));
-  ipcMain.handle(IPC.wizStartAuth, async (e, url: string, bounds: Bounds) => {
-    try { await startAuth(url, bounds, e.sender); }
+  ipcMain.handle(IPC.wizStartAuth, async (e, url: string, bounds: Bounds, reauth?: boolean) => {
+    try { await startAuth(url, bounds, e.sender, !!reauth); }
     catch (err) { log('oauth-error', { error: String(err) }); sendWizard({ type: 'auth-error', message: (err as Error).message }); }
   });
   ipcMain.handle(IPC.wizBounds, (_e, b: Bounds) => authView?.setBounds(b));
@@ -683,10 +788,29 @@ async function listApps(): Promise<AppsList> {
   }
 }
 
+// ---------------------------------------------------------------- launcher (global shortcut, src/main/launcher.ts)
+let launcher: Launcher | undefined;
+function startLauncher() {
+  launcher = new Launcher({
+    userData: USER_DATA, preload: path.join(__dirname, 'preload.cjs'), test: TEST, log: (event, data) => log(event, { component: 'launcher', ...data }),
+    load: w => { const t = rendererUrl('launcher'); if (t.url) void w.loadURL(t.url); else void w.loadFile(t.file!, { query: t.query }); },
+    config: () => config.get(), setConfig: patch => { config.set(patch); broadcastState(); },
+    mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint,
+    openFolder, openOffice, openUrl: u => void openUrl(u), openApp: (slug, url) => appWindows?.open(slug, url),
+    openView: (v, args) => void openView(v, args), uiAction: a => uiAction(a), appUrl, launchCommand,
+    templates: path.join(__dirname, '..', 'templates'),
+  });
+  launcher.register();
+  void launcher.applyShortcut();
+  // Created hidden once the app is up (a renderer kept ready: shown in a few milliseconds).
+  if (LAUNCHER_ARG || TEST) launcher.create(); else setTimeout(() => launcher?.create(), 3000).unref();
+}
+
 // ---------------------------------------------------------------- lifecycle
-if (!TEST && !RELAUNCH_X11 && !app.requestSingleInstanceLock()) app.quit();
+if (SINGLE_INSTANCE && !RELAUNCH_X11 && !app.requestSingleInstanceLock()) app.quit();
 // Launching the app again (app grid, dock, file manager) brings the main window to the front.
 app.on('second-instance', (_e, args) => {
+  if (args.includes('--launcher')) { log('second-instance', { launcher: true }); return void launcher?.toggle('cli'); }
   const files = filesToOpen(args.slice(1));
   if (files.length) { files.forEach(openOffice); return; }
   if (args.includes('--hidden')) return; // autostart entry while already running
@@ -721,6 +845,7 @@ app.whenReady().then(async () => {
     mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint,
     openOffice: t => { office?.open(t).catch(e => { log('office-open-failed', { id: t.id, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir le document : ${(e as Error).message}`); }); },
     openExternal: u => void openUrl(u), openMain: () => void openMain(), appName,
+    sessionUrl: u => autoLogin.signedUrl(u),
     icon: nativeImage.createFromBuffer(iconPng(64)), log: (event, data) => log(event, { component: 'apps', ...data }), test: TEST,
   });
   // The interception is in place before any page of the partition loads (wizard login page included).
@@ -737,14 +862,17 @@ app.whenReady().then(async () => {
   await startMock();
   client.start();
   createTray();
+  startLauncher();
   startUpdater({ userData: USER_DATA, channel: config.get().updateChannel, log, enabled: !TEST });
   const acc = config.get().account;
   void secrets.describe().then(() => broadcastState()).catch(() => {});
+  void autoLogin.refresh();
   if (acc && MANAGED) void ensureService();
   if (acc && config.get().launchAtLogin) applyLaunchAtLogin(true); // keeps the autostart command current
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
   else if (!acc) openView('wizard');
   else if (openedFiles.length) { /* "Ouvrir avec Twake Desktop NG": only the editor */ }
+  else if (LAUNCHER_ARG) launcher!.show('cli');
   else if (!argv.includes('--hidden') && !TEST) openMain(); // started by the user (not the session autostart)
   else if (process.platform === 'linux' && !(await hasTrayHost())) {
     // Pure GNOME without the AppIndicator extension: no tray icon, show the main window anyway.
@@ -789,10 +917,15 @@ app.whenReady().then(async () => {
       userData: USER_DATA,
       office: office?.testHooks(),
       apps: appWindows?.testHooks(),
-      openApp: (slug: string, url?: string) => { appWindows?.open(slug, url); return true; },
+      openApp: (slug: string, url?: string) => { openApp(slug, url); return true; },
+      // Automatic sign-in (ADR 025): state, addresses given to the simulated browser, open an address "in the browser".
+      autoLogin: () => autoLogin.refresh(),
+      externalOpened: () => [...testExternal],
+      openUrl: async (u: string) => { await openUrl(u); return true; },
       listApps: () => listApps(),
+      launcher: launcher?.testHooks(),
     };
   }
 });
 
-app.on('before-quit', () => { office?.dispose(); client.stop(); void mockServer?.close(); mock?.dispose(); log('quit'); });
+app.on('before-quit', () => { launcher?.dispose(); office?.dispose(); client.stop(); void mockServer?.close(); mock?.dispose(); log('quit'); });
