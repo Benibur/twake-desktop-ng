@@ -28,7 +28,13 @@ export interface UiConfig {
   officeCollaborative: boolean;
   updateChannel: 'test' | 'stable';
   logLevel: 'normal' | 'debug';
+  /** The re-authorization for the automatic sign-in of the applications was offered once (ADR 025). */
+  autoLoginOffered?: boolean;
 }
+
+/** Automatic sign-in of the Twake applications (ADR 025): `full` = session codes available; `needs-reauth` = the
+ *  device token has the narrower scope of an install made before ADR 025; `unknown` = no account or not known yet. */
+export type AutoLoginState = 'full' | 'needs-reauth' | 'unknown';
 
 export interface UiState {
   status: SyncStatus | null;
@@ -41,8 +47,9 @@ export interface UiState {
   serviceDescription: string;
   keyringBackend: string;
   hostname: string;
-  /** Window arguments (e.g. preferences tab, conflict id). */
+  /** Window arguments (e.g. preferences tab, conflict id, wizard `mode: reauth`). */
   args: Record<string, string>;
+  autoLogin?: AutoLoginState;
 }
 
 /** A Twake application installed on the user's space (GET /apps/), for the launcher of the main window. */
@@ -59,10 +66,15 @@ export type UiAction =
   | { type: 'open-prefs'; tab?: PrefsTab } | { type: 'open-conflicts'; id?: number } | { type: 'open-activity' }
   | { type: 'close' } | { type: 'restart-service' } | { type: 'open-logs' } | { type: 'diagnostic' }
   | { type: 'open-path'; path: string } | { type: 'open-url'; url: string } | { type: 'logout' } | { type: 'quit' }
-  | { type: 'open-main' } | { type: 'open-app'; slug: string };
+  | { type: 'open-main' } | { type: 'open-app'; slug: string } | { type: 'reauthorize' };
+
+/** Page shown in the wizard's embedded authorization view. `email-code`: cozy-stack asks for the 6-digit code sent by
+ *  e-mail that confirms the full scope (ADR 025). */
+export type WizardStage = 'login' | 'email-code' | 'consent' | 'other';
 
 export type WizardEvent =
   | { type: 'auth-url'; url: string }
+  | { type: 'auth-stage'; stage: WizardStage }
   | { type: 'auth-done'; account: Account }
   | { type: 'auth-error'; message: string };
 
@@ -85,7 +97,8 @@ export interface TwakeBridge {
   apps(): Promise<AppsList>;
   wizard: {
     checkAddress(address: string): Promise<AddressCheck>;
-    startAuth(url: string, bounds: Bounds): Promise<void>;
+    /** `reauth`: new authorization of the connected device (same client, full scope, ADR 025). */
+    startAuth(url: string, bounds: Bounds, reauth?: boolean): Promise<void>;
     setAuthBounds(bounds: Bounds): Promise<void>;
     cancelAuth(): Promise<void>;
     systemChecks(): Promise<SystemChecks>;

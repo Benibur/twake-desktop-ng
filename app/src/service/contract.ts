@@ -95,6 +95,8 @@ export interface PendingOp {
   size?: number;
   // PROPOSED: transfer progress of a running upload.
   progress_bytes?: number;
+  /** twake-sync (P26): a `failed` op can be undone by `ops.revert` (absent: the service cannot revert, e.g. twake-vfs). */
+  revertible?: boolean;
 }
 
 export type ConflictChoice = 'keep_both' | 'mine' | 'server';
@@ -161,6 +163,10 @@ export interface ServiceMethods {
   status: [Record<string, never> | undefined, SyncStatus];
   activity: [{ limit?: number; after_id?: number } | undefined, ActivityEntry[]];
   'ops.list': [{ all?: boolean } | undefined, PendingOp[]];
+  // Changes refused for good by the server (state `failed`, P26): sent again (all, or one), or undone — the item goes
+  // back to the server state and the local version, if any, is kept in « Récupérés » (nothing is lost).
+  'ops.retry': [{ id?: number } | undefined, { retried: number }];
+  'ops.revert': [{ id: number }, { reverted: number; kind?: string; recovered_path: string | null }];
   'conflicts.list': [{ all?: boolean } | undefined, Conflict[]];
   'conflicts.resolve': [{ id: number; choice: ConflictChoice }, { resolved: number }];
   pin: [{ id?: string; path?: string }, { id: string; path: string; pinned: boolean }];
@@ -226,7 +232,7 @@ export type ResultOf<M extends MethodName> = ServiceMethods[M][1];
 
 /** Methods the renderer may call through the preload bridge (everything above). */
 export const METHODS: MethodName[] = [
-  'status', 'activity', 'ops.list', 'conflicts.list', 'conflicts.resolve', 'pin', 'unpin', 'pause',
+  'status', 'activity', 'ops.list', 'ops.retry', 'ops.revert', 'conflicts.list', 'conflicts.resolve', 'pin', 'unpin', 'pause',
   'resume', 'settings.get', 'settings.set', 'tree.list', 'cache.list', 'cache.evict', 'resync', 'item.info',
 ];
 

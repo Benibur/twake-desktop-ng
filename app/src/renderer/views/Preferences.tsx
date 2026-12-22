@@ -202,6 +202,19 @@ function AccountTab({ state, set }: TabProps) {
           <div className="srow"><div className="lbl">Espace utilisé{q.total_bytes ? <LinearProgress variant="determinate" value={Math.min(100, (q.used_bytes / q.total_bytes) * 100)} style={{ marginTop: 6, width: 320 }} /> : null}<small>{formatBytes(q.used_bytes)}{q.total_bytes ? ` sur ${formatBytes(q.total_bytes)}` : ''}</small></div></div>
         )}
         <div className="srow"><div className="lbl">Nom de cet appareil<small>Visible dans Paramètres › Appareils de votre compte Twake</small></div><span className="path">{acc?.deviceName ?? deviceName(state.hostname)}</span></div>
+        {acc && (
+          // Automatic sign-in of the Twake applications (ADR 025).
+          <div className="srow" data-testid="autologin" data-state={state.autoLogin ?? 'unknown'}>
+            <div className="lbl">Connexion automatique des applications Twake
+              <small>{state.autoLogin === 'full'
+                ? 'Activée : vos applications Twake s\'ouvrent déjà connectées, dans Twake Desktop NG et dans votre navigateur.'
+                : state.autoLogin === 'needs-reauth'
+                  ? 'Non activée : cet appareil a été autorisé avant cette fonction. Une nouvelle autorisation (avec un code reçu par e-mail) permet d\'ouvrir vos applications sans vous reconnecter. La synchronisation continue pendant ce temps.'
+                  : 'État inconnu (coffre de secrets du système inaccessible ?).'}</small>
+            </div>
+            {state.autoLogin === 'needs-reauth' && <Button size="small" label="Autoriser…" onClick={() => void twake().action({ type: 'reauthorize' })} data-testid="autologin-authorize" />}
+          </div>
+        )}
       </div>
       <div className="sect">
         <div className="srow"><div className="lbl">Lancer au démarrage de la session</div><Toggle checked={state.config.launchAtLogin} onChange={v => set({ launchAtLogin: v })} /></div>

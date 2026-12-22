@@ -96,6 +96,18 @@ body { font-family: Inter, Lato, Cantarell, "Noto Sans", "DejaVu Sans", "Segoe U
 .link { all: unset; cursor: pointer; color: var(--brand); font-weight: 600; }
 .main-window .p-tabs { border-top: 1px solid var(--line); padding-top: 4px; }
 .main-window .p-list { min-height: 160px; }
+/* « Modifications refusées » (P26) */
+.refused { margin: 0 16px 12px; border: 1px solid #f3c2bd; border-radius: 10px; background: #fffafa; max-height: 300px; overflow: auto; flex: none; }
+.refused .sect-h { margin: 0; padding: 10px 14px 4px; gap: 8px; text-transform: none; font-size: 13px; color: var(--text); }
+.refused .sect-h b { background: #fdecea; color: #611a15; border-radius: 99px; padding: 0 7px; font-size: 11px; margin-left: 4px; }
+.refused-intro { margin: 0; padding: 0 14px 6px; }
+.refused-msg { margin: 0 14px 6px; padding: 6px 10px; border-radius: 6px; }
+.refused-msg.ok { background: #edf7ed; color: #1e4620; }
+.refused-msg.err { background: #fdecea; color: #611a15; }
+.refused-item { align-items: flex-start; border-top: 1px solid #f6dcd9; }
+.refused-item:hover { background: transparent; }
+.refused-reason { color: #8a1c12 !important; white-space: normal; }
+.refused-actions { gap: 6px; flex-wrap: wrap; }
 
 /* ---- wizard ---- */
 .wiz { display: grid; grid-template-columns: 220px 1fr; height: 100%; }

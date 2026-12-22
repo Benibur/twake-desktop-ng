@@ -45,7 +45,7 @@ export function formatDuration(s: number): string {
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
 
 export type ViewKind = 'ok' | 'sync' | 'offline' | 'conflict' | 'error' | 'paused' | 'stopped' | 'starting';
-export interface Banner { tone: 'info' | 'warn' | 'err'; text: string; action?: { id: 'resume' | 'conflicts' | 'free-space' | 'restart-service' | 'reconnect'; label: string } }
+export interface Banner { tone: 'info' | 'warn' | 'err'; text: string; action?: { id: 'resume' | 'conflicts' | 'free-space' | 'restart-service' | 'reconnect' | 'refused'; label: string } }
 export interface StatusView { kind: ViewKind; title: string; sub: string; banner?: Banner }
 
 /** Header of the panel / Activity window / first tray menu line. */
@@ -121,7 +121,7 @@ export function statusView(status: SyncStatus | null, connected: boolean, confli
     return {
       kind: 'error', title: `${plural(status.failed_ops, 'modification refusée', 'modifications refusées')} par le serveur`,
       sub: 'Le reste est à jour',
-      banner: { tone: 'err', text: 'Le serveur Twake a refusé certaines modifications ; elles sont conservées sur cet ordinateur (détails dans l\'activité).' },
+      banner: { tone: 'err', text: 'Le serveur Twake a refusé certaines modifications ; elles sont conservées sur cet ordinateur.', action: { id: 'refused', label: 'Voir les modifications refusées' } },
     };
   }
   return {
@@ -179,6 +179,7 @@ export function describeActivity(e: ActivityEntry, now = Date.now() / 1000): Row
     case 'quota_exceeded': return r('Envoi impossible : espace Twake plein', 'error');
     case 'sync_retry': return r('Erreur du serveur · conservé ici, nouvel essai automatique', 'error');
     case 'sync_error': return r('Modification refusée par le serveur · conservée sur cet ordinateur', 'error');
+    case 'sync_reverted': return r(`Modification annulée : état du serveur rétabli${e.data.recovered_path ? ' · votre version est dans « Récupérés »' : ''}`, 'info');
     case 'move_cancelled': return r('Déplacement annulé : le dossier a été déplacé ailleurs sur le serveur', 'conflict');
     case 'pin': return r('Toujours disponible sur cet appareil', 'pin');
     case 'unpin': return r('N\'est plus conservé en permanence', 'unpin');
@@ -228,5 +229,39 @@ export function driveMoveNotice(e: ActivityEntry): { title: string; body: string
   return {
     title: `« ${name} » déplacé dans « ${drive} »`,
     body: 'Les membres de ce drive partagé y ont désormais accès. Son historique des versions n\'a pas suivi.',
+  };
+}
+
+/** A change refused for good by the server (`ops.list {all}`, state `failed`), for the « Modifications refusées »
+ *  list of the main window (P26): what the change was, and why it was refused, in French. */
+export interface RefusedChange { id: number; name: string; path: string; where: string; action: string; reason: string; detail: string; kind: FileKind; revertible: boolean }
+
+const OP_ACTIONS: Record<string, string> = {
+  upload: 'Envoi du fichier', mkdir: 'Création du dossier', move: 'Renommage ou déplacement', trash: 'Mise à la corbeille',
+  restore: 'Restauration depuis la corbeille', meta: 'Modification des propriétés', chmod: 'Modification des propriétés',
+};
+
+/** French reason of a refusal, from the service's `last_error` (« HTTP 403: … », « 404: … », …). */
+export function refusalReason(lastError: string | null | undefined, kind = ''): string {
+  const e = lastError ?? '';
+  const status = Number((/(?:^|HTTP\s)(\d{3})\b/.exec(e) ?? [])[1] ?? 0);
+  if (status === 403) return 'Accès en lecture seule : vous ne pouvez pas modifier cet élément sur le serveur.';
+  if (status === 404) return kind === 'move' ? 'Le dossier de destination ou l\'élément n\'existe plus sur le serveur.' : 'L\'élément n\'existe plus sur le serveur.';
+  if (status === 409) return 'Un élément du même nom existe déjà à cet endroit sur le serveur.';
+  if (status === 412) return 'L\'élément a été modifié entre-temps sur le serveur.';
+  if (status === 413) return 'Espace Twake plein ou fichier trop volumineux pour votre espace.';
+  if (status === 400 || status === 422) return 'Le serveur refuse ce nom ou ce contenu (caractère ou longueur non acceptés).';
+  if (status >= 500) return 'Le serveur répond une erreur à chaque essai.';
+  if (/md5/i.test(e)) return 'Le contenu reçu par le serveur ne correspond pas au fichier envoyé.';
+  return 'Refusée par le serveur.';
+}
+
+export function describeRefused(op: PendingOp): RefusedChange {
+  const path = op.item_path ?? '';
+  const name = baseName(path) || `Élément ${op.id}`;
+  return {
+    id: op.id, name, path, where: parentDir(path) ? `/${parentDir(path)}` : 'Racine du Drive', action: OP_ACTIONS[op.kind] ?? 'Modification',
+    reason: refusalReason(op.last_error, op.kind), detail: op.last_error ?? '', kind: fileKind(name, op.kind === 'mkdir'),
+    revertible: op.revertible === true,
   };
 }

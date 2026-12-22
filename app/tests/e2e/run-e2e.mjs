@@ -15,6 +15,22 @@ const ELECTRON = path.resolve('node_modules/electron/dist/electron');
 const INSTANCE = process.env.TDESK_E2E_INSTANCE || 'ui.cozy.tdesk.dev.sonadresse.com';
 const PASSWORD = process.env.TDESK_UI_PASSWORD || '';
 const ONLY = process.env.ONLY;
+const EMAIL = `${INSTANCE.split('.')[0]}@example.invalid`;
+
+/** The host helper (tests/e2e/mailpit.mjs serve): the 6-digit code mailed by cozy-stack to confirm the full scope. */
+let rpcN = 0;
+async function mailCode(since) {
+  const dir = path.join(OUT, 'rpc');
+  const n = `${Date.now()}-${++rpcN}`;
+  fs.writeFileSync(path.join(dir, `${n}.req.json.tmp`), JSON.stringify({ op: 'flagshipCode', args: { email: EMAIL, since } }));
+  fs.renameSync(path.join(dir, `${n}.req.json.tmp`), path.join(dir, `${n}.req.json`));
+  const res = path.join(dir, `${n}.res.json`);
+  for (let i = 0; i < 400 && !fs.existsSync(res); i++) await sleep(200);
+  if (!fs.existsSync(res)) throw new Error('host helper (Mailpit): no answer');
+  const out = JSON.parse(fs.readFileSync(res, 'utf8'));
+  if (!out.ok) throw new Error(out.error);
+  return out.result;
+}
 
 const results = [];
 const check = (name, ok, detail = '') => {
@@ -113,9 +129,10 @@ async function renderMenu(app, layout, sub) {
 }
 
 // ------------------------------------------------------------------------------------------------
-/** OAuth in the wizard's embedded view: Twake login page (password of "ui"), consent, back to
- *  the location step. `shots`: screenshot name prefix (or null). */
-async function authorize(app, wiz, shots) {
+/** OAuth in the wizard's embedded view: Twake login page (password of "ui"), the e-mail code that confirms the full
+ *  scope (ADR 025, read in Mailpit by the host helper), consent, back to the location step (or `doneTestId`).
+ *  `shots`: screenshot name prefix (or null). */
+async function authorize(app, wiz, shots, { doneTestId = 'location-step', label = 'Autorisation accordée, jetons obtenus (étape Emplacement)' } = {}) {
   let login;
   for (let i = 0; i < 100 && !login; i++) {
     login = app.context().pages().find(p => p.url().includes('/auth/login'));
@@ -125,32 +142,78 @@ async function authorize(app, wiz, shots) {
   await login.locator('#password').waitFor();
   await sleep(500);
   if (shots) await shot(app, 'wizard', `${shots}-autorisation-connexion.png`);
+  const since = Date.now();
   await login.locator('#password').fill(PASSWORD);
   await login.locator('#login-submit').click();
+  // Full scope (`*`) for a client not certified: cozy-stack mails a 6-digit code and asks for it on its page.
+  let confirm;
+  for (let i = 0; i < 100 && !confirm; i++) {
+    const pg = app.context().pages().find(p => p.url().includes('/auth/authorize'));
+    if (pg && await pg.locator('#confirm-flagship-form').count().catch(() => 0)) confirm = pg;
+    else await sleep(150);
+  }
+  check('Portée complète : page de saisie du code reçu par e-mail', !!confirm);
+  await wiz.getByTestId('auth-email-code-hint').waitFor({ timeout: 10000 }).catch(() => {});
+  check('L\'assistant explique l\'étape du code reçu par e-mail', await wiz.getByTestId('auth-email-code-hint').isVisible().catch(() => false));
+  const code = await mailCode(since);
+  check('Code à 6 chiffres lu dans Mailpit', /^\d{6}$/.test(code));
+  await confirm.locator('#code-input').fill(code);
+  if (shots) await shot(app, 'wizard', `${shots}c-code-email.png`);
+  await confirm.locator('#confirm-flagship-submit').click();
   let consent;
   for (let i = 0; i < 100 && !consent; i++) {
-    consent = app.context().pages().find(p => p.url().includes('/auth/authorize'));
-    if (!consent) await sleep(150);
+    const pg = app.context().pages().find(p => p.url().includes('/auth/authorize'));
+    if (pg && await pg.locator('form[action*="/auth/authorize"]').count().catch(() => 0)) consent = pg;
+    else await sleep(150);
   }
-  check('Écran d\'autorisation affiché après la connexion', !!consent);
+  check('Écran d\'autorisation affiché après la connexion et le code', !!consent);
   const allow = consent.locator('form[action*="/auth/authorize"] button[type="submit"], button#allow, button.btn-primary').last();
   await allow.waitFor({ timeout: 15000 });
   await sleep(500);
   if (shots) await shot(app, 'wizard', `${shots}b-autorisation-acces.png`);
   await allow.click();
-  await wiz.getByTestId('location-step').waitFor({ timeout: 20000 });
-  check('Autorisation accordée, jetons obtenus (étape Emplacement)', true);
+  await wiz.getByTestId(doneTestId).waitFor({ timeout: 20000 });
+  check(label, true);
 }
 
 /** The account is in the OS secret store (Secret Service of the session), refresh-capable. */
 async function checkStoredAccount(app) {
   const v = await hook(app, 'verifyAccount');
   check('Le jeton stocké donne accès au Drive (GET /files/io.cozy.files.root-dir)', v.ok, JSON.stringify(v));
+  check('Portée complète enregistrée, connexion automatique des applications disponible (ADR 025)', v.scope === '*' && (await hook(app, 'autoLogin')) === 'full', `portée ${v.scope}`);
   const pub = await hook(app, 'storedAccount');
   check('Compte dans le coffre du système (Secret Service / gnome-keyring), avec jeton de rafraîchissement',
     pub?.store === 'secret-service' && pub?.can_refresh === true && pub?.instance === `https://${INSTANCE}`, JSON.stringify(pub));
   const files = await hook(app, 'filesWithToken');
   check('Aucun jeton en clair dans les données de l\'application', Array.isArray(files) && files.length === 0, JSON.stringify(files));
+}
+
+/** ADR 025 after the wizard: a partition without web session opens Drive with a session code; the browser (simulated)
+ *  gets a single-use code; no code in the logs. */
+async function checkAutoLogin(app, driveUrl) {
+  const apps = (fn, ...a) => app.evaluate((_e, [f, x]) => globalThis.__tdesk.apps[f](...x), [fn, a]);
+  await apps('clearCookies');
+  await hook(app, 'openApp', ['drive']);
+  let ok = false, sawLogin = false;
+  for (let i = 0; i < 160 && !ok; i++) {
+    const w = (await apps('state')).windows.find(x => x.slug === 'drive');
+    if (w?.url.includes('/auth/login')) sawLogin = true;
+    const t = w ? await apps('exec', 'drive', 'document.body ? document.body.innerText : ""').catch(() => '') : '';
+    ok = !!w && w.url.startsWith(driveUrl) && t.includes('Mon Drive');
+    if (!ok) await sleep(250);
+  }
+  const log = () => fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
+  check('Sans session web : Drive s\'ouvre connecté par un code de session (aucune page de connexion)', ok && !sawLogin && log().includes('"session-code"'));
+  await apps('close', 'drive');
+  await hook(app, 'openUrl', [driveUrl]);
+  const ext = (await hook(app, 'externalOpened')).pop() ?? '';
+  const code = (() => { try { return new URL(ext).searchParams.get('session_code'); } catch { return null; } })();
+  const r1 = code ? await fetch(ext, { redirect: 'manual' }) : null;
+  const sess = (r1?.headers.getSetCookie?.() ?? []).some(c => c.startsWith('sess-'));
+  const r2 = code ? await fetch(ext, { redirect: 'manual' }) : null;
+  check('Navigateur (simulé) : l\'adresse porte un code de session à usage unique', !!code && r1?.status === 303 && sess && r2?.status === 302,
+    `${ext.replace(/session_code=[^&#]+/, 'session_code=…')} → ${r1?.status}${sess ? ' + cookie' : ''}, réutilisé → ${r2?.status}`);
+  check('Aucun code de session dans les journaux', !/session_code=[A-Za-z0-9]/.test(log()) && !(code && log().includes(code)));
 }
 
 async function testWizard() {
@@ -188,6 +251,7 @@ async function testWizard() {
     }
     check('Session web de l\'assistant gardée : fenêtre Drive ouverte sans seconde connexion', shown && !w.url.includes('/auth/login'), w?.url.split('?')[0]);
     await app.evaluate(() => globalThis.__tdesk.apps.close('drive'));
+    await checkAutoLogin(app, driveUrl);
     await wiz.getByTestId('system-checks').getByText('FUSE 3 disponible').waitFor({ timeout: 5000 }).catch(() => {});
     check('Vérifications système (FUSE, barre système)', await wiz.getByText('FUSE 3 disponible').isVisible() && await wiz.getByText('Indicateur de barre système disponible').isVisible());
     await shot(app, 'wizard', '01-assistant-3-emplacement.png');
@@ -542,7 +606,89 @@ async function testFlow() {
   }
 }
 
-const suites = { wizard: testWizard, tray: testTrayMenu, panel: testPanel, prefs: testPreferences, conflicts: testConflicts, flow: testFlow };
+/** « Modifications refusées » (P26) in the main window, against the mock service (scenario `refused`). */
+async function testRefused() {
+  console.log('\n# Modifications refusées par le serveur (fenêtre principale, service simulé)');
+  const app = await launch('refused', { TDESK_SERVICE: 'mock:refused', TDESK_TEST_ACCOUNT: ACCOUNT, TDESK_OPEN: 'main' });
+  try {
+    const main = await page(app, 'main');
+    await main.getByTestId('refused-changes').waitFor({ timeout: 15000 });
+    const items = main.getByTestId('refused-item');
+    check('Liste des modifications refusées : 3 éléments', (await items.count()) === 3);
+    const reasons = await main.getByTestId('refused-reason').allTextContents();
+    check('Raisons en français', reasons[0].startsWith('Accès en lecture seule') && /destination/.test(reasons[1]) && /refuse ce nom/.test(reasons[2]), reasons.join(' | '));
+    check('Bandeau : « Voir les modifications refusées »', await main.getByText('Voir les modifications refusées').isVisible());
+    await shot(app, 'main', '10-principale-modifications-refusees.png');
+    await items.nth(1).getByTestId('refused-retry').click();
+    await main.getByTestId('refused-message').waitFor();
+    check('« Réessayer » : la modification repart (plus que 2)', await waitCount(main, 2), await main.getByTestId('refused-message').textContent());
+    await items.first().getByTestId('refused-revert').click();
+    await main.getByTestId('refused-revert-confirm').click();
+    await sleep(500);
+    const msg = await main.getByTestId('refused-message').textContent();
+    check('« Annuler la modification » : état du serveur, version locale dans « Récupérés »', /Récupérés/.test(msg) && await waitCount(main, 1), msg);
+    const calls = (await hook(app, 'mock', ['mock.state'])).calls.map(c => c.method);
+    check('Appels au service : ops.retry puis ops.revert', calls.includes('ops.retry') && calls.includes('ops.revert'));
+    await main.getByTestId('refused-retry').click();
+    await main.getByTestId('refused-changes').waitFor({ state: 'detached', timeout: 10000 });
+    check('Plus rien de refusé : la liste disparaît', (await main.getByTestId('refused-changes').count()) === 0);
+  } catch (e) {
+    check('Modifications refusées : déroulé', false, String(e.message || e).split('\n')[0]);
+  } finally { await close(app); }
+}
+async function waitCount(main, n) {
+  for (let i = 0; i < 40; i++) { if ((await main.getByTestId('refused-item').count()) === n) return true; await sleep(150); }
+  return false;
+}
+
+/** Install made before ADR 025 (narrow token of ui in the secret store): Preferences offer the re-authorization; the
+ *  e-mail code; same client, new full-scope token; the old token still works (the sync is never interrupted). */
+async function testReauth() {
+  console.log('\n# Réautorisation d\'une installation antérieure (connexion automatique des applications, ADR 025)');
+  const NARROW = path.join(OUT, 'narrow.json');
+  if (!fs.existsSync(NARROW)) { check('Compte de portée réduite fourni (bin/stack account ui)', false, 'narrow.json absent'); return; }
+  if (!PASSWORD) { check('Mot de passe de ui fourni', false); return; }
+  const narrow = JSON.parse(fs.readFileSync(NARROW, 'utf8'));
+  const save = execFileSync('twake-sync', ['account', 'save'], { input: JSON.stringify(narrow), encoding: 'utf8', env: { ...process.env } });
+  check('Compte antérieur (portée réduite) dans le coffre du système', /secret-service/.test(save), save.trim());
+  const app = await launch('reauth', { TDESK_SERVICE: 'mock:up_to_date', TDESK_TEST_ACCOUNT: JSON.stringify({ url: `https://${INSTANCE}`, name: 'Ui', deviceName: 'Twake Desktop NG (e2e)', clientId: narrow.client_id }) });
+  try {
+    check('Connexion automatique non disponible (jeton de portée réduite)', (await hook(app, 'autoLogin')) === 'needs-reauth');
+    await hook(app, 'openApp', ['drive']);
+    await hook(app, 'openApp', ['settings']);
+    await sleep(500);
+    const offers = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8').split('\n').filter(l => l.includes('"autologin-offered"')).length;
+    check('Première fenêtre d\'application : réautorisation proposée une seule fois', offers === 1, `${offers} proposition(s)`);
+    for (const s of ['drive', 'settings']) await app.evaluate((_e, x) => globalThis.__tdesk.apps.close(x), s);
+    await hook(app, 'openView', ['preferences', { tab: 'account' }]);
+    const prefs = await page(app, 'preferences');
+    await prefs.getByTestId('autologin-authorize').waitFor({ timeout: 10000 });
+    check('Préférences › Compte : « Autoriser… » proposé', (await prefs.getByTestId('autologin').getAttribute('data-state')) === 'needs-reauth');
+    await shot(app, 'preferences', '05-preferences-compte-connexion-automatique.png');
+    await prefs.getByTestId('autologin-authorize').click();
+    const wiz = await page(app, 'wizard');
+    await wiz.getByTestId('auth-step').waitFor({ timeout: 15000 });
+    await authorize(app, wiz, '01-assistant-6-reautorisation', { doneTestId: 'reauth-done', label: 'Réautorisation accordée' });
+    await shot(app, 'wizard', '01-assistant-6d-reautorisation-terminee.png');
+    const v = await hook(app, 'verifyAccount');
+    const pub = await hook(app, 'storedAccount');
+    check('Même client OAuth, nouveau jeton de portée complète dans le coffre', v.ok && v.scope === '*' && pub?.client_id === narrow.client_id, `portée ${v.scope}, client ${String(pub?.client_id).slice(0, 8)}`);
+    check('Connexion automatique désormais disponible', (await hook(app, 'autoLogin')) === 'full');
+    const old = await fetch(`https://${INSTANCE}/files/io.cozy.files.root-dir`, { headers: { Authorization: `Bearer ${narrow.access_token}`, Accept: 'application/vnd.api+json' } });
+    check('L\'ancien jeton reste valable (la synchronisation n\'est jamais interrompue)', old.status === 200, `HTTP ${old.status}`);
+    await prefs.getByTestId('autologin').getAttribute('data-state').then(st => check('Préférences › Compte : « Activée »', st === 'full', st));
+  } catch (e) {
+    check('Réautorisation : déroulé', false, String(e.message || e).split('\n')[0]);
+    await shot(app, '*', '01-assistant-reautorisation-erreur.png');
+  } finally {
+    // The test client is revoked and the secret store emptied (« Déconnecter cet appareil »).
+    await hook(app, 'openView', ['preferences', { tab: 'account' }]).catch(() => {});
+    try { const prefs = await page(app, 'preferences'); await prefs.getByTestId('logout').click(); await prefs.getByTestId('logout-confirm').click(); await sleep(2000); } catch { /* best effort */ }
+    await close(app);
+  }
+}
+
+const suites = { wizard: testWizard, tray: testTrayMenu, panel: testPanel, prefs: testPreferences, conflicts: testConflicts, refused: testRefused, reauth: testReauth, flow: testFlow };
 for (const [name, fn] of Object.entries(suites)) if (!ONLY || ONLY.split(',').includes(name)) await fn();
 
 const ok = results.every(r => r.ok);
