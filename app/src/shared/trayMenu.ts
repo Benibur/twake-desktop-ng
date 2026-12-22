@@ -5,14 +5,18 @@ import type { ActivityEntry, SyncStatus } from '../service/contract';
 import { describeActivity, quotaLine, statusView } from './present';
 import type { StatusView } from './present';
 
-// 'main': main window ("Ouvrir Twake Desktop"); 'open-drive': the mount point in the file manager
-// ("Répertoires synchronisés"); 'apps': the Twake space in the browser ("Ouvrir Twake web").
+// 'home': the Home application in its window, « Accueil » of Twake Desktop NG ("Ouvrir Twake", P37); 'main': main
+// window ("Ouvrir Twake Desktop": sync state, activity, preferences); 'search': the launcher ("Rechercher…", P41);
+// 'open-drive': the mount point in the file manager ("Répertoires synchronisés"); 'apps': the Twake space in the
+// browser ("Ouvrir Twake web").
 export type TrayAction =
-  | 'main' | 'open-drive' | 'apps' | 'activity' | 'conflicts' | 'pause' | 'resume' | 'prefs' | 'quit' | 'panel' | 'restart-service' | 'wizard';
+  | 'home' | 'main' | 'search' | 'open-drive' | 'apps' | 'activity' | 'conflicts' | 'pause' | 'resume' | 'prefs' | 'quit' | 'panel' | 'restart-service' | 'wizard';
 
 /** Labels shared by the Linux menu, the panel's context menu and the panel (same order everywhere). */
 export const LABELS = {
+  home: 'Ouvrir Twake',
   main: 'Ouvrir Twake Desktop',
+  search: 'Rechercher…',
   prefs: 'Préférences',
   folders: 'Répertoires synchronisés',
   web: 'Ouvrir Twake web',
@@ -45,7 +49,9 @@ export function stateLine(view: StatusView): string {
 }
 
 /** Linux tray menu. Order (Ben, 2026-12-15): state, then the priority actions (main window, preferences,
- *  synchronised folders), then activity and conflicts, then pause, Twake web, quit. */
+ *  synchronised folders), then activity and conflicts, then pause, Twake web, quit. Added without reshuffling
+ *  (2026-12-22): « Ouvrir Twake » (Home window, P37) before the main window, « Rechercher… » (launcher, P41) right
+ *  after it. */
 export function buildLinuxMenu(input: TrayInput): TrayItem[] {
   if (input.onboarding) {
     return [
@@ -63,7 +69,9 @@ export function buildLinuxMenu(input: TrayInput): TrayItem[] {
   if (quota && connected) items.push({ label: quota, enabled: false });
   if (!connected) items.push({ label: 'Relancer le service', action: 'restart-service' });
   items.push(SEP,
+    { label: LABELS.home, action: 'home' },
     { label: LABELS.main, action: 'main' },
+    { label: LABELS.search, action: 'search' },
     { label: LABELS.prefs, action: 'prefs' },
     { label: LABELS.folders, action: 'open-drive' },
     SEP);
@@ -94,7 +102,9 @@ export function buildPanelContextMenu(input: TrayInput): TrayItem[] {
   return [
     { label: stateLine(view), enabled: false },
     SEP,
+    { label: LABELS.home, action: 'home' },
     { label: LABELS.main, action: 'main' },
+    { label: LABELS.search, action: 'search' },
     { label: LABELS.prefs, action: 'prefs' },
     { label: LABELS.folders, action: 'open-drive' },
     SEP,

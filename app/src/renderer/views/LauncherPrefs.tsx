@@ -43,7 +43,7 @@ export function LauncherTab({ state }: { state: UiState }) {
         {st?.note && <div className="srow"><div className="notice grow">{st.note}</div></div>}
         <div className="srow" style={{ flexWrap: 'wrap', gap: 8 }}>
           <Button size="small" variant="secondary" label="Modifier…" disabled={busy} onClick={() => setCapture(true)} data-testid="launcher-change" />
-          <Button size="small" variant="secondary" label={`Par défaut (${shortcutKeys(defaultShortcut(p), p).join(' ')})`} disabled={busy} onClick={() => void apply(() => twake().launcher.setShortcut(''))} />
+          <Button size="small" variant="secondary" label={`Par défaut (${shortcutKeys(st?.defaultAccelerator ?? defaultShortcut(p), p).join(' ')})`} disabled={busy} onClick={() => void apply(() => twake().launcher.setShortcut(''))} />
           <Button size="small" variant="secondary" label="Ouvrir le lanceur" onClick={() => void twake().action({ type: 'open-launcher' })} data-testid="launcher-try" />
         </div>
       </div>

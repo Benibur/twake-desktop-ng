@@ -34,6 +34,8 @@ export interface UiConfig {
   launcherEnabled: boolean;
   /** The re-authorization for the automatic sign-in of the applications was offered once (ADR 025). */
   autoLoginOffered?: boolean;
+  /** GNOME under Wayland: creating the GNOME custom shortcut of the launcher was offered once (notification, P42). */
+  launcherGnomeOffered?: boolean;
 }
 
 /** Automatic sign-in of the Twake applications (ADR 025): `full` = session codes available; `needs-reauth` = the
@@ -95,6 +97,8 @@ export interface LauncherShortcut {
   note?: string;
   /** Command bound by the Wayland fallback. */
   command?: string;
+  /** Default accelerator of this session (OS and desktop: Ctrl+Alt+Space under GNOME, P42). */
+  defaultAccelerator?: string;
   gnome?: { available: boolean; installed: boolean; accelerator: string | null; free?: string | null; conflicts?: Record<string, string> };
 }
 
