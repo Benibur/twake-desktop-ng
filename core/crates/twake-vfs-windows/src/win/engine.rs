@@ -153,6 +153,9 @@ pub struct Shared {
     /// Compare the whole remote tree with the disk at the next application (conflict
     /// resolved or resync by the app: rows written by another connection).
     full_apply: AtomicBool,
+    /// `ops.revert` done by the RPC server: (items whose local version is dropped, to place again
+    /// as the server's; rows removed by the revert).
+    reverted: Mutex<(Vec<u64>, Vec<u64>)>,
 }
 
 impl Shared {
@@ -179,6 +182,7 @@ impl Shared {
             removed: Mutex::new(HashMap::new()),
             dirty: Mutex::new(Dirty::default()),
             full_apply: AtomicBool::new(false),
+            reverted: Mutex::new((Vec::new(), Vec::new())),
         }
     }
 
@@ -219,6 +223,17 @@ impl Shared {
     }
 
     /// The next application of remote changes compares the whole remote tree with the disk.
+    /// After `ops.revert` (twake-core's `revert_op`, run by the RPC server): `reset` = items
+    /// whose local version is dropped (its content went to « Récupérés »): the engine removes
+    /// them from disk and places the server version again; `gone` = rows the revert removed.
+    pub fn note_reverted(&self, reset: &[u64], gone: &[u64]) {
+        let mut r = self.reverted.lock().unwrap();
+        r.0.extend_from_slice(reset);
+        r.1.extend_from_slice(gone);
+        drop(r);
+        self.wake(Wake::Api);
+    }
+
     pub fn request_full_apply(&self) {
         self.full_apply.store(true, Ordering::Relaxed);
     }
@@ -377,6 +392,8 @@ pub struct Engine {
     /// Nodes to apply again (creation, move or update that failed, original of a conflict
     /// copy…): an incremental application only sees nodes written since the last one.
     revisit: HashSet<u64>,
+    /// Folders of « Récupérés » placed by `place_recovered`, filled breadth first after.
+    new_local_dirs: Vec<(String, String)>,
     /// Last scan, for status.json: (kind, entries looked at, ms).
     last_scan: (&'static str, u64, u64),
     /// The "items" figure: when it was last counted, and whether the tree changed since.
@@ -580,6 +597,7 @@ impl Engine {
             revisit: HashSet::new(),
             last_scan: ("none", 0, 0),
             last_items: None,
+            new_local_dirs: Vec::new(),
             items_stale: false,
             root,
             client,
@@ -1340,7 +1358,12 @@ impl Engine {
     pub fn apply_remote(&mut self) -> Result<bool> {
         // Read before the query: rows written in between are seen again next time (harmless).
         let seq = self.store.local_seq()?;
-        let gone = self.store.take_gone();
+        let mut gone = self.store.take_gone();
+        let (reset, reverted_gone) = std::mem::take(&mut *self.shared.reverted.lock().unwrap());
+        gone.extend(reverted_gone);
+        if !reset.is_empty() {
+            self.reset_items(reset)?;
+        }
         if self.shared.full_apply.swap(false, Ordering::Relaxed) {
             self.full_apply = true;
         }
@@ -1383,6 +1406,7 @@ impl Engine {
         self.revisit.clear();
         let (mut changed, visible) =
             self.apply_tree(VecDeque::from([(ROOT_DIR_ID.to_owned(), String::new())]))?;
+        self.new_local_dirs.clear(); // walked by apply_tree already
         // Remote deletions: items whose node is gone, trashed or unreachable.
         for it in self.local.all()? {
             if visible.contains(&it.ino) {
@@ -1476,6 +1500,7 @@ impl Engine {
                 }
             }
         }
+        tree.extend(std::mem::take(&mut self.new_local_dirs));
         if !tree.is_empty() {
             changed |= self.apply_tree(tree)?.0;
         }
@@ -1564,8 +1589,14 @@ impl Engine {
         match self.local.get(node.ino)? {
             None if node.is_tmp() => {
                 // Created on this device (e.g. a conflict copy not placed yet): its
-                // content is local, there is nothing to fetch from the server.
+                // content is local, there is nothing to fetch from the server. Except what a
+                // revert put into « Récupérés » (`ops.revert`): written from its upload's
+                // content (folders: created), uploaded as any local creation.
                 placed = None;
+                if self.place_recovered(node, rel)? {
+                    *changed = true;
+                    placed = Some(rel.to_owned());
+                }
             }
             None => {
                 let taken = match on_disk {
@@ -1636,6 +1667,90 @@ impl Engine {
             }
         }
         Ok(placed)
+    }
+
+    /// A local-only item of « Récupérés » (made by `ops.revert`) not on disk yet: a folder is
+    /// created, a file written from the content of its pending upload; both become placeholders
+    /// not in sync (their creation is queued). True if placed.
+    fn place_recovered(&mut self, node: &Node, rel: &str) -> Result<bool> {
+        let in_recovered = std::iter::once(node.clone())
+            .chain(self.store.ancestors(node)?)
+            .any(|n| {
+                n.is_dir()
+                    && n.parent_id.as_deref() == Some(ROOT_DIR_ID)
+                    && n.name == twake_core::recovery::RECOVERED_DIR_NAME
+            });
+        if !in_recovered {
+            return Ok(false);
+        }
+        let abs = self.abs(rel);
+        if std::fs::symlink_metadata(&abs).is_ok() {
+            tracing::debug!(path = rel, "recovered item: name taken on disk");
+            self.revisit.insert(node.ino);
+            return Ok(false);
+        }
+        let r = if node.is_dir() {
+            std::fs::create_dir(&abs)
+        } else {
+            match self.store.pending_upload(node.ino)? {
+                Some(up) if !up.path.is_empty() => std::fs::copy(&up.path, &abs).map(|_| ()),
+                _ => return Ok(false), // nothing to write (uploaded meanwhile: placed as any)
+            }
+        };
+        if let Err(e) = r {
+            tracing::warn!(path = rel, "recovered item: {e}");
+            self.revisit.insert(node.ino);
+            return Ok(false);
+        }
+        if let Err(e) = cf::convert(&abs, node.ino, false) {
+            tracing::debug!("convert {}: {e:#}", abs.display());
+        }
+        self.local.upsert(&Item {
+            ino: node.ino,
+            rel: rel.to_owned(),
+            is_dir: node.is_dir(),
+            dirty: true,
+            ..Default::default()
+        })?;
+        if node.is_dir() {
+            self.new_local_dirs.push((node.id.clone(), rel.to_owned()));
+        }
+        tracing::info!(path = rel, "recovered item placed (« Récupérés »)");
+        Ok(true)
+    }
+
+    /// Items whose local version a revert dropped: removed from disk (their content was saved
+    /// into « Récupérés » by the revert) and from the local base, then placed again from the
+    /// store (server version) by this application. In use: tried again at the next one.
+    fn reset_items(&mut self, inos: Vec<u64>) -> Result<()> {
+        let mut again = Vec::new();
+        for ino in inos {
+            if let Some(it) = self.local.get(ino)? {
+                let abs = self.abs(&it.rel);
+                if std::fs::symlink_metadata(&abs).is_ok() {
+                    let r = if it.is_dir {
+                        remove_tree(&abs)
+                    } else {
+                        std::fs::remove_file(&abs)
+                    };
+                    if let Err(e) = r {
+                        tracing::warn!(path = it.rel, "revert: local version not removed yet: {e}");
+                        again.push(ino);
+                        continue;
+                    }
+                }
+                self.local.remove_tree(ino, &it.rel)?;
+                tracing::info!(
+                    path = it.rel,
+                    "revert: local version dropped, server version placed"
+                );
+            }
+            self.revisit.insert(ino);
+        }
+        if !again.is_empty() {
+            self.shared.reverted.lock().unwrap().0.extend(again);
+        }
+        Ok(())
     }
 
     /// Creates the placeholders of `items` in folder `dir_rel` in one call, records them (with

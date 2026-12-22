@@ -5,7 +5,7 @@
 //   ssh -N -L 8248:127.0.0.1:9222 … & CDP_PORT=8248 TDESK_E2E_INSTANCE=winui.cozy.… node tests/e2e/vm-windows.mjs
 // Real network cuts: `bin/vm offline windows on|off` (firewall rule in the VM against the platform's addresses).
 // Platform side ("another client"): the stack's API with a token of winui (`bin/stack token winui`).
-// Scenarios (ONLY=rpc,office,switch,formats,lock,crash,apps,writes; default: all, in this order):
+// Scenarios (ONLY=rpc,office,switch,formats,lock,crash,apps,writes,revert; default: all, in this order):
 //   rpc     twake-vfs API parity with twake-sync: tree.list / item.info fields, edit lock (lease, held server change,
 //           released with the connection, then applied), cache.keep_fresh (new server version hydrated at once)
 //   office  docx of the Twake Drive folder opened OFFLINE in the local editor (x2t shipped), saved; network back →
@@ -27,6 +27,9 @@
 //   writes  Drive window offline writes from Drive's OWN interface (real clicks through CDP): new folder, upload,
 //           rename, move, trash a file and a non-empty folder → done in the Cloud Files folder (twake-vfs queue);
 //           cold reload offline shows the new state; network back → server == expected, same ids, no duplicates
+//   revert  « Annuler la modification » (ops.revert, P46): changes the server refuses for good (a name of 400 bytes in
+//           UTF-8, allowed by NTFS: 422) — a local rename → name back on disk, server untouched; a new local file →
+//           moved into « Récupérés » on disk with its content; `revertible` in ops.list
 // Output: $OUT (default /tmp/tdesk-vm-windows): results.json, screenshots *.png. Exit code 1 if a check failed.
 import { chromium } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
@@ -38,7 +41,7 @@ const ROOT = path.resolve('..');
 const CDP = `http://127.0.0.1:${process.env.CDP_PORT || 8248}`;
 const INSTANCE = `https://${process.env.TDESK_E2E_INSTANCE || 'winui.cozy.tdesk.dev.sonadresse.com'}`;
 const OUT = process.env.OUT || '/tmp/tdesk-vm-windows';
-const ALL = ['rpc', 'office', 'switch', 'formats', 'lock', 'crash', 'apps', 'writes'];
+const ALL = ['rpc', 'office', 'switch', 'formats', 'lock', 'crash', 'apps', 'writes', 'revert'];
 const ONLY = (process.env.ONLY || ALL.join(',')).split(',').filter(Boolean);
 fs.mkdirSync(OUT, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -911,7 +914,58 @@ async function scWrites() {
   await shot(drive, 'w11-drive-ecritures-envoyees');
 }
 
-const SC = { rpc: scRpc, office: scOffice, switch: scSwitch, formats: scFormats, lock: scLock, crash: scCrash, apps: scApps, writes: scWrites };
+// ================================================================ revert
+// A name the server refuses for good (more than 255 bytes in UTF-8; NTFS counts 255 UTF-16 units): 422 → op `failed`.
+async function scRevert() {
+  const long = 'é'.repeat(200);
+  const folder = `/${FOLDER}`;
+  const f = await upload(dir.id, 'Annuler.txt', Buffer.from('annuler 1\n'), 'text/plain');
+  check('fichier visible dans le dossier Twake Drive', await waitFor(() => { try { return rpc('item.info', { path: `${folder}/Annuler.txt` }).id === f.id; } catch { return false; } }, 60000, 1000));
+  // Long paths (more than 260 characters): \\?\ prefix (PowerShell 5.1).
+  const lpd = d => `"\\\\?\\" + (${localPath(d)})`;
+  const lp = n => lpd(`${folder}/${n}`);
+  const exists = d => ps(`[IO.File]::Exists(${lpd(d)})`).includes('True');
+  const bytesOf = d => Buffer.from(ps(`[Convert]::ToBase64String([IO.File]::ReadAllBytes(${lpd(d)}))`).trim(), 'base64');
+  const failedOp = (kind, name) => rpc('ops.list', { all: true }).find(o => o.kind === kind && o.state === 'failed' && (o.item_path || '').endsWith(name));
+
+  // 1. Local rename refused → reverted: the placeholder takes its server name again.
+  ps(`[IO.File]::Move(${lp('Annuler.txt')}, ${lp(`${long}.txt`)})`);
+  const mv = await waitFor(() => failedOp('move', `${long}.txt`), 60000, 1000);
+  check('renommage refusé par le serveur : opération « failed », revertible', mv && mv.revertible === true, JSON.stringify(mv)?.slice(0, 300));
+  if (mv) {
+    const r = rpc('ops.revert', { id: mv.id });
+    check('ops.revert (renommage)', r.reverted === mv.id && r.kind === 'move', JSON.stringify(r));
+    const back = await waitFor(() => exists(`${folder}/Annuler.txt`) && !exists(`${folder}/${long}.txt`), 30000, 500);
+    check('annulé : le fichier reprend son nom du serveur sur le disque', back, localList(folder).filter(n => n.length < 60).join(', '));
+    const m = await meta(f.id);
+    check('serveur inchangé (nom, contenu)', m.attributes.name === 'Annuler.txt' && m.attributes.md5sum === f.attributes.md5sum, m.attributes.name);
+    check('contenu local intact', localBytes(`${folder}/Annuler.txt`).toString() === 'annuler 1\n');
+    check('plus d\'opération en échec pour ce fichier', await waitFor(() => !rpc('ops.list', { all: true }).some(o => o.id === mv.id), 15000, 1000));
+    const ii = await waitFor(() => { const x = rpc('item.info', { path: `${folder}/Annuler.txt` }); return ['cached', 'online', 'pinned'].includes(x.state) ? x : null; }, 30000, 1000);
+    check('item.info : à jour (ni en attente ni en conflit)', !!ii, JSON.stringify(rpc('item.info', { path: `${folder}/Annuler.txt` })).slice(0, 200));
+  }
+
+  // 2. New local file refused → reverted: moved into « Récupérés » with its content (its creation queued again there).
+  const content = `contenu récupéré ${STAMP}\n`;
+  ps(`[IO.File]::WriteAllText(${lp(`${long}.md`)}, "${content.trim()}" + [char]10)`);
+  const up = await waitFor(() => failedOp('upload', `${long}.md`), 60000, 1000);
+  check('création refusée par le serveur : opération « failed », revertible', up && up.revertible === true, JSON.stringify(up)?.slice(0, 300));
+  if (up) {
+    const r = rpc('ops.revert', { id: up.id });
+    check('ops.revert (création) : chemin dans « Récupérés »', r.reverted === up.id && /^\/Récupérés\//.test(r.recovered_path || ''), JSON.stringify(r).slice(0, 300));
+    const rec = r.recovered_path || '/Récupérés/x';
+    const placed = await waitFor(() => exists(rec) && !exists(`${folder}/${long}.md`), 30000, 500);
+    check('annulé : le fichier est dans « Récupérés » sur le disque, plus à sa place', placed);
+    check('« Récupérés » : même contenu', placed && bytesOf(rec).toString() === content, placed ? bytesOf(rec).toString() : '');
+    // Its name is still refused (its new creation fails again): the test removes it (a local deletion of a local-only
+    // file: nothing goes to the server).
+    ps(`[IO.File]::Delete(${lpd(rec)})`);
+    check('nettoyage : fichier récupéré supprimé, rien en attente', await waitFor(() => !rpc('ops.list', { all: true }).some(o => (o.item_path || '').includes(long)), 30000, 1000));
+  }
+  check('aucune opération en échec à la fin', rpc('status').failed_ops === 0, JSON.stringify(rpc('status')).slice(0, 300));
+}
+
+const SC = { rpc: scRpc, office: scOffice, switch: scSwitch, formats: scFormats, lock: scLock, crash: scCrash, apps: scApps, writes: scWrites, revert: scRevert };
 try {
   for (const name of ALL.filter(n => ONLY.includes(n))) {
     cur = name;

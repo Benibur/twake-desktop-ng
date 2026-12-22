@@ -17,10 +17,12 @@
 //!   open in the local editor; a lease renewed by calling `edit.begin` again, dropped when the
 //!   connection that took it closes), `cache.keep_fresh {…, duration_s}` (new server versions
 //!   of a recently edited document are hydrated at once).
-//! - refused changes: `ops.retry {id?}` and `failed_ops` in the status as in `twake-sync`;
-//!   no `ops.revert` (-32601): undoing a local change here also means changing the files on
-//!   disk (placeholders, names, contents), which the engine would otherwise see as new local
-//!   changes; `ops.list` items say `revertible: false`.
+//! - refused changes: `ops.retry {id?}`, `ops.revert {id}` and `failed_ops` in the status as
+//!   in `twake-sync` (P46, 2026-12-22): the revert itself is twake-core's (`revert_op`: item
+//!   back to the server state, local content into « Récupérés »); the engine then rewrites the
+//!   disk at its next application: placeholders renamed/moved back, an item whose local version
+//!   is dropped (new version refused, restore refused) removed and placed again as the server's,
+//!   the « Récupérés » items written from their upload's content (`Shared::note_reverted`).
 
 use super::cf;
 use super::engine::{Shared, Wake};
@@ -659,7 +661,8 @@ fn dispatch(
                 };
                 let mut o = serde_json::to_value(&op).unwrap_or_default();
                 o["item_path"] = json!(path);
-                o["revertible"] = json!(false); // no `ops.revert` on Windows (module doc)
+                // `ops.revert` possible (failed ops of a known kind, see twake_core::revert).
+                o["revertible"] = json!(twake_core::revert::revert_blocker(store, &op)?.is_none());
                 v.push(o);
             }
             json!(v)
@@ -671,6 +674,31 @@ fn dispatch(
                 shared.wake(Wake::Api);
             }
             json!({"retried": n})
+        }
+        // A refused change undone instead (P46): see the module doc.
+        "ops.revert" => {
+            let id = params["id"]
+                .as_i64()
+                .ok_or_else(|| err(-32602, "expected \"id\""))?;
+            let mut store = Store::open(&shared.db_path)?;
+            let op = store
+                .op(id)?
+                .ok_or_else(|| err(-32004, format!("no op {id}")))?;
+            let node = store.node_by_ino(op.ino)?;
+            let r = twake_core::revert::revert_op(&mut store, id)?;
+            // Local version dropped: a refused new version of a server file (its content is
+            // now in « Récupérés »), a refused restore (the server's deletion wins).
+            let reset: Vec<u64> = match (op.kind.as_str(), &node) {
+                ("upload", Some(n)) if !n.is_tmp() => vec![op.ino],
+                ("restore", Some(_)) => vec![op.ino],
+                _ => Vec::new(),
+            };
+            tracing::info!(id, kind = op.kind, path = ?r.path, recovered = ?r.recovered_path, "ops.revert");
+            if r.resync {
+                shared.request_full_apply();
+            }
+            shared.note_reverted(&reset, &r.gone);
+            json!({"reverted": r.id, "recovered_path": r.recovered_path, "kind": r.kind})
         }
         "conflicts.list" => {
             let all = params["all"].as_bool().unwrap_or(false);
