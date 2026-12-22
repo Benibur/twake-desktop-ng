@@ -44,6 +44,14 @@ export interface SyncStatus {
   retry_at?: number | null;
   /** Changes refused for good by the server (kept on this device; activity `sync_error`, `ops.retry`). */
   failed_ops?: number;
+  /** Changes refused by a shared drive (read-only?), kept and retried every 10 min (P35). One alert per drive:
+   * `drives.refused` → `DriveRefused[]`, actions `drives.refused.send {sharing_id}` (« Envoyer maintenant ») and
+   * `drives.refused.cancel {sharing_id}` (« Annuler »: contents to « Récupérés/<drive> », server version back). */
+  refused_ops?: number;
+  drives_refused?: DriveRefused[];
+  /** Shared drives that cannot be read (owner's server down, refused while listed): the rest goes on,
+   * error_kind = drive_unavailable (H4). */
+  drives_unavailable?: { sharing_id: string; name: string; status: number; since: number; error: string }[];
   /** Unix time of the last successful sync cycle. */
   last_sync_at?: number;
   /** Unix time at which the service went offline. */
@@ -74,7 +82,9 @@ export interface ActivityEntry {
    * ({path, local_destination}: crossed moves, the server tree wins), pin, unpin,
    * pause, resume, pinned_downloaded.
    * Also (twake-sync): uploaded, downloaded, created, renamed, moved, trashed, evicted, resync, moved_to_drive
-   * (moved into a shared drive of another instance: {path, drive, owner, instance, history: false}). PROPOSED
+   * (moved into a shared drive of another instance: {path, drive, owner, instance, history: false}),
+   * drive_unavailable / drive_available ({drive, sharing_id, status}), write_refused ({drive, sharing_id, path}: one
+   * per drive), drive_writable, refused_cancelled ({drive, changes, recovered}), recovered, moved_out_kept. PROPOSED
    * (mock): prefetch_suspended.
    */
   kind: string;
@@ -267,4 +277,16 @@ export const RPC_ERRORS = {
 export function defaultSocketPath(home: string, platform: string = process.platform, localAppData = process.env.LOCALAPPDATA): string {
   if (platform === 'win32') return `pipefile:${localAppData || `${home}\\AppData\\Local`}\\TwakeDesktop\\twake-sync.pipe`;
   return `${home}/.local/share/twake-desktop/twake-sync.sock`;
+}
+
+/** Writes refused by one shared drive (`drives.refused`, P35): the alert « Envoyer maintenant / Annuler ». */
+export interface DriveRefused {
+  sharing_id: string;
+  name: string;
+  read_only: boolean;
+  ops: number;
+  /** Paths of the items concerned. */
+  items: string[];
+  /** Unix time of the next automatic retry. */
+  next_retry?: number | null;
 }

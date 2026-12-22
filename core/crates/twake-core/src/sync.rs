@@ -19,6 +19,8 @@ pub struct PullStats {
     pub upserts: u64,
     pub unchanged: u64,
     pub deletes: u64,
+    /// Items found by listing folders that entered a shared drive (H1).
+    pub listed: u64,
     pub seconds: f64,
     pub http_seconds: f64,
     pub db_seconds: f64,
@@ -46,11 +48,18 @@ pub fn pull_feed(
     };
     loop {
         let th = Instant::now();
-        let page = client.changes(crate::drive_of(feed), &since, page_size)?;
-        stats.http_seconds += th.elapsed().as_secs_f64();
+        let mut page = client.changes(crate::drive_of(feed), &since, page_size)?;
         if page.results.is_empty() && page.last_seq == since {
+            stats.http_seconds += th.elapsed().as_secs_f64();
             break;
         }
+        // A first pull returns the whole drive: nothing to complete.
+        if let Some(drive) = crate::drive_of(feed)
+            && since != "0"
+        {
+            stats.listed += list_entered_folders(client, store, drive, &mut page)?;
+        }
+        stats.http_seconds += th.elapsed().as_secs_f64();
         let td = Instant::now();
         let (applied, obsolete) = store.apply_page(feed, &page)?;
         stats.db_seconds += td.elapsed().as_secs_f64();
@@ -76,6 +85,62 @@ pub fn pull_feed(
     stats.last_seq = since;
     stats.seconds = t0.elapsed().as_secs_f64();
     Ok(stats)
+}
+
+/// H1: a folder that enters a shared drive (moved in by its owner, or from another drive of
+/// the same owner) comes through the drive's feed **without its files**: the server only
+/// rewrites the paths of folders, and filters the feed by path. The folders of the page that
+/// the store does not know are listed through the drive's routes (recursively, sub-folders
+/// unknown too), and their content is appended to the page, applied in the same transaction
+/// (an interrupted pull lists again). A listing error fails the pull like the feed's.
+/// Returns how many items were added.
+fn list_entered_folders(
+    client: &Client,
+    store: &Store,
+    drive: &str,
+    page: &mut crate::model::ChangesPage,
+) -> Result<u64> {
+    let mut todo: Vec<String> = Vec::new();
+    for c in &page.results {
+        if let Some(d) = c.doc.as_ref()
+            && !c.is_deleted()
+            && d.is_dir()
+            && !d.is_in_trash()
+            && store.node_by_id(&c.id)?.is_none()
+        {
+            todo.push(c.id.clone());
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut extra = Vec::new();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        for doc in client.list_dir(Some(drive), &id)? {
+            if doc.is_dir() && store.node_by_id(&doc.id)?.is_none() {
+                todo.push(doc.id.clone());
+            }
+            extra.push(crate::model::Change {
+                id: doc.id.clone(),
+                seq: page.last_seq.clone(),
+                deleted: false,
+                doc: Some(doc),
+                changes: Vec::new(),
+            });
+        }
+    }
+    if !extra.is_empty() {
+        tracing::info!(
+            drive,
+            folders = seen.len(),
+            items = extra.len(),
+            "folders entered the shared drive: listed"
+        );
+    }
+    let n = extra.len() as u64;
+    page.results.extend(extra);
+    Ok(n)
 }
 
 #[cfg(test)]
@@ -247,6 +312,73 @@ mod tests {
         let st = pull(&c, &mut s, 2).unwrap();
         assert_eq!((st.pages, st.changes), (0, 0));
         assert_eq!(log.lock().unwrap().len(), 3);
+    }
+
+    /// H1 (EDGE-SD-01): a folder that enters a shared drive comes through its feed without
+    /// its files; it is listed through the drive's routes (all pages, sub-folders too).
+    #[test]
+    fn folder_entering_a_drive_is_listed() {
+        use crate::store::Share;
+        let handler: Arc<testserver::Handler> = Arc::new(|req| {
+            let t = req.target.as_str();
+            let body = if t.starts_with("/sharings/drives/S1/_changes?") && t.contains("since=1-d&")
+            {
+                r#"{"last_seq":"3-d","pending":0,"results":[
+                  {"id":"newd","seq":"2-d","doc":{"_id":"newd","_rev":"2-n","type":"directory","name":"Rapports","dir_id":"droot","path":"/E/Rapports"}},
+                  {"id":"nsub","seq":"3-d","doc":{"_id":"nsub","_rev":"2-s","type":"directory","name":"Annexes","dir_id":"newd","path":"/E/Rapports/Annexes"}}]}"#
+            } else if t.starts_with("/sharings/drives/S1/_changes?") {
+                r#"{"last_seq":"3-d","pending":0,"results":[]}"#
+            } else if t == "/sharings/drives/S1/newd?page%5Blimit%5D=1000" {
+                r#"{"data":{"id":"newd"},"links":{"next":"/sharings/drives/S1/newd?page%5Bcursor%5D=c2"},"included":[
+                  {"type":"io.cozy.files","id":"nf","meta":{"rev":"1-f"},"attributes":{"type":"file","name":"r1.txt","dir_id":"newd","size":"2","md5sum":"m1"}}]}"#
+            } else if t == "/sharings/drives/S1/newd?page%5Bcursor%5D=c2" {
+                r#"{"data":{"id":"newd"},"included":[
+                  {"type":"io.cozy.files","id":"nsub","meta":{"rev":"2-s"},"attributes":{"type":"directory","name":"Annexes","dir_id":"newd","path":"/E/Rapports/Annexes"}}]}"#
+            } else if t == "/sharings/drives/S1/nsub?page%5Blimit%5D=1000" {
+                r#"{"data":{"id":"nsub"},"included":[
+                  {"type":"io.cozy.files","id":"nf2","meta":{"rev":"1-g"},"attributes":{"type":"file","name":"r2.txt","dir_id":"nsub","size":"2","md5sum":"m2"}},
+                  {"type":"io.cozy.files","id":"tr","meta":{"rev":"1-t"},"attributes":{"type":"file","name":"x","dir_id":"nsub","trashed":true}}]}"#
+            } else {
+                panic!("unexpected {t}");
+            };
+            (200, body.as_bytes().to_vec())
+        });
+        let (base, log) = testserver::start(handler);
+        let c = client(&base);
+        let mut s = Store::open_in_memory().unwrap();
+        s.upsert_share(&Share {
+            sharing_id: "S1".into(),
+            kind: "drive".into(),
+            root_id: "droot".into(),
+            name: "E".into(),
+            read_only: false,
+            owner: None,
+            instance: None,
+        })
+        .unwrap();
+        s.ensure_drive_root("S1", "droot", "E").unwrap();
+        s.apply_page(
+            "drive:S1",
+            &serde_json::from_str(r#"{"last_seq":"1-d","pending":0,"results":[]}"#).unwrap(),
+        )
+        .unwrap();
+        let st = pull_feed(&c, &mut s, "drive:S1", 100).unwrap();
+        assert_eq!(st.listed, 3, "r1.txt, Annexes (again), r2.txt");
+        for (p, id) in [
+            ("/Drives partagés/E/Rapports/r1.txt", "nf"),
+            ("/Drives partagés/E/Rapports/Annexes/r2.txt", "nf2"),
+        ] {
+            let n = s.resolve(p).unwrap().unwrap_or_else(|| panic!("{p}"));
+            assert_eq!((n.id.as_str(), n.feed.as_str()), (id, "drive:S1"));
+        }
+        assert!(
+            s.node_by_id("tr").unwrap().is_none(),
+            "trashed items skipped"
+        );
+        // Known folders are not listed again.
+        let n = log.lock().unwrap().len();
+        pull_feed(&c, &mut s, "drive:S1", 100).unwrap();
+        assert_eq!(log.lock().unwrap().len(), n + 1);
     }
 
     #[test]

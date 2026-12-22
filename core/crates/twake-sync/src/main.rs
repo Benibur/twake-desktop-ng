@@ -296,6 +296,8 @@ fn main() -> Result<()> {
                 }
                 stats.push(sync::pull_feed(&c, &mut store, &feed, *page_size)?);
             }
+            // Deletions reported by the drives' feeds, once every feed was read.
+            store.apply_deferred_deletes(&Default::default())?;
             let tree = store.tree_stats()?;
             let st = stats.remove(0);
             println!(
@@ -729,6 +731,7 @@ fn mount(
             poll: Duration::from_secs(o.poll),
             push: !o.read_only,
             parallel: o.parallel,
+            drives_down: Default::default(),
         };
         std::thread::spawn(move || engine.run(rx));
     }

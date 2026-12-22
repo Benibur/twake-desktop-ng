@@ -162,6 +162,29 @@ pub struct Engine {
     pub poll: Duration,
     pub push: bool,
     pub parallel: usize,
+    /// Shared drives whose feed could not be read (server error, or refused while still
+    /// listed), by sharing id: the other zones go on, the drive is named in the status (H4).
+    pub drives_down: Mutex<std::collections::BTreeMap<String, DriveDown>>,
+}
+
+/// A shared drive that cannot be read right now (H4, Ben's P34: the other zones go on).
+#[derive(Debug, Clone)]
+pub struct DriveDown {
+    pub sharing_id: String,
+    pub name: String,
+    /// HTTP status (502 when the owner's server is down, 403/404 when refused while still
+    /// listed), 0 for another error.
+    pub status: u16,
+    pub since: f64,
+    pub error: String,
+    failures: u32,
+}
+
+impl DriveDown {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({"sharing_id": self.sharing_id, "name": self.name,
+            "status": self.status, "since": self.since, "error": self.error})
+    }
 }
 
 #[derive(Default)]
@@ -172,6 +195,8 @@ struct CycleStats {
     fetched: u64,
     /// Still changing after the last round: run again soon (long chains of ordered moves).
     more: bool,
+    /// A shared drive could not be read: try again after this delay (seconds).
+    drive_retry: Option<f64>,
 }
 
 impl Engine {
@@ -217,6 +242,7 @@ impl Engine {
                 Err(e) => tracing::debug!("quota not available: {e}"),
             }
         }
+        let mut shares_checked = refresh_shares;
         let settings = twake_core::settings::Settings::load(store)?;
         settings.apply_limits();
         let who = self.who(store);
@@ -235,13 +261,23 @@ impl Engine {
             for p in obsolete {
                 let _ = std::fs::remove_file(p);
             }
+            // Owners (instances) with a drive that could not be read: the deletions reported
+            // by their other drives wait (the item may have moved into the unreadable one).
+            let mut blocked: HashSet<String> = HashSet::new();
             for feed in store.feeds_to_pull()? {
+                let sid = drive_of(&feed).map(str::to_owned);
                 match sync::pull_feed(self.client(), store, &feed, sync::PAGE_SIZE) {
-                    Ok(p) => st.pulled += p.changes,
+                    Ok(p) => {
+                        st.pulled += p.changes;
+                        if let Some(sid) = &sid {
+                            self.drive_up(store, sid);
+                        }
+                    }
                     // A drive we lost access to (revoked, deleted): check the sharings now
-                    // (the drive is retired, local changes recovered).
+                    // (the drive is retired, local changes recovered). Still listed: refused
+                    // (rights changed, a revocation not propagated yet), named in the status.
                     Err(e)
-                        if drive_of(&feed).is_some()
+                        if sid.is_some()
                             && matches!(
                                 e,
                                 twake_core::Error::NotFound(_)
@@ -250,9 +286,32 @@ impl Engine {
                     {
                         tracing::warn!(feed, "shared drive refused ({e}): checking the sharings");
                         discover_shares(self.client(), store)?;
+                        if let Some(share) = share_of(store, sid.as_deref().unwrap_or(""))? {
+                            blocked.insert(Store::owner_key(&share));
+                            self.drive_down(store, &share, &e, &mut st);
+                        }
+                    }
+                    // The owner's server (or the relay to it) in trouble: this drive waits,
+                    // the personal drive and the other drives go on (H4, P34).
+                    Err(e) if sid.is_some() && e.is_unavailable() => {
+                        tracing::warn!(
+                            feed,
+                            "shared drive unavailable ({e}): the other feeds go on"
+                        );
+                        if let Some(share) = share_of(store, sid.as_deref().unwrap_or(""))? {
+                            blocked.insert(Store::owner_key(&share));
+                            self.drive_down(store, &share, &e, &mut st);
+                        }
                     }
                     Err(e) => return Err(e),
                 }
+            }
+            // Deletions reported by the drives' feeds, after every creation and update of
+            // the round (moves between two drives of one owner keep their row, H2).
+            let (applied, obsolete) = store.apply_deferred_deletes(&blocked)?;
+            st.pulled += applied.deletes;
+            for p in obsolete {
+                let _ = std::fs::remove_file(p);
             }
             let (plan, obsolete) = store.plan(&who)?;
             for p in obsolete {
@@ -270,6 +329,17 @@ impl Engine {
             }
             let r = ops::run_pending(self.client(), store, &ctx)?;
             st.pushed += r.done;
+            if r.refused > 0 && !shares_checked {
+                // A shared drive refused a write: are we read-only there now? (The planner
+                // then keeps a conflicting local version in « Récupérés », P35.)
+                shares_checked = true;
+                if let Err(e) = discover_shares(self.client(), store) {
+                    if e.is_network() || e.is_auth() {
+                        return Err(e);
+                    }
+                    tracing::warn!("sharings: discovery failed: {e}");
+                }
+            }
             if r.done == 0 && r.replan == 0 {
                 break;
             }
@@ -278,6 +348,7 @@ impl Engine {
                 st.more = true;
             }
         }
+        store.clear_refused_alerts()?;
         // Metered connection: uploads go on, background prefetch waits (§ 5.4, setting).
         let metered = self.shared.net.metered() && !settings.prefetch_on_metered;
         if metered
@@ -305,6 +376,56 @@ impl Engine {
         }
         self.shared.cache.evict_policy(store, &settings)?;
         Ok(st)
+    }
+
+    /// A shared drive could not be read: recorded (activity `drive_unavailable` the first
+    /// time), retried after a backoff.
+    fn drive_down(&self, store: &Store, share: &Share, e: &twake_core::Error, st: &mut CycleStats) {
+        let status = match e {
+            twake_core::Error::Unavailable { status, .. } => *status,
+            twake_core::Error::Http { status, .. } => *status,
+            twake_core::Error::NotFound(_) => 404,
+            _ => 0,
+        };
+        let mut down = self.drives_down.lock().unwrap();
+        let entry = down
+            .entry(share.sharing_id.clone())
+            .or_insert_with(|| DriveDown {
+                sharing_id: share.sharing_id.clone(),
+                name: share.name.clone(),
+                status,
+                since: twake_core_now(),
+                error: String::new(),
+                failures: 0,
+            });
+        if entry.failures == 0 {
+            store
+                .log_activity(
+                    "drive_unavailable",
+                    serde_json::json!({"drive": share.name, "sharing_id": share.sharing_id,
+                        "status": status, "error": e.to_string(),
+                        "reason": "this shared drive cannot be read: the rest goes on"}),
+                )
+                .ok();
+        }
+        entry.status = status;
+        entry.error = e.to_string();
+        let delay = ops::retry_delay(entry.failures as i64, e.retry_after());
+        entry.failures = entry.failures.saturating_add(1);
+        st.drive_retry = Some(st.drive_retry.map_or(delay, |d: f64| d.min(delay)));
+    }
+
+    /// A shared drive's feed was read: back to normal (activity `drive_available`).
+    fn drive_up(&self, store: &Store, sid: &str) {
+        if let Some(d) = self.drives_down.lock().unwrap().remove(sid) {
+            tracing::info!(drive = %d.name, "shared drive readable again");
+            store
+                .log_activity(
+                    "drive_available",
+                    serde_json::json!({"drive": d.name, "sharing_id": d.sharing_id}),
+                )
+                .ok();
+        }
     }
 
     /// Best-effort author of the current server content of `n` (None when unknown).
@@ -421,6 +542,7 @@ impl Engine {
     fn write_status(&self, store: &Store, state: &str, extra: serde_json::Value) {
         let pending = store.pending_ops().unwrap_or(0);
         let failed = store.failed_ops().unwrap_or(0);
+        let refused = store.refused_ops().unwrap_or(0);
         let conflicts = store.conflicts(true).map(|c| c.len()).unwrap_or(0);
         let (cache_bytes, cache_files) = store.cache_usage().unwrap_or((0, 0));
         let mut v = serde_json::json!({
@@ -428,6 +550,10 @@ impl Engine {
             "pending_ops": pending,
             // Changes refused for good by the server (kept on this device): ops.list --all.
             "failed_ops": failed,
+            // Changes refused by a shared drive (read-only?), kept and tried again: one alert
+            // per drive (`drives.refused`, « Envoyer maintenant / Annuler », P35).
+            "refused_ops": refused,
+            "drives_refused": store.refused_by_drive().unwrap_or_default(),
             "conflicts": conflicts,
             "cache_bytes": cache_bytes,
             "cache_files": cache_files,
@@ -547,7 +673,36 @@ impl Engine {
                             "since_start_s": t0.elapsed().as_secs_f64(), "last_cycle_s": t.elapsed().as_secs_f64(),
                             "pulled": st.pulled, "pushed": st.pushed, "fetched": st.fetched,
                             "planner": st.planned, "realtime": realtime_up});
-                        let state = if pending == 0 {
+                        // Drives that could not be read (retired ones are forgotten).
+                        let down: Vec<DriveDown> = {
+                            let ids: HashSet<String> = store
+                                .shares()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|s| s.sharing_id)
+                                .collect();
+                            let mut d = self.drives_down.lock().unwrap();
+                            d.retain(|k, _| ids.contains(k));
+                            d.values().cloned().collect()
+                        };
+                        if let Some(delay) = st.drive_retry {
+                            retry_cycle = Some(Duration::from_secs_f64(delay));
+                        }
+                        extra["drives_unavailable"] =
+                            serde_json::json!(down.iter().map(DriveDown::json).collect::<Vec<_>>());
+                        let state = if !down.is_empty() {
+                            // The rest is synchronized; this drive is named (H4).
+                            let names: Vec<String> = down
+                                .iter()
+                                .map(|d| format!("{} ({})", d.name, d.status))
+                                .collect();
+                            extra["error_kind"] = serde_json::json!("drive_unavailable");
+                            extra["error"] = serde_json::json!(format!(
+                                "Shared drive(s) not reachable, retried automatically: {}",
+                                names.join(", ")
+                            ));
+                            "error"
+                        } else if pending == 0 {
                             "up_to_date"
                         } else if retrying > 0 {
                             extra["error_kind"] = serde_json::json!("server_unavailable");
@@ -731,56 +886,27 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
         n += 1;
     }
     let drives = client.get_json("/sharings/drives")?;
-    let mut new_drive = false;
-    for s in drives["data"].as_array().cloned().unwrap_or_default() {
-        let a = &s["attributes"];
-        let sid = s["id"].as_str().unwrap_or_default().to_owned();
-        let Some(root_id) = a["rules"][0]["values"][0].as_str().map(str::to_owned) else {
-            continue;
-        };
-        if a["active"].as_bool() == Some(false) {
-            continue;
-        }
-        seen.insert(sid.clone());
-        if a["owner"].as_bool() == Some(true) {
-            // Our own drive: an ordinary folder of the personal drive (same feed), recorded
-            // for the moves across its boundary (POST /sharings/drives/move).
-            store.upsert_share(&Share {
-                sharing_id: sid,
-                kind: "owned_drive".into(),
-                root_id,
-                name: a["description"].as_str().unwrap_or("").to_owned(),
-                read_only: false,
-                owner: None,
-                instance: Some(me.clone()),
-            })?;
-            n += 1;
-            continue;
-        }
-        let read_only = member_read_only(a, &me).unwrap_or(false);
-        let name = a["description"].as_str().unwrap_or("").to_owned();
-        if store.last_seq(&drive_feed(&sid))?.is_none() {
-            new_drive = true;
-        }
-        store.ensure_drive_root(&sid, &root_id, &name)?;
-        store.upsert_share(&Share {
-            sharing_id: sid,
-            kind: "drive".into(),
-            root_id,
-            name,
-            read_only,
-            owner: owner_name(a),
-            instance: a["members"][0]["instance"]
-                .as_str()
-                .map(|i| i.trim_end_matches('/').to_owned()),
-        })?;
-        n += 1;
+    let listed: Vec<serde_json::Value> = drives["data"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| {
+            s["attributes"]["rules"][0]["values"][0].is_string()
+                && s["attributes"]["active"].as_bool() != Some(false)
+        })
+        .collect();
+    for s in &listed {
+        seen.insert(s["id"].as_str().unwrap_or_default().to_owned());
     }
-    if new_drive {
-        tracing::info!("sharings: new shared drive(s), first pull follows");
-    }
-    // Sharings that disappeared (revoked, left, drive deleted). A drive is retired only
-    // once its feed refuses us too (a listing glitch must not drop a drive).
+    // Sharings that disappeared (revoked, left, drive deleted), before the new ones (a drive
+    // gone frees its local name). A drive is retired only once its feed refuses us too (a
+    // listing glitch must not drop a drive).
+    let before: std::collections::HashMap<String, Share> = store
+        .shares()?
+        .into_iter()
+        .map(|s| (s.sharing_id.clone(), s))
+        .collect();
     for share in store.shares()? {
         if seen.contains(&share.sharing_id) {
             continue;
@@ -803,7 +929,73 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
             let _ = std::fs::remove_file(p);
         }
     }
+    // Known drives first: they keep their local name (M1, two drives of the same name).
+    let mut listed = listed;
+    listed.sort_by_key(|s| !before.contains_key(s["id"].as_str().unwrap_or_default()));
+    let mut new_drive = false;
+    for s in listed {
+        let a = &s["attributes"];
+        let sid = s["id"].as_str().unwrap_or_default().to_owned();
+        let root_id = a["rules"][0]["values"][0]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if a["owner"].as_bool() == Some(true) {
+            // Our own drive: an ordinary folder of the personal drive (same feed), recorded
+            // for the moves across its boundary (POST /sharings/drives/move).
+            store.upsert_share(&Share {
+                sharing_id: sid,
+                kind: "owned_drive".into(),
+                root_id,
+                name: a["description"].as_str().unwrap_or("").to_owned(),
+                read_only: false,
+                owner: None,
+                instance: Some(me.clone()),
+            })?;
+            n += 1;
+            continue;
+        }
+        let read_only = member_read_only(a, &me).unwrap_or(false);
+        let name = a["description"].as_str().unwrap_or("").to_owned();
+        if store.last_seq(&drive_feed(&sid))?.is_none() {
+            new_drive = true;
+        }
+        let local = store.drive_local_name(&root_id, &name)?;
+        if local != name {
+            tracing::info!(drive = %name, local = %local, "another shared drive has this name: shown as");
+        }
+        store.ensure_drive_root(&sid, &root_id, &local)?;
+        // Writable again (P35): the changes it refused are sent at once.
+        if before.get(&sid).is_some_and(|b| b.read_only) && !read_only {
+            let k = store.requeue_refused(Some(&sid))?;
+            tracing::info!(drive = %name, refused = k, "shared drive writable again");
+            store.log_activity(
+                "drive_writable",
+                serde_json::json!({"drive": name, "sharing_id": sid, "retried": k}),
+            )?;
+        }
+        store.upsert_share(&Share {
+            sharing_id: sid,
+            kind: "drive".into(),
+            root_id,
+            name,
+            read_only,
+            owner: owner_name(a),
+            instance: a["members"][0]["instance"]
+                .as_str()
+                .map(|i| i.trim_end_matches('/').to_owned()),
+        })?;
+        n += 1;
+    }
+    if new_drive {
+        tracing::info!("sharings: new shared drive(s), first pull follows");
+    }
     Ok(n)
+}
+
+/// The recorded sharing `sid`, if any.
+fn share_of(store: &Store, sid: &str) -> twake_core::Result<Option<Share>> {
+    Ok(store.shares()?.into_iter().find(|s| s.sharing_id == sid))
 }
 
 /// Read-only flag of our membership (`members[i].read_only`, or no rule synchronized).

@@ -32,7 +32,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -155,6 +155,17 @@ CREATE TABLE IF NOT EXISTS file_meta (
 );
 CREATE TRIGGER IF NOT EXISTS file_meta_gone AFTER DELETE ON nodes
   BEGIN DELETE FROM file_meta WHERE id = old.id; END;
+-- Deletions reported by a shared drive's feed, applied once every feed of the round was read
+-- (schema v6): a drive's feed reports as deleted whatever left the drive, also an item moved
+-- to another drive of the same owner (same id), which that drive's feed brings back. Applied
+-- after the creations and updates of all feeds, they only drop rows still attributed to the
+-- feed that reported them; kept while a drive of the same owner cannot be read (H2, H4).
+CREATE TABLE IF NOT EXISTS deferred_deletes (
+  id    TEXT NOT NULL,                      -- server id
+  feed  TEXT NOT NULL,                      -- drive:<sharing id>
+  seq   TEXT NOT NULL,
+  PRIMARY KEY (id, feed)
+);
 "#;
 
 /// Indexes on the visible state (created after the v3 columns exist).
@@ -666,7 +677,7 @@ impl Store {
         let locked = self.edit_locked.borrow().clone();
         let tx = self.conn.transaction()?;
         let changes: Vec<&Change> = page.results.iter().collect();
-        let (stats, obsolete, gone_inos) = apply_changes(&tx, feed, &changes, &locked)?;
+        let (stats, obsolete, gone_inos) = apply_changes(&tx, feed, &changes, &locked, true)?;
         if feed == PERSONAL_FEED {
             fold_shared_with_me(&tx)?;
         }
@@ -678,6 +689,95 @@ impl Store {
         tx.commit()?;
         self.gone.borrow_mut().extend(gone_inos);
         Ok((stats, obsolete))
+    }
+
+    /// Key grouping the shared drives of one owner (moves between them keep the id): the
+    /// instance hosting the drive, else the sharing id.
+    pub fn owner_key(share: &Share) -> String {
+        share
+            .instance
+            .clone()
+            .filter(|i| !i.is_empty())
+            .unwrap_or_else(|| share.sharing_id.clone())
+    }
+
+    /// Applies the deletions deferred by the shared drives' feeds (`deferred_deletes`), once
+    /// every feed of the round was read: rows that another feed brought back meanwhile (moved
+    /// to another drive of the same owner, same id) are no longer attributed to the reporting
+    /// feed and stay, with their inode, cache and pin (H2). The deletions of a drive whose
+    /// owner (`owner_key`) is in `blocked` (one of its drives could not be read) wait: the
+    /// item may have moved into the unreadable drive (H4). Deletions of a drive no longer
+    /// recorded are dropped (its rows went with it). Returns the stats and the cache files
+    /// made obsolete.
+    pub fn apply_deferred_deletes(
+        &mut self,
+        blocked: &std::collections::HashSet<String>,
+    ) -> Result<(ApplyStats, Vec<String>)> {
+        let rows: Vec<(String, String, String)> = {
+            let mut st = self
+                .conn
+                .prepare_cached("SELECT id, feed, seq FROM deferred_deletes ORDER BY rowid")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut total = ApplyStats::default();
+        let mut obsolete = Vec::new();
+        if rows.is_empty() {
+            return Ok((total, obsolete));
+        }
+        let shares: std::collections::HashMap<String, String> = self
+            .shares()?
+            .into_iter()
+            .filter(|s| s.kind == "drive")
+            .map(|s| (crate::drive_feed(&s.sharing_id), Self::owner_key(&s)))
+            .collect();
+        let tx = self.conn.transaction()?;
+        let mut gone = Vec::new();
+        let mut kept = 0u64;
+        for (id, feed, seq) in rows {
+            let owner = shares.get(&feed);
+            if owner.is_some_and(|o| blocked.contains(o)) {
+                kept += 1;
+                continue;
+            }
+            tx.execute(
+                "DELETE FROM deferred_deletes WHERE id = ?1 AND feed = ?2",
+                params![id, feed],
+            )?;
+            if owner.is_none() {
+                continue;
+            }
+            let change = Change {
+                id,
+                seq,
+                deleted: true,
+                doc: None,
+                changes: Vec::new(),
+            };
+            let (st, ob, g) = apply_changes(&tx, &feed, &[&change], &Default::default(), false)?;
+            total.changes += st.changes;
+            total.deletes += st.deletes;
+            obsolete.extend(ob);
+            gone.extend(g);
+        }
+        tx.commit()?;
+        if kept > 0 {
+            tracing::info!(
+                kept,
+                "deletions of shared drives held: a drive of the same owner is unreadable"
+            );
+        }
+        self.gone.borrow_mut().extend(gone);
+        Ok((total, obsolete))
+    }
+
+    /// Deletions still deferred (diagnostics, tests).
+    pub fn deferred_deletes(&self) -> Result<u64> {
+        Ok(self
+            .conn
+            .query_row("SELECT count(*) FROM deferred_deletes", [], |r| {
+                r.get::<_, i64>(0)
+            })? as u64)
     }
 
     /// Server ids under an edit lock (set by the engine before each pull). A server change to
@@ -717,7 +817,7 @@ impl Store {
                 continue;
             };
             tracing::info!(id, "held server change applied (edit lock released)");
-            let (st, ob, g) = apply_changes(&tx, &feed, &[&change], &Default::default())?;
+            let (st, ob, g) = apply_changes(&tx, &feed, &[&change], &Default::default(), true)?;
             total.changes += st.changes;
             total.upserts += st.upserts;
             total.unchanged += st.unchanged;
@@ -1418,6 +1518,55 @@ impl Store {
         Ok(())
     }
 
+    /// Local name of the root of a shared drive under « Drives partagés »: the drive's name,
+    /// unless another drive already shows under that name (or one differing only by case or
+    /// Unicode normalization, which Windows and macOS cannot tell apart): then « Nom (2) »,
+    /// « Nom (3) »… The first one recorded keeps the plain name, and a drive keeps its local
+    /// name from one discovery to the next (M1).
+    pub fn drive_local_name(&self, root_id: &str, desired: &str) -> Result<String> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT id, name FROM nodes WHERE parent_id = ?1 AND kind = 'directory'",
+        )?;
+        let rows: Vec<(String, String)> = st
+            .query_map(params![crate::SHARED_DRIVES_DIR_ID], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut current = None;
+        let mut taken = std::collections::HashSet::new();
+        for (id, name) in rows {
+            if id == root_id {
+                current = Some(name);
+            } else {
+                taken.insert(crate::names::fold_key(&name));
+            }
+        }
+        let derived = |c: &str| {
+            c == desired
+                || c.strip_prefix(desired)
+                    .and_then(|r| r.strip_prefix(" ("))
+                    .and_then(|r| r.strip_suffix(')'))
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+        };
+        if let Some(c) = current
+            && derived(&c)
+            && !taken.contains(&crate::names::fold_key(&c))
+        {
+            return Ok(c);
+        }
+        if !taken.contains(&crate::names::fold_key(desired)) {
+            return Ok(desired.to_owned());
+        }
+        let mut i = 2;
+        loop {
+            let c = format!("{desired} ({i})");
+            if !taken.contains(&crate::names::fold_key(&c)) {
+                return Ok(c);
+            }
+            i += 1;
+        }
+    }
+
     /// True when the account may not change `node` or its content: inside a folder shared
     /// read-only with us, in a shared drive where we are a read-only member, or the local
     /// "Drives partagés" folder itself.
@@ -1618,7 +1767,7 @@ impl Store {
         let not_before = now_f() + hold_s;
         if id.starts_with(TMP_ID_PREFIX) && !keep_upload {
             let mut st = tx.prepare(
-                "DELETE FROM ops WHERE ino = ?1 AND state IN ('pending', 'conflict', 'failed') RETURNING path",
+                "DELETE FROM ops WHERE ino = ?1 AND state IN ('pending', 'conflict', 'failed', 'refused') RETURNING path",
             )?;
             obsolete.extend(
                 st.query_map(params![ino as i64], |r| r.get::<_, String>(0))?
@@ -1828,7 +1977,7 @@ impl Store {
     pub fn pending_upload(&self, ino: u64) -> Result<Option<Op>> {
         let sql = format!(
             "SELECT {OP_COLS} FROM ops WHERE ino = ?1 AND kind = 'upload' \
-             AND state IN ('pending', 'conflict', 'failed') ORDER BY id DESC LIMIT 1"
+             AND state IN ('pending', 'conflict', 'failed', 'refused') ORDER BY id DESC LIMIT 1"
         );
         Ok(self
             .conn
@@ -1895,7 +2044,7 @@ impl Store {
     /// Earliest `not_before` of held pending ops (when the engine must wake up), if any.
     pub fn next_held_op(&self) -> Result<Option<f64>> {
         Ok(self.conn.query_row(
-            "SELECT min(not_before) FROM ops WHERE state = 'pending' AND not_before > 0",
+            "SELECT min(not_before) FROM ops WHERE state IN ('pending', 'refused') AND not_before > 0",
             [],
             |r| r.get::<_, Option<f64>>(0),
         )?)
@@ -2122,15 +2271,23 @@ impl Store {
         md5: &str,
         size: u64,
     ) -> Result<Option<String>> {
-        let existing: Option<(i64, String)> = self
+        let existing: Option<(i64, String, String)> = self
             .conn
             .query_row(
-                "SELECT id, path FROM ops WHERE ino = ?1 AND kind = 'upload' AND state IN ('pending', 'failed') ORDER BY id DESC LIMIT 1",
+                "SELECT id, path, state FROM ops WHERE ino = ?1 AND kind = 'upload' AND state IN ('pending', 'failed', 'refused') ORDER BY id DESC LIMIT 1",
                 params![ino as i64],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        if let Some((id, old_path)) = existing {
+        if let Some((id, old_path, state)) = existing {
+            if state == "refused" {
+                // Refused by a shared drive (rights): the newer content waits with it.
+                self.conn.execute(
+                    "UPDATE ops SET path = ?2, md5 = ?3, size = ?4 WHERE id = ?1",
+                    params![id, path, md5, size as i64],
+                )?;
+                return Ok(Some(old_path).filter(|p| p != path));
+            }
             self.conn.execute(
                 "UPDATE ops SET path = ?2, md5 = ?3, size = ?4, state = 'pending', attempts = 0, last_error = NULL, not_before = 0 WHERE id = ?1",
                 params![id, path, md5, size as i64],
@@ -2253,6 +2410,102 @@ impl Store {
              WHERE state = 'failed' AND (?1 IS NULL OR id = ?1)",
             params![id],
         )?)
+    }
+
+    // ------------------------------------------------- writes refused by a shared drive (P35)
+
+    /// A write refused by a shared drive (403: we are read-only there now, or not allowed):
+    /// kept on this device, state `refused`, tried again at `until` (every 10 min: rights may
+    /// come back) or at once when the drive becomes writable again or the user says « Envoyer
+    /// maintenant ». Returns true when this drive had no refused write yet (one alert per
+    /// drive, not per change).
+    pub fn refuse_op(&self, id: i64, sharing_id: &str, error: &str, until: f64) -> Result<bool> {
+        self.conn.execute(
+            "UPDATE ops SET state = 'refused', attempts = attempts + 1, last_error = ?2,              not_before = ?3 WHERE id = ?1",
+            params![id, error, until],
+        )?;
+        let key = format!("refused_alert:{sharing_id}");
+        if self.meta_get(&key)?.is_some() {
+            return Ok(false);
+        }
+        self.meta_set(&key, &now().to_string())?;
+        Ok(true)
+    }
+
+    /// Refused writes due for their periodic retry (or released by [`Self::requeue_refused`]).
+    pub fn due_refused_ops(&self, now: f64) -> Result<Vec<Op>> {
+        let sql = format!(
+            "SELECT {OP_COLS} FROM ops WHERE state = 'refused' AND not_before <= ?1 ORDER BY id"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params![now], op_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Refused writes of shared drive `sharing_id` (all drives: None) tried again at the next
+    /// run. Returns how many.
+    pub fn requeue_refused(&self, sharing_id: Option<&str>) -> Result<usize> {
+        let feed = sharing_id.map(crate::drive_feed);
+        Ok(self.conn.execute(
+            "UPDATE ops SET not_before = 0 WHERE state = 'refused' AND (?1 IS NULL OR ino IN                (SELECT ino FROM nodes WHERE feed = ?1))",
+            params![feed],
+        )?)
+    }
+
+    /// Writes refused, all drives.
+    pub fn refused_ops(&self) -> Result<u64> {
+        Ok(self.conn.query_row(
+            "SELECT count(*) FROM ops WHERE state = 'refused'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as u64)
+    }
+
+    /// Writes refused per shared drive (one alert per drive): `[{sharing_id, name,
+    /// read_only, ops, items: [paths], next_retry}]`.
+    pub fn refused_by_drive(&self) -> Result<Vec<serde_json::Value>> {
+        let mut out = Vec::new();
+        for share in self.shares()?.into_iter().filter(|s| s.kind == "drive") {
+            let feed = crate::drive_feed(&share.sharing_id);
+            let rows: Vec<(u64, f64)> = {
+                let mut st = self.conn.prepare_cached(
+                    "SELECT o.ino, o.not_before FROM ops o JOIN nodes n ON n.ino = o.ino                      WHERE o.state = 'refused' AND n.feed = ?1 ORDER BY o.id",
+                )?;
+                st.query_map(params![feed], |r| {
+                    Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?
+            };
+            if rows.is_empty() {
+                continue;
+            }
+            let mut items = Vec::new();
+            for (ino, _) in &rows {
+                if let Some(n) = self.node_by_ino(*ino)? {
+                    let p = self.path_of(&n)?;
+                    if !items.contains(&p) {
+                        items.push(p);
+                    }
+                }
+            }
+            let next = rows.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
+            out.push(
+                serde_json::json!({"sharing_id": share.sharing_id, "name": share.name,
+                "read_only": share.read_only, "ops": rows.len(), "items": items,
+                "next_retry": if next.is_finite() { Some(next) } else { None }}),
+            );
+        }
+        Ok(out)
+    }
+
+    /// Forgets the « writes refused » alert of drives that have none left (sent at last, or
+    /// cancelled): a new refusal alerts again.
+    pub fn clear_refused_alerts(&self) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM meta WHERE key LIKE 'refused_alert:%' AND NOT EXISTS (SELECT 1 FROM ops o                JOIN nodes n ON n.ino = o.ino WHERE o.state = 'refused'                AND n.feed = 'drive:' || substr(meta.key, 15))",
+            [],
+        )?;
+        Ok(())
     }
 
     /// Local `chmod` of a file: records the wanted executable bit and queues a `meta` op
@@ -2430,14 +2683,20 @@ fn node_rev(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<Option<String>> 
 
 /// Applies changes-feed rows to the remote columns (inside `tx`; the caller moves the feed
 /// position). A change to a file in `locked` that has no local edit is held back in
-/// `held_changes` instead. Returns the stats, the cache files made obsolete and the inodes
-/// of the dropped rows.
+/// `held_changes` instead. With `defer`, the deletions reported by a shared drive's feed are
+/// recorded in `deferred_deletes` ([`Store::apply_deferred_deletes`] applies them after every
+/// feed of the round). A directory that arrives through another feed than its row's takes its
+/// descendants along (their feed follows: routes and rights of the right drive). Returns the
+/// stats, the cache files made obsolete and the inodes of the dropped rows.
 fn apply_changes(
     tx: &rusqlite::Transaction<'_>,
     feed: &str,
     changes: &[&Change],
     locked: &std::collections::HashSet<String>,
+    defer: bool,
 ) -> Result<(ApplyStats, Vec<String>, Vec<u64>)> {
+    let is_drive = crate::drive_of(feed).is_some();
+    let defer = defer && is_drive;
     let mut seq: i64 = {
         let v: String =
             tx.query_row("SELECT value FROM meta WHERE key = 'local_seq'", [], |r| {
@@ -2448,6 +2707,8 @@ fn apply_changes(
     let mut stats = ApplyStats::default();
     let mut obsolete = Vec::new();
     let mut gone_inos: Vec<u64> = Vec::new();
+    // Directories whose row came from another feed: their descendants follow.
+    let mut refeed: Vec<String> = Vec::new();
     {
         let mut upsert = tx.prepare_cached(
             "INSERT INTO nodes (id, parent_id, name, kind, size, md5, mime, executable, rev, \
@@ -2459,7 +2720,7 @@ fn apply_changes(
                executable = excluded.executable, rev = excluded.rev, mtime = excluded.mtime, \
                trashed = excluded.trashed, remote_seq = excluded.remote_seq, \
                local_seq = excluded.local_seq, feed = excluded.feed \
-             WHERE nodes.rev IS NOT excluded.rev",
+             WHERE nodes.rev IS NOT excluded.rev OR nodes.feed IS NOT excluded.feed",
         )?;
         // A clean node is dropped; a node with local changes is kept as "gone on the
         // server" (remote trashed, empty rev): the planner restores it with the local data.
@@ -2499,6 +2760,15 @@ fn apply_changes(
              ON CONFLICT (id) DO UPDATE SET feed = excluded.feed, rev = excluded.rev, \
                change = excluded.change, held_at = excluded.held_at",
         )?;
+        let mut defer_st = tx.prepare_cached(
+            "INSERT OR REPLACE INTO deferred_deletes (id, feed, seq) VALUES (?1, ?2, ?3)",
+        )?;
+        let any_deferred: bool =
+            tx.query_row("SELECT EXISTS (SELECT 1 FROM deferred_deletes)", [], |r| {
+                r.get(0)
+            })?;
+        let mut undefer = tx.prepare_cached("DELETE FROM deferred_deletes WHERE id = ?1")?;
+        let mut old_feed = tx.prepare_cached("SELECT feed, kind FROM nodes WHERE id = ?1")?;
         for &change in changes {
             stats.changes += 1;
             if !locked.is_empty() && locked.contains(&change.id) && node_is_clean(tx, &change.id)? {
@@ -2530,6 +2800,10 @@ fn apply_changes(
                 if change.id == ROOT_DIR_ID {
                     continue; // never drop the root
                 }
+                if defer {
+                    defer_st.execute(params![change.id, feed, change.seq])?;
+                    continue;
+                }
                 let dropped: Vec<i64> = delete
                     .query_map(params![change.id, feed], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
@@ -2550,12 +2824,39 @@ fn apply_changes(
             let Some(doc) = change.doc.as_ref() else {
                 continue;
             };
+            if any_deferred {
+                // Still (or again) somewhere we can see: not a deletion.
+                undefer.execute(params![change.id])?;
+            }
+            if is_drive {
+                let old: Option<(String, String)> = old_feed
+                    .query_row(params![change.id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                if let Some((f, kind)) = old
+                    && f != feed
+                    && kind == "directory"
+                {
+                    refeed.push(change.id.clone());
+                }
+            }
             seq += 1;
             let n = if drive_root.as_deref() == Some(change.id.as_str()) {
                 let mut d = doc.clone();
                 d.dir_id = Some(crate::SHARED_DRIVES_DIR_ID.to_owned());
                 d.trashed = false;
                 d.path = None;
+                // Its local name is the drive's (made unique by the discovery), not the name
+                // of the root folder on the owner's side.
+                let local: Option<String> = tx
+                    .query_row(
+                        "SELECT name FROM nodes WHERE id = ?1",
+                        params![change.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(name) = local.filter(|n| !n.is_empty()) {
+                    d.name = Some(name);
+                }
                 upsert_doc(&mut upsert, change, &d, seq, feed)?
             } else {
                 upsert_doc(&mut upsert, change, doc, seq, feed)?
@@ -2574,6 +2875,19 @@ fn apply_changes(
             } else {
                 meta_del.execute(params![change.id])?;
             }
+        }
+    }
+    for id in refeed {
+        // Descendants on the server side (and items created locally inside): same drive.
+        let n = tx.execute(
+            "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT n.id FROM d CROSS JOIN nodes n \
+               ON n.parent_id = d.id WHERE n.kind = 'directory') \
+             UPDATE nodes SET feed = ?2 WHERE parent_id IN (SELECT id FROM d) AND feed != ?2 \
+               AND feed != 'local'",
+            params![id, feed],
+        )?;
+        if n > 0 {
+            tracing::info!(dir = %id, feed, rows = n, "folder moved to another drive: its content follows");
         }
     }
     tx.execute(

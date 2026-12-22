@@ -255,6 +255,10 @@ pub fn retire_share(store: &mut Store, share: &Share) -> Result<(Vec<u64>, Vec<S
         return Ok((Vec::new(), Vec::new(), 0));
     }
     let feed = drive_feed(&share.sharing_id);
+    // H3: what was moved out of the drive locally (move not sent yet) stays at its
+    // destination, as a new item; what was moved into it goes back to its server place.
+    let (kept, unavailable, mut obsolete) = keep_moved_out(store, &feed)?;
+    let returned = return_moved_in(store, &feed)?;
     // Local changes of the drive: contents of uploads in any state (pending, conflict,
     // failed: a read-only refusal too), newest per item.
     let pending: Vec<(u64, String, String, String, u64)> = {
@@ -291,8 +295,8 @@ pub fn retire_share(store: &mut Store, share: &Share) -> Result<(Vec<u64>, Vec<S
         st.query_map(params![feed], |r| r.get::<_, i64>(0).map(|i| i as u64))?
             .collect::<rusqlite::Result<_>>()?
     };
-    let mut obsolete = Vec::new();
     store.transaction(|tx| {
+        tx.execute("DELETE FROM deferred_deletes WHERE feed = ?1", params![feed])?;
         // Ops of the drive's items (their contents were taken over by the recovered files).
         tx.execute(
             "DELETE FROM ops WHERE ino IN (SELECT ino FROM nodes WHERE feed = ?1)",
@@ -333,13 +337,259 @@ pub fn retire_share(store: &mut Store, share: &Share) -> Result<(Vec<u64>, Vec<S
             Ok(())
         })?;
     }
-    tracing::warn!(drive = %share.name, recovered, rows = inos.len(), "shared drive removed locally");
+    tracing::warn!(drive = %share.name, recovered, kept, unavailable, returned,
+        rows = inos.len(), "shared drive removed locally");
     store.log_activity(
         "share_removed",
-        serde_json::json!({"name": share.name, "kind": share.kind, "recovered": recovered}),
+        serde_json::json!({"name": share.name, "kind": share.kind, "recovered": recovered,
+            "kept_moved_out": kept, "unavailable": unavailable, "returned": returned}),
     )?;
     let _ = keep_paths;
     Ok((inos, obsolete, recovered))
+}
+
+/// H3: items of drive feed `feed` moved locally out of the drive (the move was not sent yet:
+/// it can no longer be, the drive is gone) are kept where the user put them, as new items of
+/// their destination: folders are created again, files sent with their local content (a
+/// pending edit, else the cached copy). A file whose content is not on this device cannot be
+/// kept (counted `unavailable`, logged). Returns (items kept, items unavailable, cache files
+/// made obsolete).
+fn keep_moved_out(store: &mut Store, feed: &str) -> Result<(u64, u64, Vec<String>)> {
+    let roots: Vec<u64> = {
+        let mut st = store.conn.prepare(
+            "SELECT n.ino FROM nodes n JOIN nodes p ON p.id = n.vis_parent WHERE n.feed = ?1 \
+             AND p.feed != ?1 AND n.l_parent_id IS NOT NULL AND coalesce(n.l_trashed, n.trashed) = 0",
+        )?;
+        st.query_map(params![feed], |r| r.get::<_, i64>(0).map(|i| i as u64))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let (mut kept, mut unavailable, mut obsolete) = (0u64, 0u64, Vec::new());
+    for ino in roots {
+        let Some(root) = store.node_by_ino(ino)? else {
+            continue;
+        };
+        let dest_feed = store.feed_of(root.parent_id.as_deref().unwrap_or(ROOT_DIR_ID))?;
+        let path = store.path_of(&root)?;
+        let (k, u) = keep_subtree(store, &root, &dest_feed, &mut obsolete)?;
+        kept += k;
+        unavailable += u;
+        tracing::warn!(path = %path, kept = k, unavailable = u,
+            "moved out of a removed shared drive before the move was sent: kept as new items");
+        store.log_activity(
+            "moved_out_kept",
+            serde_json::json!({"path": path, "kept": k, "unavailable": u,
+                "reason": "moved out of a shared drive that was removed before the move was sent: \
+                           kept here as a new item"}),
+        )?;
+    }
+    Ok((kept, unavailable, obsolete))
+}
+
+/// One node of [`keep_moved_out`] and its visible subtree (top-down).
+fn keep_subtree(
+    store: &mut Store,
+    n: &Node,
+    dest_feed: &str,
+    obsolete: &mut Vec<String>,
+) -> Result<(u64, u64)> {
+    let kids = if n.is_dir() {
+        store.children(&n.id)?
+    } else {
+        Vec::new()
+    };
+    if !n.is_dir() && !n.is_tmp() {
+        let cached = store.cache_get(&n.id)?;
+        if store.pending_upload(n.ino)?.is_some() {
+            // The pending edit is the content to keep; the cached server copy goes.
+            if let Some(c) = cached {
+                store.cache_remove(&n.id)?;
+                obsolete.push(c.path);
+            }
+        } else if let Some(c) = store.cache_valid_for(n)? {
+            // The cached copy becomes the content of the new file (not a cache entry any
+            // more: the upload moves it back into the cache once sent).
+            store.cache_remove(&n.id)?;
+            store.set_local_content(n.ino, c.size, &c.md5)?;
+            store.enqueue_upload(n.ino, None, &c.path, &c.md5, c.size)?;
+        } else {
+            tracing::warn!(id = %n.id, name = %n.name, "content not on this device: cannot be kept");
+            return Ok((0, 1)); // stays in the drive's feed: removed with it
+        }
+    }
+    if !n.is_tmp() && !store.recreate_as_new(n.ino)? {
+        return Ok((0, 1));
+    }
+    store.transaction(|tx| {
+        tx.execute(
+            "UPDATE nodes SET feed = ?2 WHERE ino = ?1",
+            params![n.ino as i64, dest_feed],
+        )?;
+        Ok(())
+    })?;
+    let (mut kept, mut unavailable) = (1u64, 0u64);
+    for k in kids {
+        // Re-read: the parent's identity changed.
+        if let Some(k) = store.node_by_ino(k.ino)?
+            && k.feed == n.feed
+        {
+            let (a, b) = keep_subtree(store, &k, dest_feed, obsolete)?;
+            kept += a;
+            unavailable += b;
+        }
+    }
+    Ok((kept, unavailable))
+}
+
+/// H3, other way: items moved locally into drive feed `feed` (move not sent yet) go back to
+/// their place on the server (a rename is kept); new items created elsewhere then moved into
+/// the drive follow the drive's local changes (recovered into « Récupérés »). Returns how
+/// many items went back.
+fn return_moved_in(store: &mut Store, feed: &str) -> Result<u64> {
+    store.transaction(|tx| {
+        // Not sent yet anywhere: treated as the drive's own local creations.
+        tx.execute(
+            "UPDATE nodes SET feed = ?1 WHERE id LIKE 'tmp-%' AND feed != ?1 \
+               AND parent_id IN (SELECT id FROM nodes WHERE feed = ?1)",
+            params![feed],
+        )?;
+        let seq = crate::store::bump_seq(tx)?;
+        let n = tx.execute(
+            "UPDATE nodes SET l_parent_id = NULL, local_seq = ?2 WHERE feed != ?1 AND l_parent_id IN \
+               (SELECT id FROM nodes WHERE feed = ?1)",
+            params![feed, seq],
+        )?;
+        Ok(n as u64)
+    })
+}
+
+/// « Annuler » on the alert of a shared drive that refuses our writes (P35): the refused
+/// changes are given up there, nothing is lost: contents (edits, new files) go to
+/// « Récupérés/<drive> » in the personal drive (ADR 021), the items come back to the server
+/// version (moves and `chmod` undone, deletions cancelled, folders created here dropped once
+/// their content is recovered). Returns (changes given up, contents recovered).
+pub fn cancel_refused(store: &mut Store, sharing_id: &str) -> Result<(u64, u64)> {
+    let Some(share) = store
+        .shares()?
+        .into_iter()
+        .find(|s| s.sharing_id == sharing_id)
+    else {
+        return Ok((0, 0));
+    };
+    let feed = drive_feed(sharing_id);
+    let refused: Vec<crate::store::Op> = store
+        .due_refused_ops(f64::INFINITY)?
+        .into_iter()
+        .filter(|o| {
+            store
+                .node_by_ino(o.ino)
+                .ok()
+                .flatten()
+                .is_some_and(|n| n.feed == feed)
+        })
+        .collect();
+    let (mut given_up, mut recovered) = (0u64, 0u64);
+    for op in refused {
+        let Some(n) = store.node_by_ino(op.ino)? else {
+            continue;
+        };
+        given_up += 1;
+        match op.kind.as_str() {
+            "upload" => {
+                if Path::new(&op.path).exists() {
+                    recover_file(
+                        store,
+                        Some(&share.name),
+                        &n.name,
+                        &op.path,
+                        &op.md5,
+                        op.size,
+                    )?;
+                    recovered += 1;
+                }
+                store.op_done(op.id)?;
+                if n.is_tmp() {
+                    drop_local_subtree(store, &n, &share.name, &mut recovered)?;
+                } else {
+                    store.transaction(|tx| {
+                        let seq = crate::store::bump_seq(tx)?;
+                        tx.execute(
+                            "UPDATE nodes SET l_md5 = NULL, l_size = NULL, l_mtime = NULL,                              local_seq = ?2 WHERE ino = ?1",
+                            params![n.ino as i64, seq],
+                        )?;
+                        Ok(())
+                    })?;
+                }
+            }
+            "mkdir" => {
+                store.op_done(op.id)?;
+                drop_local_subtree(store, &n, &share.name, &mut recovered)?;
+            }
+            "move" => {
+                store.op_done(op.id)?;
+                store.transaction(|tx| {
+                    let seq = crate::store::bump_seq(tx)?;
+                    tx.execute(
+                        "UPDATE nodes SET l_parent_id = NULL, l_name = NULL, local_seq = ?2                          WHERE ino = ?1",
+                        params![n.ino as i64, seq],
+                    )?;
+                    Ok(())
+                })?;
+            }
+            "meta" => {
+                store.op_done(op.id)?;
+                store.transaction(|tx| {
+                    let seq = crate::store::bump_seq(tx)?;
+                    tx.execute(
+                        "UPDATE nodes SET l_executable = NULL, local_seq = ?2 WHERE ino = ?1",
+                        params![n.ino as i64, seq],
+                    )?;
+                    Ok(())
+                })?;
+            }
+            _ => {
+                store.op_done(op.id)?;
+                if n.local_trashed == Some(true) {
+                    store.untrash_local(n.ino)?;
+                }
+            }
+        }
+        if store.node_by_ino(n.ino)?.is_some() {
+            store.clean_if_synced(n.ino)?;
+        }
+    }
+    store.clear_refused_alerts()?;
+    tracing::warn!(drive = %share.name, given_up, recovered, "refused changes given up (contents recovered)");
+    store.log_activity(
+        "refused_cancelled",
+        serde_json::json!({"drive": share.name, "sharing_id": sharing_id, "changes": given_up,
+            "recovered": recovered,
+            "reason": "changes refused by the shared drive given up: contents kept in « Récupérés »"}),
+    )?;
+    Ok((given_up, recovered))
+}
+
+/// Drops a local creation (never sent) and its local subtree, after recovering the contents
+/// of the new files under it into « Récupérés/<sub> ».
+fn drop_local_subtree(store: &mut Store, n: &Node, sub: &str, recovered: &mut u64) -> Result<()> {
+    for k in store.children(&n.id)? {
+        if k.is_tmp() {
+            if let Some(up) = store.pending_upload(k.ino)?
+                && Path::new(&up.path).exists()
+            {
+                recover_file(store, Some(sub), &k.name, &up.path, &up.md5, up.size)?;
+                *recovered += 1;
+            }
+            drop_local_subtree(store, &k, sub, recovered)?;
+        }
+    }
+    store.transaction(|tx| {
+        // The recovered files reference the same content files: only the ops go.
+        tx.execute("DELETE FROM ops WHERE ino = ?1", params![n.ino as i64])?;
+        tx.execute("DELETE FROM nodes WHERE ino = ?1", params![n.ino as i64])?;
+        Ok(())
+    })?;
+    store.extend_gone(&[n.ino]);
+    Ok(())
 }
 
 /// True when a node is a local creation not sent yet.
@@ -466,6 +716,142 @@ mod tests {
             "same content file, now sent as a new file"
         );
         assert!(s.resolve("/Drives partagés").unwrap().is_none());
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    fn member_drive(s: &mut Store, read_only: bool) -> Share {
+        let share = Share {
+            sharing_id: "S1".into(),
+            kind: "drive".into(),
+            root_id: "droot".into(),
+            name: "Équipe".into(),
+            read_only,
+            owner: None,
+            instance: Some("https://a.example".into()),
+        };
+        s.upsert_share(&share).unwrap();
+        s.ensure_drive_root("S1", "droot", "Équipe").unwrap();
+        s.apply_page(
+            "drive:S1",
+            &page(&format!(
+                r#"{{"last_seq":"3-d","pending":0,"results":[{},{},{}]}}"#,
+                dir("dsub", "1-s", "droot", "Sub", "/E/Sub", "1-d"),
+                file("dfile", "1-x", "dsub", "plan.txt", "2-d"),
+                file("dnot", "1-y", "dsub", "absent.txt", "3-d"),
+            )),
+        )
+        .unwrap();
+        share
+    }
+
+    /// H3 (EDGE-SD-04): a cached file moved out of a drive (move not sent), then the drive
+    /// removed: it stays where the user put it, as a new file with the cached content; a
+    /// folder moved out comes with its cached files (the others cannot be kept); an item
+    /// moved into the drive goes back to its server place.
+    #[test]
+    fn removed_drive_keeps_what_was_moved_out() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let share = member_drive(&mut s, false);
+        let d = tmpdir("moved-out");
+        let cached = d.join("cached");
+        std::fs::write(&cached, b"abc").unwrap();
+        s.cache_put(&crate::store::CacheEntry {
+            id: "dfile".into(),
+            rev: "1-x".into(),
+            md5: "x".into(),
+            size: 3,
+            path: cached.to_str().unwrap().into(),
+        })
+        .unwrap();
+        // Out: the folder Sub (with plan.txt cached, absent.txt not) into the personal Docs.
+        let sub = s.node_by_id("dsub").unwrap().unwrap();
+        s.local_move(sub.ino, "d1", "Sub").unwrap();
+        // In: the personal a.txt into the drive's root.
+        let f1 = s.node_by_id("f1").unwrap().unwrap();
+        s.local_move(f1.ino, "droot", "a.txt").unwrap();
+        let (_gone, obsolete, _) = retire_share(&mut s, &share).unwrap();
+        assert!(!obsolete.contains(&cached.to_str().unwrap().to_owned()));
+        let sub2 = s.node_by_ino(sub.ino).unwrap().expect("folder kept");
+        assert!(sub2.is_tmp() && sub2.feed == "personal");
+        assert_eq!(s.path_of(&sub2).unwrap(), "/Docs/Sub");
+        let kids = s.children(&sub2.id).unwrap();
+        assert_eq!(kids.len(), 1, "only the cached file: {kids:?}");
+        let up = s.pending_upload(kids[0].ino).unwrap().expect("sent as new");
+        assert_eq!(up.path, cached.to_str().unwrap());
+        assert!(s.cache_get("dfile").unwrap().is_none());
+        let kinds: Vec<String> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
+        assert!(kinds.contains(&"mkdir".to_owned()), "{kinds:?}");
+        let f1 = s.node_by_ino(f1.ino).unwrap().unwrap();
+        assert_eq!(
+            s.path_of(&f1).unwrap(),
+            "/Docs/a.txt",
+            "back to its server place"
+        );
+        let a = &s.activity_recent(1).unwrap()[0];
+        assert_eq!(
+            (
+                a.kind.as_str(),
+                a.data["kept_moved_out"].as_u64(),
+                a.data["unavailable"].as_u64()
+            ),
+            ("share_removed", Some(2), Some(1))
+        );
+        std::fs::remove_dir_all(d).ok();
+    }
+
+    /// P35 (EDGE-SD-08): « Annuler » on refused writes of a drive: contents go to
+    /// « Récupérés/<drive> », the item shows the server version again.
+    #[test]
+    fn cancelled_refused_writes_are_recovered() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        member_drive(&mut s, true);
+        let d = tmpdir("refused");
+        let w = d.join("w");
+        std::fs::write(&w, b"mine").unwrap();
+        let f = s.node_by_id("dfile").unwrap().unwrap();
+        s.set_local_content(f.ino, 4, &md5_base64(b"mine")).unwrap();
+        s.enqueue_upload(
+            f.ino,
+            Some("1-x"),
+            w.to_str().unwrap(),
+            &md5_base64(b"mine"),
+            4,
+        )
+        .unwrap();
+        let op = s.pending_upload(f.ino).unwrap().unwrap();
+        assert!(
+            s.refuse_op(op.id, "S1", "403", f64::MAX).unwrap(),
+            "first: alert"
+        );
+        assert_eq!(s.refused_ops().unwrap(), 1);
+        assert_eq!(
+            s.pending_ops().unwrap(),
+            0,
+            "not « pending »: up to date otherwise"
+        );
+        assert!(s.due_refused_ops(crate::store::now_f()).unwrap().is_empty());
+        s.requeue_refused(Some("S1")).unwrap();
+        assert_eq!(s.due_refused_ops(crate::store::now_f()).unwrap().len(), 1);
+        let by = s.refused_by_drive().unwrap();
+        assert_eq!(by[0]["name"], "Équipe");
+        assert_eq!(by[0]["items"][0], "/Drives partagés/Équipe/Sub/plan.txt");
+        let (n, rec) = cancel_refused(&mut s, "S1").unwrap();
+        assert_eq!((n, rec), (1, 1));
+        assert_eq!(s.refused_ops().unwrap(), 0);
+        let f = s.node_by_id("dfile").unwrap().unwrap();
+        assert!(!f.local_content && f.base.is_none(), "server version");
+        let r = s
+            .resolve(&format!("/{RECOVERED_DIR_NAME}/Équipe"))
+            .unwrap()
+            .expect("Récupérés/Équipe");
+        let kids = s.children(&r.id).unwrap();
+        assert!(kids[0].name.starts_with("plan (récupéré "));
+        assert_eq!(
+            s.pending_upload(kids[0].ino).unwrap().unwrap().path,
+            w.to_str().unwrap()
+        );
         std::fs::remove_dir_all(d).ok();
     }
 }

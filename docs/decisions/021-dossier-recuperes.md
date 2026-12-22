@@ -34,3 +34,11 @@ Deux situations pouvaient laisser du contenu local sans destination :
   le choix « rien n'est perdu » ; à confirmer par Ben (variante : dossier local seulement, jamais envoyé).
 - Tests : `twake-core` (`recovery`, 2 tests), `ONLY=recovery` (14 vérifications), `ONLY=revoke` (9, destructif pour
   le jeu `sharing` : `bin/stack reset sharing` ensuite).
+
+_Note du 2026-12-22 (décisions P33/P35 de Ben)_ : (1) au retrait d'un drive, un élément **sorti** du drive avant que
+le déplacement soit envoyé n'est plus perdu : il reste à sa destination comme nouvel élément (contenu : la
+modification en attente, sinon la copie du cache ; activité `moved_out_kept`), et un élément rangé **dans** le
+drive revient à sa place sur le serveur (EDGE-SD-04). (2) Drive passé en lecture seule (P35) : un conflit de
+contenu n'y fait pas de copie de conflit, notre version va dans « Récupérés/<drive> » ; les écritures refusées sont
+gardées et réessayées, « Annuler » les range aussi dans « Récupérés/<drive> » (EDGE-SD-08). Tests : `recovery` 4
+tests unitaires.

@@ -316,6 +316,18 @@ impl Store {
             return Ok(());
         }
 
+        if remote_gone
+            && self
+                .ops_of(n.ino)?
+                .iter()
+                .any(|o| o.kind == "move" && o.attempts > 0)
+            && self.drive_crossing(n)?.is_some()
+        {
+            // A move across drives tried already, answer lost (H5): the server may have
+            // copied the item and destroyed the source. The move checks the destination
+            // before sending again; restoring (or recreating) here would make a duplicate.
+            return Ok(());
+        }
         if remote_gone {
             if n.local_content || n.local_moved || has_ops {
                 // Modified locally, trashed (or deleted) on the server: restore, keeping
@@ -362,6 +374,12 @@ impl Store {
                     params![ino],
                 )?;
                 stats.same_content += 1;
+            } else if crate::drive_of(&n.feed).is_some() && self.is_read_only(n)? {
+                // A shared drive where we are read-only now (P35): no conflict copy in it
+                // (it would be refused); the server version stays, ours goes to
+                // « Récupérés/<drive> » in the personal drive (ADR 021).
+                self.recover_read_only_edit(n)?;
+                stats.content_conflicts += 1;
             } else {
                 self.make_conflict_copy(n, who)?;
                 stats.content_conflicts += 1;
@@ -429,6 +447,50 @@ impl Store {
                    AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND kind = 'trash' \
                                    AND state = 'pending' AND nodes.id != ?1)",
             params![n.id],
+        )?;
+        Ok(())
+    }
+
+    /// Content conflict in a shared drive where we are read-only (P35): the local version is
+    /// recovered into « Récupérés/<drive> » (sent as a new file of the personal drive, same
+    /// content file), the item shows the server version.
+    fn recover_read_only_edit(&mut self, n: &Node) -> Result<()> {
+        let Some(up) = self.pending_upload(n.ino)? else {
+            return Err(Error::Other(format!(
+                "content conflict on {} without local content",
+                n.id
+            )));
+        };
+        let drive = crate::drive_of(&n.feed).unwrap_or_default().to_owned();
+        let name = self
+            .shares()?
+            .into_iter()
+            .find(|s| s.sharing_id == drive)
+            .map(|s| s.name)
+            .unwrap_or_else(|| drive.clone());
+        let path = self.path_of(n)?;
+        let ino =
+            crate::recovery::recover_file(self, Some(&name), &n.name, &up.path, &up.md5, up.size)?;
+        self.conn
+            .execute("DELETE FROM ops WHERE id = ?1", params![up.id])?;
+        let tx = self.conn.unchecked_transaction()?;
+        let seq = crate::store::bump_seq(&tx)?;
+        tx.execute(
+            "UPDATE nodes SET l_md5 = NULL, l_size = NULL, l_mtime = NULL, local_seq = ?2 WHERE ino = ?1",
+            params![n.ino as i64, seq],
+        )?;
+        tx.commit()?;
+        self.clear_refused_alerts()?;
+        let to = self
+            .node_by_ino(ino)?
+            .map(|r| self.path_of(&r))
+            .transpose()?;
+        tracing::warn!(path = %path, to = ?to, "read-only shared drive changed on the server: local version recovered");
+        self.log_activity(
+            "recovered",
+            serde_json::json!({"path": to, "from": path, "name": n.name, "size": up.size,
+                "drive": name, "reason": "modified on both sides in a shared drive where you are \
+                read-only: the server version stays, yours is kept in « Récupérés »"}),
         )?;
         Ok(())
     }
@@ -908,6 +970,72 @@ mod tests {
         let kinds: Vec<_> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
         assert_eq!(kinds, vec!["upload", "trash"]);
         assert!(s.conflicts(true).unwrap().is_empty());
+    }
+
+    /// P35 (EDGE-SD-08): modified on both sides in a shared drive where we are read-only
+    /// now: no conflict copy in the drive (it would be refused), the server version stays,
+    /// ours goes to « Récupérés/<drive> » of the personal drive.
+    #[test]
+    fn read_only_drive_conflict_goes_to_recovered() {
+        use crate::store::Share;
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.upsert_share(&Share {
+            sharing_id: "S1".into(),
+            kind: "drive".into(),
+            root_id: "droot".into(),
+            name: "Lecture".into(),
+            read_only: true,
+            owner: None,
+            instance: Some("https://a.example".into()),
+        })
+        .unwrap();
+        s.ensure_drive_root("S1", "droot", "Lecture").unwrap();
+        s.apply_page(
+            "drive:S1",
+            &page(&format!(
+                r#"{{"last_seq":"1-d","results":[{}]}}"#,
+                file_md5("df", "1-f", "droot", "note.txt", "1-d", "base")
+            )),
+        )
+        .unwrap();
+        let ino = edit(&mut s, "df", "mine", "/p/1");
+        s.apply_page(
+            "drive:S1",
+            &page(&format!(
+                r#"{{"last_seq":"2-d","results":[{}]}}"#,
+                file_md5("df", "2-f", "droot", "note.txt", "2-d", "theirs")
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("Bob").unwrap();
+        assert_eq!(st.content_conflicts, 1);
+        let orig = s.node_by_ino(ino).unwrap().unwrap();
+        assert_eq!(
+            (orig.md5.as_deref(), orig.local_content),
+            (Some("theirs"), false)
+        );
+        assert!(s.conflicts(true).unwrap().is_empty(), "no conflict copy");
+        assert_eq!(
+            s.children("droot").unwrap().len(),
+            1,
+            "nothing new in the drive"
+        );
+        let r = s
+            .resolve("/Récupérés/Lecture")
+            .unwrap()
+            .expect("Récupérés/Lecture");
+        let kids = s.children(&r.id).unwrap();
+        assert!(
+            kids[0].name.starts_with("note (récupéré "),
+            "{}",
+            kids[0].name
+        );
+        let ops = s.ops(true).unwrap();
+        let up = ops.iter().find(|o| o.kind == "upload").unwrap();
+        assert_eq!((up.ino, up.path.as_str()), (kids[0].ino, "/p/1"));
+        assert_eq!(kids[0].feed, "personal");
+        assert_eq!(s.activity_recent(1).unwrap()[0].kind, "recovered");
     }
 
     #[test]

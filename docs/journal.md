@@ -1073,3 +1073,46 @@ Demande de Ben (point d'étape § 3 « Lanceur v1 ») : maquette page 10 réalis
   jusqu'à expiration (la partition est bien vidée) — antérieur à ce travail ; (2) une création refusée (403, 422) puis « annulée » est recréée dans
   « Récupérés » sous le même nom : si la cause est le nom, elle peut être refusée de nouveau (le bon geste est alors de
   la renommer).
+
+## 2026-12-22 — Drives partagés : risques H1-H5, M1 et P35 corrigés (chantier P33)
+
+Suite de l'analyse de l'ADR cozy-desktop (`analyses/adr-cozy-desktop-drives-partages.md`, état de chaque risque au
+§ 6) et des décisions de Ben P33, P34, P35. Chaque risque a son scénario `EDGE-SD-NN` (`tests/core/edge.py`).
+
+- **Données de test** : nouvelle instance `edge2` (créée avec `edge` par `bin/stack reset edge`, ou seule par
+  `reset edge2`), propriétaire de drives partagés avec `edge`, **créés neufs à chaque exécution** de
+  `ONLY=edge tests/core/run.sh` par `tests/core/edge_drives.py` (invitation lue dans Mailpit ; quand `edge2` connaît
+  déjà l'adresse de `edge`, le courrier mène directement à l'acceptation, sans découverte) puis supprimés. Les noms
+  des dossiers racines portent l'heure de l'exécution : un drive dont `edge` a été retiré n'est plus listé, donc pas
+  nettoyé, et son dossier resterait en conflit de nom. Jeux `alice`, `bob`, `claire` non touchés.
+- **H1** (dossier entré dans un drive sans ses fichiers) : vérifié sur la stack (le flux du drive ne donne que les
+  dossiers, pour un dossier rangé par le propriétaire comme pour un passage d'un drive à l'autre) ; un dossier
+  inconnu reçu d'un flux de drive est listé par la route du drive, dans la même transaction que la page.
+- **H2** (ordre des flux) : suppressions des flux de drives différées (`deferred_deletes`, schéma v6) et appliquées
+  après tous les flux du tour, seulement aux lignes encore attribuées au flux qui les signale ; un dossier arrivé
+  par un autre flux emmène ses descendants. Décision : on ne diffère pas le flux personnel (aucun identifiant commun
+  avec un drive d'un autre compte ; les drives qu'on possède sont dans ce même flux).
+- **H3** (perte possible) : au retrait d'un drive, ce qui en a été sorti avant l'envoi du déplacement reste à sa
+  destination comme nouvel élément (contenu en attente, sinon copie du cache) ; ce qui y avait été rangé revient à
+  sa place. Un fichier sorti du drive sans contenu sur le poste ne peut pas être gardé : compté `unavailable`.
+- **H4** (P34) : un flux de drive en 5xx (ou refusé mais encore listé) est sauté, le reste continue, l'état dit
+  `drive_unavailable` avec le nom du drive ; seules les suppressions des autres drives du même propriétaire
+  attendent. **H5** : un déplacement entre drives repris vérifie la destination avant de recommencer ; le
+  planificateur ne restaure plus la source pendant ce temps (sinon : doublon). **M1** : « Projet », « Projet (2) ».
+- **P35** : 403 d'un drive → opération `refused` (nouvel état, hors `pending_ops` et hors `failed_ops` : l'écran
+  « modifications refusées » de l'autre chantier ne les voit pas), essai toutes les 10 min et dès que la
+  découverte voit le drive redevenu inscriptible, une alerte `write_refused` par drive, RPC `drives.refused`,
+  `drives.refused.send`, `drives.refused.cancel` ; conflit dans un drive en lecture seule → « Récupérés/<drive> ».
+  Appli : seulement les types (`app/src/service/contract.ts`), pas d'écran (d'autres agents travaillent sur
+  `app/src`).
+- **Piège de test** : `FaultProxy` sait maintenant transmettre la requête puis remplacer la réponse (`forward=True`),
+  pour simuler une réponse perdue après que le serveur a fait le travail (EDGE-SD-06).
+- Vérifié : tests unitaires `twake-core` 88 (dont 10 nouveaux), clippy Linux et Windows (`x86_64-pc-windows-gnu`,
+  `twake-core` + `twake-vfs-windows`) `-D warnings`, `cargo fmt`, `bin/test fast` ; `ONLY=edge` complet avec les
+  drives : 44/46, puis `EDGE_ONLY=EDGE-SD` 9/9 après correction du test EDGE-SD-08 (il comptait les « Récupérés »
+  laissés par une exécution précédente : il ne regarde plus que ce qu'il ajoute, et les supprime) ; suite
+  `tests/core/run.sh` par défaut, `ONLY=drives` (27) et `ONLY=sharing` (33) sans échec. EDGE-ER-01
+  échoue indépendamment de ce chantier : la stack de test (image mise à jour le 2026-12-21) accepte maintenant un nom
+  de 255 octets, le 500 attendu ne vient plus (à revoir par le chantier de stabilisation des tests).
+- Non fait : M3 (drives imbriqués : question de Ben toujours ouverte), M4 (mesure), M5-M6, B1-B7 ; écran de
+  l'alerte P35 dans l'appli ; Windows (les drives ne sont pas branchés dans `twake-vfs-windows`).

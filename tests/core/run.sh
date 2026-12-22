@@ -19,7 +19,8 @@
 #        ONLY=editlock             office editor <-> service (item.info, edit.begin/end, cache.keep_fresh), claire
 #        ONLY=edge                 sync edge cases (tests/core/edge.py, scenarios EDGE-*, docs/tests/catalogue.md),
 #                                  dedicated empty instance "edge" (bin/stack reset edge); EDGE_ONLY=<id prefixes>,
-#                                  EDGE_KEEP=1 keeps the run folder on the server
+#                                  EDGE_KEEP=1 keeps the run folder on the server; EDGE-SD-*: shared drives owned
+#                                  by instance "edge2", created and removed by tests/core/edge_drives.py
 #        SIZE_MB=<n>              size of the bigfile test (default 2048; use a disk-backed outdir, not tmpfs)
 #        TRIALS=<n>                trials of the inval measurement (default 10)
 # Lot 5: conflicts-in-container.sh (planner rules, pending folder, rm -r, resolution via the API),
@@ -58,7 +59,13 @@ if [ "${ONLY:-}" = edge ]; then   # own instance: two accounts for the service (
   bin/stack account edge > "$OUT/token-edge.json" || { echo "instance edge missing: run 'bin/stack reset edge'" >&2; exit 2; }
   bin/stack account edge > "$OUT/token-edge2.json"
   bin/stack token edge io.cozy.files > "$OUT/token-edge-api.json"
-  run /tests/edge-in-container.sh; exit $?
+  # Shared drives owned by edge2, shared with edge (EDGE-SD-*): fresh for each run, removed after.
+  if bin/stack token edge2 io.cozy.files > "$OUT/token-edge-owner.json" 2>/dev/null \
+    && python3 -I tests/core/edge_drives.py setup "$OUT"; then :
+  else echo "SKIP  EDGE-SD-* drives: instance edge2 missing or setup failed (bin/stack reset edge)"; rm -f "$OUT/edge-drives.json"; fi
+  rc=0; run /tests/edge-in-container.sh || rc=$?
+  [ ! -f "$OUT/edge-drives.json" ] || python3 -I tests/core/edge_drives.py cleanup "$OUT" || true
+  exit $rc
 fi
 if [ -n "${ONLY:-}" ]; then   # ONLY=conflicts -> tests/core/conflicts-in-container.sh (claire token)
   if [ -n "${TOKEN_FILE_CLAIRE:-}" ]; then cp "$TOKEN_FILE_CLAIRE" "$OUT/token-claire.json"

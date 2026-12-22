@@ -333,4 +333,181 @@ mod tests {
             ("nd1", "drive:S1", false)
         );
     }
+
+    /// Two drives of the same owner (moves between them keep the id).
+    fn two_drives(s: &mut Store) {
+        for (sid, root, name) in [("S1", "r1", "Un"), ("S2", "r2", "Deux")] {
+            s.upsert_share(&Share {
+                sharing_id: sid.into(),
+                kind: "drive".into(),
+                root_id: root.into(),
+                name: name.into(),
+                read_only: false,
+                owner: Some("Alice".into()),
+                instance: Some("https://alice.example".into()),
+            })
+            .unwrap();
+            s.ensure_drive_root(sid, root, name).unwrap();
+        }
+        let p = page(&format!(
+            r#"{{"last_seq":"3-a","pending":0,"results":[{},{},{}]}}"#,
+            dir("dD", "1-d", "r1", "D", "/Un/D", "1-a"),
+            file("fD", "1-x", "dD", "in.txt", "2-a"),
+            file("g", "1-g", "r1", "g.txt", "3-a"),
+        ));
+        s.apply_page("drive:S1", &p).unwrap();
+    }
+
+    fn deleted(id: &str, seq: &str) -> String {
+        format!(r#"{{"id":"{id}","seq":"{seq}","deleted":true}}"#)
+    }
+
+    /// H2 (EDGE-SD-02/03): a file and a folder (with a file the destination feed does not
+    /// report) moved from S1 to S2 by another client keep their rows, inodes, pin and cache,
+    /// whichever feed is read first; the folder's content follows it into S2.
+    #[test]
+    fn move_between_two_drives_keeps_the_rows_whatever_the_feed_order() {
+        for source_first in [true, false] {
+            let mut s = Store::open_in_memory().unwrap();
+            two_drives(&mut s);
+            let g = s.node_by_id("g").unwrap().unwrap();
+            let (d, f) = (
+                s.node_by_id("dD").unwrap().unwrap(),
+                s.node_by_id("fD").unwrap().unwrap(),
+            );
+            s.set_pinned(g.ino, true).unwrap();
+            s.cache_put(&crate::store::CacheEntry {
+                id: "g".into(),
+                rev: "1-g".into(),
+                md5: "x".into(),
+                size: 3,
+                path: "/tmp/g".into(),
+            })
+            .unwrap();
+            let from = page(&format!(
+                r#"{{"last_seq":"5-a","pending":0,"results":[{},{}]}}"#,
+                deleted("g", "4-a"),
+                deleted("dD", "5-a")
+            ));
+            let to = page(&format!(
+                r#"{{"last_seq":"2-b","pending":0,"results":[{},{}]}}"#,
+                file("g", "2-g", "r2", "g.txt", "1-b"),
+                dir("dD", "2-d", "r2", "D", "/Deux/D", "2-b"),
+            ));
+            if source_first {
+                s.apply_page("drive:S1", &from).unwrap();
+                s.apply_page("drive:S2", &to).unwrap();
+            } else {
+                s.apply_page("drive:S2", &to).unwrap();
+                s.apply_page("drive:S1", &from).unwrap();
+            }
+            s.apply_deferred_deletes(&Default::default()).unwrap();
+            let g2 = s.node_by_id("g").unwrap().expect("g kept");
+            assert_eq!(
+                (g2.ino, g2.feed.as_str(), g2.pinned),
+                (g.ino, "drive:S2", true),
+                "{source_first}"
+            );
+            assert!(s.cache_get("g").unwrap().is_some(), "cache kept");
+            let d2 = s.node_by_id("dD").unwrap().expect("folder kept");
+            assert_eq!((d2.ino, d2.feed.as_str()), (d.ino, "drive:S2"));
+            let f2 = s.node_by_id("fD").unwrap().expect("its file kept");
+            assert_eq!(
+                (f2.ino, f2.feed.as_str()),
+                (f.ino, "drive:S2"),
+                "content follows the folder"
+            );
+            assert_eq!(s.deferred_deletes().unwrap(), 0);
+            assert_eq!(s.path_of(&f2).unwrap(), "/Drives partagés/Deux/D/in.txt");
+        }
+    }
+
+    /// H4 (EDGE-SD-05): while a drive of the same owner cannot be read, the deletions
+    /// reported by its other drives wait (the item may have moved into it).
+    #[test]
+    fn deletions_wait_while_a_drive_of_the_same_owner_is_unreadable() {
+        let mut s = Store::open_in_memory().unwrap();
+        two_drives(&mut s);
+        let p = page(&format!(
+            r#"{{"last_seq":"4-a","pending":0,"results":[{}]}}"#,
+            deleted("g", "4-a")
+        ));
+        s.apply_page("drive:S1", &p).unwrap();
+        let blocked: std::collections::HashSet<String> =
+            ["https://alice.example".to_owned()].into();
+        s.apply_deferred_deletes(&blocked).unwrap();
+        assert!(
+            s.node_by_id("g").unwrap().is_some(),
+            "kept while S2 is down"
+        );
+        assert_eq!(s.deferred_deletes().unwrap(), 1);
+        let (st, _) = s.apply_deferred_deletes(&Default::default()).unwrap();
+        assert_eq!(st.deletes, 1);
+        assert!(
+            s.node_by_id("g").unwrap().is_none(),
+            "applied once readable"
+        );
+        assert_eq!(s.take_gone().len(), 1, "kernel entry dropped");
+    }
+
+    /// The personal feed is applied at once (no other feed shares its ids).
+    #[test]
+    fn personal_deletions_are_not_deferred() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let p = page(&format!(
+            r#"{{"last_seq":"6-a","pending":0,"results":[{}]}}"#,
+            deleted("f1", "6-a")
+        ));
+        s.apply_page("personal", &p).unwrap();
+        assert!(s.node_by_id("f1").unwrap().is_none());
+        assert_eq!(s.deferred_deletes().unwrap(), 0);
+    }
+
+    /// M1 (EDGE-SD-07): two drives with the same name (or differing by case) get distinct
+    /// local names, the first recorded keeps the plain one, stable across discoveries; the
+    /// feed does not rename the root after the owner's folder.
+    #[test]
+    fn drives_with_the_same_name_get_distinct_local_names() {
+        let mut s = Store::open_in_memory().unwrap();
+        let n1 = s.drive_local_name("r1", "Projet").unwrap();
+        s.ensure_drive_root("S1", "r1", &n1).unwrap();
+        let n2 = s.drive_local_name("r2", "Projet").unwrap();
+        s.ensure_drive_root("S2", "r2", &n2).unwrap();
+        let n3 = s.drive_local_name("r3", "projet").unwrap();
+        assert_eq!(
+            (n1.as_str(), n2.as_str(), n3.as_str()),
+            ("Projet", "Projet (2)", "projet (3)")
+        );
+        // Next discovery: same names.
+        assert_eq!(s.drive_local_name("r2", "Projet").unwrap(), "Projet (2)");
+        assert_eq!(s.drive_local_name("r1", "Projet").unwrap(), "Projet");
+        // Renamed by its owner: follows.
+        assert_eq!(s.drive_local_name("r2", "Autre").unwrap(), "Autre");
+        // The drive's feed reports its root under the owner's folder name: kept local.
+        s.upsert_share(&Share {
+            sharing_id: "S2".into(),
+            kind: "drive".into(),
+            root_id: "r2".into(),
+            name: "Projet".into(),
+            read_only: false,
+            owner: None,
+            instance: Some("https://b.example".into()),
+        })
+        .unwrap();
+        let p = page(&format!(
+            r#"{{"last_seq":"1-a","pending":0,"results":[{}]}}"#,
+            dir(
+                "r2",
+                "3-r",
+                "io.cozy.files.root-dir",
+                "Projet deux",
+                "/Projet deux",
+                "1-a"
+            )
+        ));
+        s.apply_page("drive:S2", &p).unwrap();
+        let r = s.node_by_id("r2").unwrap().unwrap();
+        assert_eq!(s.path_of(&r).unwrap(), "/Drives partagés/Projet (2)");
+    }
 }
