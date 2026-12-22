@@ -791,10 +791,15 @@ async function scViews() {
   const u = await up;
   const local = path.join(MNT, V.name, VN.bigUp);
   const w = appLog().filter(e => e.event === 'drive-offline-write' && e.action === 'upload').slice(-1)[0];
+  // Read back at once by another process: the service commits a written file when it is closed (FUSE flush), so
+  // the content must be complete here (an empty file was read before the 2026-12-22 fix: commit on release).
   const md5 = fs.existsSync(local) ? await md5File(local) : null;
+  const diag = md5 === BIG_MD5 ? '' : (() => {
+    try { return ` ; taille lue ${fs.statSync(local).size} ; service ${JSON.stringify(rpc('item.info', { local_path: local }))}`; } catch (e) { return ` ; ${e}`; }
+  })();
   metrics.upload200 = { rssBase: u.base, rssPeak: u.peak };
   check('Hors ligne : envoi de 200 Mo par « Importer » de Drive → écrit en flux dans le montage (taille, md5)', !!u.result && md5 === BIG_MD5 && w?.bytes === BIG,
-    `${JSON.stringify(w ?? {})} ; md5 ${md5 === BIG_MD5 ? 'identique' : md5}`);
+    `${JSON.stringify(w ?? {})} ; md5 ${md5 === BIG_MD5 ? 'identique' : md5}${diag}`);
   check('… sans copie entière en mémoire dans le processus principal', u.peak - u.base < 150, `RSS ${u.base} → pic ${u.peak} Mo`);
   fs.rmSync(src, { force: true });
   V.ids.bigUpTmp = rpc('item.info', { local_path: local }).id;
