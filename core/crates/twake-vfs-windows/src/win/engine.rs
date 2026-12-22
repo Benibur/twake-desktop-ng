@@ -79,7 +79,7 @@ const SETTLE: Duration = Duration::from_millis(1000);
 const FULL_SCAN_EVERY: Duration = Duration::from_secs(30 * 60);
 /// More notified names than this in one folder: the folder is listed once (file ids and
 /// fingerprints of all its entries) instead of looking at each name.
-const LIST_ABOVE: usize = 16;
+const LIST_ABOVE: usize = 4;
 /// More changed nodes than this since the last application: the whole remote tree is
 /// compared (placeholders of a folder created in one call), not node by node.
 const INCREMENTAL_MAX: usize = 3000;
@@ -379,6 +379,9 @@ pub struct Engine {
     revisit: HashSet<u64>,
     /// Last scan, for status.json: (kind, entries looked at, ms).
     last_scan: (&'static str, u64, u64),
+    /// The "items" figure: when it was last counted, and whether the tree changed since.
+    last_items: Option<Instant>,
+    items_stale: bool,
 }
 
 #[derive(Default)]
@@ -391,6 +394,8 @@ struct Scan {
     retry: Dirty,
     /// Items that may be missing from disk (those not `seen` are).
     candidates: HashMap<u64, Item>,
+    /// Full scan: the local base by lowercase folder path (taken by `walk`).
+    preload: Option<HashMap<String, Vec<Item>>>,
     /// Folders that could not be listed: what they hold is not "missing".
     unreadable: Vec<String>,
     /// Entries looked at (listed or opened), entries opened.
@@ -574,6 +579,8 @@ impl Engine {
             full_apply: false,
             revisit: HashSet::new(),
             last_scan: ("none", 0, 0),
+            last_items: None,
+            items_stale: false,
             root,
             client,
             store,
@@ -678,9 +685,20 @@ impl Engine {
     /// Walks the whole sync root (startup, lost notifications, periodic safety net).
     fn scan_full(&mut self) -> Result<Scan> {
         let mut cx = Scan::default();
+        // The local base read once (one query instead of one per folder), by folder.
+        let all = self.local.all()?;
+        let mut by_dir: HashMap<String, Vec<Item>> = HashMap::new();
+        for it in &all {
+            by_dir
+                .entry(split_rel(&it.rel).0.to_lowercase())
+                .or_default()
+                .push(it.clone());
+        }
+        cx.preload = Some(by_dir);
         let root = self.root.clone();
         self.walk(&root, "", ROOT_DIR_ID, None, true, &mut cx)?;
-        for it in self.local.all()? {
+        cx.preload = None;
+        for it in all {
             cx.candidates.entry(it.ino).or_insert(it);
         }
         Ok(cx)
@@ -811,9 +829,11 @@ impl Engine {
             }
         };
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        let known: HashMap<String, Item> = self
-            .local
-            .children_of(dir_rel)?
+        let kids = match cx.preload.as_mut() {
+            Some(m) => m.remove(&dir_rel.to_lowercase()).unwrap_or_default(),
+            None => self.local.children_of(dir_rel)?,
+        };
+        let known: HashMap<String, Item> = kids
             .into_iter()
             .map(|it| (split_rel(&it.rel).1.to_lowercase(), it))
             .collect();
@@ -1705,16 +1725,26 @@ impl Engine {
                     return Ok(false);
                 }
             } else {
+                // Unchanged: in sync, or (in-sync state cleared for a moment while it is being
+                // hydrated, e.g. by the antivirus right after a rename) same fingerprint as when
+                // it was last seen in sync (no write since).
                 match cf::placeholder_info(&abs) {
-                    Ok(Some(ph)) if ph.in_sync => {
+                    Ok(Some(ph))
+                        if ph.in_sync
+                            || (!it.dirty
+                                && it.stamp.is_some()
+                                && ph.stamp.map(|s| s.1) == it.stamp) =>
+                    {
                         if let Err(e) = std::fs::remove_file(&abs) {
                             tracing::warn!(path = it.rel, "removing: {e}");
                             self.revisit.insert(it.ino);
                             return Ok(false);
                         }
                     }
-                    _ => tracing::warn!(
+                    r => tracing::warn!(
                         path = it.rel,
+                        state = ?r.as_ref().ok().and_then(|p| p.as_ref()).map(|p| (p.in_sync, p.stamp)),
+                        stamp = ?it.stamp,
                         "deleted on the server but modified locally: kept"
                     ),
                 }
@@ -2092,12 +2122,23 @@ impl Engine {
 
     /// UI figures after a cycle that reached the server: last sync, tree size (when something
     /// changed), quota (every 60 s; needs the `io.cozy.settings` scope).
-    fn after_successful_cycle(&self, changed: bool, last_quota: &mut Option<Instant>) {
+    fn after_successful_cycle(&mut self, changed: bool, last_quota: &mut Option<Instant>) {
         self.shared
             .set_figure("offline_since", serde_json::Value::Null);
         self.shared
             .set_figure("last_sync_at", serde_json::json!(twake_core::util::now_s()));
-        if changed && let Ok(t) = self.store.tree_stats() {
+        // The tree count walks the whole tree (≈ 0.5 s on 115 000 items): at most every 30 s.
+        if changed {
+            self.items_stale = true;
+        }
+        if self.items_stale
+            && self
+                .last_items
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            && let Ok(t) = self.store.tree_stats()
+        {
+            self.items_stale = false;
+            self.last_items = Some(Instant::now());
             self.shared
                 .set_figure("items", serde_json::json!(t.visible_files + t.visible_dirs));
         }

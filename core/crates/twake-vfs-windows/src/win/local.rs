@@ -71,6 +71,12 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     })
 }
 
+/// Rows below a folder (`move_prefix`): `?1` = `dir/`, `?4` = its length in characters, `?5` =
+/// `dir0` (end of the range). The range on the NOCASE index (instead of scanning every row: a
+/// server move of a folder cost 65 ms on 115 000 items), then the exact prefix.
+const UNDER: &str =
+    "rel >= ?1 COLLATE NOCASE AND rel < ?5 COLLATE NOCASE AND substr(rel, 1, ?4) = ?1";
+
 const COLS: &str = "ino, rel, is_dir, md5, rev, missing_since, dirty, stamp, fid";
 
 impl LocalDb {
@@ -235,16 +241,17 @@ impl LocalDb {
         }
         let tx = &self.conn;
         tx.execute(
-            "UPDATE items SET rel = ?2 || substr(rel, ?3) WHERE substr(rel, 1, ?4) = ?1",
+            &format!("UPDATE items SET rel = ?2 || substr(rel, ?3) WHERE {UNDER}"),
             params![
                 format!("{old}/"),
                 format!("{new}/"),
                 old.chars().count() as i64 + 2,
-                old.chars().count() as i64 + 1
+                old.chars().count() as i64 + 1,
+                format!("{old}0"),
             ],
         )?;
         tx.execute(
-            "UPDATE items SET rel = ?2 WHERE rel = ?1",
+            "UPDATE items SET rel = ?2 WHERE rel = ?1 COLLATE NOCASE AND rel = ?1",
             params![old, new],
         )?;
         if own {
@@ -292,8 +299,13 @@ impl LocalDb {
         self.conn
             .execute("DELETE FROM items WHERE ino = ?1", params![ino as i64])?;
         self.conn.execute(
-            "DELETE FROM items WHERE substr(rel, 1, ?2) = ?1",
-            params![format!("{rel}/"), rel.chars().count() as i64 + 1],
+            "DELETE FROM items WHERE rel >= ?1 COLLATE NOCASE AND rel < ?3 COLLATE NOCASE \
+             AND substr(rel, 1, ?2) = ?1",
+            params![
+                format!("{rel}/"),
+                rel.chars().count() as i64 + 1,
+                format!("{rel}0")
+            ],
         )?;
         Ok(())
     }
@@ -350,6 +362,15 @@ mod tests {
         db.meta_set("applied_seq", "12").unwrap();
         db.meta_set("applied_seq", "13").unwrap();
         assert_eq!(db.meta_get("applied_seq").unwrap().as_deref(), Some("13"));
+        // Subtree moves and removals touch the subtree only (not "A0", not "a b").
+        db.move_prefix("a", "x").unwrap();
+        let mut all: Vec<String> = db.all().unwrap().into_iter().map(|i| i.rel).collect();
+        all.sort();
+        assert_eq!(all, ["A0", "a b", "x", "x/b", "x/b/c", "x/d", "z"]);
+        db.remove_tree(2, "x/b").unwrap();
+        let mut all: Vec<String> = db.all().unwrap().into_iter().map(|i| i.rel).collect();
+        all.sort();
+        assert_eq!(all, ["A0", "a b", "x", "x/d", "z"]);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
