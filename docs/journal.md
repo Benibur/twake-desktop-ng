@@ -1191,6 +1191,12 @@ Suite de l'analyse de l'ADR cozy-desktop (`analyses/adr-cozy-desktop-drives-part
   nouveaux) ; appli : 145 tests unitaires, `tsc`, `bin/e2e app` **124/124** (groupe `refused` étendu : refus d'un drive
   regroupé, en-tête orange, « Annuler », « Envoyer maintenant », drive injoignable en orange ; captures
   `10-principale-refus-drive.png`, `10-principale-drive-injoignable.png`).
+- `bin/e2e apps` complet : 99/100, seul échec la nouvelle vérification « Avec moi » à cause de l'avatar du membre du
+  partage créé après la visite (jamais vu en ligne : 503 hors ligne, Drive montre les initiales ; affichage identique
+  à l'affichage en ligne) : vérification corrigée (avatars exclus), puis `ONLY=online,views,back` : les deux
+  vérifications Partages vertes ; « Par moi » hors ligne montre le dossier partagé **après** la visite (gardé par le
+  service en 59 s : compte de portée réduite, relecture toutes les minutes). Les deux échecs `[back]` de ce passage
+  partiel viennent de l'absence des scénarios `offline`/`writes` dont il dépend (verts dans le passage complet).
 - Windows : pas de partages ni de drives dans `twake-vfs` ; à ajouter (méthodes et appels listés dans
   `core/README.md` « Miroir de doctypes »). Sans eux, la fenêtre Drive garde la dernière liste vue en ligne.
 - Limites : un partage reçu pendant la coupure n'apparaît qu'au retour du réseau ; la liste des documents partagés

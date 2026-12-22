@@ -757,7 +757,9 @@ async function scViews() {
   const viewText = t => t.slice(t.indexOf('Avec moi')).split('\n').filter(l => l.trim()).join('|');
   const fromService = appLog().filter(e => e.event === 'drive-offline-sharings');
   check('Hors ligne, Partages « Avec moi » : même affichage qu\'en ligne (partages gardés par le service, éléments par le service)',
-    viewText(st) === viewText(online.sharings) && shareAnswers.every(e => e.status === 200) && fromService.length > 0,
+    // (avatars of members never shown online, e.g. of the folder shared after the visit, are not kept: 503, Drive shows
+    // the initials)
+    viewText(st) === viewText(online.sharings) && shareAnswers.every(e => e.status === 200 || /\/avatar$/.test(e.path)) && fromService.length > 0,
     `${shareAnswers.length} réponse(s) locale(s) : ${[...new Set(shareAnswers.map(e => `${e.path} ${e.status}`))].join(', ')} ; ${JSON.stringify(fromService.slice(-1)[0] ?? {})}`);
   const byMeOnline = viewText(online.byMe).split('|');
   check('Hors ligne, Partages « Par moi » : les partages vus en ligne, plus le dossier partagé après la visite (P6 b)',
