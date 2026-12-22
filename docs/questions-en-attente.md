@@ -1,9 +1,7 @@
 # Questions et points à valider (liste tenue à jour)
 
-> **Mode d'emploi (2026-12-18).** Les questions H, I.1, J.1, K.1-K.4 « Drive hors ligne » et L sont **reprises dans
-> `point-d-etape.md`** (P1 à P36) : réponds-y **là-bas seulement**. Ici, il reste à répondre aux pistes d'UX de
-> l'autre discussion : **K.1-K.5 « UX »** (accueil, assistant IA, applications hors stack, accueil orienté agents,
-> lanceur). Écris ta réponse directement sous chaque point (« Réponse : … »).
+> **Ce fichier n'est plus qu'un historique (2026-12-22).** Toutes les questions encore ouvertes, y compris les
+> pistes d'UX K.1-K.4 « UX », sont reprises dans **`point-d-etape.md`** (P1 à P40) : c'est le seul endroit où répondre.
 
 
 _Mise à jour : 2026-12-15, après les retours de Ben. Pour chaque point : ma recommandation entre

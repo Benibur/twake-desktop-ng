@@ -2,8 +2,8 @@
 
 _Fichier de travail entre Ben et Claude (session principale « twake-desktop »). Partie 1 : ce qui a été fait depuis
 le 2026-12-15. Partie 2 : ce que j'attends de toi, **à remplir point par point** sur les lignes « Réponse : »
-(« ok » valide ma recommandation). Les questions de pistes d'UX (accueil, assistant IA, lanceur, Drive web : K.1-K.5
-« UX » et M.* de `questions-en-attente.md`) viennent d'une autre discussion et n'y sont pas reprises._
+(« ok » valide ma recommandation). **C'est le seul fichier où répondre** : il reprend toutes les questions encore ouvertes, y compris les pistes
+d'UX de l'autre discussion (§ 2.7). `questions-en-attente.md` n'est plus qu'un historique._
 
 ## 1. Ce qui a été fait (tout est dans `main`, poussé, CI verte sur ses 6 tâches)
 
@@ -146,3 +146,12 @@ frontière d'un drive possédé (leur ADR ne le traite pas).
 | P34 | Un drive injoignable : tout bloquer (leur choix) ou continuer les autres et **reporter seulement les suppressions**, en nommant le drive en cause dans l'état | continuer et reporter les suppressions | |
 | P35 | Drive passé en lecture seule avec des modifications en attente : comme eux (pas de copie de conflit dans le drive, réessai toutes les 10 min, une alerte par drive « Envoyer maintenant / Annuler »), mais notre version locale va dans « Récupérés » (ADR 021) plutôt qu'à la corbeille | oui | |
 | P36 | Partager plus tard nos constats avec l'équipe cozy-desktop (dans le cadre des contributions que tu veux préparer) | oui, plus tard, avec toi | |
+
+### 2.7 Pistes d'UX (venues de l'autre discussion ; détail : `ux/accueil-et-assistant-ia.md`, maquette pages 8 et 9)
+
+| # | Question | Proposition | Réponse |
+|---|---|---|---|
+| P37 | Écran d'accueil (six pistes, ex-K.1 UX) | A « Bureau Twake » (reprend la home web) au quotidien, B « Deux portes » au premier lancement, E « Palette éclair » (Ctrl Espace) en raccourci ; C et D plus tard, F en option | |
+| P38 | Assistant IA, périmètre v1 (douze pistes, ex-K.2 UX) | 1 (panneau ancré), 3 (cartes d'action, modèle des « chat actions » de cozy-stack), 4 (brouillon dans l'application), 12 (autonomie, planchers, journal) ; conséquence : donner aux fenêtres d'applications un pont de type WebMCP (`navigator.modelContext`) | |
+| P39 | Applications hors stack Cozy (Mail, Chat, Agenda), ex-K.3 UX | demander à leurs équipes de déclarer des outils (WebMCP) ; sinon, cartes d'action et pilotage de la page seulement | |
+| P40 | Accueil orienté agents (page 8b, six pistes, ex-K.4 UX) | K « Dossiers qui travaillent » comme colonne vertébrale, avec J « Parapheur » et G « Missions » comme vues de l'accueil, I « La Une » en option ; remplace A à terme ? | |
