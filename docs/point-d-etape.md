@@ -470,3 +470,24 @@ les deux spécifications._
   - *Recommandation* : **une seule représentation** (dans le drive englobant), avec dans « Drives partagés » un
     raccourci vers ce dossier si l'utilisateur veut le retrouver à cet endroit.
   - <u>**Réponse**</u> :
+
+## 10. Accueil, lanceur, déconnexion : livrés (2026-12-22), quatre questions
+
+_Fait : « Ouvrir Twake » (menu de l'icône, avant « Ouvrir Twake Desktop ») et le lancement de l'application ouvrent
+l'**Accueil** (home web, déjà connectée) ; **hors ligne**, l'Accueil montre en lecture seule ce qui a été vu en ligne,
+les actions qui demandent le réseau l'expliquent ; « Rechercher… » ouvre le lanceur ; sous GNOME Wayland, une
+notification propose de créer le raccourci (Ctrl Alt Espace) ; « Déconnecter cet appareil » ferme bien la session web
+sur le serveur (vérifié)._
+
+- **P53** — Deux entrées voisines « Ouvrir Twake » et « Ouvrir Twake Desktop » : renommer la seconde ?
+  - *Proposition* : « **Synchronisation et activité** » (c'est ce que montre cette fenêtre)
+  - <u>**Réponse**</u> :
+- **P54** — Panneau de l'icône sous **Windows et macOS** : ajouter « Accueil » et « Rechercher… » en bas du panneau (ils ne sont que dans son menu du clic droit)
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> :
+- **P55** — Quand l'utilisateur **lance lui-même** l'application, ouvrir l'Accueil (et non plus la fenêtre de synchronisation)
+  - *Recommandation* : oui (déjà fait ainsi)
+  - <u>**Réponse**</u> :
+- **P56** — **Précharger l'Accueil** en arrière-plan (comme Drive), pour qu'il s'ouvre hors ligne même s'il n'a jamais été ouvert en ligne sur ce poste
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> :
