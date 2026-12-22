@@ -267,6 +267,18 @@ fn target(store: &Store, shared: &Shared, params: &Value) -> Result<Node, RpcErr
 /// Longest wait of `item.info {local_path}` for the scan of an item just created on disk.
 const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
 
+/// Asks the engine's next scan to look at the item named by `local_path` (or `path`).
+fn mark_param_path(shared: &Shared, params: &Value) {
+    let rel = match (params["local_path"].as_str(), params["path"].as_str()) {
+        (Some(lp), _) => shared.rel_of(Path::new(lp)),
+        (None, Some(p)) => Some(p.trim_start_matches('/').to_owned()),
+        _ => None,
+    };
+    if let Some(rel) = rel.filter(|r| !r.is_empty()) {
+        shared.mark_dirty(&rel, false);
+    }
+}
+
 /// `{"local_path": …}` naming something that exists on disk.
 fn fresh_on_disk(params: &Value) -> bool {
     params["local_path"]
@@ -686,6 +698,8 @@ fn dispatch(
             let pending = shared.db_path.with_file_name("pending");
             let mut store = Store::open(&shared.db_path)?;
             store.resolve_conflict(id, choice, &pending)?;
+            // Written by this connection: the engine compares the whole tree once.
+            shared.request_full_apply();
             shared.wake(Wake::Api);
             json!({"resolved": id})
         }
@@ -705,6 +719,9 @@ fn dispatch(
             cf::shell_refresh(&abs);
             let path = store.path_of(&n)?;
             store.log_activity(method, json!({"path": path, "id": n.id}))?;
+            if let Some(rel) = shared.rel_of(&abs) {
+                shared.mark_dirty(&rel, true);
+            }
             shared.wake(Wake::Local);
             json!({"id": n.id, "path": path, "pinned": method == "pin"})
         }
@@ -744,6 +761,7 @@ fn dispatch(
             // `settle`: the caller just changed the Twake Drive folder (rename, move): answer
             // after the engine's next scan has recorded it (`twake-sync` records at once).
             if params["settle"].as_bool() == Some(true) {
+                mark_param_path(shared, params);
                 shared.wait_fresh_scan(SCAN_WAIT);
             }
             let n = match target(store, shared, params) {
@@ -753,6 +771,9 @@ fn dispatch(
                 Err(e) if e.code == -32004 && fresh_on_disk(params) => {
                     let t0 = std::time::Instant::now();
                     loop {
+                        // The scan looks at notified paths: this one is (the watcher may not
+                        // have delivered its notification yet).
+                        mark_param_path(shared, params);
                         if !shared.wait_fresh_scan(SCAN_WAIT.saturating_sub(t0.elapsed())) {
                             break Err(e);
                         }
@@ -830,6 +851,7 @@ fn dispatch(
         "resync" => {
             store.log_activity("resync", json!({}))?;
             store.reset_feeds()?;
+            shared.request_full_apply();
             shared.wake(Wake::Api);
             json!({"started": true})
         }
