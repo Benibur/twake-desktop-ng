@@ -187,7 +187,7 @@ pub fn reconcile_pending(store: &mut Store, pending_dir: &Path) -> Result<Report
 }
 
 /// The « Récupérés » folder (and an optional sub-folder), created locally if missing.
-fn recovered_dir(store: &mut Store, sub: Option<&str>) -> Result<String> {
+pub fn recovered_dir(store: &mut Store, sub: Option<&str>) -> Result<String> {
     let dir = match store.child(ROOT_DIR_ID, RECOVERED_DIR_NAME)? {
         Some(n) if n.is_dir() => n.id,
         _ => store.create_local_dir(ROOT_DIR_ID, RECOVERED_DIR_NAME)?.id,
@@ -197,6 +197,23 @@ fn recovered_dir(store: &mut Store, sub: Option<&str>) -> Result<String> {
         Some(n) if n.is_dir() => n.id,
         _ => store.create_local_dir(&dir, sub)?.id,
     })
+}
+
+/// Free name for a recovered item in folder `dir`: `name` with the suffix
+/// « (récupéré AAAA-MM-JJ) » (before the extension of a file), then « … AAAA-MM-JJ 2) »…
+pub fn recovered_name(store: &Store, dir: &str, name: &str, is_dir: bool) -> Result<String> {
+    let date = crate::util::today_local();
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && !is_dir => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let mut candidate = format!("{stem} (récupéré {date}){ext}");
+    let mut n = 2;
+    while store.child(dir, &candidate)?.is_some() {
+        candidate = format!("{stem} (récupéré {date} {n}){ext}");
+        n += 1;
+    }
+    Ok(candidate)
 }
 
 /// Queues the upload of content `path` as a new file named after `name` (suffix
@@ -210,17 +227,7 @@ pub fn recover_file(
     size: u64,
 ) -> Result<u64> {
     let dir = recovered_dir(store, sub)?;
-    let date = crate::util::today_local();
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    };
-    let mut candidate = format!("{stem} (récupéré {date}){ext}");
-    let mut n = 2;
-    while store.child(&dir, &candidate)?.is_some() {
-        candidate = format!("{stem} (récupéré {date} {n}){ext}");
-        n += 1;
-    }
+    let candidate = recovered_name(store, &dir, name, false)?;
     let node = store.create_local_file(&dir, &candidate)?;
     store.set_local_content(node.ino, size, md5)?;
     store.enqueue_upload(node.ino, None, path, md5, size)?;

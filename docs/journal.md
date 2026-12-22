@@ -1042,3 +1042,34 @@ Demande de Ben (point d'étape § 3 « Lanceur v1 ») : maquette page 10 réalis
   raccourci quand le raccourci GNOME existe : réécrit la liaison (non rejoué en e2e).
 - **Ouvert** : coût mémoire d'un moteur de rendu gardé caché (non mesuré) ; « dernier dossier ouvert » comme dossier
   par défaut des nouveaux documents faute de lire le dossier ouvert dans l'explorateur.
+
+## 2026-12-22 — Connexion automatique des applications (P30, ADR 025) et modifications refusées (P26)
+
+- **Connexion automatique (option A de P1, ADR 025)** : l'assistant demande la portée `*` ; cozy-stack demande alors,
+  une fois, le code à 6 chiffres envoyé par e-mail, sur sa propre page dans le cadre de l'assistant (détectée :
+  l'assistant affiche une explication au-dessus). Avant d'ouvrir une application sans session web dans la partition,
+  ou dans le navigateur, un code de session (`POST /auth/session_code`, jeton de l'appareil) est ajouté à l'adresse ;
+  une fenêtre renvoyée vers la page de connexion (session perdue) reçoit un nouveau code. Codes jamais journalisés ni
+  gardés. Installations antérieures : « Autoriser… » dans Préférences › Compte (même client, la synchro continue :
+  l'ancien jeton reste valable, le service reprend le nouveau à son prochain refus), proposé une fois à la première
+  fenêtre d'application.
+- Constaté sur la stack : le code ouvre une session (303 + cookie `sess-…`, cookie **de session**, sans durée), une
+  seule fois (réutilisé : renvoi vers `/auth/login`) ; le parcours complet marche aussi sans navigateur
+  (`app/tests/e2e/full-account.mjs` : inscription, mot de passe haché comme la page, code lu dans Mailpit, accord).
+- **Modifications refusées (P26)** : liste dans la fenêtre principale (raison en français d'après l'erreur du service,
+  « Réessayer » une ou toutes, « Annuler la modification » si `revertible`), bandeau « Voir les modifications
+  refusées ». `twake-sync` gagne `ops.revert` (l'élément reprend l'état du serveur, la version locale va dans
+  « Récupérés », activité `sync_reverted`, `core/src/revert.rs`) ; `twake-vfs` gagne `ops.retry` et `failed_ops` mais
+  **pas** `ops.revert` (annuler suppose de modifier les fichiers Cloud Files sur le disque : non simulé, le bouton est
+  masqué sous Windows).
+- Tests : unitaires (codes de session, `AutoLogin`, raisons, contrat simulé) ; `bin/e2e app` (assistant avec le code
+  e-mail lu dans Mailpit par un assistant côté hôte, `refused`, `reauth`, `flow`) ; `bin/e2e apps` scénario
+  `autologin` ; `bin/e2e app-real` (câblage des RPC sur le vrai service).
+- Impasse : provoquer un vrai refus sur l'instance `ui` par un nom refusé du serveur (retour à la ligne) : le montage
+  refuse déjà ce nom (`EINVAL`), donc aucun refus possible par là ; l'annulation de chaque type est couverte par les
+  tests de `twake-core`.
+- Ouvert : (1) « Déconnecter cet appareil » envoie `DELETE /auth/login` sans jeton d'application : la plateforme
+  refuse (401, « logout only from client-side apps »), la session web reste dans la liste des connexions du compte
+  jusqu'à expiration (la partition est bien vidée) — antérieur à ce travail ; (2) une création refusée (403, 422) puis « annulée » est recréée dans
+  « Récupérés » sous le même nom : si la cause est le nom, elle peut être refusée de nouveau (le bon geste est alors de
+  la renommer).

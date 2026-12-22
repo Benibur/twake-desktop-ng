@@ -2,7 +2,7 @@
 // and on the "small" dataset of the test stack.
 import type { ActivityEntry, Conflict, PendingOp, SyncStatus } from '../contract';
 
-export const SCENARIOS = ['up_to_date', 'syncing', 'offline', 'conflict', 'error', 'paused', 'starting'] as const;
+export const SCENARIOS = ['up_to_date', 'syncing', 'offline', 'conflict', 'error', 'paused', 'starting', 'refused'] as const;
 export type ScenarioName = (typeof SCENARIOS)[number];
 
 const MB = 1024 * 1024;
@@ -117,6 +117,22 @@ export function buildScenario(name: ScenarioName, now: number): ScenarioData {
         ],
         ops: [op(61, '/Photos/2026/Vacances-2026-0412.mov', { kind: 'download' })], conflicts: [],
       };
+    case 'refused': {
+      // Changes refused for good by the server (P26): read-only shared folder, destination gone, refused name.
+      const ops = [
+        op(81, '/Partagés avec moi/Compta 2027/Budget révisé.xlsx', { state: 'failed', attempts: 1, last_error: 'HTTP 403: {"errors":[{"status":"403","title":"Forbidden"}]}', revertible: true }),
+        op(82, '/Projets/Archives 2025/Compte rendu.md', { kind: 'move', state: 'failed', attempts: 1, last_error: '404: item or destination not found on the server', revertible: true }),
+        op(83, '/Documents/Notes:réunion?.txt', { state: 'failed', attempts: 1, last_error: 'HTTP 422: {"errors":[{"status":"422","title":"Unprocessable Entity","detail":"Invalid file name"}]}', revertible: true }),
+      ];
+      return {
+        status: { ...base, failed_ops: ops.length },
+        activity: [
+          ...ops.map((o, i) => ({ at: min(10 + i), kind: 'sync_error', data: { path: o.item_path ?? '', kind: o.kind, error: o.last_error ?? '' } })),
+          ...okActivity.slice(0, 2),
+        ],
+        ops, conflicts: [],
+      };
+    }
     case 'paused':
       return {
         status: { ...base, state: 'paused', paused: true, pending_ops: 2, paused_until: now + 112 * 60 },

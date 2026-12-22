@@ -10,6 +10,7 @@ import type { Banner } from '../../shared/present';
 import { describeActivity, describeOp, quotaLine, statusView, formatBytes } from '../../shared/present';
 import { BannerBox, Empty, FileBadge, PauseGlyph, PlayGlyph, RowItem, StatusHeader, Wordmark } from '../components';
 import { AppsLauncher } from '../AppsLauncher';
+import { RefusedChanges } from '../RefusedChanges';
 import { LABELS } from '../../shared/trayMenu';
 import { shortcutKeys } from '../../shared/launcher';
 import { twake, useNow, useRpc } from '../hooks';
@@ -44,6 +45,8 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
     else if (id === 'free-space') void twake().action({ type: 'open-prefs', tab: 'cache' });
     else if (id === 'restart-service') void twake().action({ type: 'restart-service' });
     else if (id === 'reconnect') void twake().action({ type: 'logout' });
+    // Changes refused by the server (P26): listed in the main window.
+    else if (id === 'refused') { if (mode === 'main') document.querySelector('[data-testid="refused-changes"]')?.scrollIntoView({ behavior: 'smooth' }); else void twake().action({ type: 'open-main' }); }
   };
   const running = (ops.data ?? []).filter(o => o.state === 'running').map(o => describeOp(o));
   const acts = (activity.data ?? []).map(e => describeActivity(e, now));
@@ -71,6 +74,7 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
       {mode === 'main' && (
         <>
           <LauncherEntry platform={state.platform} />
+          <RefusedChanges state={state} />
           <div className="m-actions" data-testid="main-actions">
             <button onClick={() => void twake().action({ type: 'open-prefs' })}><Icon icon={Gear} size={18} />{LABELS.prefs}</button>
             <button onClick={() => void twake().action({ type: 'open-drive' })}><Icon icon={FolderOpen} size={18} />{LABELS.folders}</button>

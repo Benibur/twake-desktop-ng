@@ -42,7 +42,8 @@ describe('OAuth flow', () => {
     const u = new URL(authorizeUrl('https://ben.twake.app', 'cid', 'st', p.challenge));
     expect(u.pathname).toBe('/auth/authorize');
     expect(Object.fromEntries(u.searchParams)).toMatchObject({ client_id: 'cid', response_type: 'code', state: 'st', redirect_uri: REDIRECT_URI, code_challenge_method: 'S256' });
-    expect(u.searchParams.get('scope')).toContain('io.cozy.files');
+    // Full scope (ADR 025): session codes for the automatic sign-in of the applications.
+    expect(u.searchParams.get('scope')).toBe('*');
   });
   it('parses the callback and checks the state', () => {
     expect(parseCallback('https://ben.twake.app/', 'st')).toBeNull();

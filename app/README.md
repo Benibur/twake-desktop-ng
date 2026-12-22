@@ -15,6 +15,8 @@ de synchronisation (`twake-sync`) par son API locale JSON-RPC et affiche ce qu'i
 | Résolution des conflits (liste, modifié des deux côtés, supprimé sur le serveur) | `src/renderer/views/Conflict.tsx` | `conflit.html` |
 | Lanceur (raccourci global : dossiers, fichiers, applications, commandes) et Préférences › Lanceur | `src/renderer/views/Launcher.tsx`, `LauncherPrefs.tsx`, `src/main/launcher.ts` | `lanceur.html` |
 
+| Modifications refusées par le serveur (P26 : raison en français, « Réessayer », « Annuler la modification ») | `src/renderer/RefusedChanges.tsx` (fenêtre principale) | — |
+
 Captures (Linux, conteneur `tdesk-e2e`) : `screenshots/` (`01-` assistant, `02-` menu, `03-` Activité,
 `04-` panneau, `05-` préférences, `06-` conflits, `07-` avec le vrai `twake-sync`, `08-` éditeur Office,
 `10-` fenêtre principale ; `11-vm-` : paquet installé dans la VM Ubuntu 24.04, fenêtres au premier plan sous GNOME Wayland,
@@ -113,7 +115,16 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
    de session web Twake (« Se souvenir de moi ») est gardé et ouvre ensuite les applications sans seconde connexion ;
    le jeton OAuth de l'appareil ne va jamais dans une page. La redirection vers l'adresse
    de rappel est interceptée (`webRequest.onBeforeRequest`), jamais chargée : pas de serveur local.
-4. `POST /auth/access_token` (code + `code_verifier`). Portée : `io.cozy.files io.cozy.settings:GET io.cozy.apps:GET`.
+4. `POST /auth/access_token` (code + `code_verifier`). Portée : **`*`** (ADR 025, depuis le 2026-12-22 ; avant :
+   `io.cozy.files io.cozy.settings:GET io.cozy.apps:GET`). cozy-stack demande alors, une fois, le **code à 6 chiffres
+   reçu par e-mail** sur sa page d'autorisation ; l'assistant l'explique au-dessus du cadre (étape `email-code`).
+   **Connexion automatique des applications** (`src/main/autologin.ts`) : avant d'ouvrir une application Twake sans
+   session web dans la partition, ou dans le navigateur, `POST /auth/session_code` avec le jeton de l'appareil, puis
+   `https://<application>/?session_code=…` (code à usage unique, jamais journalisé ni gardé). Session perdue (renvoi
+   vers `/auth/login`) : nouveau code, au plus une fois par minute et par fenêtre. Installation antérieure (portée
+   réduite) : Préférences › Compte › « Autoriser… » (même client, la synchro continue), proposé aussi une fois à la
+   première fenêtre d'application. Tests : la page de code est remplie avec le code lu dans Mailpit par un assistant
+   côté hôte (`tests/e2e/mailpit.mjs serve`) ; `tests/e2e/full-account.mjs` fait le même parcours sans navigateur.
 5. Le compte (`instance`, `client_id`, `client_secret`, `registration_access_token`, jetons d'accès et de
    rafraîchissement) est enregistré **dans le coffre du système**, là où le service le lit (ADR 015, schéma dans
    `core/README.md` § « Compte et jetons ») : l'interface lance `twake-sync account save` (JSON sur l'entrée
@@ -303,6 +314,8 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
 | `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error`, `starting` | en-tête, icône, menu |
 | `activity` | `{limit?, after_id?}` | `[{id, at, kind, data}]`, les plus récentes d'abord | onglet « Activité récente », sous-menu |
 | `ops.list` | `{all?}` | `[{id, kind, state, attempts, last_error, not_before, item_path, …}]` | onglet « En attente » |
+| `ops.retry` | `{id?}` | `{retried}` | « Modifications refusées » : « Réessayer » (une, toutes) |
+| `ops.revert` | `{id}` | `{reverted, kind, recovered_path}` ; `-32000` si non annulable, `-32601` sous Windows (`twake-vfs`) | « Annuler la modification » (affiché si `ops.list {all}` donne `revertible: true`) |
 | `conflicts.list` | `{all?}` | `[{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution}]` | onglet « Conflits », dialogue |
 | `conflicts.resolve` | `{id, choice: keep_both \| mine \| server}` | `{resolved}` | dialogue de conflit |
 | `pin` / `unpin` | `{path}` ou `{id}` | `{id, path, pinned}` | assistant (étape 4), Préférences › Hors ligne |

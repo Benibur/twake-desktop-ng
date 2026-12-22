@@ -37,3 +37,11 @@ d'accès Twake : 7 jours) et ne garder qu'un format (architecture § 2.3 : « ja
 - Sans trousseau « login » (connexion automatique), aucune collection par défaut : `account save` demande sa
   création (fenêtre de gnome-keyring). Le service n'utilise jamais la collection « session » (en mémoire).
 - Un seul compte par session utilisateur (multi-comptes : à revoir avec la question ouverte de la maquette).
+
+## Note du 2026-12-22 (ADR 025)
+- La portée du jeton passe à `*` (connexion automatique des applications Twake par codes de session, ADR 025) :
+  le compte du coffre donne désormais accès à tout l'espace. Le schéma ne change pas (`scope` vaut `*`).
+- Réautorisation d'une installation antérieure : même client, nouveaux jetons écrits par `account save` ; le service
+  reprend le jeton du coffre à son prochain refus (règle ci-dessus), l'ancien jeton reste valable entre-temps.
+- Le jeton ne sort toujours pas du processus principal : les pages et le navigateur ne reçoivent qu'un code de session
+  à usage unique.

@@ -107,7 +107,10 @@ export class MockService {
   }
 
   private emit(e: ServiceEvent) { this.subscribers.forEach(cb => cb(e)); }
-  private snapshot(): SyncStatus { return { ...this.status, at: now(), pending_ops: this.ops.length, conflicts: this.openConflicts().length }; }
+  private snapshot(): SyncStatus {
+    const failed = this.ops.filter(o => o.state === 'failed').length;
+    return { ...this.status, at: now(), pending_ops: this.ops.length - failed, conflicts: this.openConflicts().length, failed_ops: failed };
+  }
   private pushStatus() { this.emit({ type: 'status', status: this.snapshot() }); }
   private openConflicts() { return this.conflicts.filter(c => c.state === 'open'); }
 
@@ -129,7 +132,31 @@ export class MockService {
         if (typeof p.after_id === 'number') return this.activity.filter(a => a.id > (p.after_id as number)).slice(0, limit);
         return [...this.activity].reverse().slice(0, limit);
       }
-      case 'ops.list': return this.ops;
+      // Like twake-sync: the pending ops; with `all`, also the ones set aside (refused for good: `failed`).
+      case 'ops.list': return p.all ? this.ops : this.ops.filter(o => o.state !== 'failed');
+      case 'ops.retry': {
+        const ids = this.ops.filter(o => o.state === 'failed' && (p.id === undefined || o.id === p.id)).map(o => o.id);
+        // The mock server accepts them this time: sent at once.
+        for (const id of ids) {
+          const o = this.ops.find(x => x.id === id)!;
+          this.ops = this.ops.filter(x => x !== o);
+          this.addActivity(o.kind === 'upload' ? 'uploaded' : o.kind === 'move' ? 'moved' : 'uploaded', { path: o.item_path ?? '' });
+        }
+        this.pushStatus();
+        return { retried: ids.length };
+      }
+      case 'ops.revert': {
+        if (typeof p.id !== 'number') throw new Fail(RPC_ERRORS.INVALID_PARAMS, 'expected "id"');
+        const o = this.ops.find(x => x.id === p.id);
+        if (!o) throw new Fail(RPC_ERRORS.NOT_FOUND, 'no such op');
+        if (o.state !== 'failed') throw new Fail(RPC_ERRORS.SERVICE, 'op is not failed');
+        this.ops = this.ops.filter(x => x !== o);
+        const name = (o.item_path ?? '').split('/').pop() ?? '';
+        const recovered = o.kind === 'upload' ? `/Récupérés/${name}` : null;
+        this.addActivity('sync_reverted', { path: o.item_path ?? '', kind: o.kind, recovered_path: recovered });
+        this.pushStatus();
+        return { reverted: o.id, kind: o.kind, recovered_path: recovered };
+      }
       case 'conflicts.list': return p.all ? this.conflicts : this.openConflicts();
       case 'conflicts.resolve': {
         const c = this.conflicts.find(x => x.id === p.id);

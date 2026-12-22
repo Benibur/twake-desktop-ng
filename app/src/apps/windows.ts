@@ -14,6 +14,10 @@
 //    after the service has sent the changes made offline).
 //  - Drive window: one style rule hides Drive's own « Installez Twake Drive pour ordinateur » banner (G.5).
 //  - Office documents opened from Drive (`#/onlyoffice/<id>`) open in Twake Desktop NG's editor (src/office).
+//  - Automatic sign-in (ADR 025): without a web session in the partition, the window opens the application with a
+//    fresh single-use session code (`sessionUrl`, minted by the main process with the device token); a session lost
+//    later (expired, ended from the account's settings) sends the page to the space's login page: that redirect is
+//    replaced, once a minute at most, by the application address with a new code. The code is never logged nor kept.
 import { BaseWindow, BrowserWindow, clipboard, Menu, nativeImage, net, session, WebContentsView } from 'electron';
 import { Readable } from 'node:stream';
 import fs from 'node:fs';
@@ -22,7 +26,8 @@ import { DocsIndex, ResponseCache } from './cache';
 import { DriveOffline, fileSource, isWrite, mountFiles, worthKeeping } from './drive-offline';
 import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, WriteAction } from './drive-offline';
 import { APP_PACKAGE_MAX_BYTES, appFilesOf, contentTypeOf } from './prefetch';
-import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, spaceHosts } from './hosts';
+import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, slugOfUrl, spaceHosts } from './hosts';
+import { loginRedirectTarget, stripSessionCode } from '../main/oauth';
 import type { SpaceHosts } from './hosts';
 
 export const APPS_PARTITION = 'persist:twake-apps';
@@ -50,6 +55,9 @@ export interface AppWindowsDeps {
   /** Opens a document in the office editor of Twake Desktop NG. */
   openOffice: (t: { path?: string; id?: string }) => void;
   openExternal: (url: string) => void;
+  /** Automatic sign-in (ADR 025): `url` with a fresh session code, or null when none can be made (narrow token of an
+   *  install made before ADR 025, offline…). Absent: never used. */
+  sessionUrl?: (url: string) => Promise<string | null>;
   openMain: () => void;
   appName: (slug: string) => string;
   icon?: Electron.NativeImage;
@@ -96,6 +104,8 @@ class AppWindow {
   showsNeedsNetwork = false;
   /** Changes were made offline in this window (Drive): at network return, reload once the service has sent them. */
   wroteOffline = false;
+  /** Last time a lost web session was restored with a session code (at most once a minute: no loop). */
+  lastRescue = 0;
   private bandTimer: NodeJS.Timeout | null = null;
 
   constructor(readonly slug: string, readonly home: string, private owner: AppWindows, private d: AppWindowsDeps) {
@@ -124,6 +134,8 @@ class AppWindow {
       this.owner.checkOfficeRoute(this, url);
     });
     wc.on('will-navigate', e => this.owner.guardNavigation(this, e));
+    // Web session lost: the application redirects to the space's login page (ADR 025).
+    wc.on('will-redirect', e => { this.owner.restoreSession(this, e); });
     wc.setWindowOpenHandler(({ url }) => this.owner.windowOpen(this, url));
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
       if (!isMainFrame || code === -3) return; // -3: aborted (replaced by another navigation)
@@ -207,7 +219,7 @@ export class AppWindows {
   private svcOffline = false;
   private netDown = false;
   private probeTimer: NodeJS.Timeout | null = null;
-  readonly stats = { passed: 0, recorded: 0, blocked: 0, local: 0, officeOpened: 0, reloadsAfterReturn: 0 };
+  readonly stats = { passed: 0, recorded: 0, blocked: 0, local: 0, officeOpened: 0, reloadsAfterReturn: 0, sessionsRestored: 0 };
   private installed = false;
 
   constructor(private d: AppWindowsDeps) {
@@ -291,7 +303,7 @@ export class AppWindows {
       const res = await this.passThrough(req);
       this.stats.passed++;
       // Tests: what Drive asks online (the e2e checks which views it reads, and how).
-      if (forDrive && this.d.test) this.d.log('apps-online-request', { method: req.method, host: u.host, path: u.pathname, search: u.search.slice(0, 300), status: res.status, ...(body ? { body: body.slice(0, 2000) } : {}) });
+      if (forDrive && this.d.test) this.d.log('apps-online-request', { method: req.method, host: u.host, path: u.pathname, search: new URL(stripSessionCode(req.url)).search.slice(0, 300), status: res.status, ...(body ? { body: body.slice(0, 2000) } : {}) });
       // Contents of files (downloads, previews) are never copied: they stream to the page untouched (a large video
       // would otherwise be held whole in memory for nothing). JSON answers about files are kept (documents).
       const contents = /^\/files\/downloads?\//.test(u.pathname)
@@ -299,7 +311,7 @@ export class AppWindows {
       if (forDrive && res.status === 200 && !contents && (slug === 'drive' || req.method === 'POST' || worthKeeping(u.pathname) || u.pathname.startsWith('/files/'))) {
         const copy = res.clone();
         void copy.arrayBuffer().then(buf => {
-          this.driveOffline(s!).record({ method: req.method, url: req.url, headers: {}, body }, { status: res.status, headers: res.headers }, Buffer.from(buf));
+          this.driveOffline(s!).record({ method: req.method, url: stripSessionCode(req.url), headers: {}, body }, { status: res.status, headers: res.headers }, Buffer.from(buf));
           this.stats.recorded++;
           if (slug === 'drive' && /javascript/.test(res.headers.get('content-type') ?? '')) this.prefetchReferenced(u.origin, Buffer.from(buf).toString('utf8'));
         }).catch(() => {});
@@ -463,7 +475,7 @@ export class AppWindows {
     wc.setAudioMuted(true);
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     try {
-      await wc.loadURL(home).catch(() => { /* checked below */ });
+      await wc.loadURL(await this.entryUrl(s, home)).catch(() => { /* checked below */ });
       if (!wc.getURL().startsWith(home)) return wc.getURL().includes('/auth/login') ? 'no web session' : 'not loaded';
       await new Promise(r => setTimeout(r, 5000));
       for (const v of ['recent', 'sharings', 'favorites', 'folder']) {
@@ -628,7 +640,7 @@ export class AppWindows {
     const target = url && slugOfHost(s, safeHost(url)) === slug ? url : home;
     const existing = this.wins.get(slug);
     if (existing && !existing.base.isDestroyed()) {
-      if (url) void existing.wc.loadURL(target);
+      if (url) void this.entryUrl(s, target).then(u => existing.wc.loadURL(u)).catch(() => { /* did-fail-load handles it */ });
       if (existing.base.isMinimized()) existing.base.restore();
       existing.base.show(); existing.base.focus();
       return existing.base;
@@ -639,8 +651,42 @@ export class AppWindows {
     w.setBand(this.restingBand(w));
     this.d.log('app-window-open', { slug });
     if (this.offline && slug !== 'drive') w.showNeedsNetwork(false);
-    else void w.wc.loadURL(target).catch(() => { /* did-fail-load handles it */ });
+    else void this.entryUrl(s, target).then(u => w.wc.loadURL(u)).catch(() => { /* did-fail-load handles it */ });
     return w.base;
+  }
+
+  // ------------------------------------------------------------ automatic sign-in (ADR 025)
+  /** Whether the partition holds a web session cookie of the space (`sess-<instance>` on the parent domain in flat
+   *  mode, `cozysessid` otherwise). It may have expired on the server: `restoreSession` handles that case. */
+  async hasWebSession(s: SpaceHosts): Promise<boolean> {
+    const domain = s.rest.replace(/:\d+$/, '');
+    const cookies = await this.ses.cookies.get({ domain }).catch(() => []);
+    return cookies.some(c => c.name.startsWith('sess-') || c.name === 'cozysessid');
+  }
+
+  /** Address to load: `target` itself while a web session exists, otherwise `target` with a fresh session code. */
+  private async entryUrl(s: SpaceHosts, target: string): Promise<string> {
+    if (!this.d.sessionUrl || this.offline || await this.hasWebSession(s)) return target;
+    return (await this.d.sessionUrl(target).catch(() => null)) ?? target;
+  }
+
+  /** A redirect of an application window to the space's login page (web session expired or ended): replaced by the
+   *  application address with a fresh session code, at most once a minute per window (if the code does not open a
+   *  session, the login page shows, as before ADR 025). */
+  restoreSession(w: AppWindow, e: Electron.Event & { url: string }): boolean {
+    const s = this.space();
+    if (!s || !this.d.sessionUrl) return false;
+    const back = loginRedirectTarget(e.url, s.origin, u => !!slugOfUrl(s, u));
+    if (!back || Date.now() - w.lastRescue < 60_000) return false;
+    w.lastRescue = Date.now();
+    e.preventDefault();
+    void (async () => {
+      const signed = await this.d.sessionUrl!(back).catch(() => null);
+      this.stats.sessionsRestored += signed ? 1 : 0;
+      this.d.log(signed ? 'app-session-restored' : 'app-session-not-restored', { slug: w.slug });
+      if (!w.wc.isDestroyed()) void w.wc.loadURL(signed ?? e.url).catch(() => { /* did-fail-load handles it */ });
+    })();
+    return true;
   }
 
   forget(w: AppWindow) { if (this.wins.get(w.slug) === w) this.wins.delete(w.slug); }
@@ -652,6 +698,8 @@ export class AppWindows {
     if (!s) { e.preventDefault(); return; }
     // Leaving the "needs the network" page (Réessayer / Ouvrir Twake Drive).
     if (w.showsNeedsNetwork) w.showsNeedsNetwork = false;
+    // The page itself sends the user to the login page (401 of its own token): same as a redirect (ADR 025).
+    if (this.restoreSession(w, e)) return;
     // A foreign login page reached by a redirect of the space (OIDC): its own navigations stay in the window.
     const current = w.wc.getURL();
     if (/^https:/.test(current) && slugOfHost(s, safeHost(current)) === null && /^https:/.test(e.url)) return;
@@ -732,6 +780,25 @@ export class AppWindows {
       exec: (slug: string, js: string) => this.wins.get(slug)?.wc.executeJavaScript(js, true),
       capture: async (slug: string) => (await this.wins.get(slug)?.wc.capturePage())?.toPNG().toString('base64'),
       cookies: async () => (await this.ses.cookies.get({})).map(c => ({ name: c.name, domain: c.domain, httpOnly: c.httpOnly, session: c.session })),
+      // Automatic sign-in (ADR 025): web session of the partition removed (as on a new computer), or ended on the server
+      // while its cookie stays (expired session, ended from the account's settings).
+      hasWebSession: async () => { const s = this.space(); return !!s && this.hasWebSession(s); },
+      clearCookies: async () => { await this.ses.clearStorageData({ storages: ['cookies'] }); return true; },
+      expireSession: async (slug: string) => {
+        const s = this.space(), w = this.wins.get(slug);
+        if (!s || !w) return { status: 0, kept: 0 };
+        const kept = (await this.ses.cookies.get({ domain: s.rest.replace(/:\d+$/, '') })).filter(c => c.name.startsWith('sess-'));
+        // DELETE /auth/login needs the application token of a page (cozy-stack: logout only from client-side apps).
+        const status = await w.wc.executeJavaScript(`(async () => {
+          const el = document.querySelector('[data-cozy]'); const d = el ? JSON.parse(el.dataset.cozy) : {};
+          const r = await fetch(${JSON.stringify(s.origin)} + '/auth/login', { method: 'DELETE', credentials: 'include', headers: { Authorization: 'Bearer ' + (d.token || '') } });
+          return r.status; })()`, true).catch(() => -1) as number;
+        for (const c of kept) {
+          await this.ses.cookies.set({ url: `https://${c.domain!.replace(/^\./, '')}/`, name: c.name, value: c.value, domain: c.domain, path: c.path,
+            secure: c.secure, httpOnly: c.httpOnly, sameSite: c.sameSite, expirationDate: c.expirationDate });
+        }
+        return { status, kept: kept.length };
+      },
       setNetDown: (v: boolean) => this.setNetDown(v),
       /** Real mouse clicks / keys in the page (sendInputEvent), page coordinates. */
       click: async (slug: string, x: number, y: number, clickCount = 1) => {

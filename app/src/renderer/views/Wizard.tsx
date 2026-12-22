@@ -1,5 +1,7 @@
 // First-run wizard: address of the Twake space -> OAuth authorization (embedded view) -> location
 // -> offline choices -> done. Texts from maquette/connexion.html.
+// `?mode=reauth` (window argument): new authorization of the connected device with the full scope, for the automatic
+// sign-in of the Twake applications (ADR 025); the sync goes on meanwhile.
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon, Lock, Check, WarningCircle, CheckCircle, Warning } from '@linagora/twake-icons';
 import Button from 'cozy-ui/transpiled/react/Buttons';
@@ -7,7 +9,7 @@ import TextField from 'cozy-ui/transpiled/react/TextField';
 import Switch from 'cozy-ui/transpiled/react/Switch';
 import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import Spinner from 'cozy-ui/transpiled/react/Spinner';
-import type { Account, SystemChecks, UiState } from '../../shared/ipc';
+import type { Account, SystemChecks, UiState, WizardStage } from '../../shared/ipc';
 import type { TreeNode } from '../../service/contract';
 import { formatBytes } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
@@ -19,6 +21,40 @@ const STEPS = ['Votre compte', 'Autorisation', 'Emplacement', 'Hors ligne', 'C\'
 const TEST_ACCOUNTS = ['alice', 'bob', 'claire', 'ui'].map(n => `${n}.cozy.tdesk.dev.sonadresse.com`);
 
 export function Wizard({ state }: { state: UiState }) {
+  if (state.args.mode === 'reauth' && state.config.account) return <Reauthorize state={state} />;
+  return <FirstRun state={state} />;
+}
+
+/** Re-authorization from Preferences › Compte (or the offer at the first application window): only the authorization
+ *  step, on the connected space, then a confirmation. */
+function Reauthorize({ state }: { state: UiState }) {
+  const acc = state.config.account!;
+  const [done, setDone] = useState(false);
+  return (
+    <div className="wiz" data-testid="view-wizard" data-mode="reauth" data-step={done ? 2 : 1}>
+      <aside className="wiz-side">
+        <Wordmark size={30} />
+        {['Autorisation', 'C\'est prêt'].map((s, i) => (
+          <div key={s} className={`wiz-step${(done ? 1 : 0) === i ? ' cur' : ''}${done && i === 0 ? ' done' : ''}`}><i>{done && i === 0 ? <Icon icon={Check} size={10} /> : i + 1}</i>{s}</div>
+        ))}
+        <div style={{ marginTop: 'auto', fontSize: 11.5, opacity: 0.75 }}>Version {state.appVersion}</div>
+      </aside>
+      {!done ? (
+        <AuthStep instance={{ url: acc.url, name: acc.name }} hostname={state.hostname} reauth
+          onBack={() => { void twake().wizard.cancelAuth(); void twake().action({ type: 'close' }); }} onDone={() => setDone(true)} />
+      ) : (
+        <section className="wiz-main" style={{ alignItems: 'center', textAlign: 'center', justifyContent: 'center' }} data-testid="reauth-done">
+          <span className="done-ico"><Icon icon={Check} size={34} /></span>
+          <h2>Vos applications Twake s'ouvrent sans reconnexion</h2>
+          <p className="muted" style={{ maxWidth: 440 }}>Twake Desktop NG ouvre désormais vos applications Twake déjà connectées, dans ses fenêtres et dans votre navigateur. La synchronisation n'a pas été interrompue.</p>
+          <Button label="Fermer" onClick={() => void twake().action({ type: 'close' })} data-testid="reauth-close" />
+        </section>
+      )}
+    </div>
+  );
+}
+
+function FirstRun({ state }: { state: UiState }) {
   const [step, setStep] = useState(state.config.account ? 3 : 1);
   const [address, setAddress] = useState(state.config.account?.url.replace(/^https:\/\//, '') ?? '');
   const [addrError, setAddrError] = useState<string | null>(null);
@@ -160,10 +196,11 @@ export function Wizard({ state }: { state: UiState }) {
   );
 }
 
-function AuthStep({ instance, hostname, onBack, onDone }: { instance: { url: string; name?: string }; hostname: string; onBack: () => void; onDone: (a: Account) => void }) {
+function AuthStep({ instance, hostname, onBack, onDone, reauth = false }: { instance: { url: string; name?: string }; hostname: string; onBack: () => void; onDone: (a: Account) => void; reauth?: boolean }) {
   const frame = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState(`${instance.url}/auth/authorize?client_id=…`);
   const [error, setError] = useState<string | null>(null);
+  const [stage, setStage] = useState<WizardStage | null>(null);
   const [attempt, setAttempt] = useState(0);
   const bounds = () => {
     const r = frame.current!.getBoundingClientRect();
@@ -171,20 +208,31 @@ function AuthStep({ instance, hostname, onBack, onDone }: { instance: { url: str
   };
   useEffect(() => twake().wizard.onEvent(ev => {
     if (ev.type === 'auth-url') setUrl(ev.url);
+    else if (ev.type === 'auth-stage') setStage(ev.stage);
     else if (ev.type === 'auth-done') onDone(ev.account);
     else if (ev.type === 'auth-error') setError(ev.message);
   }), [onDone]);
   useLayoutEffect(() => {
     setError(null);
-    void twake().wizard.startAuth(instance.url, bounds());
+    void twake().wizard.startAuth(instance.url, bounds(), reauth);
     const ro = new ResizeObserver(() => void twake().wizard.setAuthBounds(bounds()));
     ro.observe(frame.current!);
     return () => ro.disconnect();
   }, [instance.url, attempt]);
+  // The e-mail code hint moves the frame down: the embedded view follows (the observer only sees size changes).
+  useLayoutEffect(() => { if (frame.current) void twake().wizard.setAuthBounds(bounds()); }, [stage]);
   return (
-    <section className="wiz-main" data-testid="auth-step">
-      <h2>Autorisez Twake Desktop NG</h2>
-      <p className="muted">La connexion se fait sur votre espace Twake : l'application ne voit jamais votre mot de passe. L'appareil apparaîtra sous le nom « Twake Desktop NG ({hostname}) ».</p>
+    <section className="wiz-main" data-testid="auth-step" data-stage={stage ?? ''}>
+      <h2>{reauth ? 'Ouvrir vos applications Twake sans vous reconnecter' : 'Autorisez Twake Desktop NG'}</h2>
+      {reauth
+        ? <p className="muted">Autorisez une fois de plus cet appareil sur votre espace Twake : ses applications s'ouvriront ensuite déjà connectées, dans Twake Desktop NG et dans votre navigateur. La synchronisation continue pendant ce temps.</p>
+        : <p className="muted">La connexion se fait sur votre espace Twake : l'application ne voit jamais votre mot de passe. L'appareil apparaîtra sous le nom « Twake Desktop NG ({hostname}) ».</p>}
+      {stage === 'email-code' && (
+        <div className="card small row" style={{ alignItems: 'flex-start' }} data-testid="auth-email-code-hint">
+          <Icon icon={Lock} size={14} />
+          <span>Saisissez ci-dessous le <b>code à 6 chiffres</b> reçu par e-mail. Demandé une seule fois, il permet d'ouvrir vos applications Twake sans nouvelle connexion.</span>
+        </div>
+      )}
       <div className="oauth">
         <div className="oauth-bar"><Icon icon={Lock} size={12} /><span data-testid="auth-url">{url}</span></div>
         <div className="oauth-frame" ref={frame}>
@@ -193,7 +241,7 @@ function AuthStep({ instance, hostname, onBack, onDone }: { instance: { url: str
             : <Spinner size="xlarge" />}
         </div>
       </div>
-      <p className="small muted">Si vous n'êtes pas connecté à votre espace Twake, son écran de connexion (mot de passe, double authentification) s'affiche d'abord dans ce cadre.</p>
+      <p className="small muted">Si vous n'êtes pas connecté à votre espace Twake, son écran de connexion (mot de passe, double authentification) s'affiche d'abord dans ce cadre, puis la vérification par un code reçu par e-mail.</p>
       <div className="wiz-foot"><Button variant="secondary" label="Retour" onClick={onBack} /></div>
     </section>
   );

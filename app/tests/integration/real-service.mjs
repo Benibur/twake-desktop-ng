@@ -104,6 +104,19 @@ const shot = async (view, file) => {
 };
 const pageOf = async view => { let p; await waitFor(() => (p = app.windows().find(w => w.url().includes(`view=${view}`)))); await p.waitForLoadState('domcontentloaded'); return p; };
 const menu = () => JSON.parse(sh('python3', ['tests/e2e/dbusmenu.py', 'layout']));
+
+/** « Modifications refusées » (P26), wiring of the real service's RPCs (a refusal cannot be provoked on instance ui:
+ *  the mount itself refuses the names the server would refuse; the revert of each kind is covered by twake-core's
+ *  tests, the screen by the e2e against the mock). */
+async function refusedOnRealService() {
+  const call = (m, prm) => { const r = spawnSync('twake-sync', [...D, 'rpc', m, ...(prm ? [JSON.stringify(prm)] : [])], { encoding: 'utf8' }); return JSON.parse(r.stdout); };
+  check('status.failed_ops (vrai service)', call('status').result.failed_ops === 0);
+  check('ops.retry (vrai service) : rien à renvoyer', call('ops.retry').result?.retried === 0, JSON.stringify(call('ops.retry')));
+  const r = call('ops.revert', { id: 999999 });
+  check('ops.revert sur une opération inconnue : -32004 (méthode présente)', r.error?.code === -32004, JSON.stringify(r.error));
+  const m = call('ops.revert', {});
+  check('ops.revert sans id : -32602', m.error?.code === -32602, JSON.stringify(m.error));
+}
 try {
   const a = await pageOf('activity');
   await a.getByTestId('status-title').filter({ hasText: 'Votre Drive est à jour' }).waitFor({ timeout: 15000 });
@@ -130,6 +143,7 @@ try {
   const msg = await p.getByTestId('cache-msg').textContent();
   check('Préférences › Cache : curseur → settings.set réel', msg.startsWith('Taille maximale du cache'), msg);
   await shot('preferences', '07-service-reel-preferences-cache.png');
+  await refusedOnRealService();
 } catch (e) {
   check('Interface sur le vrai service : déroulé', false, String(e.message || e).split('\n')[0]);
 } finally {

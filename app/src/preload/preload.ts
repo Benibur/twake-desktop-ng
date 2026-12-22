@@ -41,7 +41,7 @@ const bridge: TwakeBridge = {
   },
   wizard: {
     checkAddress: a => ipcRenderer.invoke(IPC.wizCheck, a),
-    startAuth: (url, b) => ipcRenderer.invoke(IPC.wizStartAuth, url, b),
+    startAuth: (url, b, reauth) => ipcRenderer.invoke(IPC.wizStartAuth, url, b, !!reauth),
     setAuthBounds: b => ipcRenderer.invoke(IPC.wizBounds, b),
     cancelAuth: () => ipcRenderer.invoke(IPC.wizCancel),
     systemChecks: () => ipcRenderer.invoke(IPC.wizChecks),
