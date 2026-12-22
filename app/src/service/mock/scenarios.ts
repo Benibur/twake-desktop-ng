@@ -12,14 +12,14 @@ export interface FolderSeed { name: string; size: number; children?: FolderSeed[
 
 /** Drive tree (folders with sizes) used by tree.list and the pinning screens. */
 export const TREE: FolderSeed[] = [
-  { name: 'Administratif', size: 1.2 * GB, files: [{ name: 'Facture-2026-11.pdf', size: 210 * 1024 }] },
-  { name: 'Documents', size: 3.4 * GB, files: [{ name: 'Rapport annuel 2025.pdf', size: 48 * MB }] },
+  { name: 'Administratif', size: 1.2 * GB, files: [{ name: 'Facture-2026-11.pdf', size: 210 * 1024 }, { name: 'Budget prévisionnel signé.pdf', size: 320 * 1024 }, { name: 'Plan de communication.pdf', size: 1.4 * MB }] },
+  { name: 'Documents', size: 3.4 * GB, files: [{ name: 'Rapport annuel 2025.pdf', size: 48 * MB }, { name: 'Revue budgétaire T3.pptx', size: 2.1 * MB }, { name: 'Été 2026 — notes.md', size: 4 * 1024 }] },
   { name: 'Photos', size: 38.9 * GB, children: [{ name: '2026', size: 38.9 * GB }] },
   {
     name: 'Projets', size: 4.1 * GB, children: [
       { name: 'Lancement 2027', size: 620 * MB, files: [
         { name: 'Plan de lancement.docx', size: 84 * 1024 }, { name: 'Budget 2027.xlsx', size: 51 * 1024 },
-        { name: 'Présentation comité.pptx', size: 7.8 * MB }] },
+        { name: 'Présentation comité.pptx', size: 7.8 * MB }, { name: 'Rétroplanning.xlsx', size: 38 * 1024 }, { name: 'Consignes.md', size: 2 * 1024 }] },
       { name: 'Archives', size: 3.5 * GB },
     ],
   },
