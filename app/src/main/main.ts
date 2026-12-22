@@ -335,9 +335,18 @@ function present(w: BrowserWindow) {
   }
 }
 
-/** Main window ("Ouvrir Twake Desktop", launcher icon, second launch); the wizard while not connected. */
+/** Main window ("Ouvrir Twake Desktop": sync state, activity, preferences); the wizard while not connected. */
 function openMain(): BrowserWindow {
   return openView(config.get().account ? 'main' : 'wizard');
+}
+
+/** « Accueil » of Twake Desktop NG (P37): the Home application of the space in its window, opened signed in (session
+ *  codes, ADR 025), read-only offline from its kept copies. "Ouvrir Twake" in the tray menu, activation of the app
+ *  (start by the user, second launch without arguments, dock click on macOS). The wizard while not connected. */
+function openHome(): void {
+  if (!config.get().account || !appWindows) { openView(config.get().account ? 'main' : 'wizard'); return; }
+  log('open-home');
+  openApp('home');
 }
 
 function positionPanel(w: BrowserWindow) {
@@ -408,7 +417,9 @@ function togglePanel() {
 async function trayAction(a: TrayAction) {
   log('tray-action', { action: a });
   switch (a) {
+    case 'home': return openHome();
     case 'main': return openMain();
+    case 'search': return launcher?.show('tray');
     case 'open-drive': return uiAction({ type: 'open-drive' });
     case 'apps': return uiAction({ type: 'apps' });
     case 'activity': return openView('activity');
@@ -530,14 +541,16 @@ async function logout() {
     catch (e) { log('oauth-revoke-failed', { error: String(e) }); }
   }
   await secrets.clear().catch(e => log('secrets-error', { error: String(e) }));
-  // Web session of the application windows (kept since the wizard, ADR 018): ended and emptied.
-  await appWindows?.signOut().catch(e => log('apps-signout-error', { error: String(e) }));
+  // Web session of the application windows (kept since the wizard, ADR 018): ended on the server with the application
+  // token of a Twake page (P47), then the partition is emptied.
+  const webSession = await appWindows?.signOut().catch(e => { log('apps-signout-error', { error: String(e) }); return 'error'; });
   appsCache = undefined;
   fs.rmSync(APPS_LIST_FILE, { force: true });
   config.set({ account: null });
   for (const [v, w] of windows) if (v !== 'wizard') w.close();
   updateTray();
   openView('wizard');
+  return { webSession };
 }
 
 // ---------------------------------------------------------------- OAuth (wizard step 2)
@@ -701,6 +714,7 @@ function registerIpc() {
     const targets = c.offlineMode === 'keep_all' ? ['/'] : c.pinned;
     for (const p of targets) await client.call('pin', { path: p }).catch(e => log('rpc-error', { method: 'pin', path: p, error: String(e) }));
     log('wizard-finished', { offlineMode: c.offlineMode, pinned: targets });
+    void offerGnomeShortcut('wizard'); // GNOME under Wayland: the launcher's shortcut (P42)
     updateTray();
   });
 }
@@ -798,17 +812,23 @@ function startLauncher() {
     mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint,
     openFolder, openOffice, openUrl: u => void openUrl(u), openApp: (slug, url) => appWindows?.open(slug, url),
     openView: (v, args) => void openView(v, args), uiAction: a => uiAction(a), appUrl, launchCommand,
-    templates: path.join(__dirname, '..', 'templates'),
+    templates: path.join(__dirname, '..', 'templates'), icon: nativeImage.createFromBuffer(iconPng(64)),
   });
   launcher.register();
-  void launcher.applyShortcut();
+  // GNOME under Wayland (P42): an install made before gets the offer of the GNOME shortcut once, at its first start
+  // (a new install gets it at the end of the wizard).
+  void launcher.applyShortcut().then(() => { if (config.get().account) void offerGnomeShortcut('start'); });
   // Created hidden once the app is up (a renderer kept ready: shown in a few milliseconds).
   if (LAUNCHER_ARG || TEST) launcher.create(); else setTimeout(() => launcher?.create(), 3000).unref();
+}
+async function offerGnomeShortcut(reason: 'wizard' | 'start') {
+  const result = await launcher?.offerGnome(reason).catch(e => `error: ${String(e)}`);
+  log('launcher-gnome-offer', { reason, result });
 }
 
 // ---------------------------------------------------------------- lifecycle
 if (SINGLE_INSTANCE && !RELAUNCH_X11 && !app.requestSingleInstanceLock()) app.quit();
-// Launching the app again (app grid, dock, file manager) brings the main window to the front.
+// Launching the app again (app grid, dock, file manager) opens the « Accueil » (Home window, P37).
 app.on('second-instance', (_e, args) => {
   if (args.includes('--launcher')) { log('second-instance', { launcher: true }); return void launcher?.toggle('cli'); }
   const files = filesToOpen(args.slice(1));
@@ -818,7 +838,15 @@ app.on('second-instance', (_e, args) => {
   const open = args.find(a => a.startsWith('--open='))?.slice('--open='.length);
   log('second-instance', open ? { open } : {});
   if (open && Object.hasOwn(SIZES, open)) return void openView(open as ViewName);
-  openMain();
+  openHome();
+});
+// macOS: click on the Dock icon (also when windows are open: the Home window comes to the front). macOS also sends
+// 'activate' at launch: ignored for a moment after the start (a session autostart with --hidden opens nothing).
+let readyAt = 0;
+app.on('activate', () => {
+  if (!readyAt || Date.now() - readyAt < 3000 || RELAUNCH_X11) return;
+  log('activate');
+  openHome();
 });
 app.on('window-all-closed', () => { /* keep running in the tray */ });
 // SIGTERM (end of the session, systemctl, pkill) and Ctrl+C: quit like "Quitter" does. Electron's own handling
@@ -829,6 +857,7 @@ if (process.platform !== 'win32' && !RELAUNCH_X11) {
 
 app.whenReady().then(async () => {
   if (RELAUNCH_X11) return; // this process is exiting (see RELAUNCH_X11)
+  readyAt = Date.now();
   log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE, trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED });
   registerIpc();
   await refreshOfficeAccount();
@@ -873,7 +902,7 @@ app.whenReady().then(async () => {
   else if (!acc) openView('wizard');
   else if (openedFiles.length) { /* "Ouvrir avec Twake Desktop NG": only the editor */ }
   else if (LAUNCHER_ARG) launcher!.show('cli');
-  else if (!argv.includes('--hidden') && !TEST) openMain(); // started by the user (not the session autostart)
+  else if (!argv.includes('--hidden') && !TEST) openHome(); // started by the user (not the session autostart): « Accueil »
   else if (process.platform === 'linux' && !(await hasTrayHost())) {
     // Pure GNOME without the AppIndicator extension: no tray icon, show the main window anyway.
     openMain();
@@ -918,6 +947,9 @@ app.whenReady().then(async () => {
       office: office?.testHooks(),
       apps: appWindows?.testHooks(),
       openApp: (slug: string, url?: string) => { openApp(slug, url); return true; },
+      // « Accueil » (P37) and « Déconnecter cet appareil » (P47: how the web session was ended).
+      openHome: () => { openHome(); return true; },
+      logout: () => logout(),
       // Automatic sign-in (ADR 025): state, addresses given to the simulated browser, open an address "in the browser".
       autoLogin: () => autoLogin.refresh(),
       externalOpened: () => [...testExternal],
