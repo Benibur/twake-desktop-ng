@@ -142,52 +142,79 @@ describe('service lifecycle', () => {
     // Stand-in service: records its arguments, then waits for SIGTERM.
     fs.writeFileSync(bin, `#!/bin/sh\necho "$@" >> "${dir}/args"\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
     const m = new ServiceManager({ bin, userData: path.join(dir, 'ud'), mode: 'spawn', home: dir });
+    // Wait for each service to run its first line before stopping it (a service killed earlier leaves no trace).
+    const lines = () => { try { return fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
+    const started = async (n: number) => {
+      for (let t = Date.now(); lines().length < n;) {
+        if (Date.now() - t > 10_000) throw new Error(`service #${n} never started: args=${JSON.stringify(lines())}`);
+        await new Promise(r => setTimeout(r, 20));
+      }
+    };
     await m.install(path.join(dir, 'Twake Drive'));
+    await started(1);
     expect(fs.existsSync(path.join(dir, 'Twake Drive'))).toBe(true);
     expect(await m.state()).toMatch(/^running/);
     const pid1 = Number(fs.readFileSync(m.pidFile, 'utf8'));
     await m.restart(path.join(dir, 'Twake Drive'));
+    await started(2);
     const pid2 = Number(fs.readFileSync(m.pidFile, 'utf8'));
     expect(pid2).not.toBe(pid1);
     expect(() => process.kill(pid1, 0)).toThrow();
     await m.uninstall();
     expect(await m.state()).toBe('inactive');
-    await new Promise(r => setTimeout(r, 200));
-    expect(fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n')[0]).toBe(`mount ${dir}/Twake Drive`);
+    expect(lines()).toEqual([`mount ${dir}/Twake Drive`, `mount ${dir}/Twake Drive`]);
     fs.rmSync(dir, { recursive: true });
   }, 20_000);
 });
 
 describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
-  // retry: on GitHub runners the third fake service sometimes never starts (exec of a just-rewritten script while
-  // parallel test workers fork); the behaviour itself is also covered by the e2e flow (same pid after relaunch).
-  it('relaunching the app keeps the service; another mount point or an updated binary restarts it', { retry: 2, timeout: 20_000 }, async () => {
+  // Each fake service appends its arguments once its shell runs. A service stopped before that line ran leaves no
+  // trace (cause of the former flakiness on GitHub runners: the third service was SIGTERMed by uninstall() before
+  // /bin/sh had executed its first line). So every step waits for the service it started to report in.
+  it('relaunching the app keeps the service; another mount point or an updated binary restarts it', { timeout: 20_000 }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-keep-'));
     const bin = path.join(dir, 'twake-sync');
-    const script = `#!/bin/sh\necho "$@" >> "${dir}/args"\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`;
+    const argsFile = path.join(dir, 'args');
+    const script = `#!/bin/sh\necho "$@" >> "${argsFile}"\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`;
     fs.writeFileSync(bin, script, { mode: 0o755 });
     const opts = { bin, userData: path.join(dir, 'ud'), mode: 'spawn' as const, home: dir };
+    const readArgs = () => { try { return fs.readFileSync(argsFile, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
+    const diag = () => {
+      const read = (f: string) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return String(e); } };
+      return `args=${JSON.stringify(readArgs())} pid=${read(path.join(dir, 'ud', 'run', 'twake-sync.pid'))} `
+        + `spawn=${read(path.join(dir, 'ud', 'run', 'twake-sync.spawn.json'))} log=${read(path.join(dir, 'ud', 'logs', 'twake-sync.log'))}`;
+    };
+    /** Waits until `n` services have started (state, not a fixed delay); diagnostics on timeout. */
+    const started = async (n: number) => {
+      for (let t = Date.now(); readArgs().length < n;) {
+        if (Date.now() - t > 10_000) throw new Error(`service #${n} never started: ${diag()}`);
+        await new Promise(r => setTimeout(r, 20));
+      }
+    };
+    const pidOf = (m: ServiceManager) => Number(fs.readFileSync(m.pidFile, 'utf8'));
     const mp = path.join(dir, 'Twake Drive');
-    await new ServiceManager(opts).install(mp);
-    const pid1 = Number(fs.readFileSync(path.join(dir, 'ud', 'run', 'twake-sync.pid'), 'utf8'));
+    const m1 = new ServiceManager(opts);
+    await m1.install(mp);
+    await started(1);
+    const pid1 = pidOf(m1);
     // A new app process (new manager) on the same mount point: same service.
     const m2 = new ServiceManager(opts);
     await m2.install(mp);
-    expect(Number(fs.readFileSync(m2.pidFile, 'utf8'))).toBe(pid1);
+    expect(pidOf(m2)).toBe(pid1);
     expect(() => process.kill(pid1, 0)).not.toThrow();
-    // Another mount point: restarted.
+    // Another mount point: restarted (stopSpawned() returns once the old process is gone and reaped).
     const mp2 = path.join(dir, 'Autre');
     await new ServiceManager(opts).install(mp2);
-    const pid2 = Number(fs.readFileSync(m2.pidFile, 'utf8'));
+    await started(2);
+    const pid2 = pidOf(m2);
     expect(pid2).not.toBe(pid1);
-    await new Promise(r => setTimeout(r, 200));
     expect(() => process.kill(pid1, 0)).toThrow();
-    // Binary replaced (package update): restarted.
+    // Binary replaced (package update: new file, different size): restarted.
     fs.rmSync(bin);
     fs.writeFileSync(bin, script + '# v2\n', { mode: 0o755 });
-    await new Promise(r => setTimeout(r, 300));
     await new ServiceManager(opts).install(mp2);
-    const pid3 = Number(fs.readFileSync(m2.pidFile, 'utf8'));
+    await started(3);
+    const pid3 = pidOf(m2);
     expect(pid3).not.toBe(pid2);
     // Pid file naming an unrelated live process (pid reuse): not kept, a service is started.
     fs.writeFileSync(m2.pidFile, String(process.pid));
@@ -198,11 +225,7 @@ describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
     fs.writeFileSync(m2.spawnInfoFile, JSON.stringify(info));
     await new ServiceManager(opts).uninstall();
     expect(() => process.kill(pid3, 0)).toThrow();
-    // Each fake service appends its arguments once started: wait for the last one (slow CI runners).
-    const readArgs = () => fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n');
-    for (let i = 0; i < 50 && readArgs().length < 3; i++) await new Promise(r => setTimeout(r, 100));
-    const lines = readArgs();
-    expect(lines).toEqual([`mount ${mp}`, `mount ${mp2}`, `mount ${mp2}`]);
+    expect(readArgs(), diag()).toEqual([`mount ${mp}`, `mount ${mp2}`, `mount ${mp2}`]);
     fs.rmSync(dir, { recursive: true });
   });
 });
