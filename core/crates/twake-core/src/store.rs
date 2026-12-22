@@ -32,7 +32,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -166,6 +166,35 @@ CREATE TABLE IF NOT EXISTS deferred_deletes (
   seq   TEXT NOT NULL,
   PRIMARY KEY (id, feed)
 );
+-- Server documents of other doctypes kept locally (schema v7, `mirror.rs`): whole JSON as the
+-- source gave it (JSON:API object of a listing route, CouchDB document of a changes feed).
+CREATE TABLE IF NOT EXISTS mirror_docs (
+  doctype    TEXT NOT NULL,
+  id         TEXT NOT NULL,
+  rev        TEXT NOT NULL,
+  doc        TEXT NOT NULL,
+  updated_at REAL NOT NULL,
+  PRIMARY KEY (doctype, id)
+);
+CREATE TABLE IF NOT EXISTS mirror_state (
+  doctype   TEXT PRIMARY KEY,
+  seq       TEXT NOT NULL DEFAULT '',       -- position in the changes feed ('' for a listing)
+  synced_at REAL,                           -- last successful refresh
+  status    TEXT NOT NULL,                  -- ok | forbidden | error
+  error     TEXT
+);
+-- The useful columns of the sharings (P6 b): who shares what with whom, with which rights.
+CREATE VIEW IF NOT EXISTS sharings AS SELECT
+  id AS sharing_id, rev,
+  json_extract(doc, '$.attributes.description') AS description,
+  coalesce(json_extract(doc, '$.attributes.owner'), 0) AS owner,
+  coalesce(json_extract(doc, '$.attributes.drive'), 0) AS drive,
+  coalesce(json_extract(doc, '$.attributes.active'), 0) AS active,              -- omitted when false
+  json_extract(doc, '$.attributes.rules[0].values[0]') AS root_id,
+  json_extract(doc, '$.attributes.app_slug') AS app_slug,
+  json_extract(doc, '$.attributes.members') AS members,
+  json_extract(doc, '$.attributes.rules') AS rules
+  FROM mirror_docs WHERE doctype = 'io.cozy.sharings';
 "#;
 
 /// Indexes on the visible state (created after the v3 columns exist).
@@ -2506,6 +2535,45 @@ impl Store {
             [],
         )?;
         Ok(())
+    }
+
+    /// A shared drive just turned read-only for us (seen in the sharings, before any write
+    /// was refused, P35 + P6 b): its pending changes are held as refused right away (kept,
+    /// tried again every 10 min or as soon as it is writable again) instead of being sent to
+    /// a certain 403. Deletions stay queued (a refused deletion brings the item back, see
+    /// `ops::on_forbidden`). Returns (changes held, first refusal of this drive: alert).
+    pub fn refuse_pending_of_drive(&self, sharing_id: &str, until: f64) -> Result<(usize, bool)> {
+        let ids: Vec<i64> = {
+            let mut st = self.conn.prepare(
+                "SELECT o.id FROM ops o JOIN nodes n ON n.ino = o.ino WHERE o.state = 'pending' \
+                 AND o.kind != 'trash' AND n.feed = ?1 ORDER BY o.id",
+            )?;
+            st.query_map(params![crate::drive_feed(sharing_id)], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut first = false;
+        for id in &ids {
+            first |= self.refuse_op(
+                *id,
+                sharing_id,
+                "read-only: the shared drive no longer accepts our changes",
+                until,
+            )?;
+        }
+        Ok((ids.len(), first))
+    }
+
+    /// Pending changes outside the given feeds (`drive:<id>`): (pending, retrying after a
+    /// server error). A drive that cannot be read does not make the rest look stuck (P49).
+    pub fn pending_ops_outside(&self, feeds: &[String]) -> Result<(u64, u64)> {
+        let list = serde_json::to_string(feeds)?;
+        Ok(self.conn.query_row(
+            "SELECT count(*), coalesce(sum(o.attempts > 0 AND o.not_before > ?2 AND o.last_error LIKE ?3), 0) \
+             FROM ops o LEFT JOIN nodes n ON n.ino = o.ino WHERE o.state = 'pending' \
+             AND coalesce(n.feed, '') NOT IN (SELECT value FROM json_each(?1))",
+            params![list, now_f(), "%(server unavailable, retried later)%"],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+        )?)
     }
 
     /// Local `chmod` of a file: records the wanted executable bit and queues a `meta` op

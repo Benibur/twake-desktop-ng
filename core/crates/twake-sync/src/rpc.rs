@@ -190,7 +190,8 @@ fn stream_events(
             st["offline"],
             st["paused"],
             st["transfer"],
-            st["error_kind"]
+            st["error_kind"],
+            st["warning_kind"]
         ])
         .to_string();
         if key != last_status {
@@ -662,6 +663,28 @@ fn dispatch(
             shared.wake(Wake::Api);
             json!({"cancelled": changes, "recovered": recovered})
         }
+        // Sharings kept locally (P6 b): Drive's « Partagés avec moi / par moi » offline.
+        "sharings.list" => {
+            let filter: twake_core::sharings::Filter = params["filter"]
+                .as_str()
+                .unwrap_or("all")
+                .parse()
+                .map_err(|e: twake_core::Error| err(-32602, e.to_string()))?;
+            let st = twake_core::mirror::state(store, twake_core::mirror::SHARINGS)?;
+            json!({"sharings": twake_core::sharings::list(store, filter)?,
+                "synced_at": st.as_ref().and_then(|s| s.synced_at),
+                "status": st.as_ref().map_or("never", |s| s.status.as_str())})
+        }
+        "sharings.get" => {
+            let id = params["id"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"id\""))?;
+            match twake_core::sharings::get(store, id)? {
+                Some(s) => json!({"sharing": s}),
+                None => return Err(err(-32004, format!("unknown sharing {id}"))),
+            }
+        }
+        "mirror.status" => json!(twake_core::mirror::states(store)?),
         "conflicts.list" => conflicts_list(store, params["all"].as_bool().unwrap_or(false))?,
         "conflicts.resolve" => {
             let id = params["id"]

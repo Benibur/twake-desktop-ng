@@ -50,6 +50,9 @@ import urllib.request
 
 OUT = "/out"
 TOK, TOK2, TOK_API = f"{OUT}/token-edge.json", f"{OUT}/token-edge2.json", f"{OUT}/token-edge-api.json"
+# Account allowed to watch io.cozy.sharings in realtime (P6 b). New installs have the full scope `*`, which the CLI
+# cannot give an uncertified client (e-mail code, ADR 025): io.cozy.sharings:GET grants the same subscription.
+TOK_FULL = f"{OUT}/token-edge-full.json"
 DATA, CACHE = "/tmp/e-data", "/tmp/e-cache"  # tmpfs mounts (size-limited: disk-full scenarios)
 MNT = "/mnt/twake-e"
 ROOT_ID = "io.cozy.files.root-dir"
@@ -191,7 +194,7 @@ class Service:
     def sock(self):
         return f"{self.data}/twake-sync.sock"
 
-    def start(self, token=None, extra=()):
+    def start(self, token=None, extra=(), realtime=False):
         self.token = token or self.token
         self.n += 1
         self.log = f"{OUT}/e-mount-{self.n}.log"
@@ -199,8 +202,8 @@ class Service:
             os.unlink(self.sock)
         env = dict(os.environ, TWAKE_TOKEN_FILE=self.token)
         self.proc = subprocess.Popen(
-            ["twake-sync", "--data-dir", self.data, "--cache-dir", self.cache, "mount", MNT, "--poll", "0", "--no-realtime",
-             *extra], stdout=open(self.log, "w"), stderr=subprocess.STDOUT, env=env)
+            ["twake-sync", "--data-dir", self.data, "--cache-dir", self.cache, "mount", MNT, "--poll", "0",
+             *([] if realtime else ["--no-realtime"]), *extra], stdout=open(self.log, "w"), stderr=subprocess.STDOUT, env=env)
         for _ in range(100):
             if os.path.ismount(MNT) and os.path.exists(self.sock):
                 return
@@ -1325,10 +1328,12 @@ def sd05(t):
         wf(t.p("perso.txt"), "envoyé malgré la panne du drive A")
         t.check(wait_for(lambda: API.meta(t.r("perso.txt")), 40), "server: the personal file was sent")
         t.check(wait_for(lambda: os.path.exists(os.path.join(bloc, "nouveau-b.txt")), 30), "B: its new file arrived")
-        s = wait_for(lambda: SVC.status() if SVC.status().get("error_kind") == "drive_unavailable" else None, 30) or SVC.status()
+        s = wait_for(lambda: SVC.status() if SVC.status().get("state") == "warning" else None, 30) or SVC.status()
         names = [d.get("name") for d in s.get("drives_unavailable") or []]
-        t.check(s.get("error_kind") == "drive_unavailable" and names == ["Drive A"],
-                f"status names the drive ({s.get('state')}, {s.get('error_kind')}, {names})")
+        # P49: everything else synchronized -> a warning (orange), not an error.
+        t.check(s.get("state") == "warning" and s.get("warning_kind") == "drive_unavailable" and names == ["Drive A"]
+                and not s.get("error_kind"),
+                f"status: warning naming the drive ({s.get('state')}, {s.get('warning_kind')}, {s.get('error_kind')}, {names})")
         t.check("drive_unavailable" in activity_kinds(), "activity drive_unavailable")
         t.check(os.path.exists(os.path.join(bloc, "q.txt")), "B: q.txt still shown (its deletion waits for A)")
         proxy.clear()
@@ -1442,6 +1447,139 @@ def sd08(t):
     t.check(SVC.status().get("refused_ops") == 0, "nothing refused left")
     same_drive_tree(t, lid, lloc, "L folder: local == server")
     OWNER.call("DELETE", f"/sharings/{sid}/recipients/{idx}/readonly")
+    m = API.meta("/Récupérés")
+    if m:
+        API.destroy(m["id"])
+
+
+def sharing_of(key, filter_="all"):
+    """The sharing of drive `key` as the service keeps it (`sharings.list`)."""
+    for s in SVC.rpc("sharings.list", {"filter": filter_})["sharings"]:
+        if s["id"] == DRIVES[key]["sharing_id"]:
+            return s
+    return None
+
+
+def my_member(s):
+    return next((m for m in s["attributes"].get("members") or [] if (m.get("instance") or "").rstrip("/") == API.base), {})
+
+
+def is_read_only(key):
+    return bool(my_member(sharing_of(key) or {"attributes": {}}).get("read_only"))
+
+
+def write_refused(path):
+    """True when the mount refuses a new file here (read-only drive: EACCES)."""
+    try:
+        wf(path, "x")
+        os.unlink(path)
+        return False
+    except PermissionError:
+        return True
+
+
+@scenario("EDGE-SD-09", "drives", "sharings kept locally, realtime: a drive turned read-only is seen at once, pending change held before any refused write; writable again: sent (P6 b, P35)", tags=("restart",))
+@needs_drives
+def sd09(t):
+    if not os.path.exists(TOK_FULL):
+        t.check(False, "token-edge-full.json missing (run.sh)")
+        return
+    SVC.stop(); SVC.start(token=TOK_FULL, realtime=True)
+    sid = DRIVES["L"]["sharing_id"]
+    try:
+        lid, lloc = drive_folder(t, "L")
+        fid = OWNER.create(lid, "r.txt", "r serveur")
+        SVC.kick(); SVC.settle()
+        t.check(wait_for(lambda: os.path.exists(os.path.join(lloc, "r.txt")), 20), "L: file seen")
+        s = wait_for(lambda: sharing_of("L"), 10)
+        t.check(bool(s and s["attributes"].get("drive") and my_member(s) and not my_member(s).get("read_only")),
+                "sharings.list: drive L with its members, edge writable")
+        st = SVC.rpc("sharings.list", {"filter": "drives"})
+        t.check(st["status"] == "ok" and bool(st["synced_at"]) and all(x["attributes"].get("drive") for x in st["sharings"]),
+                f"sharings.list drives: {len(st['sharings'])} drives, synced")
+        t.check(any(x["doctype"] == "io.cozy.sharings" and x["status"] == "ok" for x in SVC.rpc("mirror.status")),
+                "mirror.status: io.cozy.sharings ok")
+        idx = owner_member_index("L")
+        # Without any write: rights seen through the realtime event on io.cozy.sharings.
+        t0 = time.time()
+        OWNER.call("POST", f"/sharings/{sid}/recipients/{idx}/readonly")
+        seen = wait_for(lambda: is_read_only("L"), 20)
+        dt = time.time() - t0
+        t.check(bool(seen) and dt < 10, f"read-only seen by the service without polling nor write ({dt:.1f} s)")
+        t.check(bool(wait_for(lambda: write_refused(os.path.join(lloc, "nouveau.txt")), 10)), "mount: new file refused (EACCES)")
+        t.check("drive_read_only" in activity_kinds(), "activity drive_read_only")
+        OWNER.call("DELETE", f"/sharings/{sid}/recipients/{idx}/readonly")
+        t.check(bool(wait_for(lambda: not write_refused(os.path.join(lloc, "probe.txt")), 20)), "writable again: the mount accepts writes")
+        SVC.settle()
+        # A change queued while paused, then the drive turns read-only: held, never sent to a 403.
+        SVC.pause()
+        wf(os.path.join(lloc, "r.txt"), "r version locale")
+        OWNER.call("POST", f"/sharings/{sid}/recipients/{idx}/readonly")
+        time.sleep(2)  # the realtime event arrives while paused
+        SVC.resume()
+        t.check(bool(wait_for(lambda: SVC.status().get("refused_ops") == 1, 30)),
+                f"the change is held as refused ({SVC.status().get('refused_ops')})")
+        held = [o for o in SVC.ops() if o.get("state") == "refused"]
+        t.check(bool(held) and (held[0].get("last_error") or "").startswith("read-only"),
+                f"held before any request: no 403 from the server ({held[0].get('last_error') if held else None})")
+        t.check(OWNER.content(fid) == b"r serveur", "server: unchanged")
+        # Writable again: the held change is sent at once.
+        OWNER.call("DELETE", f"/sharings/{sid}/recipients/{idx}/readonly")
+        t.check(bool(wait_for(lambda: OWNER.content(fid) == b"r version locale", 30)), "writable again: the change reached the drive")
+        t.check("drive_writable" in activity_kinds(), "activity drive_writable")
+        SVC.settle()
+        same_drive_tree(t, lid, lloc, "L folder: local == server")
+    finally:
+        try:
+            OWNER.call("DELETE", f"/sharings/{sid}/recipients/{owner_member_index('L')}/readonly")
+        except Exception:  # noqa: BLE001 - already writable
+            pass
+        SVC.stop(); SVC.start(token=TOK)
+
+
+@scenario("EDGE-SD-10", "drives", "older authorization without io.cozy.sharings: realtime keeps working for the files, sharings read by polling (P6 b)", tags=("restart",))
+@needs_drives
+def sd10(t):
+    SVC.stop(); SVC.start(token=TOK, realtime=True)
+    try:
+        t.check(bool(wait_for(lambda: "not allowed to watch it" in open(SVC.log).read(), 15)),
+                "realtime: io.cozy.sharings refused, dropped (logged)")
+        SVC.settle()
+        t0 = time.time()
+        API.create(t.id, "signal.txt", "via le temps réel")
+        ok = wait_for(lambda: os.path.exists(t.p("signal.txt")), 15)
+        t.check(bool(ok), f"files realtime still works ({time.time() - t0:.1f} s, no kick)")
+        n = open(SVC.log).read().count("realtime: connected")
+        t.check(n == 1, f"no reconnection loop ({n} connection)")
+        st = SVC.rpc("sharings.list")
+        t.check(st["status"] == "ok" and sharing_of("A") is not None,
+                "sharings kept anyway (the listing route only needs io.cozy.files)")
+    finally:
+        SVC.stop(); SVC.start(token=TOK)
+
+
+@scenario("EDGE-SD-11", "drives", "drive removed with a folder created and a rename made offline: named in the activity, files in « Récupérés » (P51)")
+@needs_drives
+def sd11(t):
+    xid, xloc = drive_folder(t, "X")
+    OWNER.create(xid, "a.txt", "a")
+    SVC.kick(); SVC.settle()
+    t.check(bool(wait_for(lambda: os.path.exists(os.path.join(xloc, "a.txt")), 20)), "X: file seen")
+    SVC.pause()
+    os.mkdir(os.path.join(xloc, "Nouveau dossier"))
+    wf(os.path.join(xloc, "Nouveau dossier", "note.txt"), "note faite ici")
+    os.rename(os.path.join(xloc, "a.txt"), os.path.join(xloc, "b.txt"))
+    OWNER.call("DELETE", f"/sharings/{DRIVES['X']['sharing_id']}/recipients/{owner_member_index('X')}")
+    SVC.resume(); SVC.kick()
+    t.check(bool(wait_for(lambda: not os.path.exists(dlocal("X")), 60)), "drive X gone from the mount")
+    SVC.kick(); SVC.settle(60)
+    a = [x for x in SVC.activity(50) if x["kind"] == "drive_changes_dropped"]
+    d = a[0]["data"] if a else {}
+    t.check(any(f.endswith("/Nouveau dossier") for f in d.get("folders", [])), f"activity names the folder ({d.get('folders')})")
+    t.check(any(r.get("from") == "a.txt" and r.get("path", "").endswith("/b.txt") for r in d.get("renames", [])),
+            f"activity names the rename a.txt -> b.txt ({d.get('renames')})")
+    rec = API.ls("/Récupérés/Drive Retiré 2") or []
+    t.check(any(n.startswith("note") for n in rec), f"server: the new file in « Récupérés/Drive Retiré 2 » ({rec})")
     m = API.meta("/Récupérés")
     if m:
         API.destroy(m["id"])

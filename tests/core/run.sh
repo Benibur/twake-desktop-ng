@@ -58,6 +58,8 @@ fi
 if [ "${ONLY:-}" = edge ]; then   # own instance: two accounts for the service (one gets revoked), one for the helper
   bin/stack account edge > "$OUT/token-edge.json" || { echo "instance edge missing: run 'bin/stack reset edge'" >&2; exit 2; }
   bin/stack account edge > "$OUT/token-edge2.json"
+  # Allowed to watch io.cozy.sharings in realtime (P6 b, EDGE-SD-09).
+  bin/stack account edge io.cozy.files io.cozy.settings:GET io.cozy.apps:GET io.cozy.sharings:GET > "$OUT/token-edge-full.json"
   bin/stack token edge io.cozy.files > "$OUT/token-edge-api.json"
   # Shared drives owned by edge2, shared with edge (EDGE-SD-*): fresh for each run, removed after.
   if bin/stack token edge2 io.cozy.files > "$OUT/token-edge-owner.json" 2>/dev/null \
