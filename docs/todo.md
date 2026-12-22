@@ -22,12 +22,13 @@ en parle.
 - [ ] **Ubuntu 22.04** : fin du support standard en avril 2027, à réévaluer. → ADR 006.
 - [x] **Polices libres** pour l'éditeur OnlyOffice embarqué : fait le 2026-12-16 (jeu tiré d'`ONLYOFFICE/core-fonts`,
   index régénéré par notre `allfontsgen`, `bin/build fonts`, livré dans `resources/fonts`). → `app/README-office.md` § 3 bis.
-- [ ] **Publier le jeu de polices** (`twake-fonts.zip`, 16 Mo, reproductible) à l'adresse de `app/src/office/fonts.ts`
-  (release `fonts-v1+oo10.0.0.169` du dépôt GitHub) pour que la CI Windows l'embarque ; d'ici là elle construit sans
-  (avertissement, l'éditeur local prend alors les polices du serveur). À décider avec la question I.1 (x2t).
+- [x] **Publier le jeu de polices et notre x2t** : publiés le 2026-12-22 (pré-versions GitHub `fonts-v1+oo10.0.0.169`
+  et `x2t-v10.0.0.169+tdesk1`, décision P2). Recompiler x2t à chaque montée de version du Document Server de
+  production. → `app/README-office.md` § 4 bis.
 - [ ] **Polices pour x2t** (export PDF et impression en local) : notre x2t-wasm n'accède pas aux fichiers ; le compiler
   avec NODEFS (ou lui passer les polices en mémoire) le jour où l'export PDF local est fait.
-- [ ] **x2t en WebAssembly compilé par nous** depuis ONLYOFFICE/core (celui de CryptPad dérive d'Euro-Office).
+- [x] **x2t en WebAssembly compilé par nous** depuis ONLYOFFICE/core (celui de CryptPad dérive d'Euro-Office) :
+  fait le 2026-12-16, x2t 10.0.0.169 (`bin/build x2t`, `infra/x2t-wasm/`). → `app/README-office.md` § 4 bis.
 - [ ] **Projet indépendant : API des sessions OnlyOffice dans cozy-stack** (état de session, clôture
   synchrone, provenance des versions, envoi qui reprend la session). Attentes spécifiées dans
   `specs/api-sessions-onlyoffice.md` ; à proposer à l'équipe cozy-stack.
