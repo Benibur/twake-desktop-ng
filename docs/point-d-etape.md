@@ -228,3 +228,54 @@ contenu (après l'index plein texte), assistant.
 - **Raccourci par défaut sous Windows** : Alt Espace est déjà pris (menu de fenêtre, PowerToys Run). Proposition :
   **Ctrl Alt Espace** sous Windows, Super Espace sous Linux (réglable, avec détection de conflit).
 Réponse : ok
+## 4. Réponses à tes questions du 2026-12-22 (second passage)
+
+**P2 — fait.** Publiées le 2026-12-22 (pré-versions) :
+`https://github.com/Benibur/twake-desktop-ng/releases/tag/x2t-v10.0.0.169%2Btdesk1` et
+`https://github.com/Benibur/twake-desktop-ng/releases/tag/fonts-v1%2Boo10.0.0.169`. Téléchargement vérifié (empreintes
+sha512 identiques). L'application utilise désormais notre x2t ; l'installateur Windows de la CI embarque les polices
+libres.
+
+**P3 — précision.** Pas tout à fait : dans un **navigateur ordinaire**, Drive ne marche pas du tout hors ligne (rien à
+faire de notre côté). Dans la **fenêtre Drive de Twake Desktop NG**, les écritures hors ligne **marchent** (créer,
+importer, renommer, déplacer, corbeille), et le dossier Twake Drive aussi. La question ne portait que sur un cas rare
+de cette fenêtre (une requête qui change le nom **et** un autre attribut). Je considère ta réponse comme un « ok » ;
+dis-moi si tu vois les choses autrement.
+
+**P6 — reformulation.** Un « partage » sur Twake, ce n'est pas seulement des fichiers : c'est aussi une fiche
+(`io.cozy.sharings`) qui dit **qui** partage **quoi** avec **qui**, et avec quels droits (lecture ou écriture). Le
+service de synchro ne copie aujourd'hui que les **fichiers** (`io.cozy.files`) : il sait qu'un dossier vient d'un
+partage, mais pas la liste des partages, leurs membres ni leurs droits. Or les vues « Partagés avec moi » et
+« Partagés par moi » de Drive sont construites à partir de ces fiches. Hors ligne, deux possibilités :
+- (a) montrer la **dernière liste vue en ligne** (gardée par la fenêtre Drive) : simple, mais un partage reçu
+  pendant la coupure n'y apparaît qu'au retour du réseau ;
+- (b) faire **copier aussi les fiches de partage par le service** (elles sont petites ; avec la connexion
+  automatique P1 = A, le jeton de l'appareil a le droit de les lire) : les vues sont alors justes hors ligne,
+  membres et droits compris.
+Nouvelle recommandation : **(b)**, maintenant que P1 = A le permet ; (a) reste le repli.
+Réponse :
+
+**P14-P18 — ok, noté.** Tes questions sur le moteur :
+- **Moteur** : **tantivy** (bibliothèque Rust du type Lucene, intégrée au service, sans serveur à part), avec un
+  comparatif rapide avec SQLite FTS5 en début de chantier.
+- **Partager l'index avec un autre terminal (mobile)** : techniquement possible (un index tantivy est fait de
+  « segments » immuables qu'on peut copier et fusionner ; on pourrait les déposer, chiffrés, dans un dossier caché du
+  Drive), mais je le déconseille en v1 :
+  - chaque poste n'indexe que **ce qu'il a téléchargé** : l'index d'un poste ne couvre pas tout le Drive ; un index
+    complet obligerait un poste à tout télécharger ;
+  - l'index **contient le texte** des documents : le déposer sur le serveur revient à y mettre leur contenu
+    (inacceptable pour le coffre chiffré, sauf index chiffré, et alors seuls nos clients peuvent le lire) ;
+  - le format dépend de la version de tantivy : le mobile devrait embarquer le même moteur ;
+  - en ligne, le mobile a déjà la **recherche plein texte du serveur** (cozy-stack, si elle est activée).
+- **Synchroniser ou mettre en miroir des index** : oui en principe (copie des nouveaux segments, fusion), c'est
+  efficace en volume ; mais il faut gérer les suppressions, les versions du moteur et le chiffrement. À étudier comme
+  étape ultérieure (« index partagé chiffré entre mes appareils ») si le besoin mobile hors ligne se confirme.
+Recommandation : v1 locale à chaque poste ; étude du partage plus tard. Réponse :
+
+**P37 — la home hors ligne.** Tu as raison : la même interception que pour Drive peut répondre aux requêtes de la
+home avec des données locales. Pour la home, ce sont surtout des listes (applications, connecteurs, réglages,
+actualités) : il suffit de **garder les dernières réponses vues en ligne** et de les resservir, en lecture seule
+(ce que fait déjà la fenêtre Drive pour ses vues). Ce qui ne peut pas marcher hors ligne (installer une application,
+lancer un connecteur) affiche « disponible au retour du réseau ». Recommandation : home utilisable hors ligne en
+lecture seule, de cette façon.
+Réponse :
