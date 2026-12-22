@@ -292,3 +292,17 @@ Vérifié sous Linux (X11 simulé, doubles du portail Wayland et de GNOME) ; Win
 | P42 | GNOME sous Wayland (pas de raccourci global possible sans le portail, absent de GNOME 46) : proposer de créer le raccourci GNOME **dès la fin de l'assistant** (une notification), et prendre Ctrl Alt Espace par défaut sous GNOME (Super Espace y change la source de saisie) | oui | |
 | P43 | « Nouveau document » : créé dans le dernier dossier ouvert depuis le lanceur, ou dans un dossier choisi par Tab (en attendant de savoir lire le dossier ouvert dans l'explorateur) | oui | |
 | P44 | Fenêtre du lanceur gardée prête en mémoire (un moteur de rendu, environ 50 à 80 Mo, à mesurer) pour s'afficher en moins de 100 ms | oui | |
+
+## 6. Connexion automatique et modifications refusées : livrés (2026-12-22), trois questions
+
+Fait : l'assistant demande les droits complets (code à 6 chiffres reçu par e-mail, une fois) ; chaque application
+s'ouvre déjà connectée, dans nos fenêtres et dans le navigateur, par un code à usage unique (le jeton de l'appareil ne
+quitte jamais le trousseau ni le processus principal) ; les anciennes installations peuvent s'autoriser depuis
+Préférences › Compte ; liste des modifications refusées avec « Réessayer » et « Annuler la modification » (contenu
+local mis dans « Récupérés »). ADR 025.
+
+| # | Question | Recommandation | Réponse |
+|---|---|---|---|
+| P45 | La page de cozy-stack qui demande le code s'intitule « Application non certifiée » : la garder telle quelle pour l'instant, et proposer plus tard à la plateforme une formulation adaptée aux applications de bureau (dans nos contributions) | oui | |
+| P46 | « Annuler la modification » aussi sous Windows (demande un vrai travail dans le service Windows) | plus tard | |
+| P47 | Bug existant : « Déconnecter cet appareil » ne ferme pas la session web côté serveur (cozy-stack exige un jeton d'application). Correction sans toucher au serveur : la faire depuis une page Twake ouverte en arrière-plan dans notre fenêtre, qui détient ce jeton | oui | |
