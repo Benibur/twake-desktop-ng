@@ -53,18 +53,25 @@ describe('Windows service manager', () => {
     const alive = new Set<number>(running ? [running.pid] : []);
     const exec: Exec = async (cmd, args) => {
       calls.push([cmd, ...args]);
-      if (cmd === 'tasklist.exe') return { code: 0, out: alive.has(Number(args[1].split(' ').pop())) ? '"twake-vfs.exe","4242","Console","1","20 000 Ko"' : 'INFO: No tasks' };
+      if (cmd === 'tasklist.exe') {
+        const running = args[1].startsWith('IMAGENAME') ? alive.size > 0 : alive.has(Number(args[1].split(' ').pop()));
+        return { code: 0, out: running ? '"twake-vfs.exe","4242","Console","1","20 000 Ko"' : 'INFO: No tasks' };
+      }
       return { code: 0, out: '' };
     };
     let state = running;
+    const clock = { t: 1_000_000 };
     const m = new WindowsServiceManager({
-      bin, userData: dir, exec, systemRoot: 'C:\\Windows',
+      bin, userData: dir, exec, systemRoot: 'C:\\Windows', superviseMs: 0, now: () => clock.t,
       probe: async () => state,
       launch: (b, a) => { launched.push([b, ...a]); alive.add(4242); return 4242; },
       isAlive: pid => alive.has(pid),
       kill: pid => { killed.push(pid); alive.delete(pid); if (state?.pid === pid) state = null; },
     });
-    return { m, calls, killed, launched, setRunning: (r: typeof running) => { state = r; } };
+    return {
+      m, calls, killed, launched, clock, setRunning: (r: typeof running) => { state = r; },
+      die: () => { alive.clear(); state = null; },
+    };
   }
 
   it('Run key: conhost --headless, quoted paths', () => {
@@ -103,6 +110,54 @@ describe('Windows service manager', () => {
     f.setRunning(null);
     await f.m.restart(root);
     expect(f.killed).toEqual([77, 4242]);
+  });
+
+  it('supervision: a service that died is started again, with a growing delay while it keeps dying', async () => {
+    const root = path.join(dir, 'Twake Drive');
+    const f = fake(null);
+    expect(await f.m.check()).toBe('idle'); // nothing installed yet
+    await f.m.install(root);
+    expect(f.launched).toHaveLength(1);
+    // Started, not answering yet (initial sync): left alone.
+    expect(await f.m.check()).toBe('running');
+    f.setRunning({ pid: 4242, exe: bin, root });
+    expect(await f.m.check()).toBe('ok');
+    // It dies (as on 2026-12-22: stopped about 1 s after the app started it): started again at once.
+    f.die();
+    expect(await f.m.check()).toBe('restarted');
+    expect(f.launched).toHaveLength(2);
+    expect(f.launched[1]).toEqual(f.launched[0]);
+    // Dies again at once: next start after 2 s, then after 4 s.
+    f.die();
+    expect(await f.m.check()).toBe('waiting');
+    f.clock.t += 2000;
+    expect(await f.m.check()).toBe('restarted');
+    f.die();
+    f.clock.t += 2000;
+    expect(await f.m.check()).toBe('waiting');
+    f.clock.t += 2000;
+    expect(await f.m.check()).toBe('restarted');
+    expect(f.launched).toHaveLength(4);
+    // Answers again: counter reset (a later death restarts at once).
+    f.setRunning({ pid: 4242, exe: bin, root });
+    expect(await f.m.check()).toBe('ok');
+    f.die();
+    expect(await f.m.check()).toBe('restarted');
+    // Sign-out: no supervision any more.
+    await f.m.uninstall();
+    f.die();
+    expect(await f.m.check()).toBe('idle');
+    expect(f.launched).toHaveLength(5);
+  });
+
+  it('supervision: another instance of the session (Run key) still starting is not doubled', async () => {
+    const root = path.join(dir, 'Twake Drive');
+    const f = fake({ pid: 77, exe: bin, root });
+    await f.m.install(root);
+    expect(f.launched).toHaveLength(0);
+    f.setRunning(null); // pid 77 alive but not answering (initial sync)
+    expect(await f.m.check()).toBe('running');
+    expect(f.launched).toHaveLength(0);
   });
 
   it('a stale pid file of another program is never killed', async () => {
