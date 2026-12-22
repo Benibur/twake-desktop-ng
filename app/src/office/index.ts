@@ -1,28 +1,28 @@
 // Office editing in Twake Desktop NG (lot 7): entry point used by the main process.
-//   registerOfficeSchemes()  before app 'ready' (privileged oo:// scheme)
+//   registerOfficeSchemes()  before app 'ready' (privileged schemes of the engines, oo:// for OnlyOffice)
 //   const office = new OfficeManager(deps); await office.start()   after 'ready'
 //   office.open({ path } | { id } | { drivePath })   docx / xlsx / pptx from the Drive mount or the Drive tree
 // See app/README-office.md (French) for the design: engine interface, assets from the platform, switch, journal,
-// cooperation with the sync service.
-import { app, BrowserWindow, dialog, ipcMain, net, Notification, session as electronSession } from 'electron';
+// cooperation with the sync service. Engine-agnostic: the editor product is reached only through OfficeEngine
+// (engine.ts), chosen from the registry (registry.ts, engines/index.ts; ADR 026).
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol as electronProtocol, session as electronSession } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isOfficeExt } from './engine';
 import type { OfficeEngine, OfficeExt } from './engine';
+import { ENGINES } from './engines';
 import { OFFICE_IPC } from './ipc';
 import { Journal } from './journal';
 import type { JournalEntry } from './journal';
 import { drivePathOf, localPathOf, mountItem } from './mount';
-import { OnlyOfficeEngine, registerOnlyOfficeScheme } from './onlyoffice/engine';
-import { binContains } from './onlyoffice/format';
 import { PlatformApi } from './platform';
 import type { AccountProvider, FileMeta } from './platform';
+import { allSchemes, detectEngine, selectEngine } from './registry';
+import type { EngineChoice } from './registry';
 import { EditorSession } from './session';
 import type { SessionHost } from './session';
 import { ApiStore, MountStore } from './stores';
 import type { DocumentStore } from './stores';
-import { FontPack, fontsDir } from './fonts';
-import { X2tConverter, x2tDir } from './x2t';
 
 export const MIME: Record<OfficeExt, string> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -30,7 +30,11 @@ export const MIME: Record<OfficeExt, string> = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
 
-export function registerOfficeSchemes() { registerOnlyOfficeScheme(); }
+/** Must run before app 'ready' (privileged schemes are registered once for the whole app, all engines at once). */
+export function registerOfficeSchemes() { electronProtocol.registerSchemesAsPrivileged(allSchemes(ENGINES)); }
+
+/** office.json: last office server seen, engine the platform was seen to serve, and the engine override setting. */
+interface OfficeSettings { serverUrl?: string; engine?: string; detectedEngine?: string }
 
 export interface OfficeDeps {
   userData: string;
@@ -48,10 +52,10 @@ export interface OfficeDeps {
 export type OpenTarget = { path?: string; id?: string; drivePath?: string; newWindow?: boolean; x?: number };
 
 export class OfficeManager {
-  readonly engine: OfficeEngine & { assets?: OnlyOfficeEngine['assets'] };
+  readonly engine: OfficeEngine;
+  readonly engineChoice: EngineChoice;
   readonly api: PlatformApi;
   readonly journal: Journal;
-  readonly converter: X2tConverter;
   private sessions = new Set<EditorSession>();
   private byWc = new Map<number, EditorSession>();
   private isOnline = false;
@@ -61,35 +65,41 @@ export class OfficeManager {
   private readonly settingsFile: string;
   private prefetchState: { build?: string; done?: number; total?: number; bytes?: number; result?: unknown; error?: string } = {};
   private flushing = false;
-  private readonly fonts: FontPack | null;
 
   constructor(private readonly d: OfficeDeps) {
     const root = path.join(d.userData, 'office');
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     this.settingsFile = path.join(root, 'office.json');
-    this.converter = new X2tConverter(path.join(d.distMain, 'x2t-worker.cjs'), x2tDir(d.appRoot, process.resourcesPath), d.log);
-    const fonts = fontsDir(d.appRoot, process.resourcesPath);
-    this.fonts = fonts ? new FontPack(fonts) : null;
-    d.log('office-fonts', this.fonts ? this.fonts.info() : { pack: null, note: 'no font pack: fonts taken from the platform server' });
-    this.engine = new OnlyOfficeEngine({
-      cacheRoot: path.join(root, 'editors', 'onlyoffice'), webDir: path.join(d.distMain, '..', 'office', 'web'),
-      fetcher: (u, i) => net.fetch(u, { ...i, cache: 'no-store' } as RequestInit), converter: this.converter, isOnline: () => this.isOnline, log: d.log,
-      fonts: this.fonts,
+    // Engine: the setting override (office.json "engine", or TDESK_OFFICE_ENGINE), else the one the platform was
+    // seen to serve, else OnlyOffice (registry.ts).
+    const s = this.settings();
+    this.engineChoice = selectEngine(ENGINES, { override: process.env.TDESK_OFFICE_ENGINE || s.engine, detected: s.detectedEngine });
+    const desc = ENGINES.find(e => e.id === this.engineChoice.id)!;
+    d.log('office-engine', { ...this.engineChoice });
+    this.engine = desc.create({
+      officeRoot: root, cacheRoot: path.join(root, 'editors', desc.id), appRoot: d.appRoot, distMain: d.distMain,
+      resourcesPath: process.resourcesPath, webDir: path.join(d.distMain, '..', 'office', 'web'),
+      fetcher: (u, i) => net.fetch(u, { ...i, cache: 'no-store' } as RequestInit), isOnline: () => this.isOnline, log: d.log,
     });
     this.api = new PlatformApi(d.account, (u, i) => net.fetch(u, i));
     this.journal = new Journal(path.join(root, 'journal'));
     this.ses = electronSession.fromPartition('persist:twake-office');
   }
 
-  private settings(): { serverUrl?: string } { try { return JSON.parse(fs.readFileSync(this.settingsFile, 'utf8')); } catch { return {}; } }
+  private settings(): OfficeSettings { try { return JSON.parse(fs.readFileSync(this.settingsFile, 'utf8')); } catch { return {}; } }
+  private saveSettings(patch: OfficeSettings) {
+    try { fs.writeFileSync(this.settingsFile, JSON.stringify({ ...this.settings(), ...patch }), { mode: 0o600 }); } catch { /* ignore */ }
+  }
 
   async start() {
     this.engine.registerProtocol(this.ses.protocol);
-    // In local mode the editor must not need the network: anything that is not oo:/blob:/data: is blocked and logged.
+    // In local mode the editor must not need the network: anything that is not the engine's scheme, blob: or data:
+    // is blocked and logged.
+    const localOk = new RegExp(`^(${this.engine.scheme}|blob|data|devtools|chrome-extension):`);
     this.ses.webRequest.onBeforeRequest((det, cb) => {
       const s = det.webContentsId !== undefined ? this.byWc.get(det.webContentsId) : undefined;
       const local = s?.info()?.mode === 'local';
-      const ok = !local || /^(oo|blob|data|devtools|chrome-extension):/.test(det.url);
+      const ok = !local || localOk.test(det.url);
       if (!ok) this.d.log('office-blocked-network', { url: det.url.slice(0, 160) });
       cb({ cancel: !ok });
     });
@@ -124,19 +134,28 @@ export class OfficeManager {
 
   /** The office server of the platform was seen: make sure its editors are cached (background). */
   onBuildSeen(serverUrl: string) {
-    try { fs.writeFileSync(this.settingsFile, JSON.stringify({ ...this.settings(), serverUrl }), { mode: 0o600 }); } catch { /* ignore */ }
+    this.saveSettings({ serverUrl });
     void this.prefetch(serverUrl).catch(() => { /* logged */ });
+  }
+
+  /** An answer of the platform's GET /office/:id/open: which engine does the platform serve? Remembered in
+   *  office.json; a change of engine takes effect at the next start (the open windows keep theirs). */
+  onOpenAnswer(answer: unknown) {
+    const detected = detectEngine(ENGINES, answer);
+    if (!detected || detected === this.settings().detectedEngine) return;
+    this.saveSettings({ detectedEngine: detected });
+    this.d.log('office-engine-detected', { detected, active: this.engine.id, override: this.engineChoice.reason === 'override' });
   }
 
   async prefetch(serverUrl?: string) {
     const url = serverUrl ?? this.settings().serverUrl;
-    if (!url) throw new Error('serveur OnlyOffice inconnu');
+    if (!url) throw new Error('serveur Office de la plateforme inconnu');
     try {
       const build = await this.engine.detectBuild(url);
       this.prefetchState = { build: build.id };
       const r = await this.engine.prefetch(build, p => { this.prefetchState = { build: build.id, ...p }; });
       this.prefetchState = { build: build.id, result: r };
-      (this.engine as OnlyOfficeEngine).assets.prune(2);
+      this.engine.pruneBuilds(2);
       return { build, ...r };
     } catch (e) {
       this.prefetchState = { ...this.prefetchState, error: String(e) };
@@ -149,7 +168,7 @@ export class OfficeManager {
     return {
       engine: this.engine, api: this.api, journal: this.journal, online: () => this.isOnline, log: this.d.log,
       preloadPath: path.join(this.d.distMain, 'office-preload.cjs'), session: this.ses, icon: this.d.icon,
-      userName: this.d.userName, onBuildSeen: u => this.onBuildSeen(u), test: this.d.test,
+      userName: this.d.userName, onBuildSeen: u => this.onBuildSeen(u), onOpenAnswer: a => this.onOpenAnswer(a), test: this.d.test,
       retarget: async (s, t, reason = 'stay-copy') => {
         const store = await this.resolve(t);
         s.store = store;
@@ -233,7 +252,7 @@ export class OfficeManager {
       const s = new EditorSession(this.host(), store);
       this.sessions.add(s); this.byWc.set(s.win.webContents.id, s);
       try {
-        const bytes = await this.converter.fromInternal(j.bin, e.ext, j.media);
+        const bytes = await this.engine.converter.fromInternal(j.bin, e.ext, j.media);
         await s.openLocal(e.origin, bytes, { cls: 'info', title: 'Document récupéré.', text: ' Vos modifications non envoyées ont été restaurées ; elles seront envoyées au retour du réseau.', actions: [{ id: 'dismiss', label: 'Compris' }] });
       } catch (err) { this.d.log('office-recover-failed', { file: e.fileId, error: String(err) }); }
     }
@@ -249,7 +268,7 @@ export class OfficeManager {
         const j = this.journal.load(e.fileId);
         if (!j?.bin) { this.journal.clear(e.fileId); continue; }
         try {
-          const bytes = await this.converter.fromInternal(j.bin, e.ext, j.media);
+          const bytes = await this.engine.converter.fromInternal(j.bin, e.ext, j.media);
           const r = await this.storeFromJournal(e).sendBack(bytes, { baseRev: e.baseRev, switched: e.origin === 'switched', cutAt: e.cutAt, aloneAtCut: e.aloneAtCut }, this.d.userName(), this.d.log);
           this.d.log('office-pending-sent', { file: e.fileId, ...r });
           this.journal.clear(e.fileId);
@@ -269,24 +288,25 @@ export class OfficeManager {
       sessions: () => [...this.sessions].map(s => s.state()),
       state: (id: string) => find(id)?.state() ?? null,
       online: () => this.isOnline,
-      prefetch: async (u?: string) => { const r = await this.prefetch(u); return { ...r, missing: r.missing.length, dir: (this.engine as OnlyOfficeEngine).assets.dir(r.build) }; },
+      prefetch: async (u?: string) => { const r = await this.prefetch(u); return { ...r, missing: r.missing.length, dir: this.engine.buildDir(r.build) }; },
       prefetchState: () => this.prefetchState,
-      builds: () => (this.engine as OnlyOfficeEngine).assets.builds(),
+      builds: () => this.engine.builds(),
       extractContains: async (id: string, texts: string[]) => {
         const s = find(id);
         if (!s) throw new Error('no session ' + id);
         const x = await s.extract();
-        return { chars: x.bin.length, origin: x.origin, found: Object.fromEntries(texts.map(t => [t, binContains(x.bin, t)])) };
+        return { chars: x.bin.length, origin: x.origin, found: Object.fromEntries(texts.map(t => [t, this.engine.documentContains(x.bin, t)])) };
       },
       journal: () => this.journal.list(),
       journalContains: (id: string, texts: string[]) => {
         const j = this.journal.load(id);
         if (!j?.bin) return null;
         const bin = Buffer.from(j.bin).toString('latin1');
-        return Object.fromEntries(texts.map(t => [t, binContains(bin, t)]));
+        return Object.fromEntries(texts.map(t => [t, this.engine.documentContains(bin, t)]));
       },
-      x2t: () => ({ ...this.converter.info(), ...this.converter.stats, dir: x2tDir(this.d.appRoot, process.resourcesPath) }),
-      fonts: () => this.fonts?.info() ?? null,
+      x2t: () => this.engine.diagnostics().converter,
+      fonts: () => this.engine.diagnostics().fonts,
+      engine: () => ({ ...this.engineChoice, label: this.engine.label }),
       crash: () => { for (const s of this.sessions) s.abandon(); app.exit(9); },
       windows: () => BrowserWindow.getAllWindows().map(w => ({ id: w.id, title: w.getTitle() })),
     };
@@ -294,7 +314,7 @@ export class OfficeManager {
 
   dispose() {
     if (this.probeTimer) clearInterval(this.probeTimer);
-    this.converter.dispose();
+    this.engine.dispose();
   }
 }
 

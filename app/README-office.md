@@ -36,11 +36,13 @@ retour sans divergence, divergence, récupération). Rapport : `$OUT/report-offi
 
 | Fichier | Rôle |
 |---|---|
-| `engine.ts` | **interface « moteur Office »** (`OfficeEngine`, `Converter`, `EditorBuild`) : rien d'OnlyOffice en dehors de l'adaptateur |
-| `onlyoffice/engine.ts` | adaptateur OnlyOffice : schéma privilégié `oo://`, documents locaux, configuration en ligne, expression d'extraction (`asc_nativeGetFile`), injection du faux serveur |
-| `onlyoffice/assets.ts`, `manifest.json` | éditeurs pris chez la plateforme (§ 9 ter) : détection du build, préchargement, cache par version, « fetch-through » |
-| `web/` | page hôte (`editor.html/js/css` : barre de titre de la maquette, bandeaux) et faux socket.io (`fake-io.js`) |
-| `x2t.ts`, `x2t-worker.ts` | x2t-wasm dans un **`utilityProcess`** (redémarré s'il plante) ; règle d'assortiment des versions |
+| `engine.ts` | **interface « moteur Office »** (`OfficeEngine` et ses parties, `Converter`, `EditorBuild`) : rien d'OnlyOffice en dehors de l'adaptateur (§ 2 bis, ADR 026) |
+| `registry.ts`, `engines/index.ts` | registre des moteurs et **sélection** (réglage, moteur servi par la plateforme, OnlyOffice par défaut) |
+| `engines/onlyoffice/engine.ts`, `index.ts` | adaptateur OnlyOffice : schéma privilégié `oo://`, documents locaux, configuration en ligne, scripts d'observation et d'extraction (`asc_nativeGetFile`), injection du faux serveur, règle x2t ; entrée du registre (crée x2t et le jeu de polices) |
+| `engines/onlyoffice/assets.ts`, `manifest.json` | éditeurs pris chez la plateforme (§ 9 ter) : détection du build, préchargement, cache par version, « fetch-through » |
+| `engines/onlyoffice/web/` | `editor-onlyoffice.js` (crée l'éditeur avec `DocsAPI`, lit le document) et faux socket.io (`fake-io.js`), servis sous `/local/onlyoffice/` |
+| `web/` | page hôte générique (`editor.html/js/css` : barre de titre de la maquette, bandeaux, pont avec le processus principal) ; charge le script du moteur |
+| `x2t.ts`, `x2t-worker.ts`, `fonts.ts` | x2t-wasm dans un **`utilityProcess`** (redémarré s'il plante), règle d'assortiment des versions ; jeu de polices. Propres à la famille OnlyOffice mais laissés ici : lus par chemin par les scripts de construction |
 | `session.ts` | une fenêtre = un document : automate en ligne / reconnexion / bascule / local / envoi / divergence |
 | `stores.ts` | d'où vient le document et où il repart : `MountStore` (service de synchro) ou `ApiStore` (API directe) |
 | `heuristic.ts` | **l'heuristique D2 bis, isolée dans une seule fonction**, en attendant l'API des sessions |
@@ -53,6 +55,34 @@ Modifications des fichiers partagés, volontairement minimes : `src/main/main.ts
 `--open-file=` / fichiers en argument / seconde instance, `open-path` d'un fichier Office, crochets de test),
 `scripts/build-main.mjs` (deux bundles et copie de `web/`), `package.json` (scripts `fetch-x2t`,
 `office-manifest`), `bin/e2e` (sous-commande `office`). Dans `core/` (2026-12-15) : `item.info`, verrou d'édition et « garder à jour » de `twake-sync` (§ 6, `core/README.md`).
+
+## 2 bis. Moteur Office interchangeable (2026-12-22, ADR 026)
+
+Tout ce qui dépend du produit (OnlyOffice aujourd'hui ; Euro-Office ou ElixirOffice plus tard) passe par
+l'interface `OfficeEngine` (`engine.ts`), en cinq parties :
+
+| Partie | Méthodes | OnlyOffice |
+|---|---|---|
+| Éditeurs de la plateforme (`EditorAssetsProvider`) | `detectBuild`, `prefetch`, `cachedBuild`, `builds`, `buildDir`, `pruneBuilds` | build lu dans `api.js`, liste élaguée, cache `editors/onlyoffice/<build>/` |
+| Serveur local (`LocalEditorServer`) | `scheme`, `registerProtocol`, `addDocument`, `dropDocument`, `documentMedia`, `localPageInfo`, `changeCountExpression` | `oo://`, `Editor.bin`, faux socket.io injecté avant sdkjs, `__tdoServer.changeEvents` |
+| Éditeur en ligne (`OnlineEditorAdapter`) | `onlineConfig`, `editorFrameName`, `extractExpression`, `watchInstallScript`, `watchPollScript`, `internalFormat`, `documentContains` | clé `onlyoffice` de `/office/:id/open`, cadre `frameEditor`, `asc_nativeGetFile()`, rappels `Asc` (coupure, participants), `DOCY;v5`… |
+| Convertisseur | `converter` (`toInternal`, `fromInternal`, `info`), `compat` | x2t-wasm, `x2tCompat` |
+| Page hôte | `hostPageUrl`, `editorScript` (+ `label`, `licenseNotice`) | `oo://app/local/editor.html`, `/local/onlyoffice/editor-onlyoffice.js` |
+
+S'y ajoutent `diagnostics()` (crochets de test `x2t` et `fonts`) et `dispose()`. La page hôte générique charge
+`editorScript`, qui doit définir `window.tdOfficeEngine = { start(info, host), readDocument() }` ; le faux serveur
+du moteur parle à la page par `window.tdOfficeHost` (`info`, `save`, `changed`, `log`).
+
+**Sélection** (`registry.ts`) : `office.json` → `engine` (ou `TDESK_OFFICE_ENGINE`) s'il nomme un moteur connu ;
+sinon le moteur reconnu dans la dernière réponse de `GET /office/:id/open` (`detectedEngine`, retenu au fil des
+ouvertures en ligne) ; sinon `onlyoffice`. Choix journalisé (`office-engine`), crochet de test `engine`. Un moteur
+détecté différent prend effet au démarrage suivant. Chaque moteur déclare son schéma privilégié dans son
+`EngineDescriptor` : `registerOfficeSchemes()` les enregistre tous avant `ready`.
+
+**Ajouter un moteur** : `engines/<id>/` avec un `EngineDescriptor` (`recognizes`, `create`) et un `OfficeEngine`,
+ses fichiers web dans `engines/<id>/web/` (copiés par `build-main.mjs` sous `/local/<id>/`), une ligne dans
+`engines/index.ts`. Points à vérifier (Euro-Office, ElixirOffice) : ADR 026. Le code générique (sessions, ADR 016,
+verrou, journal, conflits, fenêtres) n'a pas à changer.
 
 ## 3. Éditeurs venus de la plateforme (§ 9 ter)
 
@@ -70,7 +100,7 @@ Modifications des fichiers partagés, volontairement minimes : `src/main/main.ts
   en ligne, et gardé. La liste n'a donc pas besoin d'être exacte pour chaque version : elle décide seulement de ce
   qui est disponible à la **première** utilisation hors ligne.
 - **Autres moteurs** (Euro-Office, ElixirOffice) : même organisation `web-apps`/`sdkjs` annoncée, non vérifié ;
-  un autre adaptateur d'`OfficeEngine` si besoin.
+  un autre adaptateur d'`OfficeEngine` (§ 2 bis, ADR 026).
 
 ## 3 bis. Polices libres de l'éditeur local (2026-12-16)
 
@@ -196,7 +226,9 @@ envoyer) → envoyé en tâche de fond dès que la plateforme répond. Effacé u
   (avec horloge simulée), journal (700, atomique), noms de copie de conflit (date locale), auteur (« Modifié par »),
   règle x2t, attributs étendus, format interne ; avec un faux service : `item.info`, verrou (bail renouvelé, `edit.end`),
   « garder à jour » seulement pour un contenu en cache, enregistrement qui suit la copie de conflit du service (F.3),
-  refus d'ouvrir hors ligne sans fichier dans le dossier Twake Drive (F.1).
+  refus d'ouvrir hors ligne sans fichier dans le dossier Twake Drive (F.1). `office-engines.test.ts` (2026-12-22) :
+  registre et sélection du moteur (réglage, moteur de la plateforme, défaut, noms inconnus), reconnaissance d'une
+  session OnlyOffice, réponses propres à l'adaptateur OnlyOffice derrière `OfficeEngine`.
 - Service : `ONLY=editlock tests/core/run.sh` (`tests/core/editlock-in-container.sh`, claire) : `item.info`, verrou
   (retenue, `edit.end`, connexion fermée, bail expiré, renouvellement), verrou + enregistrement → copie de conflit,
   `cache.keep_fresh`.
