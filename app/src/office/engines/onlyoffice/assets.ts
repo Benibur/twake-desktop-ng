@@ -1,7 +1,7 @@
 // Editor assets taken from the connected platform's OnlyOffice server (docs/architecture/onlyoffice.md § 9 ter):
 // web-apps + sdkjs (pruned set, manifest.json) + 2 dictionaries, cached per editor build under
 // <userData>/office/editors/onlyoffice/<build id>/. No editor is bundled with the app. Fonts: the app's own free
-// font pack (../fonts.ts) when present, and then nothing font-related is downloaded (`ownFonts`); without it
+// font pack (../../fonts.ts) when present, and then nothing font-related is downloaded (`ownFonts`); without it
 // (dev builds), the fonts listed by the server's AllFonts.js, as before.
 //   - build = version of api.js ("10.0.0-169", from `_dc=`) + the hash baked in its asset URLs ("/10.0.0-<hash>/");
 //   - prefetch: once per build, in the background, while online (≈ 135 MB + fonts, concurrency 8, atomic writes);
@@ -10,8 +10,8 @@
 //     open a document offline.
 import fs from 'node:fs';
 import path from 'node:path';
-import type { EditorBuild, PrefetchResult } from '../engine';
-import { isFontAsset } from '../fonts';
+import type { EditorBuild, PrefetchResult } from '../../engine';
+import { isFontAsset } from '../../fonts';
 import manifest from './manifest.json';
 
 export type Fetcher = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer>; text(): Promise<string> }>;

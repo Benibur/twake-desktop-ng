@@ -6,7 +6,10 @@ en parle.
 - [ ] **Moteur Office au choix** : OnlyOffice, Euro-Office ou ElixirOffice, choisi par l'utilisateur
   ou l'administrateur. Dès le premier code : une interface « moteur Office » (serveur local imité,
   convertisseur, fenêtre d'édition) sans dépendance à OnlyOffice hors de l'adaptateur.
-  → `architecture/onlyoffice.md` § 10.
+  → `architecture/onlyoffice.md` § 10. **Interface faite le 2026-12-22** (P29, ADR 026 proposé, à relire) :
+  OnlyOffice isolé dans `app/src/office/engines/onlyoffice/`, registre, sélection (plateforme, réglage
+  `office.json`). Reste : un adaptateur Euro-Office ou ElixirOffice (vérifications listées dans l'ADR 026), et le
+  choix dans les préférences quand il y aura un deuxième moteur.
 - [ ] **Applications Twake en local** : tous les doctypes dans la base locale, servis aux applications
   web au lieu du CouchDB du serveur. → `architecture/architecture.md` § 9.1.
 - [x] **Partie PWA du dossier d'architecture** : rédigée le 2026-12-15 (`architecture/applications-pwa.md`, ADR 018 proposé).

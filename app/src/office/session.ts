@@ -5,12 +5,14 @@
 //            │      └───────────────(uploaded, automatic return)─── uploading <──(network back)── local
 //            └─> local(cold: opened offline, or online impossible)                       └──(changed by others)──> diverged
 //
-// The document is read from the ONLINE editor's memory at the switch (asc_nativeGetFile through webFrameMain, works
-// cross-origin, unsent changes included), converted by x2t (utilityProcess) and reopened locally in the same window.
-// Local edits are snapshotted into the crash-safety journal; where saves go is the store's business (stores.ts).
+// The document is read from the ONLINE editor's memory at the switch (the engine's extractExpression through
+// webFrameMain, works cross-origin, unsent changes included; asc_nativeGetFile for OnlyOffice), converted by the
+// engine's converter (x2t in a utilityProcess for OnlyOffice; log keys keep the "x2t" name) and reopened locally in
+// the same window. Local edits are snapshotted into the crash-safety journal; where saves go is the store's
+// business (stores.ts). Engine-agnostic: everything editor-specific goes through OfficeEngine (engine.ts, ADR 026).
 import { BrowserWindow, nativeImage } from 'electron';
 import type { WebContents, WebFrameMain } from 'electron';
-import type { EditorBuild, OfficeEngine } from './engine';
+import type { EditorBuild, EditorWatch, OfficeEngine } from './engine';
 import type { Banner, ChromeState, HostInfo } from './ipc';
 import { OFFICE_IPC } from './ipc';
 import type { Journal } from './journal';
@@ -19,7 +21,6 @@ import { EditLock, mountItem } from './mount';
 import { authorOf } from './platform';
 import { MountStore } from './stores';
 import type { DocumentStore, SendBackResult } from './stores';
-import { x2tCompat } from './x2t';
 
 export type Mode = 'opening' | 'online' | 'recon' | 'switching' | 'local' | 'uploading' | 'diverged' | 'error' | 'closed';
 export const GRACE_MS = Number(process.env.TDESK_OFFICE_GRACE_MS || 3000); // Ben, 2026-12-14
@@ -35,6 +36,8 @@ export interface SessionHost {
   icon?: Buffer;
   userName(): string;
   onBuildSeen(serverUrl: string): void;
+  /** Raw answer of GET /office/:id/open, before the engine parses it (engine detection). */
+  onOpenAnswer?(answer: unknown): void;
   /** The window now edits another document (our conflict copy), reopened in collaborative mode. */
   retarget(s: EditorSession, target: { path?: string; id?: string }, reason?: string): Promise<void>;
   /** Opens another document in its own window (« ouvrir sa version »). */
@@ -166,8 +169,8 @@ export class EditorSession {
     this.setUi({ pill: { cls: 'diverged', text: 'Erreur' }, banner: { cls: 'err', title: `${title}.`, text: ` ${this.lastError}` } });
     if (!this.hostInfo && !this.win.isDestroyed()) {
       // No editor page yet: show the host page without editor (title bar + error banner).
-      this.hostInfo = { mode: 'online', error: true, title: this.store.name, ext: this.store.ext, ui: this.ui, credit: this.credit() };
-      void this.win.loadURL(`${this.h.engine.scheme}://app/local/editor.html`).catch(() => {});
+      this.hostInfo = { mode: 'online', error: true, title: this.store.name, ext: this.store.ext, ui: this.ui, credit: this.credit(), editorScript: this.h.engine.editorScript };
+      void this.win.loadURL(this.h.engine.hostPageUrl()).catch(() => {});
     }
   }
 
@@ -188,15 +191,17 @@ export class EditorSession {
       try {
         meta = await this.h.api.meta(this.store.id);
         this.R0 = meta.rev;
-        const oc = this.h.engine.onlineConfig(await this.h.api.officeOpen(this.store.id));
+        const answer = await this.h.api.officeOpen(this.store.id);
+        this.h.onOpenAnswer?.(answer); // which engine the platform serves (engine selection, registry.ts)
+        const oc = this.h.engine.onlineConfig(answer);
         this.serverUrl = oc.serverUrl;
         this.h.onBuildSeen(oc.serverUrl);
         this.ooKeys.push(oc.key);
         this.log('office-config', { reason, attempt, key: oc.key, rev: meta.rev, server: oc.serverUrl });
-        this.hostInfo = { mode: 'online', title: this.store.name, ext: this.store.ext, apiUrl: oc.apiUrl, config: oc.config, ui: this.ui, credit: this.credit() };
+        this.hostInfo = { mode: 'online', title: this.store.name, ext: this.store.ext, apiUrl: oc.apiUrl, config: oc.config, ui: this.ui, credit: this.credit(), editorScript: this.h.engine.editorScript };
         const ready = this.waitReady(attempts > 1 ? 25000 : 90000);
         this.origin = null; this.cut = null; this.editorDisconnected = false; this.conflict = null;
-        await this.win.loadURL(`${this.h.engine.scheme}://app/local/editor.html`);
+        await this.win.loadURL(this.h.engine.hostPageUrl());
         await ready;
         break;
       } catch (e) {
@@ -231,18 +236,8 @@ export class EditorSession {
   private async installWatch() {
     const f = this.editorFrame();
     if (!f) return;
-    // Observe the real editor with its public callbacks: participants (avatars, D2 bis "alone") and disconnection.
-    await f.executeJavaScript(`(() => {
-      const a = (window.Asc && Asc.editor) || window.editor || window.editorCell;
-      const W = window.__tdoWatch = { users: null, disconnected: false, events: [] };
-      const A = Asc.c_oAscAsyncAction;
-      a.asc_registerCallback('asc_onCoAuthoringDisconnect', () => { W.disconnected = true; W.events.push('coAuthoringDisconnect'); });
-      a.asc_registerCallback('asc_onStartAction', (t, id) => { if (id === A.Disconnect) { W.disconnected = true; W.events.push('startDisconnect'); } });
-      a.asc_registerCallback('asc_onEndAction', (t, id) => { if (id === A.Disconnect) { W.disconnected = false; W.events.push('endDisconnect'); } });
-      a.asc_registerCallback('asc_onAuthParticipantsChanged', users => {
-        W.users = Object.values(users || {}).map(u => ({ name: u.asc_getUserName ? u.asc_getUserName() : '', view: !!(u.asc_getView && u.asc_getView()) })); });
-      a.asc_coAuthoringGetUsers();
-      return true; })()`).catch(e => this.log('watch-install-failed', { error: String(e) }));
+    // Observe the real editor (engine's script): participants (avatars, D2 bis "alone") and disconnection.
+    await f.executeJavaScript(this.h.engine.watchInstallScript).catch(e => this.log('watch-install-failed', { error: String(e) }));
   }
 
   private startOnlineLoops() {
@@ -260,12 +255,9 @@ export class EditorSession {
     if (!['online', 'recon'].includes(this.mode)) return;
     const f = this.editorFrame();
     if (!f) return;
-    type Watch = { users: { name: string; view: boolean }[] | null; disconnected: boolean; events: string[] };
-    let w: Watch | null = null;
+    let w: EditorWatch | null = null;
     try {
-      w = (await f.executeJavaScript(`(() => { const W = window.__tdoWatch; if (!W) return null;
-        try { ((window.Asc && Asc.editor) || window.editor || window.editorCell).asc_coAuthoringGetUsers(); } catch (e) {}
-        return { users: W.users, disconnected: W.disconnected, events: W.events.splice(0) }; })()`)) as Watch | null;
+      w = (await f.executeJavaScript(this.h.engine.watchPollScript)) as EditorWatch | null;
     } catch { return; }
     if (!w) return;
     for (const e of w.events) this.log('editor-event', { name: e });
@@ -321,12 +313,12 @@ export class EditorSession {
 
   /** Number of change batches the local editor sent to its fake server (-1 if unknown). */
   private async changeCount(): Promise<number> {
-    try { return Number(await this.editorFrame()?.executeJavaScript('window.__tdoServer ? window.__tdoServer.changeEvents : -1') ?? -1); } catch { return -1; }
+    try { return Number(await this.editorFrame()?.executeJavaScript(this.h.engine.changeCountExpression) ?? -1); } catch { return -1; }
   }
 
   private async binToFile(bin: string, media: Record<string, Uint8Array>): Promise<Uint8Array> {
     const fmt = this.h.engine.internalFormat(bin);
-    const c = x2tCompat(this.build?.version ?? this.serverBuildVersion(), fmt);
+    const c = this.h.engine.compat(this.build?.version ?? this.serverBuildVersion(), fmt);
     if (!c.ok) throw new Error(`conversion impossible : ${c.reason}`);
     return this.h.engine.converter.fromInternal(Buffer.from(bin, 'latin1'), this.store.ext, media);
   }
@@ -373,7 +365,7 @@ export class EditorSession {
     this.build = build;
     const c = await this.h.engine.converter.toInternal(bytes, this.store.ext);
     // (The format rule applies to what the EDITOR produces, checked at each extraction in binToFile; this bin comes from x2t.)
-    const compat = x2tCompat(build.version);
+    const compat = this.h.engine.compat(build.version);
     this.log('x2t-compat', { editor: build.version, x2t: this.h.engine.converter.info().version, x2tOutput: this.h.engine.internalFormat(c.bin), compat });
     if (!compat.ok) throw new Error(`éditeur ${build.version} et convertisseur incompatibles (${compat.reason})`);
     const key = `L${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -386,9 +378,8 @@ export class EditorSession {
       this.h.journal.begin({ fileId: this.store.id, name: this.store.name, ext: this.store.ext, mime: this.store.mime, store: this.store.kind, mountPath: this.store.mountPath,
         origin, baseRev: this.store.baseRev, cutAt: null, aloneAtCut: null }, c.media);
     } else this.h.journal.addMedia(this.store.id, c.media);
-    this.hostInfo = { mode: 'local', title: this.store.name, ext: this.store.ext, documentType: { docx: 'word', xlsx: 'cell', pptx: 'slide' }[this.store.ext],
-      key, docUrl: url.replace(/\/local\/editor\.html$/, `/doc/${key}/Editor.bin`), media: Object.keys(c.media), userName: this.h.userName(),
-      buildVersion: build.version.split('-')[0], ui: this.ui, credit: this.credit() };
+    this.hostInfo = { mode: 'local', title: this.store.name, ext: this.store.ext, ...this.h.engine.localPageInfo({ key, ext: this.store.ext }, url, build),
+      key, media: Object.keys(c.media), userName: this.h.userName(), ui: this.ui, credit: this.credit(), editorScript: this.h.engine.editorScript };
     this.setUi({ pill: { cls: 'local', text: 'Local · hors ligne' }, saved: 'Enregistré sur cet ordinateur', avatars: [this.h.userName()], banner, modeHelp: MODE_HELP.local });
     const ready = this.waitReady();
     await this.win.loadURL(url);

@@ -1,5 +1,5 @@
 // Bundles the main process, the preload scripts, the x2t worker and the stand-alone mock service (CommonJS, Node),
-// and copies the office editor's host pages (src/office/web → dist/office/web).
+// and copies the office editor's host pages (src/office/web → dist/office/web, engines' web files in <engine id>/).
 import { build } from 'esbuild';
 import fs from 'node:fs';
 
@@ -16,3 +16,7 @@ await Promise.all([
 fs.rmSync('dist/office/web', { recursive: true, force: true });
 fs.mkdirSync('dist/office', { recursive: true });
 fs.cpSync('src/office/web', 'dist/office/web', { recursive: true });
+// Web files of each Office engine (src/office/engines/<id>/web → dist/office/web/<id>, served as /local/<id>/…).
+for (const id of fs.readdirSync('src/office/engines')) {
+  if (fs.existsSync(`src/office/engines/${id}/web`)) fs.cpSync(`src/office/engines/${id}/web`, `dist/office/web/${id}`, { recursive: true });
+}

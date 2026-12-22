@@ -7,8 +7,8 @@ import { classifyServerChange, settleAndClassify } from '../../src/office/heuris
 import { Journal } from '../../src/office/journal';
 import { drivePathOf, EditLock, keepFresh, parseGetfattr, setSyncService } from '../../src/office/mount';
 import { ApiStore, MountStore } from '../../src/office/stores';
-import { AssetCache, assetPath, parseApiJs, parseFontFiles } from '../../src/office/onlyoffice/assets';
-import { binContains, internalFormatOf } from '../../src/office/onlyoffice/format';
+import { AssetCache, assetPath, parseApiJs, parseFontFiles } from '../../src/office/engines/onlyoffice/assets';
+import { binContains, internalFormatOf } from '../../src/office/engines/onlyoffice/format';
 import { authorOf, conflictName, md5b64, OO_SERVER_SLUG } from '../../src/office/platform';
 import type { PlatformApi } from '../../src/office/platform';
 import type { FileMeta } from '../../src/office/platform';

@@ -1,6 +1,8 @@
-// Host page of the editor window (online and local modes). Creates the editor with DocsAPI and reports its events
-// to the main process (window.tdOffice, preload). In local mode the fake document server (fake-io.js, inside the
-// editor frame) reaches this page through window.tdOfficeHost (same origin).
+// Host page of the editor window (online and local modes), engine-agnostic: title bar strip, banners, and the bridge
+// to the main process (window.tdOffice, preload). The editor itself is created by the engine's script
+// (info.editorScript, e.g. engines/onlyoffice/web/editor-onlyoffice.js), which sets window.tdOfficeEngine =
+// { start(info, host), readDocument() }. In local mode the engine's fake document server (inside the editor frame)
+// reaches this page through window.tdOfficeHost (same origin).
 (async () => {
   'use strict';
   const T = window.tdOffice;
@@ -52,17 +54,17 @@
 
   if (info.error) return;
 
-  // ------------------------------------------------------------- editor
-  const ev = name => data => T.event(name, data && data.data !== undefined ? data.data : null);
-  const editorApi = () => {
-    const f = document.querySelector('iframe[name="frameEditor"]');
-    const w = f && f.contentWindow;
-    return w && ((w.Asc && w.Asc.editor) || w.editor || w.editorCell);
-  };
+  // ------------------------------------------------------------- editor (the engine's part: info.editorScript)
+  await new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = info.editorScript; s.onload = resolve; s.onerror = () => reject(new Error('cannot load ' + info.editorScript));
+    document.head.appendChild(s);
+  });
+  const engine = window.tdOfficeEngine;
 
   // Local mode: the document is read from the editor's memory (unsent changes included) and saved by the main process.
   async function save(reason) {
-    const bin = editorApi().asc_nativeGetFile();
+    const bin = engine.readDocument();
     return T.save(reason, bin);
   }
   let changeTimer = null;
@@ -75,44 +77,9 @@
     changed: n => { clearTimeout(changeTimer); changeTimer = setTimeout(() => T.event('changed', n), 1500); },
   };
 
-  if (info.mode === 'online') {
-    await new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = info.apiUrl; s.onload = resolve; s.onerror = () => reject(new Error('cannot load ' + info.apiUrl));
-      document.head.appendChild(s);
-    });
-  } else {
-    await new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = '/web-apps/apps/api/documents/api.js'; s.onload = resolve; s.onerror = () => reject(new Error('cannot load local api.js'));
-      document.head.appendChild(s);
-    });
-  }
-  T.log('api-loaded', { version: window.DocsAPI && DocsAPI.DocEditor.version(), mode: info.mode });
-
-  const events = {
-    onAppReady: ev('appReady'),
-    onDocumentReady: () => { document.body.dataset.ready = '1'; T.event('documentReady', { version: DocsAPI.DocEditor.version() }); },
-    onDocumentStateChange: ev('documentStateChange'),
-    onError: ev('error'),
-    onWarning: ev('warning'),
-    onInfo: ev('info'),
-    onRequestClose: ev('requestClose'),
-    onOutdatedVersion: ev('outdatedVersion'),
-    onRequestRefreshFile: ev('requestRefreshFile'),
-  };
-  const config = info.mode === 'online' ? { ...info.config } : {
-    document: {
-      fileType: info.ext, key: info.key, title: info.title, url: info.docUrl,
-      permissions: { edit: true, download: true, print: true, review: true, comment: true },
-    },
-    documentType: info.documentType,
-    editorConfig: {
-      mode: 'edit', lang: 'fr', region: 'fr-FR',
-      user: { id: 'local-user', name: info.userName || 'Moi' },
-      coEditing: { mode: 'fast', change: false },
-      customization: { forcesave: true, compactHeader: true, help: false, feedback: false, chat: false, comments: true, plugins: false, macros: false, uiTheme: 'theme-light' },
-    },
-  };
-  window.docEditor = new DocsAPI.DocEditor('placeholder', { ...config, width: '100%', height: '100%', type: 'desktop', events });
+  await engine.start(info, {
+    event: (name, data) => T.event(name, data),
+    ready: data => { document.body.dataset.ready = '1'; T.event('documentReady', data); },
+    log: (event, data) => T.log(event, data),
+  });
 })().catch(e => { try { window.tdOffice.log('host-error', { message: String(e && e.stack || e) }); } catch (x) { /* ignore */ } });
