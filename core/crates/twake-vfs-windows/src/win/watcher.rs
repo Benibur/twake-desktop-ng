@@ -9,9 +9,16 @@ use std::path::Path;
 use windows::Win32::Storage::FileSystem::*;
 use windows::core::PCWSTR;
 
-/// Blocks forever, calling `signal(paths)` for every batch of changes (relative paths;
-/// empty on overflow). Returns when `signal` returns false or the root disappears.
-pub fn watch(root: &Path, mut signal: impl FnMut(Vec<String>) -> bool) {
+/// One notification: path relative to the root, and whether it left the tree
+/// (FILE_ACTION_REMOVED: deleted, or moved out of the sync root, e.g. to the Recycle Bin).
+pub struct Change {
+    pub path: String,
+    pub removed: bool,
+}
+
+/// Blocks forever, calling `signal(changes)` for every batch of changes (empty on overflow).
+/// Returns when `signal` returns false or the root disappears.
+pub fn watch(root: &Path, mut signal: impl FnMut(Vec<Change>) -> bool) {
     let w = cf::wide_path(root);
     // SAFETY: valid path; the handle is closed by `cf::Handle`.
     let h = match unsafe {
@@ -63,7 +70,10 @@ pub fn watch(root: &Path, mut signal: impl FnMut(Vec<String>) -> bool) {
                 let n = info.FileNameLength as usize / 2;
                 // SAFETY: FileName holds FileNameLength bytes of UTF-16.
                 let name = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), n) };
-                paths.push(String::from_utf16_lossy(name));
+                paths.push(Change {
+                    path: String::from_utf16_lossy(name),
+                    removed: info.Action == FILE_ACTION_REMOVED,
+                });
                 if info.NextEntryOffset == 0 {
                     break;
                 }
