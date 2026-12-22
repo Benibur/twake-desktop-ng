@@ -434,7 +434,7 @@ les deux spécifications._
     passe en lecture seule (P35) sans attendre un refus d'écriture.
   - C'est le **même mécanisme générique** que celui qu'on pourra réutiliser pour d'autres doctypes (piste « applications
     Twake servies depuis la base locale », `todo.md`).
-  - <u>**Réponse**</u> : _(rien à faire si ça te va : le chantier est lancé)_
+  - <u>**Réponse**</u> : _(rien à faire si ça te va : le chantier est lancé)_ : ok
 
 - **P45 — reformulation.**
   - Pour obtenir les droits complets (P1 = A), cozy-stack affiche **sa propre page** (on ne peut pas la modifier sans
@@ -445,7 +445,7 @@ les deux spécifications._
   - *Proposition* : garder cette page telle quelle pour l'instant, et proposer plus tard, dans nos contributions à
     cozy-stack, un titre adapté (par ex. « Confirmer cet appareil »), ou que Twake Desktop NG soit « certifié » par la
     plateforme comme l'application mobile (alors plus de code e-mail).
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok (mais comment fait l'app mobile ? l'utilisateur passe par une telle page ?)
 
 - **P46 — précision.**
   - Dans l'écran des **modifications refusées**, le bouton « Annuler la modification » remet l'élément dans l'état du
@@ -454,7 +454,7 @@ les deux spécifications._
     « fantôme » sur le disque (contenu, nom, place), ce qui n'est pas encore codé ; le bouton y est donc **masqué**
     (seul « Réessayer » apparaît).
   - *Proposition* : le faire **plus tard**, avec la refonte du moteur Windows (P52), qui touche les mêmes parties.
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 
 - **P50 — deux représentations d'un drive imbriqué : un problème ?**
   - Tu as raison sur un point : sous **Linux**, le contenu en cache est rangé par identifiant, il ne serait stocké
@@ -469,7 +469,7 @@ les deux spécifications._
     - c'est aussi le choix de cozy-desktop, et celui de l'interface web de Drive.
   - *Recommandation* : **une seule représentation** (dans le drive englobant), avec dans « Drives partagés » un
     raccourci vers ce dossier si l'utilisateur veut le retrouver à cet endroit.
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 
 ## 10. Accueil, lanceur, déconnexion : livrés (2026-12-22), quatre questions
 
@@ -481,16 +481,16 @@ sur le serveur (vérifié)._
 
 - **P53** — Deux entrées voisines « Ouvrir Twake » et « Ouvrir Twake Desktop » : renommer la seconde ?
   - *Proposition* : « **Synchronisation et activité** » (c'est ce que montre cette fenêtre)
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 - **P54** — Panneau de l'icône sous **Windows et macOS** : ajouter « Accueil » et « Rechercher… » en bas du panneau (ils ne sont que dans son menu du clic droit)
   - *Recommandation* : oui
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 - **P55** — Quand l'utilisateur **lance lui-même** l'application, ouvrir l'Accueil (et non plus la fenêtre de synchronisation)
   - *Recommandation* : oui (déjà fait ainsi)
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 - **P56** — **Précharger l'Accueil** en arrière-plan (comme Drive), pour qu'il s'ouvre hors ligne même s'il n'a jamais été ouvert en ligne sur ce poste
   - *Recommandation* : oui
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 
 ## 11. Fiches de partage en local, état orange, refus par drive : livrés (2026-12-22), deux questions
 
@@ -509,8 +509,24 @@ mécanisme est générique (« miroir de doctypes ») et resservira pour d'autre
   - Le flux des changements avec position gardée existe dans le mécanisme générique, pour les types de données
     lisibles.
   - *Recommandation* : accepter
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 - **P58** — **Avatars des membres** d'un partage hors ligne : aujourd'hui, pour un membre jamais vu en ligne, Drive
   affiche ses initiales. Les garder aussi hors ligne (copie vue en ligne, ou fournis par le service) ?
   - *Recommandation* : les initiales suffisent pour l'instant
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
+
+## 12. Réponse à ta question sur P45, et suites (2026-12-22)
+
+- **Comment fait l'application mobile ?** Elle ne passe pas par cette page, sauf exception :
+  - elle se fait **certifier** comme application officielle (« flagship ») par le magasin d'applications : Android
+    fournit une attestation **Play Integrity**, iOS une attestation **App Attest**, que cozy-stack vérifie
+    (`POST /auth/clients/:id/attestation`, doc `flagship.md` de cozy-stack) ; l'application certifiée obtient les
+    droits complets **sans code e-mail** ;
+  - si cette certification échoue (téléphone modifié, pas de services Google…), elle retombe sur la **certification
+    manuelle** : le même code à 6 chiffres envoyé par e-mail que nous utilisons.
+  - Un ordinateur de bureau n'a pas d'équivalent de ces attestations : d'où le code e-mail. Une évolution possible,
+    à proposer plus tard à la plateforme : certifier l'application de bureau par sa **signature de code** (Windows,
+    macOS) ou par une autre preuve, ou lui donner une page et un titre adaptés.
+- **Lancé ce jour** : drives imbriqués en une seule représentation (P50), renommage « Synchronisation et activité »
+  (P53), Accueil et « Rechercher… » dans le panneau Windows/macOS (P54), préchargement de l'Accueil (P56) ; « Annuler
+  la modification » sous Windows (P46) confié au chantier de refonte du moteur Windows en cours.
