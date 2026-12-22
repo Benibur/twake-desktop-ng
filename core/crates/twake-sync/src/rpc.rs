@@ -215,6 +215,10 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
             json!(store.conflicts(true).map(|c| c.len()).unwrap_or(0)),
         );
         o.insert("failed_ops".into(), json!(store.failed_ops().unwrap_or(0)));
+        o.insert(
+            "refused_ops".into(),
+            json!(store.refused_ops().unwrap_or(0)),
+        );
         o.insert("paused".into(), json!(paused));
         o.insert("edit_locks".into(), json!(shared.edit_locks.len()));
         o.insert("offline".into(), json!(shared.net.recently_offline()));
@@ -559,6 +563,30 @@ fn dispatch(
                 shared.wake(Wake::Api);
             }
             json!({"retried": n})
+        }
+        // Writes refused by a shared drive (P35): one entry per drive, for the alert
+        // « Envoyer maintenant / Annuler ».
+        "drives.refused" => json!(store.refused_by_drive()?),
+        // « Envoyer maintenant »: the refused changes of the drive are tried again now.
+        "drives.refused.send" => {
+            let sid = params["sharing_id"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"sharing_id\""))?;
+            let n = store.requeue_refused(Some(sid))?;
+            if n > 0 {
+                shared.wake(Wake::Api);
+            }
+            json!({"retried": n})
+        }
+        // « Annuler »: given up; contents kept in « Récupérés/<drive> », items back to the
+        // server version.
+        "drives.refused.cancel" => {
+            let sid = params["sharing_id"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"sharing_id\""))?;
+            let (changes, recovered) = twake_core::recovery::cancel_refused(store, sid)?;
+            shared.wake(Wake::Api);
+            json!({"cancelled": changes, "recovered": recovered})
         }
         "conflicts.list" => conflicts_list(store, params["all"].as_bool().unwrap_or(false))?,
         "conflicts.resolve" => {

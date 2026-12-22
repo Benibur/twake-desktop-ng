@@ -8,7 +8,7 @@ suite may trash, purge and revoke freely. Stdlib only.
 Each scenario is a function registered with @scenario(id, risk, title, tags, xfail=None):
   - id      EDGE-<AREA>-<NN>, stable (referenced by the catalogue and by bug ids);
   - risk    risk area of the catalogue's matrix (moves, conflicts, data-loss, names, offline, crash,
-            perf, disk, auth, types, meta);
+            perf, disk, auth, types, meta, drives);
   - tags    free tags: "slow", "net" (cuts the network), "restart" (restarts the service), ...
   - xfail   "BUG-EDGE-<n>: <one line>" when the scenario documents a known bug or gap: a failure is
             reported XFAIL (not counted), a pass XPASS (remove the mark!).
@@ -21,8 +21,10 @@ pause → local changes + server changes (helper API, "another client") → resu
 Env: EDGE_ONLY=EDGE-MV-01,EDGE-DL   run only these ids (prefix match)
      EDGE_KEEP=1                    keep the run folder on the server
 Inputs (/out, from run.sh): token-edge.json and token-edge2.json (two OAuth accounts of "edge", the
-service's), token-edge-api.json (the helper's own client). Output: PASS/FAIL/XFAIL/XPASS lines,
-/out/edge-results.json, /out/e-mount*.log.
+service's), token-edge-api.json (the helper's own client); for the shared drive scenarios (EDGE-SD-*):
+edge-drives.json (drives owned by the instance "edge2", shared with edge read-write, fresh for the run:
+tests/core/edge_drives.py) and token-edge-owner.json (edge2's client). Output: PASS/FAIL/XFAIL/XPASS
+lines, /out/edge-results.json, /out/e-mount*.log.
 """
 import base64
 import contextlib
@@ -347,12 +349,14 @@ class FaultProxy:
             def _any(self):
                 body = self._body()
                 rule = proxy.match(self.command, self.path)
+                eh = [("Content-Type", "application/vnd.api+json")]
+                err = b""
                 if rule:
-                    h = [("Content-Type", "application/vnd.api+json")]
                     if rule.get("retry_after") is not None:
-                        h.append(("Retry-After", str(rule["retry_after"])))
-                    err = json.dumps({"errors": [{"status": str(rule["status"]), "title": "injected by the test"}]})
-                    return self._reply(rule["status"], h, err.encode())
+                        eh.append(("Retry-After", str(rule["retry_after"])))
+                    err = json.dumps({"errors": [{"status": str(rule["status"]), "title": "injected by the test"}]}).encode()
+                if rule and not rule.get("forward"):
+                    return self._reply(rule["status"], eh, err)
                 skip = {"host", "connection", "keep-alive", "proxy-connection", "transfer-encoding", "content-length"}
                 h = {k: v for k, v in self.headers.items() if k.lower() not in skip}
                 conn = http.client.HTTPSConnection(proxy.host, proxy.port, timeout=120,
@@ -364,6 +368,8 @@ class FaultProxy:
                     hs = [(k, v) for k, v in r.getheaders() if k.lower() not in skip]
                 finally:
                     conn.close()
+                if rule:  # done by the server, but the answer is lost
+                    return self._reply(rule["status"], eh, err)
                 self._reply(r.status, hs, data)
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _any
@@ -373,11 +379,13 @@ class FaultProxy:
         self.url = f"http://127.0.0.1:{self.srv.server_port}"
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
-    def fail(self, method, contains, status, times=1, retry_after=None):
-        """The next `times` requests `method` whose target contains `contains` get `status`."""
+    def fail(self, method, contains, status, times=1, retry_after=None, forward=False):
+        """The next `times` requests `method` whose target contains `contains` get `status`;
+        with `forward`, the request reaches the server first (its answer is replaced: the
+        server did the work, the client does not know)."""
         with self.lock:
             self.rules.append({"method": method, "contains": contains, "status": status, "times": times,
-                               "retry_after": retry_after})
+                               "retry_after": retry_after, "forward": forward})
 
     def match(self, method, path):
         with self.lock:
@@ -1092,10 +1100,347 @@ def au01(t):
     t.same_tree()
 
 
+
+# ------------------------------------------------------------ shared drives (risk: drives)
+# Drives owned by "edge2" and shared with edge read-write (tests/core/edge_drives.py, fresh for each
+# run): A and B (two drives of one owner), R (edge is removed from it), L (turned read-only), P1/P2
+# (same name). OWNER is edge2's API; API (edge, another client) uses the member routes. Each scenario
+# works in its own folder of the drive, "<run>-<id>", created by the owner.
+SD_DIR = "Drives partagés"
+
+
+def needs_drives(fn):
+    def wrapper(t):
+        if not DRIVES:
+            t.check(False, "shared drives missing: instance edge2 (bin/stack reset edge), see run.sh output")
+            return
+        fn(t)
+    wrapper.__name__ = fn.__name__
+    return wrapper
+
+
+def dlocal(key, *parts):
+    """Path in the mount of a drive (A, B, R, L: their name is unique)."""
+    return os.path.join(MNT, SD_DIR, DRIVES[key]["name"], *parts)
+
+
+def drive_folder(t, key):
+    """The scenario's folder in drive `key` (created by the owner, seen by the service)."""
+    did = OWNER.mkdir(DRIVES[key]["root_id"], f"{RUN}-{t.sid}")
+    SVC.kick()
+    ok = wait_for(lambda: os.path.isdir(dlocal(key, f"{RUN}-{t.sid}")), 60)
+    SVC.settle()
+    if not ok:
+        raise RuntimeError(f"drive folder {key} not seen locally")
+    return did, dlocal(key, f"{RUN}-{t.sid}")
+
+
+def owner_member_index(key):
+    """Index of edge among the members of drive `key` (owner's view)."""
+    for d in OWNER.call("GET", "/sharings/drives")["data"]:
+        if d["id"] == DRIVES[key]["sharing_id"]:
+            for i, m in enumerate(d["attributes"]["members"]):
+                if (m.get("instance") or "").rstrip("/") == API.base:
+                    return i
+    raise RuntimeError(f"edge is not a member of drive {key}")
+
+
+def drives_move(api, item_id, is_dir, src_key, dst_key, dst_dir):
+    """POST /sharings/drives/move by `api` (src_key None: from `api`'s personal drive)."""
+    src = {"dir_id" if is_dir else "file_id": item_id}
+    if src_key:
+        src.update(instance=OWNER.base, sharing_id=DRIVES[src_key]["sharing_id"])
+    body = {"source": src, "dest": {"instance": OWNER.base, "sharing_id": DRIVES[dst_key]["sharing_id"],
+                                    "dir_id": dst_dir}}
+    return api.call("POST", "/sharings/drives/move", json.dumps(body).encode(),
+                    {"Content-Type": "application/json"})["data"]["id"]
+
+
+def local_tree(path):
+    """{relative path: (type, id)} of a local folder, ids from the xattr."""
+    out = {}
+    for d, dirs, files in os.walk(path):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            out[p[len(path):]] = ("directory" if n in dirs else "file", xattr(p, "id"))
+    return out
+
+
+def same_drive_tree(t, dir_id, path, what):
+    srv = {k: (v[0], v[1]) for k, v in OWNER.tree(dir_id).items()}
+    loc = local_tree(path)
+    ok = srv == loc
+    if not ok:
+        for k in sorted(set(srv) | set(loc)):
+            if srv.get(k) != loc.get(k):
+                print(f"    DIFF {k!r} server={srv.get(k)} local={loc.get(k)}")
+    return t.check(ok, f"{what} ({len(srv)} entries)")
+
+
+def activity_kinds(n=100):
+    return [a["kind"] for a in SVC.activity(n)]
+
+
+@scenario("EDGE-SD-01", "drives", "folder (with files) moved by its owner into a drive: its files reach the member (H1)")
+@needs_drives
+def sd01(t):
+    xid, xloc = drive_folder(t, "A")
+    # Made in the owner's personal drive before the move, so that the drive's feed only
+    # reports the folders (the server rewrites folders' paths, not files').
+    rid = OWNER.mkdir(ROOT_ID, f"{RUN}-Rapports")
+    OWNER.create(rid, "r1.txt", "rapport 1")
+    sub = OWNER.mkdir(rid, "Annexes")
+    OWNER.create(sub, "r2.txt", "annexe 2")
+    body = {"source": {"dir_id": rid}, "dest": {"instance": OWNER.base,
+            "sharing_id": DRIVES["A"]["sharing_id"], "dir_id": xid}}
+    OWNER.call("POST", "/sharings/drives/move", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    SVC.kick(); SVC.settle(60)
+    base = os.path.join(xloc, f"{RUN}-Rapports")
+    t.check(os.path.isdir(os.path.join(base, "Annexes")), "local: the folder and its sub-folder")
+    t.check(os.path.exists(os.path.join(base, "r1.txt")) and rf(os.path.join(base, "r1.txt")) == "rapport 1",
+            "local: r1.txt, readable (listed through the drive's route)")
+    t.check(os.path.exists(os.path.join(base, "Annexes", "r2.txt"))
+            and rf(os.path.join(base, "Annexes", "r2.txt")) == "annexe 2", "local: Annexes/r2.txt")
+    same_drive_tree(t, xid, xloc, "drive folder: local == server")
+
+
+def sd_move_file(t, src, dst):
+    """A pinned, cached file moved between two drives of one owner by another client."""
+    sid_, sloc = drive_folder(t, src)
+    did_, dloc = drive_folder(t, dst)
+    fid = OWNER.create(sid_, "épinglé.txt", "contenu épinglé")
+    SVC.kick(); SVC.settle()
+    p = os.path.join(sloc, "épinglé.txt")
+    t.check(wait_for(lambda: os.path.exists(p), 20), f"{src}: file seen")
+    SVC.rpc("pin", {"local_path": p}); SVC.settle()
+    ino = os.stat(p).st_ino
+    t.check(rf(p) == "contenu épinglé", "pinned and read (cached)")
+    fetched = activity_kinds(200).count("pinned_downloaded")
+    SVC.pause()
+    new_id = drives_move(API, fid, False, src, dst, did_)
+    t.check(new_id == fid, f"server: same id after the move {src} -> {dst} (same owner)")
+    SVC.resume(); SVC.kick(); SVC.settle()
+    q = os.path.join(dloc, "épinglé.txt")
+    t.check(os.path.exists(q) and not os.path.exists(p), f"local: now in {dst}")
+    if os.path.exists(q):
+        info = SVC.rpc("item.info", {"local_path": q})
+        t.check(os.stat(q).st_ino == ino, "same inode (row kept, not dropped and recreated)")
+        t.check(info.get("pinned") and info.get("available"), f"still pinned and available offline ({info.get('pinned')}, {info.get('available')})")
+        t.check(activity_kinds(200).count("pinned_downloaded") == fetched, "nothing downloaded again")
+    same_drive_tree(t, did_, dloc, f"{dst} folder: local == server")
+
+
+@scenario("EDGE-SD-02", "drives", "pinned file moved from drive A to drive B (same owner) by another client: same inode, pin, cache (H2)")
+@needs_drives
+def sd02(t):
+    sd_move_file(t, "A", "B")
+
+
+@scenario("EDGE-SD-02b", "drives", "same, from drive B to drive A (the other feed order) (H2)")
+@needs_drives
+def sd02b(t):
+    sd_move_file(t, "B", "A")
+
+
+@scenario("EDGE-SD-03", "drives", "folder with files moved from drive A to B by another client, then a file edited locally: sent through B (H2, H1)")
+@needs_drives
+def sd03(t):
+    aid, aloc = drive_folder(t, "A")
+    bid, bloc = drive_folder(t, "B")
+    fold = OWNER.mkdir(aid, "Dossier")
+    fid = OWNER.create(fold, "f.txt", "v1")
+    SVC.kick(); SVC.settle()
+    t.check(wait_for(lambda: os.path.exists(os.path.join(aloc, "Dossier", "f.txt")), 20), "A: folder and file seen")
+    ino = os.stat(os.path.join(aloc, "Dossier", "f.txt")).st_ino
+    SVC.pause()
+    drives_move(API, fold, True, "A", "B", bid)
+    SVC.resume(); SVC.kick(); SVC.settle()
+    f = os.path.join(bloc, "Dossier", "f.txt")
+    t.check(os.path.exists(f) and os.stat(f).st_ino == ino, "local: B/Dossier/f.txt, same inode")
+    wf(f, "v2 locale"); SVC.settle()
+    t.check(OWNER.content(fid) == b"v2 locale", "server: the edit reached the file (through drive B's routes)")
+    t.check(not [o for o in SVC.ops() if o.get("state") in ("failed", "refused")], "no refused or failed change")
+    same_drive_tree(t, bid, bloc, "B folder: local == server")
+
+
+@scenario("EDGE-SD-04", "data-loss", "cached file moved offline out of a drive, then the drive removed before the move is sent: kept (H3)")
+@needs_drives
+def sd04(t):
+    rid, rloc = drive_folder(t, "R")
+    OWNER.create(rid, "plan.txt", "plan de la réunion")
+    wf(t.p("perso.txt"), "à moi")
+    SVC.kick(); SVC.settle()
+    p = os.path.join(rloc, "plan.txt")
+    t.check(wait_for(lambda: os.path.exists(p), 20) and rf(p) == "plan de la réunion", "R: file seen and read (cached)")
+    perso_id = xattr(t.p("perso.txt"), "id")
+    SVC.pause()
+    os.rename(p, t.p("plan.txt"))                       # out of the drive (not sent yet)
+    os.rename(t.p("perso.txt"), os.path.join(rloc, "perso.txt"))  # into the drive (not sent yet)
+    OWNER.call("DELETE", f"/sharings/{DRIVES['R']['sharing_id']}/recipients/{owner_member_index('R')}")
+    SVC.resume(); SVC.kick()
+    t.check(wait_for(lambda: not os.path.exists(dlocal("R")), 60), "drive R gone from the mount")
+    SVC.kick(); SVC.settle(60)
+    t.check(os.path.exists(t.p("plan.txt")) and rf(t.p("plan.txt")) == "plan de la réunion",
+            "local: plan.txt still where it was moved, same content")
+    m = API.meta(t.r("plan.txt"))
+    t.check(m and API.content(m["id"]) == "plan de la réunion".encode(), "server: plan.txt created in the personal drive")
+    t.check(os.path.exists(t.p("perso.txt")) and xattr(t.p("perso.txt"), "id") == perso_id,
+            "local: perso.txt (moved into the drive) back at its place, same id")
+    a = [x for x in SVC.activity(50) if x["kind"] == "share_removed"]
+    t.check(a and a[0]["data"].get("kept_moved_out") == 1, f"activity share_removed: kept_moved_out = 1 ({a[:1]})")
+    t.same_tree()
+
+
+@scenario("EDGE-SD-05", "drives", "one drive unreachable (502): the personal drive and the other drive go on, the drive is named; deletions of the same owner wait (H4)", tags=("slow",))
+@needs_drives
+def sd05(t):
+    with proxied() as proxy:
+        aid, aloc = drive_folder(t, "A")
+        bid, bloc = drive_folder(t, "B")
+        OWNER.create(bid, "q.txt", "q")
+        SVC.kick(); SVC.settle()
+        t.check(wait_for(lambda: os.path.exists(os.path.join(bloc, "q.txt")), 20), "B: q.txt seen")
+        ino = os.stat(os.path.join(bloc, "q.txt")).st_ino
+        proxy.fail("GET", f"/sharings/drives/{DRIVES['A']['sharing_id']}/_changes", 502, times=10000)
+        # The owner moves q.txt from B to A (B's feed reports it deleted; A cannot be read).
+        body = {"source": {"instance": OWNER.base, "sharing_id": DRIVES["B"]["sharing_id"],
+                           "file_id": xattr(os.path.join(bloc, "q.txt"), "id")},
+                "dest": {"instance": OWNER.base, "sharing_id": DRIVES["A"]["sharing_id"], "dir_id": aid}}
+        OWNER.call("POST", "/sharings/drives/move", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        OWNER.create(bid, "nouveau-b.txt", "b")
+        wf(t.p("perso.txt"), "envoyé malgré la panne du drive A")
+        t.check(wait_for(lambda: API.meta(t.r("perso.txt")), 40), "server: the personal file was sent")
+        t.check(wait_for(lambda: os.path.exists(os.path.join(bloc, "nouveau-b.txt")), 30), "B: its new file arrived")
+        s = wait_for(lambda: SVC.status() if SVC.status().get("error_kind") == "drive_unavailable" else None, 30) or SVC.status()
+        names = [d.get("name") for d in s.get("drives_unavailable") or []]
+        t.check(s.get("error_kind") == "drive_unavailable" and names == ["Drive A"],
+                f"status names the drive ({s.get('state')}, {s.get('error_kind')}, {names})")
+        t.check("drive_unavailable" in activity_kinds(), "activity drive_unavailable")
+        t.check(os.path.exists(os.path.join(bloc, "q.txt")), "B: q.txt still shown (its deletion waits for A)")
+        proxy.clear()
+        SVC.kick()
+        t.check(wait_for(lambda: SVC.status().get("state") == "up_to_date" and SVC.status().get("pending_ops") == 0, 60),
+                "drive A back: up to date")
+        q = os.path.join(aloc, "q.txt")
+        t.check(os.path.exists(q) and not os.path.exists(os.path.join(bloc, "q.txt")), "local: q.txt now in A")
+        t.check(os.path.exists(q) and os.stat(q).st_ino == ino, "same inode (moved, not dropped then recreated)")
+        t.check("drive_available" in activity_kinds(), "activity drive_available")
+        same_drive_tree(t, aid, aloc, "A folder: local == server")
+        same_drive_tree(t, bid, bloc, "B folder: local == server")
+
+
+@scenario("EDGE-SD-06", "drives", "move personal -> drive of another instance, answer lost (502 after the server did it), retried: no duplicate (H5)", tags=("slow",))
+@needs_drives
+def sd06(t):
+    with proxied() as proxy:
+        aid, aloc = drive_folder(t, "A")
+        wf(t.p("m.txt"), "déplacé une seule fois"); SVC.settle()
+        proxy.fail("POST", "/sharings/drives/move", 502, times=1, forward=True)
+        os.rename(t.p("m.txt"), os.path.join(aloc, "m.txt"))
+        t.check(wait_for(lambda: proxy.injected, 20), "the move reached the server, its answer was lost")
+        SVC.kick(); SVC.settle(90)
+        names = sorted(i["attributes"]["name"] for i in OWNER.children(aid))
+        t.check(names == ["m.txt"], f"server: one m.txt in the drive ({names})")
+        t.check(API.meta(t.r("m.txt")) is None, "server: no longer in the personal drive")
+        t.check(sorted(os.listdir(aloc)) == ["m.txt"] and rf(os.path.join(aloc, "m.txt")) == "déplacé une seule fois",
+                "local: once, with its content")
+        t.check("forbidden" not in activity_kinds() and not SVC.ops(), "no « refused » change, queue empty")
+        same_drive_tree(t, aid, aloc, "A folder: local == server")
+        t.same_tree()
+
+
+@scenario("EDGE-SD-07", "names", "two drives with the same name: both reachable under distinct local names (M1)")
+@needs_drives
+def sd07(t):
+    OWNER.create(DRIVES["P1"]["root_id"], f"{RUN}-un.txt", "un")
+    OWNER.create(DRIVES["P2"]["root_id"], f"{RUN}-deux.txt", "deux")
+    SVC.kick(); SVC.settle()
+    names = sorted(n for n in os.listdir(os.path.join(MNT, SD_DIR)) if n.startswith("Projet"))
+    t.check(names == ["Projet", "Projet (2)"], f"local: Projet and Projet (2) ({names})")
+    seen = {}
+    for n in names:
+        for f in os.listdir(os.path.join(MNT, SD_DIR, n)):
+            if f.startswith(RUN):
+                seen[f] = (n, rf(os.path.join(MNT, SD_DIR, n, f)))
+    t.check(len(seen) == 2 and seen.get(f"{RUN}-un.txt", ("", ""))[1] == "un"
+            and seen.get(f"{RUN}-deux.txt", ("", ""))[1] == "deux"
+            and seen[f"{RUN}-un.txt"][0] != seen[f"{RUN}-deux.txt"][0], f"each drive shows its own file ({seen})")
+
+
+@scenario("EDGE-SD-08", "drives", "drive turned read-only with pending edits: kept, one alert, conflict -> « Récupérés », send now, cancel (P35)", tags=("restart",))
+@needs_drives
+def sd08(t):
+    lid, lloc = drive_folder(t, "L")
+    ids = {n: OWNER.create(lid, n, f"{n} serveur v1") for n in ("n1.txt", "n2.txt", "n3.txt")}
+    SVC.kick(); SVC.settle()
+    t.check(wait_for(lambda: os.path.exists(os.path.join(lloc, "n3.txt")), 20), "L: files seen")
+    idx = owner_member_index("L")
+    sid = DRIVES["L"]["sharing_id"]
+    # « Récupérés » is a folder of the personal drive, outside the run folder: only what this
+    # run adds counts (and it is removed at the end).
+    before = set(API.ls("/Récupérés/Drive Lecture") or [])
+    SVC.pause()
+    wf(os.path.join(lloc, "n1.txt"), "n1 version locale")
+    wf(os.path.join(lloc, "n2.txt"), "n2 version locale")
+    OWNER.call("POST", f"/sharings/{sid}/recipients/{idx}/readonly")
+    SVC.resume(); SVC.kick()
+    t.check(wait_for(lambda: SVC.status().get("refused_ops") == 2, 40), f"2 changes refused, kept ({SVC.status().get('refused_ops')})")
+    kinds = activity_kinds()
+    t.check(kinds.count("write_refused") == 1, f"one alert for the drive ({kinds.count('write_refused')})")
+    t.check(sorted(i["attributes"]["name"] for i in OWNER.children(lid)) == ["n1.txt", "n2.txt", "n3.txt"],
+            "server: nothing new in the drive (no conflict copy)")
+    t.check(rf(os.path.join(lloc, "n1.txt")) == "n1 version locale", "local: our version still shown")
+    r = SVC.rpc("drives.refused")
+    t.check(len(r) == 1 and r[0]["name"] == "Drive Lecture" and r[0]["ops"] == 2, f"drives.refused: one entry, 2 changes ({r})")
+    t.check(SVC.rpc("drives.refused.send", {"sharing_id": sid}).get("retried") == 2, "« Envoyer maintenant »: tried again")
+    SVC.kick()
+    t.check(wait_for(lambda: [o for o in SVC.ops() if o.get("state") == "refused"]
+                     and all(o.get("attempts", 0) >= 2 for o in SVC.ops() if o.get("state") == "refused"), 30),
+            "refused again (second attempt)")
+    t.check(activity_kinds().count("write_refused") == 1, "refused again, still one alert")
+    # The owner edits n1: modified on both sides in a read-only drive -> ours to « Récupérés ».
+    OWNER.put(ids["n1.txt"], "n1 version du propriétaire")
+    SVC.kick(); SVC.settle(40)
+    t.check(rf(os.path.join(lloc, "n1.txt")) == "n1 version du propriétaire", "local n1: the server version")
+    rec = sorted(set(API.ls("/Récupérés/Drive Lecture") or []) - before)
+    t.check(len(rec) == 1 and rec[0].startswith("n1 (récupéré "), f"server: our n1 in « Récupérés/Drive Lecture » ({rec})")
+    if rec:
+        m = API.meta("/Récupérés/Drive Lecture/" + rec[0])
+        t.check(m and API.content(m["id"]) == b"n1 version locale", "with our content")
+    # Rights back: the service sees it (discovery at start) and sends n2 at once.
+    OWNER.call("DELETE", f"/sharings/{sid}/recipients/{idx}/readonly")
+    SVC.stop(); SVC.start(); SVC.kick(); SVC.settle(60)
+    t.check(OWNER.content(ids["n2.txt"]) == b"n2 version locale", "writable again: n2 sent")
+    t.check("drive_writable" in activity_kinds(), "activity drive_writable")
+    # Read-only again with an edit of n3, then « Annuler ».
+    SVC.pause()
+    wf(os.path.join(lloc, "n3.txt"), "n3 version locale")
+    OWNER.call("POST", f"/sharings/{sid}/recipients/{idx}/readonly")
+    SVC.resume(); SVC.kick()
+    t.check(wait_for(lambda: SVC.status().get("refused_ops") == 1, 40), "n3 refused")
+    c = SVC.rpc("drives.refused.cancel", {"sharing_id": sid})
+    t.check(c == {"cancelled": 1, "recovered": 1}, f"« Annuler »: {c}")
+    SVC.kick(); SVC.settle(40)
+    n3 = wait_for(lambda: rf(os.path.join(lloc, "n3.txt")) == "n3.txt serveur v1", 10)
+    t.check(n3, f"local n3: back to the server version ({rf(os.path.join(lloc, 'n3.txt'))!r})")
+    rec = sorted(set(API.ls("/Récupérés/Drive Lecture") or []) - before)
+    t.check(any(n.startswith("n3 (récupéré ") for n in rec), f"server: n3 in « Récupérés/Drive Lecture » ({rec})")
+    t.check(SVC.status().get("refused_ops") == 0, "nothing refused left")
+    same_drive_tree(t, lid, lloc, "L folder: local == server")
+    OWNER.call("DELETE", f"/sharings/{sid}/recipients/{idx}/readonly")
+    m = API.meta("/Récupérés")
+    if m:
+        API.destroy(m["id"])
+
+
 # -------------------------------------------------------------------------------------------- main
 def main():
-    global API, SVC, RUN, DEFAULT_ROUTE, PROXY
+    global API, SVC, RUN, DEFAULT_ROUTE, PROXY, OWNER, DRIVES
     API = Api(TOK_API)
+    DRIVES, OWNER = None, None
+    if os.path.exists(f"{OUT}/edge-drives.json") and os.path.exists(f"{OUT}/token-edge-owner.json"):
+        DRIVES = json.load(open(f"{OUT}/edge-drives.json"))
+        OWNER = Api(f"{OUT}/token-edge-owner.json")
     SVC = Service()
     PROXY = FaultProxy(API.base)
     DEFAULT_ROUTE = subprocess.run(["ip", "route", "show", "default"], capture_output=True, text=True).stdout.strip()

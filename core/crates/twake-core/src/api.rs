@@ -3,7 +3,7 @@
 //! Blocking on purpose: FUSE callbacks are synchronous and run on fuser worker threads.
 //! The realtime WebSocket (signal only) will need an async runtime later.
 
-use crate::model::{ChangesPage, JsonApiFile};
+use crate::model::{ChangesPage, FileDoc, JsonApiFile};
 use crate::secrets::{Account, SecretStore};
 use crate::util::Md5Writer;
 use crate::{Error, Result};
@@ -561,6 +561,35 @@ impl Client {
                 .header("Accept", "application/vnd.api+json"),
         )?;
         Ok(Self::check(resp)?.json()?)
+    }
+
+    /// Children of directory `dir_id` (`GET /files/:dir-id`, or the shared drive route), all
+    /// pages, outside the trash, in the shape of changes-feed docs. A folder that enters a
+    /// shared drive comes through the drive's feed without its files (the server only
+    /// rewrites the folders' paths): listing it is the only way to get them (H1).
+    pub fn list_dir(&self, drive: Option<&str>, dir_id: &str) -> Result<Vec<FileDoc>> {
+        let mut url = format!("{}/{}?page%5Blimit%5D=1000", self.files_base(drive), dir_id);
+        let mut out = Vec::new();
+        loop {
+            let resp = self.send(
+                self.http
+                    .get(&url)
+                    .header("Accept", "application/vnd.api+json"),
+            )?;
+            let v: serde_json::Value = Self::check(resp)?.json()?;
+            for item in v["included"].as_array().cloned().unwrap_or_default() {
+                let f: JsonApiFile = serde_json::from_value(serde_json::json!({"data": item}))?;
+                let doc = f.into_doc()?;
+                if !doc.is_in_trash() {
+                    out.push(doc);
+                }
+            }
+            match v["links"]["next"].as_str() {
+                Some(next) if next.starts_with('/') => url = format!("{}{}", self.base, next),
+                Some(next) if next.starts_with("http") => url = next.to_owned(),
+                _ => return Ok(out),
+            }
+        }
     }
 
     /// Moves `id` to the Twake trash (`DELETE /files/:id`), only if its revision is still
