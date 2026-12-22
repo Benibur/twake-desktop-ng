@@ -58,3 +58,12 @@ sur la page d'autorisation (`renderConfirmFlagship`, `POST /auth/clients/:id/fla
   `session_code`).
 - Le cookie posé par un code est un cookie de session (sans « Se souvenir de moi ») : s'il n'est pas gardé par la
   partition après un redémarrage, un nouveau code le remplace sans rien demander.
+
+## Note du 2026-12-22 : fin de la session web à la déconnexion (P47)
+« Déconnecter cet appareil » révoquait le client OAuth et vidait la partition, mais la **session web** restait
+ouverte sur la plateforme (visible dans la liste des connexions du compte) : cozy-stack n'accepte `DELETE /auth/login`
+qu'avec le jeton d'application d'une page Twake, que le processus principal n'a pas. Correction sans changement côté
+serveur (Ben, P47) : la requête part d'une page Twake chargée dans la partition (fenêtre d'application ouverte, sinon
+fenêtre cachée de l'Accueil), dans un monde isolé, avec le jeton lu dans la page ; il n'en sort pas et n'est pas
+journalisé. Vérifié : la session disparaît de `GET /settings/sessions` (`bin/e2e apps`, `ONLY=logout`). Détail :
+`docs/architecture/applications-pwa.md` § 9 sexies.

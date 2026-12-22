@@ -1,6 +1,6 @@
 # Twake Desktop NG — applications Twake en mode PWA, dont Drive hors ligne
 
-_Version 0.3, 2026-12-16 (Windows vérifié le 2026-12-16, § 9 ter ; troisième étape, § 9 quinquies). Statut : **accepté** (ADR 018) ; étapes 1 à 3 du lot 8 réalisées (§ 9 ter, § 9 quater, § 9 quinquies). Complète le dossier
+_Version 0.4, 2026-12-22 (Windows vérifié le 2026-12-16, § 9 ter ; troisième étape, § 9 quinquies ; Accueil hors ligne et déconnexion, § 9 sexies). Statut : **accepté** (ADR 018) ; étapes 1 à 3 du lot 8 réalisées (§ 9 ter, § 9 quater, § 9 quinquies). Complète le dossier
 d'architecture (`architecture.md` § 8 et § 9.1) pour le § 5 du cahier des charges. ADR associé : 018._
 
 **Exigence** : toutes les applications Twake s'ouvrent dans des fenêtres de type « PWA » (une fenêtre par
@@ -24,6 +24,7 @@ hypothèse que le prototype doit confirmer.
 | Lanceur | Liste des applications installées (`GET /apps/`, déjà autorisé au jeton de l'appareil), icônes mises en cache ; épinglage dans l'OS (raccourci Windows, `.desktop` Linux, Dock macOS à vérifier). |
 | Drive hors ligne | **Option C : la fenêtre Drive charge l'application web Twake Drive inchangée, et Twake Desktop NG intercepte ses requêtes (`protocol.handle('https')` sur sa partition)** : en ligne, tout passe au serveur ; hors ligne, les réponses viennent du service de synchronisation (SQLite, cache de contenu) et d'un cache des dernières réponses. **Vérifié en Electron 45, sans aucun réseau : Drive inchangé affiche son arborescence à partir de réponses locales.** |
 | Écritures hors ligne dans Drive | Traduites en opérations sur le **montage** (créer, renommer, déplacer, mettre à la corbeille, envoyer) : elles entrent dans la même file d'attente que l'Explorateur, et c'est le service qui les envoie (même principe que l'ADR 016 : un seul envoyeur). Deuxième étape du lot 8, après la lecture seule. |
+| Accueil (2026-12-22, P37) | L'application **home** de l'espace est l'**Accueil** de Twake Desktop NG (« Ouvrir Twake », activation de l'application) ; **hors ligne en lecture seule** : dernières réponses vues en ligne resservies, écritures refusées « disponible au retour du réseau » (§ 9 sexies). |
 | Autres applications | En ligne seulement en v1 ; hors ligne, page « Cette application a besoin du réseau » et rechargement automatique au retour du réseau. |
 | Sécurité | Aucun port TCP : l'interception se fait dans le processus principal, qui parle au service par le socket local existant (mode 600). Réponses locales servies seulement aux origines des applications de l'espace, et seulement pour les doctypes que leur manifeste autorise. |
 
@@ -835,6 +836,76 @@ les fichiers par date) ; relecture des flux après migration v4 sur une vraie ba
 3. **Vignettes** des PDF et vidéos hors ligne : laissées à l'icône du type (sauf celles vues en ligne) ? Proposé : oui.
 4. **Migration v4 du service** : relecture complète des flux une fois à la mise à jour (quelques minutes pour
    100 000 éléments, synchronisation normale pendant ce temps) : acceptable ?
+
+## 9 sexies. Accueil = application home, hors ligne en lecture seule (P37) ; déconnexion (P47) (2026-12-22)
+
+Décisions de Ben (point d'étape § 3, § 4, § 6) : reprendre la home web fournie par la plateforme comme accueil,
+utilisable hors ligne en lecture seule par la même interception que Drive ; « Déconnecter cet appareil » doit aussi
+fermer la session web côté serveur, sans changement de la plateforme.
+
+### Accueil (code : `app/src/apps/app-offline.ts`, `windows.ts` (`KEPT_APPS`), `app/src/main/main.ts` (`openHome`))
+
+- **Ouverture** : la fenêtre « Accueil » est la fenêtre de l'application `home` (même fenêtre que depuis le lanceur
+  d'applications, même partition, ouverte connectée par un code de session, ADR 025). Elle s'ouvre par **« Ouvrir
+  Twake »** (menu de l'icône, ajouté avant « Ouvrir Twake Desktop », sans rien déplacer) et par l'**activation** de
+  l'application : relance sans argument (liste des applications, raccourci), démarrage par l'utilisateur (pas
+  l'entrée de démarrage de session `--hidden`), clic sur l'icône du Dock (macOS). La fenêtre principale (état de la
+  synchronisation, activité, préférences) reste dans le menu de l'icône (« Ouvrir Twake Desktop ») et dans le menu
+  Fenêtre › Twake Desktop NG de chaque fenêtre d'application. Sans compte : l'assistant.
+- **Copies gardées en ligne** (`<userData>/apps-cache/home/`, mode 700, une copie par espace) : la page et les
+  fichiers de l'application (toutes les routes sans extension partagent la page `/`), et les **lectures** qu'elle fait
+  à l'espace (GET, et POST qui ne font que lire : `_find`, `_all_docs`… ; clé = méthode, adresse, corps). Jamais :
+  `/auth`, `/realtime`, `/oidc`, `/apps/:slug/open`, `/konnectors/:slug/open`, téléchargements de fichiers, réponses
+  autres que 200. Le **jeton d'application** est retiré des pages (`data-cozy`, comme pour Drive) et de toute réponse
+  JSON qui en contiendrait un (`"token": "…"` → `offline`). Vérifié : aucun fichier gardé ne contient le jeton de la
+  page (`bin/e2e apps`, `ONLY=home`).
+- **Hors ligne** (même détection que Drive : état `offline` du service ou requête échouée) : les lectures sont
+  servies par ces copies ; une lecture jamais vue en ligne reçoit une réponse vide pour l'API `/data` (« rien
+  encore ») ou un 503 ; **chaque écriture** (installer une application, lancer un connecteur, changer un réglage,
+  supprimer…) reçoit un 503 « Hors ligne : action disponible au retour du réseau. » et le bandeau de Twake Desktop NG
+  affiche « Hors ligne : cette action sera disponible au retour du réseau. » (8 s). Rien n'est mis en file ni envoyé
+  plus tard. Bandeau permanent : « Hors ligne : Accueil affiche les dernières informations vues en ligne, en lecture
+  seule. Il se mettra à jour au retour du réseau. » `navigator.onLine` est forcé à vrai dans la page (même petit
+  préchargement que Drive, rien d'exposé). Les tuiles des applications ouvrent leurs fenêtres comme en ligne (Drive
+  fonctionne hors ligne, les autres affichent « a besoin du réseau »).
+- **Jamais ouvert en ligne** sur l'ordinateur : page « Accueil a besoin du réseau » (avec « Ouvrir Twake Drive »).
+  Pas de préchargement en arrière-plan comme pour Drive : l'Accueil est vu en ligne à chaque ouverture ordinaire.
+- **Retour du réseau** : comme Drive, bandeau « Connexion rétablie : Accueil se met à jour… », rechargement
+  automatique (nouveau jeton, état du serveur), puis « Accueil est à jour ».
+
+Mesures (`bin/e2e apps`, `ONLY=home`, instance `alice`, home de la stack de test, vraie coupure réseau) : 34 à 44 réponses
+gardées, 8,0 Mo (dont les polices et le script de l'application) ; hors ligne, rechargement : 26 réponses locales,
+2 non disponibles (`POST /files/downloads` et `GET /files/metadata` : probablement le fond d'écran personnalisé, absent sur alice [à vérifier],
+donc pas de réponse 200 en ligne à garder) ; même affichage qu'en ligne (nom, applications Drive, Notes, Settings, Store,
+« Ajouter ») ; démarrage de l'application hors ligne : l'Accueil s'ouvre depuis les copies. Captures
+`app/screenshots/12-apps-16` à `19`.
+
+**Limites** : les informations sont celles de la dernière ouverture en ligne (une application installée depuis un
+autre appareil n'apparaît qu'au retour du réseau) ; les actualités, connecteurs ou réglages jamais affichés en ligne
+sont vides hors ligne ; les WebSockets (temps réel) ne sont pas servis hors ligne (la page n'en a pas besoin pour
+s'afficher) ; vérifié avec la home de la stack de test (Twake Workplace), pas avec celle de twake.app.
+
+### Déconnexion : fin de la session web sur le serveur (P47)
+
+cozy-stack n'accepte `DELETE /auth/login` qu'avec le **jeton d'application** d'une page Twake (`AllowLogout` =
+`HasWebAppToken`, « The user can logout only from client-side apps », `web/auth/auth.go`) : la requête faite
+jusqu'ici par le processus principal avec le seul cookie recevait un 401, la session restait dans la liste des
+connexions du compte. Désormais (`AppWindows.endWebSession`) :
+1. s'il n'y a pas de cookie de session dans la partition : rien à faire (`no session`) ; hors ligne : `skipped` ;
+2. une page Twake chargée dans la partition est choisie : une fenêtre d'application ouverte (servie en ligne), sinon
+   une **fenêtre cachée de l'Accueil** (même partition ; une redirection vers la page de connexion est bloquée :
+   session déjà finie, et aucun code de session n'est utilisé) ;
+3. dans cette page, dans un **monde isolé** (rien d'exposé à la page, la page ne voit rien), le jeton est lu dans
+   `data-cozy` (ou `data-cozy-token` des applications plus anciennes), puis `fetch(DELETE /auth/login,
+   Authorization: Bearer <jeton>, credentials: include)` part de la page : le jeton ne quitte pas la page, n'est pas
+   journalisé (journal `apps-signout` : `ended`, `no session`, `HTTP <code>`, `timeout`) ;
+4. puis, comme avant, fenêtres fermées, partition et copies effacées.
+
+Vérifié (`bin/e2e apps`, `ONLY=logout`, alice) : session ouverte par un code dans la partition, identifiant lu par
+`GET /settings/sessions/current`, présent dans `GET /settings/sessions` ; aucune fenêtre ouverte ; « Déconnecter cet
+appareil » → `ended` en 0,6 s, la session a disparu de la liste (54 → 53), partition vide, aucun jeton dans les
+journaux. La suite `wizard` de `bin/e2e app` le vérifie aussi pour la session de la page de connexion de l'assistant
+(instance `ui`).
 
 ## 10. Questions pour Ben
 
