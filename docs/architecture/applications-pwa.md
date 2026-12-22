@@ -847,10 +847,11 @@ fermer la session web côté serveur, sans changement de la plateforme.
 
 - **Ouverture** : la fenêtre « Accueil » est la fenêtre de l'application `home` (même fenêtre que depuis le lanceur
   d'applications, même partition, ouverte connectée par un code de session, ADR 025). Elle s'ouvre par **« Ouvrir
-  Twake »** (menu de l'icône, ajouté avant « Ouvrir Twake Desktop », sans rien déplacer) et par l'**activation** de
+  Twake »** (menu de l'icône, ajouté avant l'entrée de la fenêtre principale, renommée depuis « Synchronisation et activité » (P53), sans rien déplacer ; aussi
+  « Accueil » en bas du panneau Windows/macOS, P54) et par l'**activation** de
   l'application : relance sans argument (liste des applications, raccourci), démarrage par l'utilisateur (pas
   l'entrée de démarrage de session `--hidden`), clic sur l'icône du Dock (macOS). La fenêtre principale (état de la
-  synchronisation, activité, préférences) reste dans le menu de l'icône (« Ouvrir Twake Desktop ») et dans le menu
+  synchronisation, activité, préférences) reste dans le menu de l'icône (« Synchronisation et activité ») et dans le menu
   Fenêtre › Twake Desktop NG de chaque fenêtre d'application. Sans compte : l'assistant.
 - **Copies gardées en ligne** (`<userData>/apps-cache/home/`, mode 700, une copie par espace) : la page et les
   fichiers de l'application (toutes les routes sans extension partagent la page `/`), et les **lectures** qu'elle fait

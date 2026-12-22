@@ -6,7 +6,7 @@ import { describeActivity, quotaLine, statusView } from './present';
 import type { StatusView } from './present';
 
 // 'home': the Home application in its window, « Accueil » of Twake Desktop NG ("Ouvrir Twake", P37); 'main': main
-// window ("Ouvrir Twake Desktop": sync state, activity, preferences); 'search': the launcher ("Rechercher…", P41);
+// window ("Synchronisation et activité", P53: sync state, activity, preferences); 'search': the launcher ("Rechercher…", P41);
 // 'open-drive': the mount point in the file manager ("Répertoires synchronisés"); 'apps': the Twake space in the
 // browser ("Ouvrir Twake web").
 export type TrayAction =
@@ -15,7 +15,8 @@ export type TrayAction =
 /** Labels shared by the Linux menu, the panel's context menu and the panel (same order everywhere). */
 export const LABELS = {
   home: 'Ouvrir Twake',
-  main: 'Ouvrir Twake Desktop',
+  // Renamed from « Ouvrir Twake Desktop » (P53, Ben 2026-12-22): it sat next to « Ouvrir Twake ».
+  main: 'Synchronisation et activité',
   search: 'Rechercher…',
   prefs: 'Préférences',
   folders: 'Répertoires synchronisés',

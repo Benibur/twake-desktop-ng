@@ -974,8 +974,8 @@ async function scHome() {
   // Tray menu: « Ouvrir Twake » (Home) before the main window, « Rechercher… » right after it (P41), nothing reshuffled.
   const menu = (await hook('trayMenu')).filter(i => !i.separator).map(i => i.label);
   const i0 = menu.indexOf('Ouvrir Twake');
-  check('Menu de l\'icône : « Ouvrir Twake », « Ouvrir Twake Desktop », « Rechercher… », puis Préférences, Répertoires synchronisés',
-    i0 > 0 && menu.slice(i0, i0 + 5).join(' | ') === 'Ouvrir Twake | Ouvrir Twake Desktop | Rechercher… | Préférences | Répertoires synchronisés', menu.join(' | '));
+  check('Menu de l\'icône : « Ouvrir Twake », « Synchronisation et activité », « Rechercher… », puis Préférences, Répertoires synchronisés',
+    i0 > 0 && menu.slice(i0, i0 + 5).join(' | ') === 'Ouvrir Twake | Synchronisation et activité | Rechercher… | Préférences | Répertoires synchronisés', menu.join(' | '));
   await hook('trayAction', 'search');
   check('« Rechercher… » (menu de l\'icône) ouvre le lanceur', await waitFor(() => app.evaluate(() => globalThis.__tdesk.launcher.visible()), 5000));
   await app.evaluate(() => globalThis.__tdesk.launcher.hide());

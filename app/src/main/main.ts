@@ -335,7 +335,7 @@ function present(w: BrowserWindow) {
   }
 }
 
-/** Main window ("Ouvrir Twake Desktop": sync state, activity, preferences); the wizard while not connected. */
+/** Main window ("Synchronisation et activité": sync state, activity, preferences); the wizard while not connected. */
 function openMain(): BrowserWindow {
   return openView(config.get().account ? 'main' : 'wizard');
 }
@@ -458,9 +458,11 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
     case 'open-conflicts': return void openView('conflict', a.id !== undefined ? { id: String(a.id) } : {});
     case 'open-activity': return void openView('activity');
     case 'open-main': return void openMain();
+    // « Accueil » of the Windows/macOS panel (P54): same as « Ouvrir Twake » of the tray menu.
+    case 'open-home': return void openHome();
     // Twake applications in their own windows (lot 8, src/apps).
     case 'open-app': return void openApp(a.slug);
-    case 'open-launcher': return void launcher?.show('main');
+    case 'open-launcher': return void launcher?.show(a.source ?? 'main');
     case 'reauthorize': return void openView('wizard', { mode: 'reauth' });
     case 'close': return BrowserWindow.fromWebContents(sender!)?.close();
     case 'restart-service': return restartService();

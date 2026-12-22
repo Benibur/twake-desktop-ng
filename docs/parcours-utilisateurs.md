@@ -27,10 +27,10 @@ Repères visuels :
 ## 1. Retrouver l'application (menu, fenêtre principale)
 
 1. Cliquer sur l'icône Twake en haut à droite.
-2. Lire le menu : ligne d'état (« ✓ Votre Drive est à jour ») et quota, puis **Ouvrir Twake Desktop**,
-   **Préférences**, **Répertoires synchronisés** ; plus bas « Activité récente ▸ », « Mettre en pause la
+2. Lire le menu : ligne d'état (« ✓ Votre Drive est à jour ») et quota, puis **Ouvrir Twake**, **Synchronisation et activité**,
+   **Rechercher…**, **Préférences**, **Répertoires synchronisés** ; plus bas « Activité récente ▸ », « Mettre en pause la
    synchronisation », **Ouvrir Twake web**, « Quitter Twake Desktop NG ».
-3. Cliquer sur **Ouvrir Twake Desktop**.
+3. Cliquer sur **Synchronisation et activité** (fenêtre principale : état, activité, préférences).
 4. Fermer la fenêtre, puis la rouvrir de deux façons : par le menu, puis par la liste des applications
    (touche Super, taper « Twake », cliquer sur Twake Desktop NG).
 
