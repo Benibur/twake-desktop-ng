@@ -328,6 +328,7 @@ répliquer depuis le poste comme il le fait depuis le serveur. À étudier avec 
 | `conflicts` | Conflits ouverts : les deux versions, leur type, la date. |
 | `activity` | Activité récente pour le panneau (tampon circulaire, environ 500 entrées). |
 | `settings` | Préférences de synchro. |
+| `mirror_docs`, `mirror_state` | (2026-12-22, P6 b) Documents d'autres doctypes gardés en local par le **miroir générique** (`core/crates/twake-core/src/mirror.rs`) : document entier, révision, position dans la source. Premier doctype : `io.cozy.sharings` (fiches de partage : membres, règles, droits), lu par la route `/sharings/doctype/io.cozy.files` car l'API de données refuse ce doctype réservé ; vue SQL `sharings`. |
 
 Contrainte d'unicité sur (parent, nom normalisé). La normalisation suit les règles de l'OS du poste :
 NFC, insensible à la casse sur Windows et macOS. Elle permet de détecter un conflit de nom avant de
@@ -654,6 +655,13 @@ Points à étudier le moment venu :
 _Repris le 2026-12-15 dans `applications-pwa.md` § 4 : Twake Drive web n'a pas PouchLink, donc la réplication
 locale (option B) n'a pas de client ; l'interception des appels (option C) est proposée pour Drive (ADR 018),
 la réplication locale reste une piste pour les applications qui répliquent déjà avec PouchLink._
+
+_Premier pas le 2026-12-22 (P6 b) : un **miroir générique** de doctypes dans le service (`mirror.rs` : doctype, source,
+sélecteur ; flux `/data/:doctype/_changes` avec position gardée, ou routes de liste comparées par révision pour les
+doctypes que l'API de données refuse, comme `io.cozy.sharings`), temps réel comme signal. Les fiches de partage y sont
+gardées et servies à la fenêtre Drive hors ligne (`applications-pwa.md` § 9 quinquies). Les autres doctypes pourront
+suivre le même chemin. Attention : plusieurs doctypes utiles sont réservés par cozy-stack (illisibles par `/data`,
+`model/permission/doctype.go`) ; il faut alors une route dédiée._
 
 ## Sources principales
 

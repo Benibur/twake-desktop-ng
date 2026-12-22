@@ -15,7 +15,7 @@ de synchronisation (`twake-sync`) par son API locale JSON-RPC et affiche ce qu'i
 | Résolution des conflits (liste, modifié des deux côtés, supprimé sur le serveur) | `src/renderer/views/Conflict.tsx` | `conflit.html` |
 | Lanceur (raccourci global : dossiers, fichiers, applications, commandes) et Préférences › Lanceur | `src/renderer/views/Launcher.tsx`, `LauncherPrefs.tsx`, `src/main/launcher.ts` | `lanceur.html` |
 
-| Modifications refusées par le serveur (P26 : raison en français, « Réessayer », « Annuler la modification ») | `src/renderer/RefusedChanges.tsx` (fenêtre principale) | — |
+| Modifications refusées par le serveur (P26 : raison en français, « Réessayer », « Annuler la modification ») ; refus d'un drive partagé passé en lecture seule, regroupés par drive (P48 : « Envoyer maintenant », « Annuler ») | `src/renderer/RefusedChanges.tsx` (fenêtre principale) | — |
 
 Captures (Linux, conteneur `tdesk-e2e`) : `screenshots/` (`01-` assistant, `02-` menu, `03-` Activité,
 `04-` panneau, `05-` préférences, `06-` conflits, `07-` avec le vrai `twake-sync`, `08-` éditeur Office,
@@ -163,6 +163,9 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   elle-même, ADR 016). Réponse : le document de l'élément tel que le service le décrit ensuite. Le reste (partages,
   favoris, restauration, copie…) reçoit un 503 « Hors ligne : action disponible au retour du réseau. » et le
   bandeau le dit.
+- **Partages hors ligne** (P6 b, 2026-12-22) : `GET /sharings/doctype/io.cozy.files`, `/sharings/drives` et
+  `/sharings/:id` sont répondus depuis les partages gardés par le service (`sharings.list`, `sharings.get`), plus frais
+  que la dernière réponse vue en ligne ; repli sur celle-ci si le service ne sait pas répondre.
 - **Vues et contenus hors ligne** (troisième étape, § 9 quinquies) : Récents, Favoris et les requêtes
   `referenced_by` sont répondus par le service (`files.query`, puis le même sous-ensemble de Mango), plus seulement
   par la dernière réponse vue en ligne ; favori et références des documents viennent du service. Contenus servis
@@ -311,10 +314,13 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
 
 | Méthode | Paramètres | Résultat | Utilisée par |
 |---|---|---|---|
-| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error`, `starting` | en-tête, icône, menu |
+| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error`, `warning`, `starting` (`warning`, P49 : un drive partagé injoignable, le reste à jour → en-tête et pastille **orange**, `drives_unavailable` le nomme) ; `refused_ops`, `drives_refused` (P35) | en-tête, icône, menu |
 | `activity` | `{limit?, after_id?}` | `[{id, at, kind, data}]`, les plus récentes d'abord | onglet « Activité récente », sous-menu |
 | `ops.list` | `{all?}` | `[{id, kind, state, attempts, last_error, not_before, item_path, …}]` | onglet « En attente » |
 | `ops.retry` | `{id?}` | `{retried}` | « Modifications refusées » : « Réessayer » (une, toutes) |
+| `drives.refused` | — | `[{sharing_id, name, read_only, ops, items, next_retry}]` (`-32601` sous Windows : rien n'est affiché) | « Modifications refusées » : un groupe par drive (P48) |
+| `drives.refused.send` / `drives.refused.cancel` | `{sharing_id}` | `{retried}` / `{cancelled, recovered}` | « Envoyer maintenant » / « Annuler » (nos versions dans « Récupérés/<drive> ») |
+| `sharings.list` / `sharings.get` | `{filter?}` / `{id}` | partages gardés par le service (P6 b) | fenêtre Drive hors ligne (« Partagés avec moi / par moi ») |
 | `ops.revert` | `{id}` | `{reverted, kind, recovered_path}` ; `-32000` si non annulable, `-32601` sous Windows (`twake-vfs`) | « Annuler la modification » (affiché si `ops.list {all}` donne `revertible: true`) |
 | `conflicts.list` | `{all?}` | `[{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution}]` | onglet « Conflits », dialogue |
 | `conflicts.resolve` | `{id, choice: keep_both \| mine \| server}` | `{resolved}` | dialogue de conflit |

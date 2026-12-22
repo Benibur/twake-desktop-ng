@@ -40,7 +40,7 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 | `core-nm` | hors ligne et connexion limitée vus par NetworkManager (bus simulé, 17) | `ONLY=nm …` | 40 s | `claire` |
 | `core-inval` | invalidation du cache du noyau, mesure (ADR 022) | `ONLY=inval TRIALS=10 …` | 1-2 min | `claire` |
 | `core-drives` | déplacements entre Drive personnel et drives partagés (ADR 019, 26) | `ONLY=drives …` | 1 min | jeu `sharing` (`bob`, `alice`) |
-| **`core-edge`** | **cas particuliers de synchro `EDGE-*`** (§ 2) : 46 scénarios dont 9 de drives partagés `EDGE-SD-*` (2026-12-22), échecs connus marqués | `ONLY=edge [EDGE_ONLY=EDGE-MV] tests/core/run.sh <dossier>` | 3-5 min | instance **`edge`**, vide, réservée, et **`edge2`** propriétaire des drives (`bin/stack reset edge`) |
+| **`core-edge`** | **cas particuliers de synchro `EDGE-*`** (§ 2) : 49 scénarios dont 12 de drives partagés `EDGE-SD-*` (2026-12-22), échecs connus marqués | `ONLY=edge [EDGE_ONLY=EDGE-MV] tests/core/run.sh <dossier>` | 3-5 min | instance **`edge`**, vide, réservée, et **`edge2`** propriétaire des drives (`bin/stack reset edge`) |
 | `core-keyring` (hors `all`) | compte dans le Secret Service, rafraîchissement du jeton | `ONLY=keyring …` | 30 s | `ui` |
 | `core-bigfile` (hors `all`) | envoi en flux de 2 Gio, mémoire bornée, progression (9) | `ONLY=bigfile SIZE_MB=2048 …` (dossier sur disque) | 3-5 min | `claire` |
 | `core-revoke` (hors `all`, **destructif**) | drive retiré avec des modifications non envoyées → « Récupérés » (9) | `ONLY=revoke …` puis `bin/stack reset sharing` | 1 min | jeu `sharing` |
@@ -79,8 +79,10 @@ par la comparaison **base locale == montage == serveur** du dossier. Résultat d
 Drives partagés (EDGE-SD-*, 2026-12-22) : l'instance **`edge2`** (créée avec `edge` par `bin/stack reset edge`)
 possède des drives partagés avec `edge` en écriture, créés neufs avant chaque exécution par
 `tests/core/edge_drives.py` (invitation lue dans Mailpit, acceptée par `edge`) et supprimés après : « Drive A » et
-« Drive B » (même propriétaire), « Drive Retiré » (`edge` en est retiré), « Drive Lecture » (passé en lecture
-seule), deux « Projet ». Chaque scénario travaille dans son dossier `<exécution>-<id>` du drive, créé par le
+« Drive B » (même propriétaire), « Drive Retiré » et « Drive Retiré 2 » (`edge` en est retiré), « Drive Lecture »
+(passé en lecture seule), deux « Projet ». EDGE-SD-09 relance le service avec le temps réel et un compte qui peut
+suivre `io.cozy.sharings` (`token-edge-full.json` : la portée `*` des nouvelles installations demande le code e-mail,
+impossible par la CLI ; `io.cozy.sharings:GET` donne le même abonnement) ; EDGE-SD-10 avec le compte de portée réduite. Chaque scénario travaille dans son dossier `<exécution>-<id>` du drive, créé par le
 propriétaire ; la comparaison porte sur ce dossier (serveur vu par `edge2` == montage). Sans `edge2`, ces
 scénarios échouent avec un message qui le dit.
 
@@ -134,10 +136,13 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-SD-02b | drives | idem de B vers A (l'autre ordre de lecture des flux, H2) | ✅ (2026-12-22) |
 | EDGE-SD-03 | drives | dossier avec fichier déplacé de A à B par un autre client, puis fichier modifié localement : envoyé par les routes de B (H2) | ✅ (2026-12-22) |
 | EDGE-SD-04 | perte de données | fichier en cache sorti d'un drive hors ligne, puis membre retiré du drive avant l'envoi : le fichier reste à sa destination et est envoyé ; un fichier rangé dans le drive revient à sa place (H3) | ✅ (2026-12-22) |
-| EDGE-SD-05 | drives | flux du drive A en 502 (mandataire) : Drive personnel et drive B continuent, état `drive_unavailable` nommant « Drive A », déplacement B → A retenu puis retrouvé avec le même inode (H4, P34) | ✅ (2026-12-22) |
+| EDGE-SD-05 | drives | flux du drive A en 502 (mandataire) : Drive personnel et drive B continuent, état **`warning`** (`warning_kind: drive_unavailable`, plus d'`error_kind`, P49) nommant « Drive A », déplacement B → A retenu puis retrouvé avec le même inode (H4, P34) | ✅ (2026-12-22) |
 | EDGE-SD-06 | drives | déplacement Drive personnel → drive d'une autre instance dont la réponse est perdue (le mandataire transmet puis répond 502), repris : un seul exemplaire, aucun refus (H5) | ✅ (2026-12-22) |
 | EDGE-SD-07 | noms | deux drives nommés « Projet » : « Projet » et « Projet (2) », chacun avec son contenu (M1) | ✅ (2026-12-22) |
 | EDGE-SD-08 | drives | drive passé en lecture seule avec deux modifications en attente : gardées (`refused`), une alerte, pas de copie de conflit, conflit → « Récupérés », « Envoyer maintenant », droits revenus → envoi, « Annuler » → « Récupérés » (P35) | ✅ (2026-12-22) |
+| EDGE-SD-09 | drives | partages gardés en local, temps réel : `sharings.list` (drive, membres, droits), `mirror.status` ; drive passé en lecture seule **vu en 0,2 s** sans écriture ni scrutation, nouveau fichier refusé (`EACCES`), `drive_read_only` ; modification faite en pause puis lecture seule : retenue `refused` **sans requête** (« read-only: … », serveur inchangé) ; droits revenus → envoyée, `drive_writable` (P6 b, P35) | ✅ (2026-12-22) |
+| EDGE-SD-10 | drives | compte de portée réduite (installation antérieure à l'ADR 025) avec temps réel : abonnement `io.cozy.sharings` refusé et abandonné, une seule connexion, fichiers toujours signalés (0,2 s), partages quand même gardés (P6 b) | ✅ (2026-12-22) |
+| EDGE-SD-11 | drives | dossier créé (avec un fichier) et renommage faits hors ligne dans un drive, puis membre retiré : activité `drive_changes_dropped` nommant le dossier et « a.txt → b.txt », fichier dans « Récupérés/Drive Retiré 2 » (P51) | ✅ (2026-12-22) |
 
 ## 3. Matrice des risques
 
@@ -197,10 +202,11 @@ priorité).
 
 ### Drives partagés et partages retirés
 - Couvert : `sharing-in-container.sh` (lecture seule, membre en écriture), `core-drives`, `core-revoke` (drive
-  retiré, « Récupérés »), `drives.rs` (7), `recovery.rs` (4), EDGE-SD-01…08 (2026-12-22 : dossier entré dans un
+  retiré, « Récupérés »), `drives.rs` (7), `recovery.rs` (4), EDGE-SD-01…11 (2026-12-22 : dossier entré dans un
   drive, déplacements entre deux drives d'un propriétaire dans les deux ordres, drive retiré avant l'envoi d'un
   déplacement, drive injoignable, déplacement entre instances repris, drives de même nom, droits passés en lecture
-  seule avec des modifications en attente).
+  seule avec des modifications en attente ; partages gardés en local et droits vus par le temps réel, compte de
+  portée réduite, changements hors ligne emportés par un drive retiré).
 - Manques : ⚠ **dossier partagé** (pas drive) retiré avec des modifications en attente ; propriétaire qui supprime
   le drive (et non retire le membre) ; conflit dans un drive entre deux membres (bob et alice) ; drives imbriqués
   (M3) ; drive dont la racine est un fichier (B1) ; coût des flux de drives d'organisation (M4).
