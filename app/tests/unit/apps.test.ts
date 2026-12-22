@@ -9,7 +9,7 @@ import { Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import { bufferSource, DriveOffline, fileSource, isWrite, mountFiles, parseRange, resourceOf, ROOT_ID, statusOfFsError, validName, viewOfQuery,
   WRITE_REFUSED } from '../../src/apps/drive-offline';
-import type { Notice, PlainRequest, PlainResponse, ServiceItem, ServiceQuery } from '../../src/apps/drive-offline';
+import type { Notice, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, SharingResource } from '../../src/apps/drive-offline';
 import { appFilesOf, contentTypeOf, isAppAsset, readTar } from '../../src/apps/prefetch';
 import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, spaceHosts } from '../../src/apps/hosts';
 import { matchSelector, runQuery, selectorDirId, UnsupportedQuery } from '../../src/apps/mango';
@@ -101,10 +101,16 @@ describe('Drive offline answers', () => {
   const json = (b: PlainResponse['body']) => JSON.parse(String(b));
   let queries: ServiceQuery[];
   let thumbs: string[];
+  // Sharings kept by the service (P6 b); null: the service cannot tell (never read, or no such method).
+  const sh = (id: string, attrs: Record<string, unknown>): SharingResource => ({ type: 'io.cozy.sharings', id, meta: { rev: '1-' + id },
+    links: { self: `/sharings/${id}` }, attributes: { description: `Partage ${id}`, active: true, rules: [{ doctype: 'io.cozy.files', values: [`dir-${id}`] }], ...attrs } });
+  let kept: SharingResource[] | null;
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apps-test-'));
     queries = []; thumbs = [];
+    kept = [sh('0123456789abcdef01', { owner: true }), sh('0123456789abcdef02', { owner: false, members: [{ status: 'owner', public_name: 'Alice' }, { status: 'ready', read_only: true }] }),
+      sh('0123456789abcdef03', { owner: false, drive: true })];
     notices = [];
     cache = new ResponseCache(path.join(dir, 'c'));
     drive = new DriveOffline({
@@ -114,6 +120,8 @@ describe('Drive offline answers', () => {
         item: async q => items.find(i => (q.id && i.id === q.id) || (q.path && i.path === q.path)) ?? null,
         content: async () => bufferSource(Buffer.from('%PDF-1.7 0123456789')),
         query: async q => { queries.push(q); return views[q.view].filter(i => !q.ref_type || i.referenced_by?.some(r => r.type === q.ref_type)).slice(q.offset ?? 0, (q.offset ?? 0) + (q.limit ?? 50)); },
+        sharings: async f => kept && kept.filter(x => f === 'all' || (x.attributes.drive && x.attributes.active)),
+        sharing: async id => kept?.find(x => x.id === id) ?? null,
       },
       thumbnail: async (p, width) => { thumbs.push(`${p}@${width}`); return Buffer.from('JPEG'); },
       notice: n => notices.push(n), log: () => {},
@@ -132,6 +140,25 @@ describe('Drive offline answers', () => {
     const files = json((await drive.respond(req('POST', '/files/_find', JSON.stringify({ selector: { dir_id: 'd1', type: 'file' }, sort: [{ name: 'asc' }] })))).body);
     expect(files.data.map((d: { attributes: { name: string } }) => d.attributes.name)).toEqual(['Gros.mp4', 'Rapport.pdf']);
     expect(files.data[1].attributes).toMatchObject({ size: '4', md5sum: 'x==', mime: 'application/pdf', class: 'pdf', updated_at: new Date(1797300100e3).toISOString() });
+  });
+
+  it('answers the sharings views from the sharings kept by the service (P6 b), else the kept answer', async () => {
+    const online = { data: [sh('0123456789abcdef09', { owner: true })], meta: { count: 1 } };
+    const url = 'https://alice.twake.app/sharings/doctype/io.cozy.files?shared_docs=false';
+    cache.put('GET', url, '', { status: 200, headers: { 'content-type': 'application/vnd.api+json' } }, Buffer.from(JSON.stringify(online)));
+    const all = json((await drive.respond(req('GET', '/sharings/doctype/io.cozy.files?shared_docs=false'))).body);
+    expect(all.data.map((x: SharingResource) => x.id)).toEqual(kept!.map(x => x.id));
+    expect(all.meta.count).toBe(3);
+    expect(all.data[1].attributes.members[1].read_only).toBe(true);
+    const drives = json((await drive.respond(req('GET', '/sharings/drives'))).body);
+    expect(drives.data.map((x: SharingResource) => x.id)).toEqual(['0123456789abcdef03']);
+    const one = await drive.respond(req('GET', '/sharings/0123456789abcdef02'));
+    expect(json(one.body).data.attributes.description).toBe('Partage 0123456789abcdef02');
+    expect((await drive.respond(req('GET', '/sharings/0123456789abcdef77'))).status).toBe(404);
+    // The service cannot tell (older service, never read): the answer kept online.
+    kept = null;
+    const fallback = json((await drive.respond(req('GET', '/sharings/doctype/io.cozy.files?shared_docs=false'))).body);
+    expect(fallback.data[0].id).toBe('0123456789abcdef09');
   });
 
   it('keeps the attributes of the last online version (same revision) and updates the others', () => {

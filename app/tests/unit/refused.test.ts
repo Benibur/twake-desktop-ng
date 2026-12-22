@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { describeActivity, describeRefused, refusalReason, statusView } from '../../src/shared/present';
+import { describeActivity, describeDriveRefused, describeRefused, droppedText, refusalReason, statusView } from '../../src/shared/present';
 import { ServiceClient } from '../../src/service/client';
 import { SocketTransport } from '../../src/service/transport';
 import { MockService, serveMock } from '../../src/service/mock/server';
@@ -33,6 +33,40 @@ describe('refused changes: texts', () => {
   });
 });
 
+describe('shared drives: refusals (P48), unreachable (P49), dropped changes (P51)', () => {
+  const base = { state: 'up_to_date' as const, pending_ops: 0, conflicts: 0, offline: false, paused: false, cache_bytes: 0, cache_files: 0, cache_limit_bytes: 0 };
+  it('a drive unreachable while the rest is synchronized: warning (orange), the drive named', () => {
+    const v = statusView({ ...base, state: 'warning', warning_kind: 'drive_unavailable',
+      drives_unavailable: [{ sharing_id: 's', name: 'Drive Équipe', status: 502, since: 0, error: '' }] }, true);
+    expect(v).toMatchObject({ kind: 'warning', title: 'Drive partagé injoignable', sub: 'Le reste est à jour' });
+    expect(v.banner).toMatchObject({ tone: 'warn' });
+    expect(v.banner?.text).toMatch(/« Drive Équipe »/);
+    // Changes still waiting elsewhere: the service says syncing / error, not warning.
+    expect(statusView({ ...base, state: 'syncing', pending_ops: 2 }, true).kind).toBe('sync');
+  });
+  it('changes refused by a drive: orange header leading to the list, grouped by drive', () => {
+    const d = { sharing_id: 's', name: 'Drive Équipe', read_only: true, ops: 3, items: ['/Drives partagés/Drive Équipe/a.txt', '/Drives partagés/Drive Équipe/B'], next_retry: 1000 + 300 };
+    const v = statusView({ ...base, refused_ops: 3, drives_refused: [d] }, true);
+    expect(v).toMatchObject({ kind: 'warning', banner: { tone: 'warn', action: { id: 'refused' } } });
+    expect(v.title).toBe('3 modifications refusées par un drive partagé');
+    const g = describeDriveRefused(d, 1000);
+    expect(g).toMatchObject({ sharingId: 's', items: ['a.txt', 'B'], more: 0, title: '3 modifications refusées par « Drive Équipe » (lecture seule)' });
+    expect(g.next).toMatch(/^nouvel essai dans 5/);
+    // Failed for good (red) comes first.
+    expect(statusView({ ...base, refused_ops: 3, failed_ops: 1 }, true).kind).toBe('error');
+  });
+  it('activity: removed drive with folders and renames made here (P51), read-only drive', () => {
+    const e = { id: 1, at: 0, kind: 'drive_changes_dropped', data: { drive: 'Projet', folders: ['/Drives partagés/Projet/Nouveau'],
+      renames: [{ path: '/Drives partagés/Projet/b.txt', from: 'a.txt' }], recovered: 1 } };
+    const r = describeActivity(e);
+    expect(r.name).toBe('Projet');
+    expect(r.meta).toMatch(/^Drive retiré : 1 dossier créé \(Nouveau\) et 1 renommage \(a\.txt → b\.txt\) faits ici non envoyés · les fichiers modifiés sont dans « Récupérés »/);
+    expect(droppedText({ ...e, data: { drive: 'P', folders: [], renames: [] } })).toMatch(/^Drive retiré : modifications/);
+    expect(describeActivity({ id: 2, at: 0, kind: 'drive_read_only', data: { drive: 'Projet', held: 2 } }).meta).toMatch(/^Passé en lecture seule · 2 modifications conservées ici/);
+    expect(describeActivity({ id: 3, at: 0, kind: 'drive_unavailable', data: { drive: 'Projet' } }).icon).toBe('error');
+  });
+});
+
 describe('refused changes: mock service contract', () => {
   let dir: string, mock: MockService, srv: { close: () => Promise<void> }, client: ServiceClient;
   beforeEach(async () => {
@@ -46,8 +80,17 @@ describe('refused changes: mock service contract', () => {
   it('lists failed ops only with `all`, counts them in the status', async () => {
     expect(await client.call('ops.list')).toEqual([]);
     const all = await client.call('ops.list', { all: true });
-    expect(all.map(o => o.state)).toEqual(['failed', 'failed', 'failed']);
+    expect(all.map(o => o.state)).toEqual(['failed', 'failed', 'failed', 'refused', 'refused']);
     expect((await client.call('status')).failed_ops).toBe(3);
+  });
+  it('lists the refusals of a shared drive (P48): send now, cancel', async () => {
+    expect((await client.call('status')).refused_ops).toBe(2);
+    const by = await client.call('drives.refused');
+    expect(by).toEqual([expect.objectContaining({ sharing_id: 'sh-equipe', name: 'Drive Équipe', ops: 2, read_only: true })]);
+    expect((await client.call('ops.list')).some(o => o.state === 'refused')).toBe(false);
+    expect(await client.call('drives.refused.cancel', { sharing_id: 'sh-equipe' })).toEqual({ cancelled: 2, recovered: 1 });
+    expect(await client.call('drives.refused')).toEqual([]);
+    await expect(client.call('drives.refused.send', {} as never)).rejects.toMatchObject({ code: -32602 });
   });
   it('retries one, reverts one (local version to « Récupérés »), retries the rest', async () => {
     expect(await client.call('ops.retry', { id: 82 })).toEqual({ retried: 1 });

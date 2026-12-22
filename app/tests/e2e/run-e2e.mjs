@@ -630,8 +630,33 @@ async function testRefused() {
     const calls = (await hook(app, 'mock', ['mock.state'])).calls.map(c => c.method);
     check('Appels au service : ops.retry puis ops.revert', calls.includes('ops.retry') && calls.includes('ops.revert'));
     await main.getByTestId('refused-retry').click();
+    await waitCount(main, 0);
+    // P48: the changes refused by a shared drive turned read-only, grouped by drive, in the same screen.
+    const drive = main.getByTestId('refused-drive');
+    await drive.waitFor({ timeout: 5000 });
+    const dTitle = await drive.locator('.nm').textContent();
+    check('Refus d\'un drive partagé : un groupe « Drive Équipe », 2 modifications', (await drive.count()) === 1 && /2 modifications refusées par « Drive Équipe »/.test(dTitle), dTitle);
+    const head = await main.getByTestId('status-header').getAttribute('data-kind');
+    check('En-tête orange (avertissement) : seulement des refus d\'un drive', head === 'warning', head);
+    await shot(app, 'main', '10-principale-refus-drive.png');
+    await drive.getByTestId('refused-drive-cancel').click();
+    await main.getByTestId('refused-drive-cancel-confirm').click();
     await main.getByTestId('refused-changes').waitFor({ state: 'detached', timeout: 10000 });
-    check('Plus rien de refusé : la liste disparaît', (await main.getByTestId('refused-changes').count()) === 0);
+    check('« Annuler » : abandonné, plus rien de refusé, la liste disparaît', (await main.getByTestId('refused-changes').count()) === 0);
+    await hook(app, 'mock', ['mock.scenario', { name: 'refused' }]);
+    await main.getByTestId('refused-drive').waitFor({ timeout: 5000 });
+    await main.getByTestId('refused-drive-send').click();
+    await main.getByTestId('refused-message').filter({ hasText: 'renvoyées' }).waitFor({ timeout: 5000 });
+    let gone = false;
+    for (let i = 0; i < 40 && !gone; i++) { gone = (await main.getByTestId('refused-drive').count()) === 0; if (!gone) await sleep(150); }
+    const calls2 = (await hook(app, 'mock', ['mock.state'])).calls.map(c => c.method);
+    check('« Envoyer maintenant » : drives.refused.send, le groupe disparaît', gone && calls2.includes('drives.refused.send') && calls.concat(calls2).includes('drives.refused.cancel'));
+    // P49: a shared drive unreachable while everything else is synchronized: warning (orange), not error.
+    await hook(app, 'mock', ['mock.scenario', { name: 'drive_down' }]);
+    await main.getByTestId('status-title').filter({ hasText: 'Drive partagé injoignable' }).waitFor({ timeout: 5000 });
+    const kind = await main.getByTestId('status-header').getAttribute('data-kind');
+    check('Drive injoignable, le reste à jour : avertissement orange', kind === 'warning', kind);
+    await shot(app, 'main', '10-principale-drive-injoignable.png');
   } catch (e) {
     check('Modifications refusées : déroulé', false, String(e.message || e).split('\n')[0]);
   } finally { await close(app); }

@@ -29,5 +29,5 @@ export const MARK_GRADIENTS: LinearGradient[] = [
 /** State badge colours (Twake palette): sync blue, offline/pause grey, pending orange, conflict/error red. */
 export const BADGE_COLORS = {
   sync: '#0A84FF', offline: '#7A7781', paused: '#7A7781', stopped: '#7A7781',
-  conflict: '#FF3347', error: '#FF3347', starting: '#FF8F00',
+  conflict: '#FF3347', error: '#FF3347', warning: '#FF8F00', starting: '#FF8F00',
 } as const;

@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DocsIndex, ResponseCache } from './cache';
 import { DriveOffline, fileSource, isWrite, mountFiles, worthKeeping } from './drive-offline';
-import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, WriteAction } from './drive-offline';
+import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, SharingResource, WriteAction } from './drive-offline';
 import { APP_PACKAGE_MAX_BYTES, appFilesOf, contentTypeOf } from './prefetch';
 import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, slugOfUrl, spaceHosts } from './hosts';
 import { loginRedirectTarget, stripSessionCode } from '../main/oauth';
@@ -47,7 +47,7 @@ export interface AppWindowsDeps {
   userData: string;
   distMain: string;
   /** Sync service: JSON-RPC call (tree.list, item.info, status) and whether it answers. */
-  rpc: (method: 'tree.list' | 'item.info' | 'status' | 'files.query', params: Record<string, unknown>) => Promise<unknown>;
+  rpc: (method: 'tree.list' | 'item.info' | 'status' | 'files.query' | 'sharings.list' | 'sharings.get', params: Record<string, unknown>) => Promise<unknown>;
   /** Request to the space with the device's OAuth token (ADR 015), e.g. `/apps/drive`; never given to a page. */
   apiFetch?: (path: string, init?: RequestInit) => Promise<Response>;
   serviceConnected: () => boolean;
@@ -283,6 +283,19 @@ export class AppWindows {
         if (!d.serviceConnected()) return null;
         // A service without files.query (twake-vfs before it adds it): -32601, the kept answers are used.
         try { return await d.rpc('files.query', { ...q }) as ServiceItem[]; } catch { return null; }
+      },
+      // Sharings kept by the service (P6 b); a service without them (twake-vfs: -32601) or that never read them: the
+      // kept answers are used.
+      sharings: async filter => {
+        if (!d.serviceConnected()) return null;
+        try {
+          const r = await d.rpc('sharings.list', { filter }) as { sharings: unknown[]; synced_at: number | null };
+          return r.synced_at ? r.sharings as SharingResource[] : null;
+        } catch { return null; }
+      },
+      sharing: async id => {
+        if (!d.serviceConnected()) return null;
+        try { return (await d.rpc('sharings.get', { id }) as { sharing: SharingResource }).sharing; } catch { return null; }
       },
     };
   }

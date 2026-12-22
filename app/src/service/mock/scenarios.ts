@@ -2,7 +2,7 @@
 // and on the "small" dataset of the test stack.
 import type { ActivityEntry, Conflict, PendingOp, SyncStatus } from '../contract';
 
-export const SCENARIOS = ['up_to_date', 'syncing', 'offline', 'conflict', 'error', 'paused', 'starting', 'refused'] as const;
+export const SCENARIOS = ['up_to_date', 'syncing', 'offline', 'conflict', 'error', 'paused', 'starting', 'refused', 'drive_down'] as const;
 export type ScenarioName = (typeof SCENARIOS)[number];
 
 const MB = 1024 * 1024;
@@ -31,6 +31,8 @@ export interface ScenarioData {
   activity: Omit<ActivityEntry, 'id'>[];
   ops: PendingOp[];
   conflicts: Conflict[];
+  /** Shared drives of the ops in state `refused` (P35, `drives.refused`): op id -> drive. */
+  refusedDrives?: Record<number, { sharing_id: string; name: string; read_only: boolean }>;
 }
 
 /** Builds a scenario relative to `now` (Unix seconds). */
@@ -124,15 +126,31 @@ export function buildScenario(name: ScenarioName, now: number): ScenarioData {
         op(82, '/Projets/Archives 2025/Compte rendu.md', { kind: 'move', state: 'failed', attempts: 1, last_error: '404: item or destination not found on the server', revertible: true }),
         op(83, '/Documents/Notes:réunion?.txt', { state: 'failed', attempts: 1, last_error: 'HTTP 422: {"errors":[{"status":"422","title":"Unprocessable Entity","detail":"Invalid file name"}]}', revertible: true }),
       ];
+      // Changes refused by a shared drive turned read-only (P35, P48): kept, retried every 10 min.
+      const drive = { sharing_id: 'sh-equipe', name: 'Drive Équipe', read_only: true };
+      const refused = [
+        op(91, '/Drives partagés/Drive Équipe/Planning.xlsx', { state: 'refused', attempts: 1, last_error: '403: forbidden', not_before: now + 540 }),
+        op(92, '/Drives partagés/Drive Équipe/Comptes rendus', { kind: 'mkdir', state: 'refused', attempts: 1, last_error: '403: forbidden', not_before: now + 540 }),
+      ];
       return {
         status: { ...base, failed_ops: ops.length },
         activity: [
+          { at: min(9), kind: 'write_refused', data: { drive: drive.name, sharing_id: drive.sharing_id, read_only: true, path: refused[0].item_path ?? '' } },
           ...ops.map((o, i) => ({ at: min(10 + i), kind: 'sync_error', data: { path: o.item_path ?? '', kind: o.kind, error: o.last_error ?? '' } })),
           ...okActivity.slice(0, 2),
         ],
-        ops, conflicts: [],
+        ops: [...ops, ...refused], conflicts: [],
+        refusedDrives: Object.fromEntries(refused.map(o => [o.id, drive])),
       };
     }
+    case 'drive_down':
+      // A shared drive cannot be read, everything else is synchronized (H4): a warning, not an error (P49).
+      return {
+        status: { ...base, state: 'warning', warning_kind: 'drive_unavailable', warning: 'Shared drive(s) not reachable, retried automatically: Drive Équipe (502)',
+          drives_unavailable: [{ sharing_id: 'sh-equipe', name: 'Drive Équipe', status: 502, since: min(12), error: 'HTTP 502' }] },
+        activity: [{ at: min(12), kind: 'drive_unavailable', data: { drive: 'Drive Équipe', sharing_id: 'sh-equipe', status: 502 } }, ...okActivity.slice(0, 3)],
+        ops: [], conflicts: [],
+      };
     case 'paused':
       return {
         status: { ...base, state: 'paused', paused: true, pending_ops: 2, paused_until: now + 112 * 60 },

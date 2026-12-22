@@ -15,7 +15,8 @@
 //              each new item, same content)
 //   views      (folder /E2E-vues-<stamp>, created for the run then deleted) online visit of Récents / Favoris /
 //              Partages, then changes on the server (new favourite, new file) seen by the service only, real cut:
-//              Récents and Favoris answered by the service (files.query), Partages as online, empty folder, very long
+//              Récents and Favoris answered by the service (files.query), Partages from the sharings kept by the service
+//              (P6 b: a folder shared after the visit is listed in « Par moi » offline), empty folder, very long
 //              and non-ASCII names, thumbnail made on this device, 200 MB file read with HTTP ranges and streamed
 //              (memory of the main process measured), 200 MB upload from Drive streamed to the mount, file deleted
 //              on the server during the cut (by the host helper) still opened from this device; checked at `back`:
@@ -192,7 +193,7 @@ const UPLOAD = `Contenu envoyé hors ligne depuis la fenêtre Drive (${new Date(
 const V = { name: `E2E-vues-${Date.now().toString(36)}`, ids: {} };
 const VN = { empty: 'Dossier vide', long: `${'Nom très long éàüß '.repeat(8)}— 日本語 ${'x'.repeat(20)}.txt`, accents: 'Été — 日本語 ñ ç ø.txt',
   fav: 'Favori hors ligne.txt', after: 'Créé après la visite.txt', image: 'Image locale.png', image2: 'Image après la visite.png', big: 'Gros fichier 200 Mo.bin',
-  deleted: 'Supprimé sur le serveur.txt', bigUp: 'Envoi 200 Mo hors ligne.bin' };
+  deleted: 'Supprimé sur le serveur.txt', bigUp: 'Envoi 200 Mo hors ligne.bin', shared: 'Partagé après la visite' };
 const BIG = 200 * 1024 * 1024;
 /** Content of the 200 MB files: byte i = i & 255 (ranges checkable). */
 const pattern = n => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = i & 255; return b; };
@@ -707,6 +708,13 @@ async function scViews() {
   await api('PATCH', `/files/${V.ids.fav}`, JSON.stringify({ data: { type: 'io.cozy.files', id: V.ids.fav, attributes: { cozyMetadata: { favorite: true } } } }),
     { 'Content-Type': 'application/vnd.api+json' });
   V.ids.after = await apiCreate(V.id, VN.after, 'nouveau\n');
+  // P6 b: a folder shared after the visit (sharing not accepted yet: alice is its owner). Only the sharings kept by
+  // the service can show it offline.
+  V.ids.shared = await apiCreate(V.id, VN.shared);
+  V.sharing = (await api('POST', '/sharings/', JSON.stringify({ data: { type: 'io.cozy.sharings', attributes: { description: VN.shared,
+    rules: [{ title: VN.shared, doctype: 'io.cozy.files', values: [V.ids.shared], add: 'sync', update: 'sync', remove: 'sync' }] },
+  relationships: { recipients: { data: [{ type: 'io.cozy.contacts', email: 'e2e-partage@example.invalid' }] } } } }),
+  { 'Content-Type': 'application/vnd.api+json' })).data.id;
   V.ids.image2 = (await api('POST', `/files/${V.id}?Type=file&Name=${encodeURIComponent(VN.image2)}`,
     fs.readFileSync('/repo/infra/datasets/small/tree/Photos/2026/Vacances-2026-0002.png'), { 'Content-Type': 'image/png' })).data.id;
   // (the folder is pinned: the new image is downloaded by the service before the cut)
@@ -714,6 +722,11 @@ async function scViews() {
     && rpc('item.info', { id: V.ids.image2 }).available === true, 60000, 1000);
   check('Le service voit le nouveau favori et le nouveau fichier (flux des changements : cozyMetadata.favorite)', !!seen,
     JSON.stringify(rpc('files.query', { view: 'favorites' }).map(n => n.name)));
+  // Sharings: read again at least every minute (realtime when the account may watch io.cozy.sharings).
+  const t0 = Date.now();
+  const kept = await waitFor(() => rpc('sharings.list', { filter: 'by_me' }).sharings.some(x => x.id === V.sharing), 90000, 1000);
+  check('Le service garde le nouveau partage (sharings.list, membres et règles)', !!kept, `${Math.round((Date.now() - t0) / 1000)} s ; ` +
+    JSON.stringify(rpc('sharings.list', { filter: 'by_me' }).sharings.filter(x => x.id === V.sharing).map(x => [x.attributes.description, x.attributes.members?.length])));
   // 3. Real cut.
   cutNetwork();
   check('Coupure réelle du réseau (vues)', !!await waitFor(async () => (await apps('state')).offline, 30000, 200));
@@ -742,9 +755,15 @@ async function scViews() {
   const shareAnswers = appLog().filter(e => e.event === 'drive-offline-answer' && /^\/(sharings|data\/io\.cozy\.files\/_all_docs)/.test(e.path));
   // The view itself (from its tabs on), not the side menu (which now lists the new favourite).
   const viewText = t => t.slice(t.indexOf('Avec moi')).split('\n').filter(l => l.trim()).join('|');
-  check('Hors ligne, Partages (« Avec moi », « Par moi ») : même affichage qu\'en ligne (liste des partages gardée, éléments par le service)',
-    viewText(st) === viewText(online.sharings) && viewText(stByMe) === viewText(online.byMe) && shareAnswers.every(e => e.status === 200),
-    `${shareAnswers.length} réponse(s) locale(s) : ${[...new Set(shareAnswers.map(e => `${e.path} ${e.status}`))].join(', ')}`);
+  const fromService = appLog().filter(e => e.event === 'drive-offline-sharings');
+  check('Hors ligne, Partages « Avec moi » : même affichage qu\'en ligne (partages gardés par le service, éléments par le service)',
+    viewText(st) === viewText(online.sharings) && shareAnswers.every(e => e.status === 200) && fromService.length > 0,
+    `${shareAnswers.length} réponse(s) locale(s) : ${[...new Set(shareAnswers.map(e => `${e.path} ${e.status}`))].join(', ')} ; ${JSON.stringify(fromService.slice(-1)[0] ?? {})}`);
+  const byMeOnline = viewText(online.byMe).split('|');
+  check('Hors ligne, Partages « Par moi » : les partages vus en ligne, plus le dossier partagé après la visite (P6 b)',
+    stByMe.includes(VN.shared) && byMeOnline.filter(l => !/^\d|il y a|Hier|aujourd/i.test(l)).every(l => viewText(stByMe).includes(l)),
+    stByMe.includes(VN.shared) ? `« ${VN.shared} » affiché` : `absent : ${viewText(stByMe).slice(0, 300)}`);
+  await shot('drive', '12-apps-11b-partages-hors-ligne.png');
   // 4. The scenario folder: empty folder, long and non-ASCII names, thumbnail made here.
   const names = [VN.empty, VN.accents.replace(/\.txt$/, ''), VN.long.slice(0, 40), VN.image.replace(/\.png$/, '')];
   const ft2 = await route(`#/folder/${V.id}`, names, 20000);
@@ -945,6 +964,7 @@ for (const name of ONLY) {
 try { if (defaultRoute && !networkUp()) restoreNetwork(); } catch { /* ignore */ }
 await closeApp();
 await cleanupWrites();
+if (V.sharing) { try { await api('DELETE', `/sharings/${V.sharing}/recipients`); } catch { /* already revoked */ } }
 if (V.id) {
   try { rpc('unpin', { path: `/${V.name}` }); } catch { /* gone */ }
   try { await api('DELETE', `/files/${V.id}`); } catch { /* already in the trash */ }
