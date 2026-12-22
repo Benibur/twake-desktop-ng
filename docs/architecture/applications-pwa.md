@@ -766,7 +766,7 @@ qu'il donne les mêmes champs (voir « Pour `twake-vfs` »).
 |---|---|
 | Récents, Favoris, `referenced_by` | Le service garde désormais, depuis le flux des changements, `cozyMetadata.favorite` et `referenced_by` (champs ajoutés à `fields` ; table creuse `file_meta`, schéma v4, voir `core/README.md`). Nouvelle méthode **`files.query {view: recent \| favorites \| referenced, limit, offset, ref_type}`** ; `tree.list` et `item.info` donnent aussi `favorite` et `referenced_by`. La fenêtre reconnaît la vue d'un `_find` sans `dir_id` (`viewOfQuery` : champ `cozyMetadata.favorite` → favoris, `referenced_by` → références, tri ou filtre `updated_at` sur des fichiers → récents), demande les candidats au service (récents : `skip + limit + 1`, dans l'ordre de la requête ; favoris et références : tous, au plus 1 000) puis applique la requête elle-même (filtres, tri, page) avec le même sous-ensemble de Mango. Les documents servis portent le favori et les références du service (plus frais que la dernière réponse en ligne). Sans réponse du service (non connecté, ou service sans `files.query`) : dernière réponse en ligne, sinon liste vide, comme avant. |
 | Partages | _(Remplacé le 2026-12-22 : la liste vient désormais des partages gardés par le service, voir « Partages gardés par le service (P6 b) » ci-dessous.)_ La liste des partages (`/sharings/doctype/io.cozy.files` : membres, règles, propriétaire) reste la **copie gardée en ligne** (préchargée, voir ligne suivante) ; les éléments partagés viennent du service (`_all_docs` → `item.info`, avec `referenced_by`). Pas de liste de partages fabriquée hors ligne : le service ne connaît ni les membres ni les droits des partages dont l'utilisateur est propriétaire. |
-| Premier démarrage hors ligne | **Préchargement en arrière-plan** (`prefetch.ts`, `AppWindows.prefetchDrive`), en ligne : 20 s après le démarrage, 5 s après la connexion de l'assistant, 30 s après un retour du réseau, toutes les 6 h. 1) `GET /apps/drive` (jeton de l'appareil, portée `io.cozy.apps:GET` déjà demandée) donne la version ; si elle est celle notée dans `apps-cache/drive/prefetch.json`, rien d'autre (une requête, environ 30 ms). 2) Sinon, le **paquet** de cette version : `GET /apps/drive/download/<version>` → redirection vers l'archive du registre (adresse publique, aucun jeton envoyé là), lue en mémoire (au plus 64 Mo compressés), décompressée ; seuls les fichiers servis par l'hôte de Drive et chargés par la page sont gardés (`static/`, `assets/`, `favicons/` ; pas les modèles de page, services, licences, cartes de sources), au plus 64 Mo, scripts et styles d'abord. Drive 1.114 : 268 fichiers, 28 Mo (tous les morceaux du bundler, lecteur PDF, `pdfium.wasm`, polices). 3) Si la page n'est pas gardée ou si la version a changé (et que la fenêtre Drive n'est pas ouverte) : une **visite cachée** de Drive (fenêtre invisible de la même partition, donc même session web et même interception) charge la page rendue par la plateforme et ses premières réponses, puis Récents, Partages, Favoris et la racine. 4) Les fichiers de l'ancienne version sont retirés une fois la nouvelle page gardée (pas avant : l'ancienne page en a encore besoin). Les fichiers du paquet sont servis même quand la page les demande avec une chaîne de version (`?2cc21b99…` sur les styles). |
+| Premier démarrage hors ligne | **Préchargement en arrière-plan** (`prefetch.ts`, `AppWindows.prefetchDrive`, depuis P56 `prefetchApp` : Drive puis l'Accueil, § 9 sexies), en ligne : 20 s après le démarrage, 5 s après la connexion de l'assistant, 30 s après un retour du réseau, toutes les 6 h. 1) `GET /apps/drive` (jeton de l'appareil, portée `io.cozy.apps:GET` déjà demandée) donne la version ; si elle est celle notée dans `apps-cache/drive/prefetch.json`, rien d'autre (une requête, environ 30 ms). 2) Sinon, le **paquet** de cette version : `GET /apps/drive/download/<version>` → redirection vers l'archive du registre (adresse publique, aucun jeton envoyé là), lue en mémoire (au plus 64 Mo compressés), décompressée ; seuls les fichiers servis par l'hôte de Drive et chargés par la page sont gardés (`static/`, `assets/`, `favicons/` ; pas les modèles de page, services, licences, cartes de sources), au plus 64 Mo, scripts et styles d'abord. Drive 1.114 : 268 fichiers, 28 Mo (tous les morceaux du bundler, lecteur PDF, `pdfium.wasm`, polices). 3) Si la page n'est pas gardée ou si la version a changé (et que la fenêtre Drive n'est pas ouverte) : une **visite cachée** de Drive (fenêtre invisible de la même partition, donc même session web et même interception) charge la page rendue par la plateforme et ses premières réponses, puis Récents, Partages, Favoris et la racine. 4) Les fichiers de l'ancienne version sont retirés une fois la nouvelle page gardée (pas avant : l'ancienne page en a encore besoin). Les fichiers du paquet sont servis même quand la page les demande avec une chaîne de version (`?2cc21b99…` sur les styles). |
 | Téléchargements, aperçus | Contenus **en flux** depuis le montage (`fileSource` : `fs.createReadStream`, jamais lus entiers en mémoire), avec **`Range`** (une plage `bytes=a-b`, `a-`, `-n` → 206 et `Content-Range` ; plage impossible → 416 ; plusieurs plages → contenu entier) et `HEAD`. En ligne, l'interception ne copie plus les contenus de fichiers (`/files/download…`, réponses non JSON sous `/files/`) : ils passent au navigateur sans être gardés en mémoire. |
 | Imports hors ligne (H.2) | Le corps de `POST /files/:dir?Type=file` et `PUT /files/:id` est lu **en flux** et écrit dans le dossier Twake Drive (taille et md5 calculés au passage) : plus de copie entière dans la fenêtre, **plus de limite de taille**. Un fichier nouveau dont le corps est plus court que `Content-Length` (page fermée pendant l'envoi) est supprimé, jamais laissé à moitié écrit. Limite d'Electron constatée : un corps fait d'un *Blob en mémoire* (fabriqué par la page) est d'abord chargé entier par Electron (`protocol.handle`) ; un **fichier de l'ordinateur** (sélecteur « Importer », glisser-déposer) arrive bien en flux (mesuré ci-dessous). |
 | Vignettes | Celles du serveur gardées en ligne pour la même révision (comme avant, mais un lien n'est donné que si sa copie a été gardée : sans elle, Drive afficherait une image cassée au lieu de l'icône du type) ; sinon, pour une image PNG ou JPEG **disponible sur l'appareil** (moins de 50 Mo), des liens `…/thumbnails/local-<rev>/<format>` sont donnés au document et la vignette est faite à la demande depuis le montage (`nativeImage`, largeur 96 / 640 / 1280 / 1920 px selon le format, JPEG). Image non disponible ou autre type (PDF, vidéo) : pas de lien, Drive montre l'icône du type. Choix : pas de vignettes PDF/vidéo locales (il faudrait un moteur de rendu), pas de vignettes générées à l'avance. |
@@ -869,8 +869,10 @@ fermer la session web côté serveur, sans changement de la plateforme.
   seule. Il se mettra à jour au retour du réseau. » `navigator.onLine` est forcé à vrai dans la page (même petit
   préchargement que Drive, rien d'exposé). Les tuiles des applications ouvrent leurs fenêtres comme en ligne (Drive
   fonctionne hors ligne, les autres affichent « a besoin du réseau »).
-- **Jamais ouvert en ligne** sur l'ordinateur : page « Accueil a besoin du réseau » (avec « Ouvrir Twake Drive »).
-  Pas de préchargement en arrière-plan comme pour Drive : l'Accueil est vu en ligne à chaque ouverture ordinaire.
+- **Jamais ouvert en ligne** sur l'ordinateur : depuis le 2026-12-22 (P56), l'Accueil est **préchargé en arrière-plan
+  comme Drive** (voir « Préchargement de l'Accueil » ci-dessous) ; il ne reste la page « Accueil a besoin du réseau »
+  (avec « Ouvrir Twake Drive ») que si ce préchargement n'a jamais pu se faire (aucune connexion depuis l'installation,
+  ou pas de session web).
 - **Retour du réseau** : comme Drive, bandeau « Connexion rétablie : Accueil se met à jour… », rechargement
   automatique (nouveau jeton, état du serveur), puis « Accueil est à jour ».
 
@@ -885,6 +887,39 @@ donc pas de réponse 200 en ligne à garder) ; même affichage qu'en ligne (nom,
 autre appareil n'apparaît qu'au retour du réseau) ; les actualités, connecteurs ou réglages jamais affichés en ligne
 sont vides hors ligne ; les WebSockets (temps réel) ne sont pas servis hors ligne (la page n'en a pas besoin pour
 s'afficher) ; vérifié avec la home de la stack de test (Twake Workplace), pas avec celle de twake.app.
+
+### Préchargement de l'Accueil (P56, 2026-12-22)
+
+Décision de Ben (point d'étape § 10, P56) : l'Accueil doit s'ouvrir hors ligne même s'il n'a jamais été ouvert en
+ligne sur ce poste. Même mécanisme que Drive (§ 9 quinquies, « Premier démarrage hors ligne »), rendu générique
+(`AppWindows.prefetchApp(slug)`, liste `PREFETCHED_APPS` = `drive` puis les applications de `KEPT_APPS`, donc `home`) :
+
+- **Quand** : `prefetchApps` enchaîne Drive puis l'Accueil, jamais deux visites cachées à la fois, aux mêmes moments
+  que Drive (20 s après le démarrage, 5 s après la connexion de l'assistant, 30 s après un retour du réseau, toutes
+  les 6 h).
+- **Version** : `GET /apps/home` (jeton de l'appareil, portée `io.cozy.apps:GET` déjà demandée) ; si elle est celle
+  notée dans `apps-cache/home/prefetch.json`, rien d'autre (une requête).
+- **Paquet** : sinon `GET /apps/home/download/<version>` → archive du registre (home 1.96.0 sur la stack de test :
+  8,4 Mo compressés, 73 fichiers) ; seuls `static/`, `assets/` et `favicon.ico` sont gardés (pas `index.html`,
+  `intents/`, `services/`), dans les copies de l'Accueil (`apps-cache/home/`, même `ResponseCache`, mode 700).
+- **Visite cachée** de l'Accueil (fenêtre invisible de la même partition, ouverte connectée par un code de session,
+  ADR 025), si la page n'est pas gardée ou si la version a changé et que la fenêtre Accueil n'est pas ouverte : la page
+  rendue par la plateforme (jeton retiré, comme toujours) et ce qu'elle lit au démarrage (applications, réglages,
+  contexte…), 8 s. Pas de navigation dans l'Accueil (pas de vues à parcourir comme pour Drive).
+- **Ancienne version** : ses fichiers retirés une fois la nouvelle page gardée (comme Drive).
+
+Vérification (`bin/e2e apps`, `ONLY=home`, instance `alice`, profil vide, vraie coupure réseau, 2026-12-22) :
+préchargement en 8,7 s (home 1.96.0 : 27 fichiers du paquet, 9,1 Mo, visite cachée `ok`), aucune fenêtre affichée ;
+deuxième appel : 29 ms, rien de retéléchargé ni revisité ; copies : 60 réponses, 17,1 Mo (polices et scripts comptés
+deux fois au plus : celles du paquet et celles demandées par la page avec une chaîne de version), **aucune avec un
+jeton** ; puis coupure, application redémarrée hors ligne, « Ouvrir Twake » : l'Accueil s'affiche (Alice, Drive,
+Notes, Settings, Store, « Ajouter »), 39 réponses locales, **aucun fichier de home manquant** ; restent non
+disponibles `POST /files/downloads` et `GET /files/metadata` (comme après une visite en ligne, voir plus haut).
+Capture `app/screenshots/12-apps-20-accueil-precharge-hors-ligne.png`. Test unitaire : `app-offline.test.ts`
+(« Home prefetch (P56) »).
+
+**Non vérifié** : changement de version de home (retrait des anciens fichiers : même code que Drive, couvert par
+les tests unitaires de Drive) ; Windows, macOS ; home de twake.app.
 
 ### Déconnexion : fin de la session web sur le serveur (P47)
 

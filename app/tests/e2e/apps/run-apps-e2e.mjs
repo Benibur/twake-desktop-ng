@@ -30,7 +30,8 @@
 //   home       (P37, P41) « Accueil » = the home application: tray menu (« Ouvrir Twake », « Rechercher… »), activation
 //              (second instance), copies kept online (no token in them), real cut: band, page from the copies, write
 //              refused (« disponible au retour du réseau »), Store tile → "needs network", cold start offline, network
-//              back (reload, « est à jour »)
+//              back (reload, « est à jour »); P56: empty profile, background prefetch of Home (package + hidden
+//              visit, nothing again when the version is unchanged), then cold start offline from the prefetch only
 //   logout     (P47) « Déconnecter cet appareil » with no application window open: the web session of the partition
 //              disappears from the account's sessions (GET /settings/sessions, token-sessions.json), partition emptied
 // Screenshots: $OUT/screenshots/12-*.png       Report: $OUT/report-apps.md
@@ -1046,6 +1047,38 @@ async function scHome() {
   const fine = await waitFor(async () => { const b = await apps('band', 'home'); return b?.kind === 'updated' ? b : false; }, 40000);
   check('Rechargement automatique, puis « Accueil est à jour »', !!fine, fine?.text);
   await shot('home', '12-apps-19-accueil-reseau-retabli.png');
+  await closeApp();
+  // ---- P56: Home never opened on this computer (empty profile), prefetched in the background, then a cold start offline.
+  const UD2 = '/tmp/apps-ud-home-prefetch';
+  await launch('home-3', true, { userData: UD2, token: FULL });
+  await hook('listApps');
+  const p1 = await apps('prefetch', 'test', 'home');
+  metrics.homePrefetch = p1;
+  check('Préchargement de l\'Accueil (paquet de la version de home + visite cachée), jamais ouvert sur ce poste (P56)',
+    p1.done && p1.newVersion && p1.files > 10 && p1.visited === 'ok', `${p1.version}, ${p1.files} fichiers, ${((p1.bytes ?? 0) / 1e6).toFixed(1)} Mo, visite ${p1.visited}, ${p1.ms} ms${p1.error ? `, ${p1.error}` : ''}`);
+  const p2 = await apps('prefetch', 'test', 'home');
+  check('Version de home inchangée : rien n\'est retéléchargé ni revisité', p2.done && !p2.newVersion && p2.visited === null, `${p2.ms} ms`);
+  check('Aucune fenêtre ouverte par le préchargement', !(await win('home')));
+  const kd = await apps('keptDir', 'home');
+  const leaked = fs.readdirSync(kd).filter(f => /(&#34;|")token(&#34;|"):\s*(&#34;|")eyJ/.test(fs.readFileSync(path.join(kd, f), 'latin1')));
+  const k3 = (await apps('state')).kept?.home;
+  check('Copies de l\'Accueil préchargées sans jeton', leaked.length === 0 && k3?.shell, `${k3?.entries} réponses, ${((k3?.bytes ?? 0) / 1e6).toFixed(1)} Mo ; ${leaked.join(', ') || 'aucune avec un jeton'}`);
+  await closeApp();
+  cutNetwork();
+  await launch('home-4', false, { userData: UD2, token: FULL });
+  await waitFor(async () => (await apps('state')).offline, 30000, 200);
+  await hook('openHome');
+  const pre = await waitFor(async () => { const t = await text('home'); return words.length && words.every(w => t.includes(w)) ? t : false; }, 40000);
+  const pw = await win('home');
+  check('Démarrage à froid hors ligne après le seul préchargement : l\'Accueil s\'affiche (mêmes applications)', !!pre && !pw?.needsNetwork, words.join(', '));
+  await sleep(2500);
+  await shot('home', '12-apps-20-accueil-precharge-hors-ligne.png');
+  const ans = appLog().filter(e => e.event === 'app-offline-answer' && e.slug === 'home');
+  const files503 = ans.filter(e => e.status === 503 && e.host.includes('-home.'));
+  check('Aucun fichier de l\'application home manquant hors ligne', files503.length === 0,
+    `${ans.length} réponses locales ; ${files503.map(e => e.path).join(', ') || 'aucun fichier manquant'} ; API non disponibles : ${[...new Set(ans.filter(e => e.status === 503 && !e.host.includes('-home.')).map(e => e.path))].slice(0, 6).join(', ') || 'aucune'}`);
+  restoreNetwork();
+  await waitFor(async () => !(await apps('state')).offline, 40000, 200);
   await closeApp();
 }
 

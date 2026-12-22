@@ -24,7 +24,7 @@
 #                                 after a background prefetch; automatic sign-in with a full-scope account of alice
 #                                 (ADR 025, made on the host: e-mail code read in Mailpit);
 #                                 « Accueil » = home application (P37: tray menu, activation, read-only offline, network
-#                                 return), sign-out ending the web session on the server (P47);
+#                                 return; P56: background prefetch of Home, cold offline start from it), sign-out ending the web session on the server (P47);
 #                                 ONLY=launcher,online,views,offline,writes,back,cold,autologin,home,logout (default: all);
 #                                 screenshots 12-* copied
 #                                 to app/screenshots/ (default out: /tmp/tdesk-e2e-apps)

@@ -187,7 +187,7 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   **en flux** dans le dossier Twake Drive (plus de copie en mémoire, plus de limite de taille, H.2). Vignettes :
   celles du serveur gardées en ligne, sinon faites sur l'appareil pour une image PNG/JPEG disponible hors ligne
   (`nativeImage`). En ligne, les contenus de fichiers ne sont plus copiés en mémoire par l'interception.
-- **Préchargement** (`prefetch.ts`, `AppWindows.prefetchDrive`) : en arrière-plan quand l'appareil est en ligne
+- **Préchargement** (`prefetch.ts`, `AppWindows.prefetchApps` : Drive puis l'Accueil, P56) : en arrière-plan quand l'appareil est en ligne
   (20 s après le démarrage, 5 s après la connexion de l'assistant, au retour du réseau, toutes les 6 h), les fichiers
   de la version installée de Drive (paquet `GET /apps/drive/download/<version>` avec le jeton de l'appareil, borné à
   64 Mo) puis, si la page n'est pas gardée ou si la version a changé, une **visite cachée** de Drive avec la session
@@ -202,9 +202,11 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   (installer une application, lancer un connecteur, changer un réglage) reçoit un 503 « Hors ligne : action disponible
   au retour du réseau. » et le bandeau « cette action sera disponible au retour du réseau » ; bandeau permanent
   « Accueil affiche les dernières informations vues en ligne, en lecture seule » ; retour du réseau : rechargement
-  automatique avec le bandeau habituel. Jamais ouvert en ligne sur l'ordinateur : page « a besoin du réseau ».
-  `navigator.onLine` forcé à vrai comme pour Drive. Pas de préchargement (l'Accueil est vu en ligne à chaque
-  ouverture). Mesuré : 34 à 44 réponses, 8 Mo (alice).
+  automatique avec le bandeau habituel. `navigator.onLine` forcé à vrai comme pour Drive. Mesuré : 34 à 44
+  réponses, 8 Mo (alice). **Préchargé comme Drive** (P56, `prefetchApp('home')`, après Drive dans `prefetchApps`) :
+  paquet de la version de home et visite cachée, seulement quand la version change ; l'Accueil s'ouvre donc hors ligne
+  même s'il n'a jamais été ouvert en ligne sur l'ordinateur (home 1.96.0 : 27 fichiers, 9 Mo, 8,7 s). Sans
+  préchargement réussi (jamais en ligne depuis l'installation) : page « a besoin du réseau ».
 - **Retour du réseau** : bandeau « Connexion rétablie : Twake Drive se met à jour… » (ou « envoi des modifications
   faites hors ligne… » : la page attend alors que la file du service soit vide, au plus 60 s), rechargement
   automatique, puis « … est à jour ». Autres applications hors ligne : page « a besoin du réseau », rechargée au retour.
@@ -449,7 +451,7 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
   Récents / Favoris / Partages hors ligne, cas limites et fichiers de 200 Mo dans `/E2E-vues-<horodatage>`, un
   fichier supprimé sur le serveur pendant la coupure par un assistant côté hôte, `tests/e2e/apps/helper.mjs` ;
   `cold` : premier démarrage hors ligne après le préchargement ; `home` : Accueil, menu de la barre système, activation,
-  hors ligne en lecture seule ; `logout` : fin de la session web sur le serveur, P47). Voir
+  hors ligne en lecture seule, puis profil vide : préchargement de l'Accueil et démarrage à froid hors ligne, P56 ; `logout` : fin de la session web sur le serveur, P47). Voir
   `tests/e2e/apps/run-apps-e2e.mjs` et le rapport `report-apps.md` ; captures `screenshots/12-apps-*`. La suite
   `wizard` de `bin/e2e app` vérifie aussi que Drive s'ouvre sans seconde connexion après l'assistant
   (`TDESK_E2E_INSTANCE=alice.cozy.tdesk.dev.sonadresse.com` pour la lancer sur `alice`).

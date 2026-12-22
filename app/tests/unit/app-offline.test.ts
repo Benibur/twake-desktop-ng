@@ -3,12 +3,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ResponseCache } from '../../src/apps/cache';
 import { KeptApp, keptPath } from '../../src/apps/app-offline';
 import { WRITE_REFUSED } from '../../src/apps/drive-offline';
 import type { PlainRequest } from '../../src/apps/drive-offline';
 import { spaceHosts } from '../../src/apps/hosts';
+import { appFilesOf, contentTypeOf } from '../../src/apps/prefetch';
 
 const S = spaceHosts('https://alice.twake.app');
 const HOME = 'https://alice-home.twake.app';
@@ -75,5 +77,41 @@ describe('kept application (Home, P37)', () => {
     }
     expect(notices).toHaveLength(4);
     expect(app.stats.refused).toBe(4);
+  });
+});
+
+describe('Home prefetch (P56): package files and page in the kept copies', () => {
+  it('serves package files put by the prefetch, with or without a version string; offline start needs the page', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-prefetch-'));
+    try {
+      const cache = new ResponseCache(dir);
+      const app = new KeptApp({ space: S, appOrigin: HOME, cache, notice: () => {}, log: () => {} });
+      // A minimal home package (tar, ustar headers): the page template and intents are not kept, static/ and assets/ are.
+      const header = (name: string, size: number) => {
+        const h = Buffer.alloc(512);
+        h.write(name, 0); h.write('0000644\0', 100); h.write(size.toString(8).padStart(11, '0') + '\0', 124);
+        h.write('0', 156); h.write('ustar\0', 257); h.write('00', 263); h.fill(' ', 148, 156);
+        let sum = 0; for (const b of h) sum += b;
+        h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+        return h;
+      };
+      const files: Record<string, string> = { 'index.html': '<html>{{.Token}}', 'intents/index.html': 'i', 'static/js/home.1.js': 'home()', 'assets/fonts/a.woff2': 'F', 'favicon.ico': 'I' };
+      const blocks: Buffer[] = [];
+      for (const [n, c] of Object.entries(files)) { const d = Buffer.from(c); blocks.push(header(n, d.length), d, Buffer.alloc((512 - (d.length % 512)) % 512)); }
+      const kept = appFilesOf(zlib.gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))).files;
+      expect(kept.map(f => f.path).sort()).toEqual(['assets/fonts/a.woff2', 'favicon.ico', 'static/js/home.1.js']);
+      for (const f of kept) cache.put('GET', `${HOME}/${f.path}`, '', { status: 200, headers: { 'content-type': contentTypeOf(f.path) } }, f.data);
+      // Files only: the window still shows « a besoin du réseau » (no page).
+      expect(app.hasShell()).toBe(false);
+      const js = app.respond(req('GET', `${HOME}/static/js/home.1.js?abc123`));
+      expect([js.status, String(js.body)]).toEqual([200, 'home()']);
+      // The hidden visit keeps the page (token removed): offline start possible.
+      app.record(req('GET', `${HOME}/`), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        Buffer.from(`<div data-cozy="{&#34;token&#34;:&#34;${TOKEN}&#34;}"></div>`));
+      expect(app.hasShell()).toBe(true);
+      const page = app.respond(req('GET', `${HOME}/#/connected`));
+      expect(page.status).toBe(200);
+      expect(String(page.body)).not.toContain(TOKEN);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });
