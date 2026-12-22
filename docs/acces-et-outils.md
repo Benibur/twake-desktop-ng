@@ -1,6 +1,6 @@
 # Accès et outils (aide-mémoire)
 
-_Mise à jour : 2026-12-15. Le dépôt est public : **aucun mot de passe ici**, seulement la commande qui
+_Mise à jour : 2026-12-22. Le dépôt est public : **aucun mot de passe ici**, seulement la commande qui
 l'affiche, à lancer sur le serveur dans `~/dev/twake-desktop` (ou à demander à Claude). Les secrets sont
 dans `~/.config/tdesk/` (hors dépôt)._
 
@@ -60,6 +60,8 @@ dans `~/.config/tdesk/` (hors dépôt)._
   recopier sur ton PC. Texte seulement (accents compris), pas d'images ni de fichiers ; le contenu venu du
   navigateur n'existe dans la VM que tant que l'écran web est ouvert. Mécanisme : `qemu-vdagent` (QEMU) et
   `spice-vdagent` (VM).
+- Ubuntu : le trousseau « login » a un **mot de passe vide** (VM de test seulement, P13 du 2026-12-22) : plus de
+  demande de mot de passe du trousseau au redémarrage ; le compte de Twake Desktop NG y reste lisible.
 - Fedora : extension GNOME **AppIndicator** installée et activée (icône de Twake Desktop NG dans la barre du
   haut, comme sous Ubuntu).
 - Démarrer / arrêter : `bin/vm resume <vm>` (garde l'état), `bin/vm start <vm>` (état neuf), `bin/vm stop <vm>`,

@@ -270,11 +270,14 @@ Autres constats, non marqués comme bogues :
 
 ## 4 bis. Tests instables à fiabiliser
 
-| Date | Suite / vérification | Symptôme | Relance |
-|---|---|---|---|
-| 2026-12-17 | `bin/e2e office`, `[switch]` réouverture en collaboratif, nouvelle clé de session | la clé de session du Document Server n'avait pas changé au moment de la vérification | verte (`ONLY=switch`) |
-| 2026-12-17 | `bin/e2e apps`, `[views]` import hors ligne de 200 Mo écrit en flux | vérification taille / md5 échouée alors que l'écriture a eu lieu | suite entière verte |
-| 2026-12-16 | `app/tests/unit/oauth.test.ts`, cycle de vie du service (A.2) | troisième faux service jamais lancé, sur GitHub seulement | `retry: 2` + pause |
+Aucun test instable connu (2026-12-22). Les trois relevés précédents sont fiabilisés (P27) ; cause trouvée pour
+chacun, deux étaient des erreurs du test, une un vrai défaut du produit :
+
+| Date | Suite / vérification | Symptôme | Cause | Correction (2026-12-22) | Preuve |
+|---|---|---|---|---|---|
+| 2026-12-17 | `bin/e2e office`, `[switch]` réouverture en collaboratif, nouvelle clé de session | clés « k0 → k1 → k1 » : vérification en échec | **le test** comparait les deux dernières clés ; or quand l'éditeur ne s'ouvre pas à temps juste après l'envoi (attente de 25 s dépassée, cas prévu), l'application refait `GET /office/:id/open`, qui rend la **même** nouvelle clé (journal du passage en échec : tentative 1 expirée, tentative 2 avec la même clé) | la clé de la session finale est comparée à celle de la session coupée par le réseau ; le détail liste les clés et les nouvelles tentatives d'ouverture | 6 passages `ONLY=switch,div` verts |
+| 2026-12-17 | `bin/e2e apps`, `[views]` import hors ligne de 200 Mo écrit en flux | md5 `1B2M2Y8AsgTpgAmY7PhCfg==` (fichier **vide**) lu juste après l'écriture | **le produit** : `twake-sync` (FUSE) n'enregistrait un fichier écrit qu'à `release`, que le noyau envoie en arrière-plan **après** le retour de `close()` ; un autre processus qui ouvrait le fichier aussitôt voyait l'ancien contenu (vide pour un fichier neuf) | enregistrement au `flush` (synchrone avec `close()`), `release` ne reprend que ce qui a été écrit après ; nouvelle vérification dans `ONLY=write tests/core/run.sh` (5 × 64 Mo copiés puis relus aussitôt) ; diagnostic (taille lue, état du service) dans le test e2e | ancien binaire : **5/5 lus vides** ; nouveau : 5/5 identiques ; 5 passages `bin/e2e apps` complets verts |
+| 2026-12-16 | `app/tests/unit/oauth.test.ts`, cycle de vie du service (A.2) | troisième faux service jamais lancé, sur GitHub seulement | **le test** : le faux service note ses arguments à sa première ligne de shell ; le troisième était arrêté par `uninstall()` aussitôt lancé, avant que `/bin/sh` ait exécuté cette ligne (machines lentes). Ni ETXTBSY ni fourche de vitest : reproduit à coup sûr en retardant le démarrage du faux service | chaque étape attend que le service lancé se soit signalé (état, pas durée ; diagnostic en cas d'échec) ; `retry: 2` et pauses retirés ; même course corrigée dans le test « spawn mode » | 10 passages du fichier + 5 de toute la suite sous charge CPU (16 boucles) verts ; démarrage retardé de 0,7 s : vert |
 
 Règle : un test instable n'est pas ignoré ; il est listé ici avec son symptôme, puis fiabilisé (attente d'un état plutôt
 que d'une durée, journal de diagnostic en cas d'échec).
