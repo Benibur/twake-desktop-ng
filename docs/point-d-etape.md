@@ -306,3 +306,19 @@ local mis dans « Récupérés »). ADR 025.
 | P45 | La page de cozy-stack qui demande le code s'intitule « Application non certifiée » : la garder telle quelle pour l'instant, et proposer plus tard à la plateforme une formulation adaptée aux applications de bureau (dans nos contributions) | oui | |
 | P46 | « Annuler la modification » aussi sous Windows (demande un vrai travail dans le service Windows) | plus tard | |
 | P47 | Bug existant : « Déconnecter cet appareil » ne ferme pas la session web côté serveur (cozy-stack exige un jeton d'application). Correction sans toucher au serveur : la faire depuis une page Twake ouverte en arrière-plan dans notre fenêtre, qui détient ce jeton | oui | |
+
+## 7. Drives partagés : risques H1-H5 corrigés (2026-12-22), quatre questions
+
+Fait, chacun avec son scénario de test (EDGE-SD, 9/9) : plus de perte quand un drive est retiré après un déplacement
+hors ligne (H3), fichiers des dossiers entrés dans un drive (H1), déplacements entre drives sans suppression puis
+recréation (H2), un drive injoignable ne bloque plus les autres et il est nommé (H4, ta décision P34), déplacement
+entre instances interrompu sans doublon (H5), deux drives de même nom (« Projet » et « Projet (2) »), drive passé en
+lecture seule : modifications gardées, réessayées toutes les 10 min et dès que les droits reviennent, une alerte par
+drive, notre version dans « Récupérés » (ta décision P35).
+
+| # | Question | Recommandation | Réponse |
+|---|---|---|---|
+| P48 | Afficher les modifications refusées par un drive en lecture seule (« Envoyer maintenant / Annuler ») dans le même écran que les autres modifications refusées | oui | |
+| P49 | Un drive injoignable alors que tout le reste est synchronisé : état « avertissement » (orange) plutôt qu'« erreur » (rouge) | oui | |
+| P50 | Drives imbriqués (un drive à l'intérieur d'un autre) : une seule représentation, à l'intérieur du drive englobant (comme cozy-desktop), plutôt que deux | une seule | |
+| P51 | Dossiers créés et renommages faits hors ligne dans un drive retiré ensuite : les contenus vont déjà dans « Récupérés » ; le dire aussi dans l'activité | oui | |
