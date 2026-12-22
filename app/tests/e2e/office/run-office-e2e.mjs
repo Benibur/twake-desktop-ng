@@ -314,6 +314,7 @@ async function scSwitch(div) {
   await waitFor(() => office('online'), 15000);
   await office('open', { path: mp(name) });
   const s = await waitMode(id, 'online', 90000);
+  const keyAtCut = s.ooKeys.at(-1);
   const page = await pageOf(s.winId);
   await sleep(2500);
   const mk = { a: M('a'), b: M('b'), c: M('c'), o: M('o') };
@@ -382,7 +383,11 @@ async function scSwitch(div) {
     const dec = appLog().find(e => e.event === 'return-decision');
     check('retour : pas de divergence, la version locale devient la version courante (envoyée par le service)', Object.values(c.found).every(Boolean) && !files.some(f => /^Bascule.*(conflit|\(2\))/.test(f.name)),
       `${metrics.switch_backToOnline} ms ; décision ${dec && dec.change} (attente ${dec && dec.waitedMs} ms) ; ${JSON.stringify(c.found)} ; rév. ${c.rev}`);
-    check('réouverture automatique en collaboratif, nouvelle clé de session', so.ooKeys.length >= 2 && so.ooKeys.at(-1) !== so.ooKeys.at(-2), so.ooKeys.join(' → '));
+    // Compared with the key of the session cut by the network, not with the previous entry: openOnline() retries
+    // (editor not ready right after the upload) push the same new key again (flaky run of 2026-12-17: k0 → k1 → k1).
+    const retries = appLog().filter(e => e.event === 'online-open-attempt-failed' && e.ts >= new Date(back).toISOString());
+    check('réouverture automatique en collaboratif, nouvelle clé de session', !!keyAtCut && so.ooKeys.at(-1) !== keyAtCut,
+      `${keyAtCut} → ${so.ooKeys.at(-1)} (clés : ${so.ooKeys.join(' → ')} ; ${retries.length} nouvelle(s) tentative(s) d'ouverture${retries.length ? ' : ' + retries.map(e => e.error).join(' ; ') : ''})`);
     await sleep(2000);
     await shot(so.winId, '08-08-retour-sans-divergence.png');
   }

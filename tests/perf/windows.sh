@@ -10,6 +10,14 @@
 # (b) restart without change; local API latency (tree.list of the root, of a 10 000-file folder, of a 1 000-folder
 # folder; item.info) over ONE pipe connection (like the app); Explorer-like walk (Get-ChildItem -Recurse, cold
 # and warm) and listing of the 10 000-file folder.
+# Added 2026-12-22 (P28), same scenarios as Linux (tests/core/bench_large.py):
+# (d) server change -> on disk (create, rename, trash through the API; tests/perf/windows-latency.ps1, in the VM) and
+#     local deletion -> Twake trash (Remove-Item, Recycle Bin, a folder), plus two editor saves that must stay new
+#     versions (no deletion);
+# (c) 1 000 changes: the service running and OFFLINE (bin/vm offline windows on), 500 local changes in the sync root
+#     (tests/perf/windows-local-changes.ps1); service stopped; 500 server changes (tests/core/server_changes.py);
+#     network back, restart -> "up to date" both ways; then the whole local tree compared with a server walk.
+#     500 changes stay on `large` at each run (like on Linux). SKIP_C=1 skips (c), SKIP_D=1 skips (d).
 # Usage: tests/perf/windows.sh [outdir]       (default /tmp/tdesk-perf-windows; results.json there)
 # Prerequisites: VM up (bin/vm-windows up), app installed (bin/deploy-windows), `tests/perf/run.sh` run once (it
 # adds « /Perf gros dossiers » to `large`). No network latency is added (the VM reaches the stack through its NAT).
@@ -48,9 +56,12 @@ wait_up() { # seconds until "up_to_date" with an empty queue (max $1 s)
 }
 mem() { $PS 'Get-Process twake-vfs | Select -First 1 | ForEach-Object { "{0} {1}" -f [int]($_.WorkingSet64/1MB), [int]($_.PeakWorkingSet64/1MB) }' | tr -d '\r' | tail -1; }
 
+# Runs a script of tests/perf in the VM with $root and $data defined (arguments appended to its call).
+vm_script() { local f="$1"; shift; { echo "$PRE"; echo '& {'; cat "tests/perf/$f"; echo "} $*"; } | $PS | tr -d '\r'; }
+
 log "stop the installed product (app + service of winui)"
 $PS 'Get-Process twake-desktop-ng, twake-vfs -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2' >/dev/null
-trap 'log "cleanup + product restarted"; stop_perf; $PS "$PRE"'"'"'; foreach ($r in (& $exe roots | ConvertFrom-Json)) { if ($r.path -eq $root) { & $exe unregister --id $r.id | Out-Null } }; Unregister-ScheduledTask TwakeVfsPerf -Confirm:$false -ErrorAction SilentlyContinue; cmd /c rd /s /q "`"$root`"" 2>$null; cmd /c rd /s /q "`"$data`"" 2>$null'"'"' >/dev/null 2>&1; $PS "Start-ScheduledTask TwakeDesktopNG-UI" >/dev/null 2>&1 || true' EXIT
+trap 'log "cleanup + product restarted"; rm -f "$TOK"; bin/vm offline windows off >/dev/null 2>&1; stop_perf; $PS "$PRE"'"'"'; foreach ($r in (& $exe roots | ConvertFrom-Json)) { if ($r.path -eq $root) { & $exe unregister --id $r.id | Out-Null } }; Unregister-ScheduledTask TwakeVfsPerf -Confirm:$false -ErrorAction SilentlyContinue; cmd /c rd /s /q "`"$root`"" 2>$null; cmd /c rd /s /q "`"$data`"" 2>$null'"'"' >/dev/null 2>&1; $PS "Start-ScheduledTask TwakeDesktopNG-UI" >/dev/null 2>&1 || true' EXIT
 
 log "fresh data dir (token of large, user-only ACL) and sync root folder"
 $PS "$PRE"'
@@ -58,7 +69,6 @@ foreach ($p in @($data, $root)) { if (Test-Path $p) { cmd /c rd /s /q "`"$p`"" }
 New-Item -ItemType Directory -Force $data | Out-Null
 icacls $data /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" "SYSTEM:(OI)(CI)F" | Out-Null' >/dev/null
 scp_to "$TOK" "AppData/Local/TwakeDesktop-perf/token.json"
-rm -f "$TOK"
 
 log "(a) first sync of large (tree + placeholders)"
 t0=$(date +%s)
@@ -113,9 +123,78 @@ B="$(wait_up 600)"
 MEM_B="$(mem)"
 log "    up to date after $B s"
 
+if [ "${SKIP_D:-0}" != 1 ]; then
+  log "(d) server change -> on disk, local deletion -> Twake trash, editor saves"
+  # Few trials: on `large` every engine cycle walks the whole sync root (≈ 20 s, see mesures-performances.md).
+  vm_script windows-latency.ps1 -Root '$root' -Data '$data' -Trials "${D_TRIALS:-8}" -Deletes "${D_DELETES:-6}" | tail -1 > "$OUT/d.json"
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("    ", json.dumps(d["e"]), json.dumps(d["saves"]))' "$OUT/d.json" || cat "$OUT/d.json"
+fi
+
+if [ "${SKIP_C:-0}" != 1 ]; then
+  log "(c) 500 local changes offline, service stopped, 500 server changes, network back, restart"
+  vm_script windows-local-changes.ps1 -Root '$root' -N 500 -Phase prepare | tail -1
+  bin/vm offline windows on >/dev/null
+  vm_script windows-local-changes.ps1 -Root '$root' -N 500 -Phase apply | tail -1 > "$OUT/c-local.json"
+  log "    local: $(cat "$OUT/c-local.json")"
+  # Queued by the service (offline): wait until two cycles that STARTED after the changes end with the same queue
+  # (state, not a fixed delay). status.json is written at the end of each cycle, which walks the whole sync root
+  # (≈ 20 s here): a queue merely "stable for a few seconds" is a cycle still running.
+  t_changes="$(date +%s)"; last=-1; last_at=""
+  for _ in $(seq 1 600); do
+    read -r q at started < <(status | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read() or "{}"); print(d.get("pending_ops", -1), d.get("at", 0), int(d.get("started_at", 0)))')
+    if [ "$at" != "$last_at" ] && [ "$started" -ge "$t_changes" ]; then
+      [ "$q" = "$last" ] && [ "$q" -gt 0 ] && break
+      last="$q"; last_at="$at"
+    fi
+    sleep 1
+  done
+  log "    $last operations queued offline"
+  echo "$last" > "$OUT/c-queued.txt"
+  stop_perf
+  python3 -I tests/core/walk_server.py "$TOK" > "$OUT/c-dump-before.json"
+  python3 -I tests/core/server_changes.py "$TOK" "$OUT/c-dump-before.json" 500 > "$OUT/c-server.json"
+  log "    server: $(cut -c1-200 "$OUT/c-server.json")"
+  bin/vm offline windows off >/dev/null
+  start_perf
+  C="$(wait_up 900)"
+  MEM_C="$(mem)"
+  log "    up to date both ways after $C s"
+  echo "$C" > "$OUT/c-seconds.txt"; echo "$MEM_C" > "$OUT/c-mem.txt"
+  status > "$OUT/c-status.json"
+  log "    compare the local tree with a server walk"
+  python3 -I tests/core/walk_server.py "$TOK" > "$OUT/c-server-after.json"
+  $PS "$PRE"'
+$n = $root.Length + 1
+foreach ($e in [IO.Directory]::EnumerateFileSystemEntries($root, "*", [IO.SearchOption]::AllDirectories)) {
+  $t = if ([IO.Directory]::Exists($e)) { "d" } else { "f" }; "$t|" + $e.Substring($n).Replace("\", "/") }' | tr -d '\r' > "$OUT/c-local-tree.txt"
+fi
+
 python3 -I - "$OUT/results.json" "$A" "$B" "$MEM_A" "$MEM_W" "$MEM_B" "$DB_A" "$ITEMS" "$WALK" "$LAT" "$LOGA" <<'EOF'
-import json, sys, time
+import json, os, statistics, sys, time
 out, a, b, mem_a, mem_w, mem_b, db, items, walk, lat, loga = sys.argv[1:]
+d = os.path.dirname(out)
+rd = lambda f: open(os.path.join(d, f), encoding="utf-8").read().strip() if os.path.exists(os.path.join(d, f)) else None
+
+
+def summary(xs):
+    xs = sorted(x / 1000 for x in xs if x is not None)
+    return {"n": len(xs), "min": round(xs[0], 3), "median": round(statistics.median(xs), 3),
+            "p95": round(xs[int(0.95 * (len(xs) - 1))], 3), "max": round(xs[-1], 3)} if xs else None
+
+
+def tree_check():
+    srv = json.loads(rd("c-server-after.json"))
+    ign = lambda p: p.rsplit("/", 1)[-1].lower() in ("desktop.ini", "thumbs.db")
+    s = {p.lstrip("/"): ("d" if e["type"] == "directory" else "f") for p, e in srv["entries"].items()}
+    loc = {}
+    for line in rd("c-local-tree.txt").splitlines():
+        if "|" in line:
+            t, p = line.split("|", 1)
+            if not ign(p):
+                loc[p] = t
+    diff = sorted(p for p in set(s) | set(loc) if s.get(p) != loc.get(p))
+    return {"server_entries": len(s), "local_entries": len(loc), "identical": not diff, "differences": len(diff),
+            "first_differences": [[p, s.get(p), loc.get(p)] for p in diff[:10]]}
 m = lambda s: dict(zip(["working_set_mb", "peak_working_set_mb"], map(int, s.split()))) if s.strip() else {}
 w = walk.split("|")
 r = {"date": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "instance": "large", "client": "twake-vfs (installed app), Windows 11 VM (4 vCPU, KVM), no added latency",
@@ -124,6 +203,15 @@ r = {"date": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "instance": "large", "client"
      "walk": {"entries": w[0], "get_childitem_recurse_cold_s": w[1], "get_childitem_recurse_warm_s": w[2], "list_10000_files_s": w[3], "enumerate_dotnet_s": w[4]} if len(w) == 5 else walk,
      "api_ms": [dict(zip(["call", "cold_ms", "p50_ms", "p95_ms", "entries", "bytes"], l.split("|"))) for l in lat.splitlines() if "|" in l],
      "service_log": loga.splitlines()}
+if rd("d.json"):
+    dj = json.loads(rd("d.json"))
+    r["d_server_to_disk"] = {k: {"summary": summary(v), "samples_ms": v} for k, v in dj["d"].items()}
+    r["e_local_deletion_to_trash"] = {k: ({"summary": summary(v), "samples_ms": v} if isinstance(v, list) else v) for k, v in dj["e"].items()}
+    r["saves_not_deleted"] = dj["saves"]
+if rd("c-seconds.txt"):
+    r["c_1000_changes"] = {"seconds_to_up_to_date": rd("c-seconds.txt"), "local": json.loads(rd("c-local.json")),
+                           "queued_ops": rd("c-queued.txt"), "server": json.loads(rd("c-server.json")),
+                           "memory_after": m(rd("c-mem.txt")), "status": json.loads(rd("c-status.json") or "{}"), "check": tree_check()}
 json.dump(r, open(out, "w"), indent=1, ensure_ascii=False)
 print(json.dumps(r, indent=1, ensure_ascii=False))
 EOF

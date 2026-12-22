@@ -1,8 +1,12 @@
 #!/usr/bin/python3
 # Runs in the auto-login GNOME session of the test VMs, before GNOME Remote Desktop (systemd --user unit
-# tdesk-session-setup.service). The session starts without a password, so the "login" keyring is locked
-# (or missing on first boot), and GNOME Remote Desktop keeps its RDP credentials in that keyring:
-#   1. unlock the "login" keyring with the user's password, or create it (default collection) if missing;
+# tdesk-session-setup.service). The session starts without a password, so a "login" keyring protected by the
+# user's password stays locked, and any client reaching it before this unit (twake-sync at boot, GNOME Remote
+# Desktop…) makes gnome-keyring prompt for it (P13, 2026-12-22). Test VMs only, with gnome-keyring (Ubuntu): the
+# "login" keyring gets an EMPTY password, which gnome-keyring unlocks by itself when it loads it (no prompt, no race
+# with this unit). oo7 (Fedora 45) keeps the user's password (no prompt seen there; empty password not tested):
+#   1. create the "login" keyring (default collection) if missing; otherwise unlock it (empty password, or the user's
+#      password) and, with gnome-keyring, change its password to empty;
 #   2. store the RDP credentials (grdctl rdp set-credentials).
 # Passwords: ~/.config/tdesk-vm/secrets (USER_PASSWORD=, RDP_PASSWORD=), written by setup-rdp.sh.
 # Uses gnome-keyring's internal *WithMasterPassword calls (no prompt); oo7 implements them too.
@@ -43,22 +47,38 @@ def main():
     else:
         log(f"no Secret Service: {err.message}")
         return 1
-    master = GLib.Variant("(oayays)", (session, b"", conf["USER_PASSWORD"].encode(), "text/plain"))
+    secret = lambda pw: (session, b"", pw.encode(), "text/plain")  # noqa: E731
+    user_pw, empty = secret(conf["USER_PASSWORD"]), secret("")
+    gnome_keyring = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "gnome-keyring-d"],
+                                   stdout=subprocess.DEVNULL).returncode == 0
+    master = empty if gnome_keyring else user_pw
     collections = prop(bus, SVC_PATH, "org.freedesktop.Secret.Service", "Collections")
     if LOGIN not in collections:
         path = call(bus, SVC_PATH, INTERNAL, "CreateWithMasterPassword",
                     GLib.Variant("(a{sv}(oayays))",
                                  ({"org.freedesktop.Secret.Collection.Label": GLib.Variant("s", "Login")},
-                                  master.unpack())), "(o)")[0]
+                                  master)), "(o)")[0]
         call(bus, SVC_PATH, "org.freedesktop.Secret.Service", "SetAlias",
              GLib.Variant("(so)", ("default", path)), "()")
-        log(f"login keyring created ({path}), set as default")
-    elif prop(bus, LOGIN, "org.freedesktop.Secret.Collection", "Locked"):
-        call(bus, SVC_PATH, INTERNAL, "UnlockWithMasterPassword",
-             GLib.Variant("(o(oayays))", (LOGIN, master.unpack())), "()")
-        log("login keyring unlocked")
+        log(f"login keyring created ({'empty password' if gnome_keyring else 'user password'}, {path}), set as default")
     else:
-        log("login keyring already unlocked")
+        if prop(bus, LOGIN, "org.freedesktop.Secret.Collection", "Locked"):
+            try:
+                call(bus, SVC_PATH, INTERNAL, "UnlockWithMasterPassword",
+                     GLib.Variant("(o(oayays))", (LOGIN, user_pw)), "()")
+                log("login keyring unlocked")
+            except GLib.Error as e:
+                log(f"login keyring not unlocked with the user's password: {e.message}")
+        else:
+            log("login keyring already unlocked")
+        if gnome_keyring:
+            # Older images: the keyring has the user's password. Fails harmlessly when it is already empty.
+            try:
+                call(bus, SVC_PATH, INTERNAL, "ChangeWithMasterPassword",
+                     GLib.Variant("(o(oayays)(oayays))", (LOGIN, user_pw, empty)), "()")
+                log("login keyring password changed to empty")
+            except GLib.Error:
+                log("login keyring password already empty")
     subprocess.run(["grdctl", "rdp", "set-credentials", "tdesk", conf["RDP_PASSWORD"]], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     log("RDP credentials stored")

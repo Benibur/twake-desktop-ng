@@ -1,7 +1,7 @@
 # Mesures de charge et de performances (instance `large`)
 
-_2026-12-16, agent Claude Code. Non relu par Ben. Client Linux (`twake-sync` + FUSE) ; Windows (`twake-vfs`, Cloud
-Files) : § « Windows »._
+_2026-12-16, agent Claude Code ; Windows (c) et (d) le 2026-12-22 (P28). Non relu par Ben. Client Linux
+(`twake-sync` + FUSE) ; Windows (`twake-vfs`, Cloud Files) : § « Windows »._
 
 ## En bref
 
@@ -15,7 +15,10 @@ Tous les seuils de Ben sont tenus avec le moteur actuel (lot 5 et suivants), 50 
 | (d) en ligne : changement du serveur visible sur le poste | **0,37 s** (médiane, max 0,42 s) ; renommage 0,44 s | 2 s | ✅ |
 
 Windows (`twake-vfs`, VM, sans latence ajoutée, § « Windows ») : (a) **52 s** pour 114 715 fichiers fantômes (149 s
-avant deux corrections), (b) **0,7 s** ; (c) et (d) pas mesurés.
+avant deux corrections), (b) **0,7 s**, (c) **69,9 s** ❌ (seuil 30 s), (d) **19,6 s** ❌ (seuil 2 s). Cause unique
+trouvée : chaque cycle du moteur Windows commence par **parcourir tout le dossier Cloud Files** (≈ 20 s pour
+115 000 éléments), même quand seul le serveur a changé ; à corriger (parcours incrémental, voir § « Windows »). Sur un
+petit dossier (compte `winui`, 267 éléments), une suppression locale part maintenant en **0,5 s** (3,6 s avant).
 
 Trois **points chauds** trouvés et corrigés côté Linux et fenêtre Drive (détail plus bas) :
 
@@ -165,13 +168,74 @@ Points chauds corrigés (`core/crates/twake-vfs-windows`) :
    recherche dans `vfs.db` et d'un `stat` par enfant ; « dossiers seulement » ne lit plus les fichiers. 10 000
    fichiers : 1,2 s → 0,25 s.
 
-Non mesuré sous Windows : (c) 1 000 changements et (d) délai d'un changement du serveur (même moteur
-`twake-core`, mais un parcours du disque à chaque signal local : à mesurer), latence réseau ajoutée, fenêtre Drive
-(même code d'interception que sous Linux).
+### Windows : (c) 1 000 changements, (d) délai d'un changement du serveur, suppressions (2026-12-22, P28)
+
+```
+tests/perf/windows.sh [dossier]      # ≈ 25 min avec (c) et (d) ; SKIP_C=1 / SKIP_D=1, D_TRIALS / D_DELETES
+```
+
+Mêmes scénarios que sous Linux (`tests/core/bench_large.py`), dans la VM, toujours sur `large` (≈ 115 000 éléments),
+service installé (version de la branche, déployée par `tests/windows/deploy-dev.sh`), sans latence ajoutée :
+
+- **(d)** (`tests/perf/windows-latency.ps1`, exécuté dans la VM : même horloge pour le changement et son
+  observation) : un fichier créé par l'API dans `/Archives`, durée jusqu'à son fichier fantôme sur le disque ; renommé
+  par l'API, durée jusqu'au nouveau nom ; mis à la corbeille par l'API, durée jusqu'à sa disparition. Puis
+  **suppression locale** (`Remove-Item`, corbeille de Windows comme la touche Suppr de l'Explorateur, un dossier de
+  3 fichiers) jusqu'à « dans la corbeille Twake » côté serveur ; et deux **enregistrements d'éditeur** qui ne doivent
+  pas devenir des suppressions (« supprimer l'original, renommer le temporaire » et celui de Word).
+- **(c)** service en marche et **hors ligne** (`bin/vm offline windows on`), 500 changements locaux dans le dossier
+  (`tests/perf/windows-local-changes.ps1`, portage de `local_changes.py` : 60 dossiers, 100 créations, 60
+  modifications de fichiers rendus disponibles avant la coupure, 100 renommages, 61 déplacements, 20 + 10 dossiers
+  renommés / déplacés, 5 dossiers supprimés, 84 suppressions), attente que deux cycles de suite finissent avec la même
+  file (**526 opérations**) ; service arrêté ; 500 changements serveur (`server_changes.py`) ; réseau rétabli,
+  redémarrage → « à jour » avec la file vide ; puis **arbre local complet comparé à un parcours du serveur**.
+
+| Mesure | Windows | Linux (2026-12-16, 50 ms ajoutées) | Seuil |
+|---|---|---|---|
+| (c) 1 000 changements → à jour des deux côtés | **69,9 s** (1 106 changements reçus, 569 envoyés) ; arbre local **identique** au serveur (115 000 entrées, 0 écart) ; aucune opération mise de côté ; mémoire 45 Mo (pic 80 Mo) | 22,4 s | 30 s ❌ |
+| (d) création sur le serveur → sur le disque | **19,6 s** (médiane, 8 essais, 17,0 à 20,0 s) | 0,37 s | 2 s ❌ |
+| (d) renommage sur le serveur → sur le disque | **22,3 s** (22,0 à 22,9 s) | 0,44 s | |
+| (d) mise à la corbeille sur le serveur → disparu du disque | **24,2 s** (23,8 à 24,8 s) | | |
+| suppression locale → corbeille Twake, `large` | **25,1 s** (`Remove-Item`), **24,7 s** (corbeille de Windows), dossier 24,7 s | immédiat (FUSE) | |
+| suppression locale → corbeille Twake, `winui` (267 éléments) | **0,49 s** (20 essais, 0,45 à 0,59 s) ; dossier 0,46 s. **Avant : 3,62 s** (10 essais, 3,59 à 3,73 s) | | |
+
+(a) et (b) refaits au passage : 48 à 54 s, 0,7 s (inchangés).
+
+**Cause des mauvais chiffres sur `large`** : le moteur Windows ne reçoit pas les changements locaux du système (ils ne
+passent pas par lui, ce sont des opérations NTFS) ; il les trouve en **comparant tout le disque à sa base** au début de
+**chaque** cycle (`Engine::scan`). Sur `large`, ce parcours prend ≈ 20 s : pour chaque entrée, ouverture du fichier
+pour lire son identité Cloud Files (`CfGetPlaceholderInfo`) et deux lectures SQLite. Un changement du serveur attend
+donc la fin d'un parcours avant d'être appliqué ; puis les fichiers fantômes créés par le moteur lui-même (et leur
+lecture par l'antivirus, qui les rapatrie) déclenchent le signal local, donc **un nouveau parcours** de 20 s que le
+changement suivant attend à son tour. Le journal du service montre des cycles de 19,6 à 22 s pour **un** changement.
+(c) n'est « que » 2,3 fois plus lent que le seuil parce qu'il paie peu de parcours. Sur un petit dossier (`winui`), le
+parcours est négligeable et tout est rapide.
+
+Pistes (à faire, non commencées) : (1) parcours **incrémental** : ne parcourir que les dossiers que
+`ReadDirectoryChangesW` a signalés (il donne les chemins), le parcours complet restant périodique et au démarrage ;
+(2) ne pas parcourir le disque quand seul le serveur a réveillé le moteur ; (3) ignorer le signal local causé par les
+propres écritures du moteur (fichiers fantômes créés, renommés, marqués synchronisés) ; (4) éviter l'ouverture de
+chaque fichier : retrouver l'élément par l'identifiant NTFS du fichier (donné par l'énumération du dossier) et ne lire
+l'identité Cloud Files que des entrées nouvelles ou modifiées. (1) suffirait pour (d) ; (1) + (4) pour (c).
+
+**Délai de 3 s des suppressions (corrigé)** : un élément absent du disque n'était mis à la corbeille Twake qu'après
+3 s (en secondes entières) et plusieurs parcours espacés d'1 s (≈ 3,6 s en tout), pour ne pas prendre un
+enregistrement d'éditeur (original renommé ou supprimé, temporaire renommé à sa place) pour une suppression.
+Désormais le moteur garde les chemins que `ReadDirectoryChangesW` signale **supprimés** (`FILE_ACTION_REMOVED` :
+supprimé, ou sorti du dossier, ce qui couvre la corbeille de Windows) ; un élément absent dont le chemin (ou un dossier
+parent) a été signalé est mis à la corbeille au premier parcours, dès que le signal a 300 ms (le temps qu'un éditeur
+remette un fichier à sa place, ce qui fait alors une nouvelle version). Le délai de 3 s reste pour une absence non
+signalée. Les notifications Cloud Files (`NOTIFY_DELETE`) n'ont pas été retenues : elles bloquent la suppression
+jusqu'à la réponse du service, et ne disent rien de plus que le signal du système pour ce besoin. Vérifié : les deux
+enregistrements d'éditeur restent des nouvelles versions du même fichier (même identifiant, contenu à jour, pas mis à
+la corbeille), sur `winui` (3 passages) et sur `large` (même identifiant, pas de mise à la corbeille). Sur `large`,
+la suppression attend encore un parcours complet (≈ 25 s ; avant : au moins deux, non mesuré).
+
+Toujours non mesuré sous Windows : latence réseau ajoutée, fenêtre Drive (même code d'interception que sous Linux).
 
 ## Pas mesuré, limites
 
-- **Windows** : (c) et (d), voir ci-dessus.
+- **Windows** : (c) et (d) mesurés le 2026-12-22, hors seuil sur `large` (parcours complet à chaque cycle, voir § « Windows »).
 - Le rendu de la page Drive et le trajet Electron de l'interception (voir la méthode).
 - La vraie latence d'Internet (ici 50 ms simulées sur un serveur local) et un serveur chargé par d'autres
   utilisateurs ; les contenus (le scénario est « métadonnées seulement », comme décidé) ; le débit d'envoi de

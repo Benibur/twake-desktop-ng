@@ -13,7 +13,9 @@
 //! - a regular (non-placeholder) file where the base has an item ⇒ "atomic save" (temp file
 //!   renamed over the original) ⇒ new version of that item;
 //! - a regular file/directory elsewhere ⇒ created; it is converted into a placeholder;
-//! - an item of the base missing for longer than [`DELETE_GRACE_S`] ⇒ deleted (Twake trash).
+//! - an item of the base missing for longer than [`DELETE_GRACE_S`] ⇒ deleted (Twake trash);
+//!   at once (after [`REMOVED_SETTLE`]) when the watcher reported its path as removed (deleted, or
+//!   moved out of the sync root, e.g. to the Recycle Bin).
 //!
 //! After each pull the planner of `twake-core` runs (same rules as `twake-sync`): a content
 //! conflict makes a conflict copy of the local version, which is then placed on disk
@@ -42,6 +44,13 @@ use windows::Win32::Storage::CloudFilters::CF_PIN_STATE_UNSPECIFIED;
 /// An item missing from disk is trashed only if still missing after this delay: editors
 /// that save by "rename original away, rename temp into place" are not seen as deletions.
 pub const DELETE_GRACE_S: i64 = 3;
+/// An item whose path the watcher reported as removed (FILE_ACTION_REMOVED: deleted, or moved
+/// out of the sync root) is trashed once the notification is this old, without the grace above:
+/// long enough for the "delete original, rename temp into place" saves (milliseconds apart),
+/// whose temp file then sits at the item's path (new version, not a deletion).
+pub const REMOVED_SETTLE: Duration = Duration::from_millis(300);
+/// Removal notifications older than this are forgotten.
+const REMOVED_KEEP: Duration = Duration::from_secs(10);
 /// Files written less than this long ago are left for the next scan (copy in progress).
 const SETTLE: Duration = Duration::from_millis(1000);
 
@@ -76,6 +85,8 @@ pub struct Shared {
     /// ([`Shared::wait_fresh_scan`]).
     scans: Mutex<(u64, u64)>,
     scans_cv: Condvar,
+    /// Paths (relative, `/`-separated, lowercase) reported removed by the watcher, and when.
+    removed: Mutex<HashMap<String, Instant>>,
 }
 
 impl Shared {
@@ -99,7 +110,40 @@ impl Shared {
             tx: Mutex::new(None),
             scans: Mutex::new((0, 0)),
             scans_cv: Condvar::new(),
+            removed: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Records paths the watcher reported as removed from the sync root (relative paths).
+    pub fn note_removed(&self, rels: impl IntoIterator<Item = String>) {
+        let now = Instant::now();
+        let mut m = self.removed.lock().unwrap();
+        for r in rels {
+            m.insert(r.replace('\\', "/").to_lowercase(), now);
+        }
+    }
+
+    /// How long ago `rel` (or one of its parent folders) was reported removed, if it was.
+    fn removed_ago(&self, rel: &str) -> Option<Duration> {
+        let m = self.removed.lock().unwrap();
+        if m.is_empty() {
+            return None;
+        }
+        let rel = rel.to_lowercase();
+        let mut p = rel.as_str();
+        loop {
+            if let Some(t) = m.get(p) {
+                return Some(t.elapsed());
+            }
+            p = &p[..p.rfind('/')?];
+        }
+    }
+
+    fn prune_removed(&self) {
+        self.removed
+            .lock()
+            .unwrap()
+            .retain(|_, t| t.elapsed() < REMOVED_KEEP);
     }
 
     /// Called by the engine around each local scan.
@@ -476,25 +520,36 @@ impl Engine {
             if missing_dirs.iter().any(|d| is_under(&it.rel, d)) {
                 continue;
             }
-            match it.missing_since {
-                None => {
+            // Reported removed by the watcher: deleted as soon as the notification has settled.
+            // Otherwise (a scan that raced an editor's rename sequence...): the grace period.
+            let notified = self.shared.removed_ago(&it.rel);
+            let due = match (notified, it.missing_since) {
+                (Some(ago), _) => ago >= REMOVED_SETTLE,
+                (None, Some(s)) => t - s >= DELETE_GRACE_S,
+                (None, None) => false,
+            };
+            if !due {
+                if it.missing_since.is_none() {
                     self.local.set_missing(it.ino, Some(t))?;
-                    cx.retry = true;
                 }
-                Some(s) if t - s < DELETE_GRACE_S => cx.retry = true,
-                Some(_) => {
-                    if let Some(node) = self.store.node_by_ino(it.ino)?
-                        && !node.trashed
-                    {
-                        let obsolete = self.store.local_trash(it.ino, 0.0, false)?;
-                        Self::remove_files(obsolete);
-                        tracing::info!(path = it.rel, "deleted locally: moved to the Twake trash");
-                    }
-                    self.local.remove_tree(it.ino, &it.rel)?;
-                    cx.changed = true;
-                }
+                cx.retry = true;
+                continue;
             }
+            if let Some(node) = self.store.node_by_ino(it.ino)?
+                && !node.trashed
+            {
+                let obsolete = self.store.local_trash(it.ino, 0.0, false)?;
+                Self::remove_files(obsolete);
+                tracing::info!(
+                    path = it.rel,
+                    notified = notified.is_some(),
+                    "deleted locally: moved to the Twake trash"
+                );
+            }
+            self.local.remove_tree(it.ino, &it.rel)?;
+            cx.changed = true;
         }
+        self.shared.prune_removed();
 
         // "Always keep on this device" / "Free up space" not (yet) carried out.
         for p in std::mem::take(&mut cx.hydrate) {
@@ -1519,5 +1574,21 @@ mod tests {
         assert_eq!(join("", "a"), "a");
         assert_eq!(join("Projets", "a"), "Projets/a");
         assert!(is_under("Projets/a", "Projets") && !is_under("Projets2/a", "Projets"));
+    }
+
+    #[test]
+    fn removed_hints() {
+        let s = Shared::new(
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            Arc::new(AtomicI64::new(0)),
+        );
+        assert!(s.removed_ago("Projets/a.txt").is_none());
+        s.note_removed(["Projets\\Vieux".to_string()]);
+        assert!(s.removed_ago("Projets/Vieux").is_some());
+        assert!(s.removed_ago("projets/vieux/a.txt").is_some()); // below it, case-insensitive
+        assert!(s.removed_ago("Projets/Vieux2").is_none());
+        assert!(s.removed_ago("Projets").is_none());
     }
 }

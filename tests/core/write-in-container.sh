@@ -80,6 +80,19 @@ wait_log "ops: uploaded" 4 40 && pass "replayed $(( $(date +%s) - t0 ))s after r
 m=$($API meta "/$DIR/hors-ligne.txt") || m='{}'; echo "server: $m"
 [ "$(jget "$m" md5)" = "$(md5b64 "$G")" ] && pass "server has the offline file (md5 ok)" || fail "offline file on server"
 
+step "close-to-open: a new file is readable in full by another process right after the writer's close"
+# The content used to be committed on FUSE release, which the kernel sends after close() returns: a reader
+# opening the file at once could see it empty (flaky e2e apps [views], 2026-12-17). Now committed on flush.
+head -c $((64 * 1024 * 1024)) /dev/urandom > /out/w-big.bin
+want=$(md5b64 /out/w-big.bin); bad=0
+for i in 1 2 3 4 5; do
+  cp /out/w-big.bin "$MNT/$DIR/gros-$i.bin"   # cp closes, then another process reads at once
+  got=$(md5b64 "$MNT/$DIR/gros-$i.bin"); sz=$(stat -c %s "$MNT/$DIR/gros-$i.bin")
+  [ "$got" = "$want" ] || { bad=$((bad + 1)); echo "  gros-$i.bin: size $sz, md5 $got (want $want)"; }
+done
+[ $bad = 0 ] && pass "5 × 64 MiB read back at once, md5 identical" || fail "$bad/5 read back with other content"
+rm -f /out/w-big.bin
+
 step "cleanup"
 kill -TERM $MPID; wait $MPID
 mountpoint -q $MNT && fail "still mounted" || pass "unmounted"

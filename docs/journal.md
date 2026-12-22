@@ -1116,3 +1116,42 @@ Suite de l'analyse de l'ADR cozy-desktop (`analyses/adr-cozy-desktop-drives-part
   de 255 octets, le 500 attendu ne vient plus (à revoir par le chantier de stabilisation des tests).
 - Non fait : M3 (drives imbriqués : question de Ben toujours ouverte), M4 (mesure), M5-M6, B1-B7 ; écran de
   l'alerte P35 dans l'appli ; Windows (les drives ne sont pas branchés dans `twake-vfs-windows`).
+
+## 2026-12-22 — Tests instables (P27), mesures Windows et suppressions (P28), trousseau de la VM Ubuntu (P13)
+
+- **P27, quatre tests instables, cause trouvée pour chacun** (détail : `tests/catalogue.md` § 4 bis) :
+  - test A.2 (`oauth.test.ts`) : le troisième faux service était arrêté par `uninstall()` avant que `/bin/sh` ait
+    exécuté sa première ligne (celle qui note ses arguments). Ni ETXTBSY ni fourche de vitest : reproduit à coup sûr
+    en retardant le démarrage du faux service. Chaque étape attend maintenant que le service se soit signalé ;
+    `retry: 2` et pauses retirés. 10 passages + 5 de toute la suite sous charge CPU verts.
+  - `apps [views]`, 200 Mo relus **vides** : vrai défaut de `twake-sync`. Le contenu d'un fichier écrit n'était
+    enregistré qu'au `release` FUSE, que le noyau envoie en arrière-plan après le retour de `close()` : un autre
+    processus qui l'ouvrait aussitôt lisait l'ancien contenu. Enregistrement au `flush` (synchrone avec `close()`).
+    Nouvelle vérification dans le groupe `write` du cœur : ancien binaire 5/5 relus vides, nouveau 5/5 identiques.
+  - `office [switch]`, « k0 → k1 → k1 » : erreur du test. Quand l'éditeur ne s'ouvre pas à temps juste après l'envoi,
+    l'application redemande la configuration et reçoit la même nouvelle clé ; le test compare maintenant avec la clé
+    de la session coupée.
+  - EDGE-ER-01 (signalé en cours de route) : la stack reconstruite accepte les noms de 255 octets, plus de HTTP 500.
+    Le refus est maintenant injecté par le `FaultProxy` d'`edge.py` (comme ER-02/03), mêmes vérifications.
+  - Stabilité : 6 passages `bin/e2e office ONLY=switch,div`, 5 `bin/e2e apps` complets, 3 `EDGE_ONLY=EDGE-ER`, tous
+    verts. Aucun passage n'a refait le cas « nouvelle tentative d'ouverture » de l'éditeur : la correction du test
+    `[switch]` est fondée sur le journal du passage en échec du 2026-12-17.
+- **P28, mesures Windows** (`tests/perf/windows.sh` étendu, `mesures-performances.md` § « Windows ») : sur `large`,
+  (c) **69,9 s** (seuil 30 s), (d) **19,6 s** (seuil 2 s) ; arbre local identique au serveur après (c). Cause :
+  chaque cycle de `twake-vfs` parcourt tout le dossier Cloud Files (≈ 20 s pour 115 000 éléments : ouverture de
+  chaque fichier + deux lectures SQLite), y compris quand seul le serveur a changé, et ses propres écritures
+  relancent un parcours. Pistes notées (parcours incrémental à partir des chemins de `ReadDirectoryChangesW`,
+  identification par l'identifiant NTFS) ; **non commencées** : changement de fond du moteur, à décider.
+- **P28, délai de 3 s des suppressions** : corrigé autrement que par `NOTIFY_DELETE` (qui bloque la suppression
+  jusqu'à la réponse du service). Le moteur retient les chemins que `ReadDirectoryChangesW` signale supprimés ou
+  sortis du dossier (corbeille de Windows comprise) ; un élément absent ainsi signalé part à la corbeille Twake au
+  premier parcours, dès 300 ms. Le délai de 3 s reste pour une absence non signalée. Sur `winui` : 3,62 s → **0,49 s** ;
+  les enregistrements d'éditeur restent des nouvelles versions. Sur `large`, il reste le parcours (≈ 25 s).
+- **P13** : trousseau « login » de la VM Ubuntu à mot de passe vide (`tdesk-session-setup`, appliqué par
+  `bin/vm rdp-setup ubuntu`, intégré à l'image par cloud-init). Deux redémarrages de la VM depuis l'intérieur : pas de
+  demande de mot de passe, trousseau déverrouillé, compte de l'application lu dans le Secret Service, `twake-sync`
+  actif. Fedora (oo7) garde le mot de passe de l'utilisateur (pas de demande constatée, mot de passe vide non essayé).
+- Pièges : pendant qu'il se désinscrit, un dossier Cloud Files de 115 000 éléments reste plusieurs minutes
+  inutilisable ; un `windows.sh` lancé juste après échoue (« accès refusé »). Une fois, le service de l'application
+  installée s'est arrêté juste après son démarrage et l'application ne l'a pas relancé (cause non trouvée) :
+  application relancée à la main.

@@ -541,11 +541,13 @@ fn run(
     {
         let tx = tx.clone();
         let r = root.to_owned();
+        let s = shared.clone();
         std::thread::spawn(move || {
-            watcher::watch(&r, |paths| {
-                let relevant = paths.is_empty()
-                    || paths.iter().any(|p| {
-                        let name = p.rsplit('\\').next().unwrap_or(p);
+            watcher::watch(&r, |changes| {
+                s.note_removed(changes.iter().filter(|c| c.removed).map(|c| c.path.clone()));
+                let relevant = changes.is_empty()
+                    || changes.iter().any(|c| {
+                        let name = c.path.rsplit('\\').next().unwrap_or(&c.path);
                         !engine::ignored(name)
                     });
                 !relevant || tx.send(engine::Wake::Local).is_ok()

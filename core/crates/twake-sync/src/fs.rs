@@ -60,6 +60,8 @@ struct Handle {
 struct WriteState {
     path: PathBuf,
     dirty: std::sync::atomic::AtomicBool,
+    /// The work file was committed (queued for upload) at least once: an op references it, never delete it here.
+    committed: std::sync::atomic::AtomicBool,
     /// Server revision the edit is based on (If-Match); None for a new file.
     base_rev: Option<String>,
 }
@@ -833,6 +835,7 @@ impl Filesystem for TwakeFs {
                             let w = WriteState {
                                 path,
                                 dirty: true.into(),
+                                committed: false.into(),
                                 base_rev: base_rev_of(&node),
                             };
                             self.commit(node.ino, &w)
@@ -901,6 +904,7 @@ impl Filesystem for TwakeFs {
                 let w = WriteState {
                     path,
                     dirty: true.into(),
+                    committed: false.into(),
                     base_rev: None,
                 };
                 let h = Handle {
@@ -1114,6 +1118,7 @@ impl Filesystem for TwakeFs {
                 let w = WriteState {
                     path,
                     dirty: truncate.into(),
+                    committed: false.into(),
                     base_rev: base_rev_of(&n),
                 };
                 let h = Handle {
@@ -1193,11 +1198,27 @@ impl Filesystem for TwakeFs {
         &self,
         _req: &Request,
         _ino: INodeNo,
-        _fh: FileHandle,
+        fh: FileHandle,
         _lock_owner: LockOwner,
         reply: ReplyEmpty,
     ) {
-        reply.ok(); // the content is committed on release
+        // Close-to-open consistency: the kernel sends FLUSH synchronously from close(2), but RELEASE only afterwards,
+        // in the background. Committing on release let a reader that opens the file right after the writer's close
+        // see the previous content (an empty new file: flaky e2e `apps [views]`, 200 MB written then read back).
+        let Some(h) = self.handles.lock().unwrap().get(&fh.0).cloned() else {
+            return reply.ok();
+        };
+        if let Some(w) = h.write.as_ref()
+            && w.dirty.swap(false, Ordering::AcqRel)
+        {
+            if let Err(e) = self.commit(h.ino, w) {
+                w.dirty.store(true, Ordering::Relaxed); // retried on release
+                tracing::error!(ino = h.ino, "commit of local change on close failed: {e}");
+                return reply.error(errno_of(&e));
+            }
+            w.committed.store(true, Ordering::Relaxed);
+        }
+        reply.ok();
     }
 
     fn fsync(
@@ -1226,12 +1247,13 @@ impl Filesystem for TwakeFs {
         };
         if let Some(w) = h.write.as_ref() {
             *h.file.lock().unwrap() = None; // close the work file
+            // Normally committed by flush (close); here only what was written after the last flush.
             if w.dirty.load(Ordering::Relaxed) {
                 if let Err(e) = self.commit(h.ino, w) {
                     tracing::error!(ino = h.ino, "commit of local change failed: {e}");
                     return reply.error(errno_of(&e));
                 }
-            } else {
+            } else if !w.committed.load(Ordering::Relaxed) {
                 let _ = std::fs::remove_file(&w.path);
             }
         }

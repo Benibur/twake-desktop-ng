@@ -30,6 +30,12 @@ session locale a aussi été fermée. Le 14 décembre, seule l'authentification 
   l'utilisateur (ou le crée), puis enregistre les identifiants RDP. Il passe par les appels internes de
   gnome-keyring (`UnlockWithMasterPassword`, `CreateWithMasterPassword`), que oo7 (Fedora 45) accepte aussi.
   Effet de bord voulu : le compte Twake Desktop NG rangé dans ce trousseau reste lisible après un redémarrage.
+- **Mise à jour 2026-12-22 (P13)** : sous Ubuntu (gnome-keyring), le trousseau « login » a désormais un **mot de
+  passe vide** (VM de test seulement, accord de Ben) : gnome-keyring le déverrouille seul au chargement, donc plus
+  de demande de mot de passe au redémarrage quand un client (twake-sync au démarrage…) l'atteint avant
+  `tdesk-session-setup`. Le script crée le trousseau ainsi, ou change le mot de passe d'un trousseau existant
+  (`ChangeWithMasterPassword`). Fedora (oo7) garde le mot de passe de l'utilisateur (pas de demande constatée ;
+  mot de passe vide non essayé avec oo7).
 - Les mots de passe sont copiés dans la VM (`~/.config/tdesk-vm/secrets`) : acceptable pour une VM de test qui
   n'écoute que sur la boucle locale du serveur.
 - Code : `infra/vm/session/`, appliqué à la construction (cloud-init) et sur une VM en marche (`bin/vm rdp-setup`).
