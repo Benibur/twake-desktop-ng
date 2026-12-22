@@ -15,7 +15,8 @@
 //              each new item, same content)
 //   views      (folder /E2E-vues-<stamp>, created for the run then deleted) online visit of Récents / Favoris /
 //              Partages, then changes on the server (new favourite, new file) seen by the service only, real cut:
-//              Récents and Favoris answered by the service (files.query), Partages as online, empty folder, very long
+//              Récents and Favoris answered by the service (files.query), Partages from the sharings kept by the service
+//              (P6 b: a folder shared after the visit is listed in « Par moi » offline), empty folder, very long
 //              and non-ASCII names, thumbnail made on this device, 200 MB file read with HTTP ranges and streamed
 //              (memory of the main process measured), 200 MB upload from Drive streamed to the mount, file deleted
 //              on the server during the cut (by the host helper) still opened from this device; checked at `back`:
@@ -26,6 +27,12 @@
 //              Mailpit): empty partition → Drive opens signed in by a session code (no login page), after a restart
 //              too; session ended on the server (cookie kept) → restored silently; « browser » open (simulated): the
 //              address carries a single-use code that opens a session once; no code in the app's logs
+//   home       (P37, P41) « Accueil » = the home application: tray menu (« Ouvrir Twake », « Rechercher… »), activation
+//              (second instance), copies kept online (no token in them), real cut: band, page from the copies, write
+//              refused (« disponible au retour du réseau »), Store tile → "needs network", cold start offline, network
+//              back (reload, « est à jour »)
+//   logout     (P47) « Déconnecter cet appareil » with no application window open: the web session of the partition
+//              disappears from the account's sessions (GET /settings/sessions, token-sessions.json), partition emptied
 // Screenshots: $OUT/screenshots/12-*.png       Report: $OUT/report-apps.md
 import { _electron as electron } from '@playwright/test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -37,7 +44,7 @@ const OUT = process.env.OUT || '/out';
 const SHOTS = path.join(OUT, 'screenshots');
 const LOGS = path.join(OUT, 'logs');
 for (const d of [SHOTS, LOGS]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); }
-const ONLY = (process.env.ONLY || 'launcher,online,views,offline,writes,back,cold,autologin').split(',').filter(Boolean);
+const ONLY = (process.env.ONLY || 'launcher,online,views,offline,writes,back,cold,autologin,home,logout').split(',').filter(Boolean);
 const TOKEN = path.join(OUT, 'token.json');
 const tok = JSON.parse(fs.readFileSync(TOKEN, 'utf8'));
 const INSTANCE = tok.instance; // https://alice.cozy.tdesk.dev.sonadresse.com
@@ -192,7 +199,7 @@ const UPLOAD = `Contenu envoyé hors ligne depuis la fenêtre Drive (${new Date(
 const V = { name: `E2E-vues-${Date.now().toString(36)}`, ids: {} };
 const VN = { empty: 'Dossier vide', long: `${'Nom très long éàüß '.repeat(8)}— 日本語 ${'x'.repeat(20)}.txt`, accents: 'Été — 日本語 ñ ç ø.txt',
   fav: 'Favori hors ligne.txt', after: 'Créé après la visite.txt', image: 'Image locale.png', image2: 'Image après la visite.png', big: 'Gros fichier 200 Mo.bin',
-  deleted: 'Supprimé sur le serveur.txt', bigUp: 'Envoi 200 Mo hors ligne.bin' };
+  deleted: 'Supprimé sur le serveur.txt', bigUp: 'Envoi 200 Mo hors ligne.bin', shared: 'Partagé après la visite' };
 const BIG = 200 * 1024 * 1024;
 /** Content of the 200 MB files: byte i = i & 255 (ranges checkable). */
 const pattern = n => { const b = Buffer.alloc(n); for (let i = 0; i < n; i++) b[i] = i & 255; return b; };
@@ -707,6 +714,13 @@ async function scViews() {
   await api('PATCH', `/files/${V.ids.fav}`, JSON.stringify({ data: { type: 'io.cozy.files', id: V.ids.fav, attributes: { cozyMetadata: { favorite: true } } } }),
     { 'Content-Type': 'application/vnd.api+json' });
   V.ids.after = await apiCreate(V.id, VN.after, 'nouveau\n');
+  // P6 b: a folder shared after the visit (sharing not accepted yet: alice is its owner). Only the sharings kept by
+  // the service can show it offline.
+  V.ids.shared = await apiCreate(V.id, VN.shared);
+  V.sharing = (await api('POST', '/sharings/', JSON.stringify({ data: { type: 'io.cozy.sharings', attributes: { description: VN.shared,
+    rules: [{ title: VN.shared, doctype: 'io.cozy.files', values: [V.ids.shared], add: 'sync', update: 'sync', remove: 'sync' }] },
+  relationships: { recipients: { data: [{ type: 'io.cozy.contacts', email: 'e2e-partage@example.invalid' }] } } } }),
+  { 'Content-Type': 'application/vnd.api+json' })).data.id;
   V.ids.image2 = (await api('POST', `/files/${V.id}?Type=file&Name=${encodeURIComponent(VN.image2)}`,
     fs.readFileSync('/repo/infra/datasets/small/tree/Photos/2026/Vacances-2026-0002.png'), { 'Content-Type': 'image/png' })).data.id;
   // (the folder is pinned: the new image is downloaded by the service before the cut)
@@ -714,6 +728,11 @@ async function scViews() {
     && rpc('item.info', { id: V.ids.image2 }).available === true, 60000, 1000);
   check('Le service voit le nouveau favori et le nouveau fichier (flux des changements : cozyMetadata.favorite)', !!seen,
     JSON.stringify(rpc('files.query', { view: 'favorites' }).map(n => n.name)));
+  // Sharings: read again at least every minute (realtime when the account may watch io.cozy.sharings).
+  const t0 = Date.now();
+  const kept = await waitFor(() => rpc('sharings.list', { filter: 'by_me' }).sharings.some(x => x.id === V.sharing), 90000, 1000);
+  check('Le service garde le nouveau partage (sharings.list, membres et règles)', !!kept, `${Math.round((Date.now() - t0) / 1000)} s ; ` +
+    JSON.stringify(rpc('sharings.list', { filter: 'by_me' }).sharings.filter(x => x.id === V.sharing).map(x => [x.attributes.description, x.attributes.members?.length])));
   // 3. Real cut.
   cutNetwork();
   check('Coupure réelle du réseau (vues)', !!await waitFor(async () => (await apps('state')).offline, 30000, 200));
@@ -742,9 +761,17 @@ async function scViews() {
   const shareAnswers = appLog().filter(e => e.event === 'drive-offline-answer' && /^\/(sharings|data\/io\.cozy\.files\/_all_docs)/.test(e.path));
   // The view itself (from its tabs on), not the side menu (which now lists the new favourite).
   const viewText = t => t.slice(t.indexOf('Avec moi')).split('\n').filter(l => l.trim()).join('|');
-  check('Hors ligne, Partages (« Avec moi », « Par moi ») : même affichage qu\'en ligne (liste des partages gardée, éléments par le service)',
-    viewText(st) === viewText(online.sharings) && viewText(stByMe) === viewText(online.byMe) && shareAnswers.every(e => e.status === 200),
-    `${shareAnswers.length} réponse(s) locale(s) : ${[...new Set(shareAnswers.map(e => `${e.path} ${e.status}`))].join(', ')}`);
+  const fromService = appLog().filter(e => e.event === 'drive-offline-sharings');
+  check('Hors ligne, Partages « Avec moi » : même affichage qu\'en ligne (partages gardés par le service, éléments par le service)',
+    // (avatars of members never shown online, e.g. of the folder shared after the visit, are not kept: 503, Drive shows
+    // the initials)
+    viewText(st) === viewText(online.sharings) && shareAnswers.every(e => e.status === 200 || /\/avatar$/.test(e.path)) && fromService.length > 0,
+    `${shareAnswers.length} réponse(s) locale(s) : ${[...new Set(shareAnswers.map(e => `${e.path} ${e.status}`))].join(', ')} ; ${JSON.stringify(fromService.slice(-1)[0] ?? {})}`);
+  const byMeOnline = viewText(online.byMe).split('|');
+  check('Hors ligne, Partages « Par moi » : les partages vus en ligne, plus le dossier partagé après la visite (P6 b)',
+    stByMe.includes(VN.shared) && byMeOnline.filter(l => !/^\d|il y a|Hier|aujourd/i.test(l)).every(l => viewText(stByMe).includes(l)),
+    stByMe.includes(VN.shared) ? `« ${VN.shared} » affiché` : `absent : ${viewText(stByMe).slice(0, 300)}`);
+  await shot('drive', '12-apps-11b-partages-hors-ligne.png');
   // 4. The scenario folder: empty folder, long and non-ASCII names, thumbnail made here.
   const names = [VN.empty, VN.accents.replace(/\.txt$/, ''), VN.long.slice(0, 40), VN.image.replace(/\.png$/, '')];
   const ft2 = await route(`#/folder/${V.id}`, names, 20000);
@@ -935,7 +962,126 @@ async function scAutologin() {
   await closeApp();
 }
 
-const SC = { launcher: scLauncher, online: scOnline, views: scViews, offline: scOffline, writes: scWrites, back: scBack, cold: scCold, autologin: scAutologin };
+/** P37: the Home application is the « Accueil » of Twake Desktop NG (tray menu, activation), read-only offline. */
+async function scHome() {
+  const FULL = path.join(OUT, 'token-full.json');
+  if (!fs.existsSync(FULL)) { check('Compte de portée complète d\'alice fourni (token-full.json)', false, 'absent : voir le journal de bin/e2e apps'); return; }
+  await closeApp();
+  if (!networkUp()) restoreNetwork();
+  const UD = '/tmp/apps-ud-home';
+  await launch('home-1', true, { userData: UD, token: FULL });
+  await hook('listApps'); // names of the windows (« Accueil »), as at a normal start
+  // Tray menu: « Ouvrir Twake » (Home) before the main window, « Rechercher… » right after it (P41), nothing reshuffled.
+  const menu = (await hook('trayMenu')).filter(i => !i.separator).map(i => i.label);
+  const i0 = menu.indexOf('Ouvrir Twake');
+  check('Menu de l\'icône : « Ouvrir Twake », « Ouvrir Twake Desktop », « Rechercher… », puis Préférences, Répertoires synchronisés',
+    i0 > 0 && menu.slice(i0, i0 + 5).join(' | ') === 'Ouvrir Twake | Ouvrir Twake Desktop | Rechercher… | Préférences | Répertoires synchronisés', menu.join(' | '));
+  await hook('trayAction', 'search');
+  check('« Rechercher… » (menu de l\'icône) ouvre le lanceur', await waitFor(() => app.evaluate(() => globalThis.__tdesk.launcher.visible()), 5000));
+  await app.evaluate(() => globalThis.__tdesk.launcher.hide());
+  await hook('trayAction', 'home');
+  const opened = await waitFor(async () => { const w = await win('home'); return w && w.url.startsWith(APP('home')) && (await text('home')).includes('Drive') ? w : false; }, 40000, 250);
+  check('« Ouvrir Twake » : fenêtre Accueil (application home), ouverte connectée (code de session)', !!opened && !opened.url.includes('/auth/login'),
+    `${opened?.title} — ${appLog().filter(e => e.event === 'session-code').length} code(s)`);
+  check('Titre « Accueil — domaine »', /^Accueil — .*-home\./.test(opened?.title ?? ''), opened?.title);
+  await sleep(6000); // the page settles: its answers are kept
+  const online = await text('home');
+  // Activation: a second launch without arguments (app grid, dock) brings the Home window back.
+  await apps('close', 'home');
+  await waitFor(async () => !(await win('home')), 5000);
+  await app.evaluate(({ app: a }) => { a.emit('second-instance', {}, [process.execPath, '.'], '/'); });
+  const back = await waitFor(async () => (await win('home'))?.url.startsWith(APP('home')), 20000);
+  check('Activation (seconde instance sans argument) : fenêtre Accueil', !!back, (await win('home'))?.url.split('?')[0]);
+  await waitFor(async () => (await text('home')).includes('Drive'), 30000);
+  await sleep(3000);
+  await shot('home', '12-apps-16-accueil-en-ligne.png');
+  const st = await apps('state');
+  const k = st.kept?.home;
+  check('Réponses utiles de l\'Accueil gardées en ligne (page, fichiers, réponses de l\'espace)', k?.shell && k.entries > 10, `${k?.entries} réponses, ${((k?.bytes ?? 0) / 1e6).toFixed(1)} Mo`);
+  // The page's own application token never reaches the kept copies.
+  const pageToken = await exec('home', `(() => { const el = document.querySelector('[data-cozy]'); try { return JSON.parse(el.dataset.cozy).token || ''; } catch { return ''; } })()`);
+  const keptDir = await apps('keptDir', 'home');
+  const withToken = pageToken ? fs.readdirSync(keptDir).filter(f => fs.readFileSync(path.join(keptDir, f), 'latin1').includes(pageToken)) : ['(jeton de la page introuvable)'];
+  check('Aucun jeton dans les copies gardées (page, réponses)', withToken.length === 0, `${fs.readdirSync(keptDir).length} fichiers, ${withToken.join(', ') || 'aucun avec le jeton'}`);
+  // Words of the page (application names) to find again offline.
+  const words = [...new Set(online.split(/\n+/).map(s => s.trim()).filter(s => /^[\p{L}][\p{L} ]{2,20}$/u.test(s)))].slice(0, 6);
+  // ---- offline
+  cutNetwork();
+  const off = await waitFor(async () => (await apps('state')).offline, 30000, 200);
+  check('Coupure réelle du réseau : état hors ligne', !!off);
+  const band = await waitFor(async () => { const b = await apps('band', 'home'); return b?.kind === 'offline' ? b : false; }, 10000);
+  check('Bandeau « Hors ligne … lecture seule » au-dessus de l\'Accueil', !!band && /lecture seule/.test(band.text), band?.text);
+  await exec('home', 'location.reload(); true').catch(() => {});
+  const again = await waitFor(async () => { const t = await text('home'); return words.length && words.every(w => t.includes(w)) ? t : false; }, 30000);
+  check('Hors ligne, rechargement : l\'Accueil s\'affiche depuis les copies (mêmes applications)', !!again, words.join(', '));
+  await sleep(2500);
+  await shot('home', '12-apps-17-accueil-hors-ligne.png');
+  const answers = appLog().filter(e => e.event === 'app-offline-answer' && e.slug === 'home');
+  const missing = answers.filter(e => e.status === 503);
+  check('Réponses locales de l\'Accueil hors ligne', answers.length > 5, `${answers.length} réponses, ${missing.length} non disponibles : ${[...new Set(missing.map(e => e.path))].slice(0, 8).join(', ')}`);
+  // An action that needs the network (change a setting, run a connector): refused, the band says so.
+  const r = await exec('home', `fetch(${JSON.stringify(INSTANCE)} + '/jobs/triggers/x/launch', { method: 'POST', headers: { Authorization: 'Bearer offline' } }).then(r => r.status, e => 'error ' + e.message)`);
+  const nb = await waitFor(async () => { const b = await apps('band', 'home'); return b?.kind === 'notice' ? b : false; }, 5000);
+  check('Hors ligne : action réseau (lancer un connecteur) refusée, « disponible au retour du réseau »', r === 503 && !!nb && /retour du réseau/.test(nb.text), `${r} — ${nb?.text}`);
+  await sleep(500);
+  await shot('home', '12-apps-18-accueil-action-refusee.png');
+  // A tile of an application without offline mode (Store, where applications are installed), clicked in the page.
+  if (words.includes('Store')) {
+    await clickText('home', 'Store');
+    const store = await waitFor(async () => { const w = await win('store'); return w?.needsNetwork ? w : false; }, 15000);
+    check('Hors ligne : clic sur « Store » dans l\'Accueil → sa fenêtre, page « a besoin du réseau »', !!store, store?.band?.text);
+    await apps('close', 'store');
+  }
+  // Cold start offline: the app restarted without network, the Home window still opens from its copies.
+  await closeApp();
+  await launch('home-2', false, { userData: UD, token: FULL });
+  await hook('openHome');
+  const cold = await waitFor(async () => { const t = await text('home'); return words.every(w => t.includes(w)) ? t : false; }, 40000);
+  const cw = await win('home');
+  check('Démarrage hors ligne : l\'Accueil s\'ouvre depuis les copies (pas la page « a besoin du réseau »)', !!cold && !cw?.needsNetwork, `${cw?.band?.text ?? ''}`);
+  // ---- network back
+  restoreNetwork();
+  const info = await waitFor(async () => { const b = await apps('band', 'home'); return b?.kind === 'online' ? b : false; }, 40000, 100);
+  check('Retour du réseau : « Connexion rétablie : Accueil se met à jour… »', !!info, info?.text);
+  const fine = await waitFor(async () => { const b = await apps('band', 'home'); return b?.kind === 'updated' ? b : false; }, 40000);
+  check('Rechargement automatique, puis « Accueil est à jour »', !!fine, fine?.text);
+  await shot('home', '12-apps-19-accueil-reseau-retabli.png');
+  await closeApp();
+}
+
+/** P47: « Déconnecter cet appareil » ends the web session on the server (application token of a Twake page). */
+async function scLogout() {
+  const FULL = path.join(OUT, 'token-full.json'), SESS = path.join(OUT, 'token-sessions.json');
+  if (!fs.existsSync(FULL) || !fs.existsSync(SESS)) { check('Jetons fournis (token-full.json, token-sessions.json)', false, 'absents'); return; }
+  const sessTok = JSON.parse(fs.readFileSync(SESS, 'utf8')).access_token;
+  const sessions = async () => (await (await fetch(`${INSTANCE}/settings/sessions`, { headers: { Authorization: `Bearer ${sessTok}`, Accept: 'application/vnd.api+json' } })).json()).data.map(d => d.id);
+  await closeApp();
+  if (!networkUp()) restoreNetwork();
+  const UD = '/tmp/apps-ud-logout';
+  await launch('logout', true, { userData: UD, token: FULL });
+  await hook('openApp', 'drive');
+  await waitFor(async () => (await text('drive')).includes('Mon Drive'), 40000, 250);
+  // The session of the partition, as the server knows it.
+  const sid = await exec('drive', `(async () => { const d = JSON.parse(document.querySelector('[data-cozy]').dataset.cozy);
+    const r = await fetch(${JSON.stringify(INSTANCE)} + '/settings/sessions/current', { credentials: 'include', headers: { Authorization: 'Bearer ' + d.token, Accept: 'application/vnd.api+json' } });
+    return r.ok ? (await r.json()).data.id : 'HTTP ' + r.status; })()`);
+  const before = await sessions();
+  check('Session web de la partition dans la liste des connexions du compte', before.includes(sid), `${sid} parmi ${before.length}`);
+  // No application window open: the token is read from a hidden window of the Home application.
+  await apps('close', 'drive');
+  await waitFor(async () => !(await win('drive')), 5000);
+  const t0 = Date.now();
+  const res = await hook('logout');
+  const after = await sessions();
+  check('« Déconnecter cet appareil » : session web terminée sur le serveur (DELETE /auth/login avec le jeton d\'une page Twake)',
+    res?.webSession === 'ended' && !after.includes(sid), `${JSON.stringify(res)} en ${Date.now() - t0} ms ; ${before.length} → ${after.length} sessions, ${sid} ${after.includes(sid) ? 'toujours là' : 'disparue'}`);
+  check('Partition vidée (aucun cookie)', (await apps('cookies')).length === 0);
+  const logs = fs.readFileSync(path.join(UD, 'logs', 'app.jsonl'), 'utf8');
+  check('Aucun jeton d\'application dans les journaux', !/Bearer [A-Za-z0-9]/.test(logs) && !/"token":"ey/.test(logs));
+  await closeApp();
+}
+
+const SC = { launcher: scLauncher, online: scOnline, views: scViews, offline: scOffline, writes: scWrites, back: scBack, cold: scCold, autologin: scAutologin, home: scHome, logout: scLogout };
 for (const name of ONLY) {
   cur = name;
   console.log(`\n# ${name}`);
@@ -945,6 +1091,7 @@ for (const name of ONLY) {
 try { if (defaultRoute && !networkUp()) restoreNetwork(); } catch { /* ignore */ }
 await closeApp();
 await cleanupWrites();
+if (V.sharing) { try { await api('DELETE', `/sharings/${V.sharing}/recipients`); } catch { /* already revoked */ } }
 if (V.id) {
   try { rpc('unpin', { path: `/${V.name}` }); } catch { /* gone */ }
   try { await api('DELETE', `/files/${V.id}`); } catch { /* already in the trash */ }

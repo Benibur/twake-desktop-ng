@@ -23,7 +23,9 @@
 #                                 200 MB download with ranges and upload, file deleted elsewhere), cold start offline
 #                                 after a background prefetch; automatic sign-in with a full-scope account of alice
 #                                 (ADR 025, made on the host: e-mail code read in Mailpit);
-#                                 ONLY=launcher,online,views,offline,writes,back,cold,autologin (default: all);
+#                                 « Accueil » = home application (P37: tray menu, activation, read-only offline, network
+#                                 return), sign-out ending the web session on the server (P47);
+#                                 ONLY=launcher,online,views,offline,writes,back,cold,autologin,home,logout (default: all);
 #                                 screenshots 12-* copied
 #                                 to app/screenshots/ (default out: /tmp/tdesk-e2e-apps)
 #        bin/e2e launcher [outdir] launcher (global shortcut): mock service (--launcher, search, /, >, offline, Esc, focus
@@ -125,10 +127,12 @@ case "${1:-help}" in
     TDESK_APPS_PASSWORD="$(sed -n 's/^PASSWORD_alice=//p' "$HOME/.config/tdesk/stack.env")"
     export TDESK_APPS_PASSWORD
     # ADR 025: full-scope account of alice, authorized like the wizard (e-mail code read in Mailpit, on the host).
-    if [ -z "${ONLY:-}" ] || [[ ",$ONLY," == *,autologin,* ]]; then
+    if [ -z "${ONLY:-}" ] || [[ ",$ONLY," =~ ,(autologin|home|logout), ]]; then
       ( umask 077; node app/tests/e2e/full-account.mjs https://alice.cozy.tdesk.dev.sonadresse.com "$TDESK_APPS_PASSWORD" > "$OUT/token-full.json" ) \
         || { echo "full-scope account of alice: failed" >&2; rm -f "$OUT/token-full.json"; }
     fi
+    # P47: the account's web sessions (GET /settings/sessions), to check that signing out ends the partition's one.
+    if [ -z "${ONLY:-}" ] || [[ ",$ONLY," == *,logout,* ]]; then ( umask 077; bin/stack token alice io.cozy.sessions > "$OUT/token-sessions.json" ) || true; fi
     # Host-side helper: changes on the server while the container's network is cut (file deleted elsewhere).
     mkdir -p "$OUT/rpc"
     node app/tests/e2e/apps/helper.mjs "$OUT" "$OUT/token.json" > "$OUT/helper.log" 2>&1 &
@@ -138,7 +142,7 @@ case "${1:-help}" in
     run -w /repo/app -e ONLY="${ONLY:-}" -e TDESK_APPS_PASSWORD \
       -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" node tests/e2e/apps/run-apps-e2e.mjs || rc=$?
     touch "$OUT/rpc/stop"; wait $HELPER 2>/dev/null || true
-    rm -f "$OUT/token.json" "$OUT/token-full.json"
+    rm -f "$OUT/token.json" "$OUT/token-full.json" "$OUT/token-sessions.json"
     mkdir -p app/screenshots && cp "$OUT"/screenshots/12-*.png app/screenshots/ 2>/dev/null || true
     echo "report: $OUT/report-apps.md"
     exit "$rc"

@@ -77,7 +77,15 @@ export interface OfflineService {
   /** Recent files, favourites, items with references (`files.query`); null when the service cannot answer (not
    *  connected, or a service without this method). */
   query?(q: ServiceQuery): Promise<ServiceItem[] | null>;
+  /** Sharings kept by the service (P6 b: `sharings.list`), as the platform lists them; null when it cannot answer (not
+   *  connected, never read them, or a service without this method). */
+  sharings?(filter: 'all' | 'drives'): Promise<SharingResource[] | null>;
+  /** One sharing kept by the service (`sharings.get`), null when unknown. */
+  sharing?(id: string): Promise<SharingResource | null>;
 }
+
+/** A sharing as the platform lists it (JSON:API object of io.cozy.sharings). */
+export interface SharingResource { type: string; id: string; attributes: Record<string, unknown>; meta?: { rev?: string }; links?: Record<string, string>; relationships?: Record<string, unknown> }
 
 /** Operations in the Twake Drive folder (the mount: FUSE, Cloud Files…), absolute local paths. Errors carry the
  *  system `code` (EEXIST, EACCES…). */
@@ -511,6 +519,11 @@ export class DriveOffline {
     if (method === 'GET' && m) return this.thumbnail(decodeURIComponent(m[1]), m[2], u, req);
     m = /^\/files\/([^/_][^/]*)$/.exec(p);
     if (method === 'GET' && m) return this.file(decodeURIComponent(m[1]), u, req);
+    // ---- sharings (P6 b): kept by the service (members, rules, rights), fresher than the last online answer.
+    if (method === 'GET' && p.startsWith('/sharings/')) {
+      const r = await this.sharings(u);
+      if (r) return r;
+    }
     // ---- data API on io.cozy.files
     if (p === '/data/io.cozy.files/_all_docs') return this.allDocs(u, method === 'POST' ? req.body : '');
     if (method === 'POST' && /^\/data\/[^/]+\/_index$/.test(p)) {
@@ -518,6 +531,30 @@ export class DriveOffline {
     }
     // ---- everything else: the copy kept online, or an error Drive reports as usual.
     return this.kept(u, req, 503);
+  }
+
+  /** « Partagés avec moi / par moi » and the sharing badges of the items: `GET /sharings/doctype/io.cozy.files`
+   *  (the sharings with their rules and members, Drive asks without the shared documents), `GET /sharings/drives`,
+   *  `GET /sharings/:id`, answered from the sharings the service keeps. Null: the kept answer (or the service cannot
+   *  tell). The list of shared documents (`shared_docs=true`) is not kept by the service: kept answer first. */
+  private async sharings(u: URL): Promise<PlainResponse | null> {
+    const p = u.pathname;
+    const svc = this.d.service;
+    if (p === '/sharings/doctype/io.cozy.files' || p === '/sharings/drives') {
+      const all = p === '/sharings/doctype/io.cozy.files';
+      if (all && u.searchParams.get('shared_docs') !== 'false' && this.d.cache.get('GET', u.href)) return null;
+      const list = svc.sharings ? await svc.sharings(all ? 'all' : 'drives') : null;
+      if (!list) return null;
+      this.d.log('drive-offline-sharings', { route: p, count: list.length });
+      return this.json({ data: list, meta: { count: list.length } });
+    }
+    const m = /^\/sharings\/([0-9a-f]{16,})$/.exec(p);
+    if (m && svc.sharing) {
+      const s = await svc.sharing(m[1]);
+      if (s) return this.json({ data: s });
+      if (!this.d.cache.get('GET', u.href)) return this.notFound();
+    }
+    return null;
   }
 
   private notFound(): PlainResponse {

@@ -15,7 +15,10 @@
 //! - [`secrets`]: OAuth account in the OS secret store (Secret Service, Credential Manager).
 //! - [`editlock`]: edit locks of the office editor (server changes held back, ADR 016).
 //! - [`search`]: name search over the local tree (launcher), in-memory folded index.
-//! - [`realtime`]: WebSocket `/realtime/` subscription to `io.cozy.files`, used as a signal.
+//! - [`realtime`]: WebSocket `/realtime/` subscription to `io.cozy.files` (and the mirrored
+//!   doctypes), used as a signal.
+//! - [`mirror`]: generic local mirror of a server doctype (first: `io.cozy.sharings`, P6 b).
+//! - [`sharings`]: the sharings mirror read for the sync (rights, P35) and the Drive window.
 //!
 //! Identity of an item is always its server id, never its path (ADR 003).
 
@@ -24,6 +27,7 @@ pub mod cache;
 pub mod drives;
 pub mod editlock;
 pub mod error;
+pub mod mirror;
 pub mod model;
 pub mod names;
 pub mod netwatch;
@@ -35,6 +39,7 @@ pub mod revert;
 pub mod search;
 pub mod secrets;
 pub mod settings;
+pub mod sharings;
 pub mod store;
 pub mod sync;
 pub mod transfer;

@@ -10,8 +10,9 @@
 // not implemented by twake-sync yet: the mock implements it, the UI degrades gracefully when the
 // real service answers -32601 (method not found). See app/README.md for the full contract.
 
-/** Global state. `starting` is reported by twake-sync before its first cycle. */
-export type SyncState = 'up_to_date' | 'syncing' | 'offline' | 'paused' | 'error' | 'starting';
+/** Global state. `starting` is reported by twake-sync before its first cycle. `warning` (twake-sync, P49): everything
+ * is synchronized except a shared drive that cannot be read right now (`warning_kind` = drive_unavailable). */
+export type SyncState = 'up_to_date' | 'syncing' | 'offline' | 'paused' | 'error' | 'warning' | 'starting';
 
 export interface SyncStatus {
   state: SyncState;
@@ -49,9 +50,12 @@ export interface SyncStatus {
    * `drives.refused.cancel {sharing_id}` (« Annuler »: contents to « Récupérés/<drive> », server version back). */
   refused_ops?: number;
   drives_refused?: DriveRefused[];
-  /** Shared drives that cannot be read (owner's server down, refused while listed): the rest goes on,
-   * error_kind = drive_unavailable (H4). */
+  /** Shared drives that cannot be read (owner's server down, refused while listed): the rest goes on (H4); state
+   * `warning` with warning_kind = drive_unavailable when everything else is synchronized (P49). */
   drives_unavailable?: { sharing_id: string; name: string; status: number; since: number; error: string }[];
+  /** state = warning: what is wrong (drive_unavailable) and the service's message (English). */
+  warning_kind?: string;
+  warning?: string;
   /** Unix time of the last successful sync cycle. */
   last_sync_at?: number;
   /** Unix time at which the service went offline. */
@@ -84,7 +88,10 @@ export interface ActivityEntry {
    * Also (twake-sync): uploaded, downloaded, created, renamed, moved, trashed, evicted, resync, moved_to_drive
    * (moved into a shared drive of another instance: {path, drive, owner, instance, history: false}),
    * drive_unavailable / drive_available ({drive, sharing_id, status}), write_refused ({drive, sharing_id, path}: one
-   * per drive), drive_writable, refused_cancelled ({drive, changes, recovered}), recovered, moved_out_kept. PROPOSED
+   * per drive), drive_writable, refused_cancelled ({drive, changes, recovered}), recovered, moved_out_kept,
+   * drive_read_only ({drive, sharing_id, held}: seen in the sharings, pending changes held), share_read_only /
+   * share_writable ({name}: a shared folder), drive_changes_dropped ({drive, folders: [path], renames: [{path, from}],
+   * recovered, recovered_in}: a removed drive took folders created and renames made on this device, P51). PROPOSED
    * (mock): prefetch_suspended.
    */
   kind: string;
@@ -210,7 +217,30 @@ export interface ServiceMethods {
   // accent-, case- and normalization-insensitive; best matches first (relevance only: the UI adds its usage
   // history). `dir`: only the children of that folder (browsing, folders first then by name when q is empty).
   'search.names': [{ q: string; limit?: number; dir?: string; type?: 'file' | 'directory' }, SearchNamesResult];
+  // Writes refused by a shared drive (P35, twake-sync): one entry per drive; « Envoyer maintenant » / « Annuler »
+  // (contents kept in « Récupérés/<drive> », items back to the server version).
+  'drives.refused': [Record<string, never> | undefined, DriveRefused[]];
+  'drives.refused.send': [{ sharing_id: string }, { retried: number }];
+  'drives.refused.cancel': [{ sharing_id: string }, { cancelled: number; recovered: number }];
+  // Sharings kept by the service (P6 b, twake-sync since 2026-12-22; twake-vfs: -32601): the io.cozy.sharings
+  // documents as `GET /sharings/doctype/io.cozy.files?shared_docs=false` lists them (JSON:API objects: members,
+  // rules, rights). filter: all (default), by_me, with_me, drives (active shared drives, as GET /sharings/drives).
+  'sharings.list': [{ filter?: 'all' | 'by_me' | 'with_me' | 'drives' } | undefined, SharingsList];
+  'sharings.get': [{ id: string }, { sharing: SharingDoc }];
 }
+
+/** A sharing as the platform lists it (JSON:API object of io.cozy.sharings, without credentials). */
+export interface SharingDoc {
+  type: 'io.cozy.sharings'; id: string; meta?: { rev?: string }; links?: Record<string, string>;
+  attributes: { description?: string; owner?: boolean; drive?: boolean; active?: boolean; app_slug?: string;
+    members?: { status?: string; name?: string; public_name?: string; email?: string; instance?: string; read_only?: boolean }[];
+    rules?: { title?: string; doctype?: string; values?: string[]; add?: string; update?: string; remove?: string }[];
+    [k: string]: unknown };
+  relationships?: Record<string, unknown>;
+}
+/** `sharings.list`: `synced_at` = last successful read from the server (null: never); `status`: ok, forbidden (the
+ *  server refused the listing: previous copy kept), error, never. */
+export interface SharingsList { sharings: SharingDoc[]; synced_at: number | null; status: string }
 
 /** Match of `search.names`. `state`: as in item.info (online | cached | pinned | pending | syncing | conflict). */
 export interface SearchHit {
@@ -257,7 +287,7 @@ export type ResultOf<M extends MethodName> = ServiceMethods[M][1];
 export const METHODS: MethodName[] = [
   'status', 'activity', 'ops.list', 'ops.retry', 'ops.revert', 'conflicts.list', 'conflicts.resolve', 'pin', 'unpin', 'pause',
   'resume', 'settings.get', 'settings.set', 'tree.list', 'cache.list', 'cache.evict', 'resync', 'item.info',
-  'search.names', 'files.query',
+  'search.names', 'files.query', 'drives.refused', 'drives.refused.send', 'drives.refused.cancel',
 ];
 
 /** JSON-RPC error codes used by twake-sync. */

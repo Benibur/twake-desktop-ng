@@ -172,7 +172,19 @@ async function mockPart() {
     await lp.keyboard.press('Enter');
     // In the last folder opened from the launcher (/Projets/Lancement 2027), shown in the preview.
     const created = path.join(MNT, 'Projets', 'Lancement 2027', 'Compte rendu comité.docx');
-    check('« >nouveau document Compte rendu comité » : document créé dans le dossier Twake Drive', await waitFor(() => fs.existsSync(created), 3000) && fs.statSync(created).size > 1000, created);
+    check('« >nouveau document Compte rendu comité » : document créé dans le dernier dossier ouvert depuis le lanceur (P43)', await waitFor(() => fs.existsSync(created), 3000) && fs.statSync(created).size > 1000, created);
+    // P43: Tab chooses another folder, starting from the last one opened (here: one level up, /Projets).
+    await L(app, 'show'); await sleep(250);
+    await type(lp, '>nouveau document Note Tab');
+    await lp.keyboard.press('Tab'); await sleep(350);
+    const startDir = await lp.getByTestId('launcher-path').textContent();
+    check('P43 : Tab sur « nouveau document » → choix du dossier, en partant du dernier dossier ouvert', startDir.includes('Lancement 2027') && (await items(lp))[0]?.kind === 'create', `${startDir} — ${(await items(lp)).map(i => i.text).slice(0, 3).join(' | ')}`);
+    await lp.keyboard.press('Backspace'); await sleep(350);
+    for (let i = 0; i < 6; i++) await lp.keyboard.press('ArrowUp');
+    await sleep(150);
+    await lp.keyboard.press('Enter');
+    const created2 = path.join(MNT, 'Projets', 'Note Tab.docx');
+    check('P43 : ⌫ remonte à /Projets, ↵ crée le document dans ce dossier choisi', await waitFor(() => fs.existsSync(created2), 3000), created2);
     await L(app, 'show'); await sleep(250);
     await type(lp, '>pause');
     await lp.keyboard.press('Enter');
@@ -298,7 +310,24 @@ async function gnomePart() {
     await waitFor(async () => !(await L(app, 'shortcut')).gnome?.installed, 5000);
     const st2 = JSON.parse(fs.readFileSync(store, 'utf8'));
     check('Retirer : entrée supprimée de la liste GNOME', !st2['org.gnome.settings-daemon.plugins.media-keys custom-keybindings'].includes('twake-desktop-ng-launcher'));
+    check('P42 : proposition déjà faite au démarrage → pas de seconde notification', (await L(app, 'gnomeOffer', 'wizard')) === 'already offered');
   } finally { await close(app); }
+  // P42: an existing install started under GNOME Wayland gets ONE notification offering the GNOME shortcut; a click
+  // creates it with Ctrl+Alt+Space (GNOME default).
+  fs.rmSync(store, { force: true });
+  const app2 = await launch('gnome-offer', env, ['--ozone-platform=x11']);
+  try {
+    const readLog = () => fs.readFileSync(path.join(app2.userData, 'logs', 'app.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    const offer = await waitFor(() => readLog().find(e => e.event === 'launcher-gnome-offer'), 10000) ? readLog().find(e => e.event === 'launcher-gnome-offer') : null;
+    const sc = await L(app2, 'shortcut');
+    check('P42 : premier démarrage sous GNOME Wayland → notification proposant le raccourci GNOME (une fois)', offer?.result === 'offered' && offer.reason === 'start'
+      && readLog().some(e => e.event === 'launcher-gnome-offered' && e.accelerator === 'Control+Alt+Space'), JSON.stringify(offer));
+    check('P42 : raccourci par défaut sous GNOME = Ctrl Alt Espace', sc.defaultAccelerator === 'Control+Alt+Space', sc.defaultAccelerator);
+    const r = await L(app2, 'gnomeOfferClick');
+    const st = JSON.parse(fs.readFileSync(store, 'utf8'));
+    const key = 'org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/twake-desktop-ng-launcher/';
+    check('P42 : clic sur la notification → raccourci GNOME créé (Ctrl Alt Espace → … --launcher)', r?.ok && st[`${key} binding`] === "'<Control><Alt>space'", `${st[`${key} binding`]} ${JSON.stringify(r?.gnome ?? {})}`);
+  } finally { await close(app2); }
 }
 
 // ------------------------------------------------------------------------------------------------ real service

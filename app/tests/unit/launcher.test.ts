@@ -138,6 +138,14 @@ describe('global shortcut', () => {
     expect(shortcutCandidates('linux')).toEqual(['Super+Space', 'Control+Alt+Space']);
     expect(shortcutCandidates('linux', 'Control+Shift+K')).toEqual(['Control+Shift+K']);
   });
+  it('GNOME: Ctrl+Alt+Space by default (Super+Space switches the input source, P42)', () => {
+    expect(defaultShortcut('linux', 'ubuntu:GNOME')).toBe('Control+Alt+Space');
+    expect(defaultShortcut('linux', 'GNOME')).toBe('Control+Alt+Space');
+    expect(defaultShortcut('linux', 'KDE')).toBe('Super+Space');
+    expect(shortcutCandidates('linux', undefined, 'ubuntu:GNOME')).toEqual(['Control+Alt+Space', 'Super+Space']);
+    expect(shortcutCandidates('linux', 'Control+Shift+K', 'GNOME')).toEqual(['Control+Shift+K']);
+    expect(shortcutCandidates('win32', undefined, 'GNOME')).toEqual(['Control+Alt+Space']);
+  });
   it('fallback: X11 grabs, Wayland portal then GNOME custom shortcut', () => {
     expect(shortcutMethods({ platform: 'linux', sessionType: 'x11' }, false)).toEqual(['global']);
     expect(shortcutMethods({ platform: 'win32' }, false)).toEqual(['global']);

@@ -4,7 +4,7 @@
 // GlobalShortcuts portal or a GNOME custom shortcut running `twake-desktop-ng --launcher` under Wayland), by
 // `--launcher` (first or second instance) and by the "Rechercher" button of the main window.
 // The window searches through the service (search.names, offline included) and asks this module to open things.
-import { BrowserWindow, globalShortcut, ipcMain, screen, shell } from 'electron';
+import { BrowserWindow, globalShortcut, ipcMain, Notification, screen, shell } from 'electron';
 import type { WebContents } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { IPC } from '../shared/ipc';
 import type { LauncherRun, LauncherShortcut, UiConfig, UiAction, ViewName } from '../shared/ipc';
-import { emptyHistory, gnomeBinding, isWayland, newDocumentFile, recordUse, shortcutCandidates, shortcutMethods } from '../shared/launcher';
+import { emptyHistory, gnomeBinding, isWayland, newDocumentFile, recordUse, shortcutCandidates, shortcutKeys, shortcutMethods } from '../shared/launcher';
 import type { SessionInfo, ShortcutMethod, UsageEntry, UsageHistory } from '../shared/launcher';
 import PORTAL_PY from './launcher-portal.py';
 
@@ -37,6 +37,8 @@ export interface LauncherDeps {
   launchCommand: () => string[];
   /** Folder of the blank office documents (new-docx…). */
   templates: string;
+  /** Icon of the notifications. */
+  icon?: Electron.NativeImage;
 }
 
 const WIDTH = 840, HEIGHT = 600;
@@ -232,7 +234,7 @@ export class Launcher {
     if (cfg.launcherEnabled === false) return this.setStatus({ method: 'none', accelerator: null, ok: false, keys: null, error: 'Raccourci désactivé.' });
     const portalOk = isWayland(s) && process.env.TDESK_LAUNCHER_PORTAL !== '0' ? await this.portalAvailable() : false;
     const methods = shortcutMethods(s, portalOk);
-    const candidates = shortcutCandidates(process.platform, cfg.launcherShortcut || undefined);
+    const candidates = shortcutCandidates(process.platform, cfg.launcherShortcut || undefined, s.desktop);
     const gnome = methods.includes('gnome') ? await this.gnomeState() : undefined;
     for (const m of methods) {
       if (m === 'global') {
@@ -267,7 +269,8 @@ export class Launcher {
   }
 
   private setStatus(st: LauncherShortcut): LauncherShortcut {
-    this.status = { ...st, command: [...this.d.launchCommand(), '--launcher'].join(' ') };
+    this.status = { ...st, command: [...this.d.launchCommand(), '--launcher'].join(' '),
+      defaultAccelerator: shortcutCandidates(process.platform, undefined, this.session().desktop)[0] };
     this.d.log('launcher-shortcut', { method: st.method, accelerator: st.accelerator, ok: st.ok, error: st.error });
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(IPC.launcherShortcutChanged, this.status);
     return this.status;
@@ -330,7 +333,7 @@ export class Launcher {
     }
     // First free candidate (Super+Space is "switch input source" in a default GNOME).
     const cfg = this.d.config();
-    const cands = accel ? [accel] : shortcutCandidates('linux', cfg.launcherShortcut || undefined);
+    const cands = accel ? [accel] : shortcutCandidates('linux', cfg.launcherShortcut || undefined, this.session().desktop);
     let free: string | null = null;
     const conflicts: Record<string, string> = {};
     const all = await run('sh', ['-c', 'for s in org.gnome.desktop.wm.keybindings org.gnome.shell.keybindings org.gnome.mutter.keybindings org.gnome.mutter.wayland.keybindings org.gnome.settings-daemon.plugins.media-keys; do gsettings list-recursively "$s" 2>/dev/null; done'], 6000);
@@ -365,6 +368,49 @@ export class Launcher {
     return this.applyShortcut();
   }
 
+  /** P42 — GNOME under Wayland without the GlobalShortcuts portal (GNOME 46): no global shortcut until the GNOME custom
+   *  shortcut exists. One notification offers to create it, at the end of the wizard, or once at the first start of an
+   *  install made before (the same flag: offered once in all). A click creates it with the first free shortcut
+   *  (Ctrl+Alt+Space by default under GNOME), then a second notification confirms. Preferences › Lanceur still offers
+   *  it later. Returns what was done (log, tests). */
+  async offerGnome(reason: 'wizard' | 'start'): Promise<string> {
+    if (this.d.config().launcherGnomeOffered) return 'already offered';
+    const st = this.status;
+    if (st.method !== 'gnome' || !st.gnome?.available || st.gnome.installed) return 'not needed';
+    const accel = st.gnome.free;
+    if (!accel) return 'no free shortcut';
+    this.d.setConfig({ launcherGnomeOffered: true });
+    const keys = shortcutKeys(accel, 'linux').join(' ');
+    this.d.log('launcher-gnome-offered', { reason, accelerator: accel });
+    this.offered = accel;
+    if (Notification.isSupported()) {
+      const n = new Notification({ title: 'Raccourci du lanceur', icon: this.d.icon,
+        body: `Cliquez ici pour que ${keys} ouvre le lanceur de Twake Desktop NG depuis n'importe quelle application (raccourci clavier de GNOME, modifiable dans Préférences › Lanceur).` });
+      n.on('click', () => void this.acceptGnomeOffer());
+      this.notification = n; // kept: a collected notification loses its click handler
+      n.show();
+    }
+    return 'offered';
+  }
+
+  private offered: string | null = null;
+  private notification?: Notification;
+
+  /** Click on the offer: the GNOME custom shortcut is created, and the result told. */
+  async acceptGnomeOffer(): Promise<LauncherShortcut | null> {
+    if (!this.offered) return null;
+    const st = await this.installGnome(this.offered);
+    this.d.log('launcher-gnome-offer-accepted', { ok: st.ok, accelerator: st.accelerator });
+    if (Notification.isSupported()) {
+      const n = new Notification({ title: 'Raccourci du lanceur', icon: this.d.icon,
+        body: st.ok && st.keys ? `${shortcutKeys(st.keys, 'linux').join(' ')} ouvre maintenant le lanceur.` : `Raccourci non créé : ${st.error ?? 'erreur inconnue'} Voir Préférences › Lanceur.` });
+      n.on('click', () => this.d.openView('preferences', { tab: 'launcher' }));
+      this.notification = n;
+      n.show();
+    }
+    return st;
+  }
+
   async removeGnome(): Promise<LauncherShortcut> {
     const cur = await run('gsettings', ['get', MEDIA_KEYS, 'custom-keybindings']);
     const paths = [...cur.out.matchAll(/'([^']+)'/g)].map(m => m[1]).filter(p => p !== GNOME_PATH);
@@ -387,6 +433,8 @@ export class Launcher {
       history: () => this.history,
       gnome: (install: boolean, accel?: string) => (install ? this.installGnome(accel) : this.removeGnome()),
       gnomeState: () => this.gnomeState(),
+      gnomeOffer: (reason: 'wizard' | 'start' = 'start') => this.offerGnome(reason),
+      gnomeOfferClick: () => this.acceptGnomeOffer(),
     };
   }
 }

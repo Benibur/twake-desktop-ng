@@ -8,7 +8,8 @@
 //    certificate). Error reports to errors.cozycloud.cc are dropped. Drive window: online, pass-through to the
 //    server and copies of the useful answers; offline, answers built by DriveOffline (sync service + copies), and
 //    create / upload / rename / move / trash done in the Twake Drive folder (the mount), sent later by the service
-//    (other writes refused). WebSockets are not intercepted.
+//    (other writes refused). Home window (« Accueil », P37, KEPT_APPS): online, copies of its files and of its reads of
+//    the space; offline, those copies, read-only (app-offline.ts). WebSockets are not intercepted.
 //  - An information band of Twake Desktop NG (separate view above the page, never injected in it) says when the
 //    window is offline, when an action waits for the network, and when the network is back (Drive reloads itself,
 //    after the service has sent the changes made offline).
@@ -18,13 +19,16 @@
 //    fresh single-use session code (`sessionUrl`, minted by the main process with the device token); a session lost
 //    later (expired, ended from the account's settings) sends the page to the space's login page: that redirect is
 //    replaced, once a minute at most, by the application address with a new code. The code is never logged nor kept.
+//  - Signing out (P47): the web session is ended on the server from a Twake page (its application token), then the
+//    partition and the copies are emptied.
 import { BaseWindow, BrowserWindow, clipboard, Menu, nativeImage, net, session, WebContentsView } from 'electron';
 import { Readable } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DocsIndex, ResponseCache } from './cache';
 import { DriveOffline, fileSource, isWrite, mountFiles, worthKeeping } from './drive-offline';
-import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, WriteAction } from './drive-offline';
+import { KeptApp, keptPath } from './app-offline';
+import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, SharingResource, WriteAction } from './drive-offline';
 import { APP_PACKAGE_MAX_BYTES, appFilesOf, contentTypeOf } from './prefetch';
 import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, slugOfUrl, spaceHosts } from './hosts';
 import { loginRedirectTarget, stripSessionCode } from '../main/oauth';
@@ -40,6 +44,9 @@ export const DRIVE_CSS = `div[class*="banners-"] > div:has([role="alert"] a[href
 div[class*="banners-"]:not(:has(> div:not(:has([role="alert"] a[href*="download"])))) { display: none !important; }`;
 /** How long the Drive window waits, at network return, for the service to send the changes made offline. */
 const SEND_WAIT_MS = 60_000;
+/** Applications kept read-only for offline use (P37: the Home application, « Accueil » of Twake Desktop NG): last
+ *  answers seen online, served again offline, writes refused (app-offline.ts). */
+export const KEPT_APPS = ['home'];
 const ACTION_DONE: Record<WriteAction, string> = { mkdir: 'créé', upload: 'ajouté', update: 'remplacé', rename: 'renommé', move: 'déplacé', trash: 'mis à la corbeille' };
 
 export interface AppWindowsDeps {
@@ -47,7 +54,7 @@ export interface AppWindowsDeps {
   userData: string;
   distMain: string;
   /** Sync service: JSON-RPC call (tree.list, item.info, status) and whether it answers. */
-  rpc: (method: 'tree.list' | 'item.info' | 'status' | 'files.query', params: Record<string, unknown>) => Promise<unknown>;
+  rpc: (method: 'tree.list' | 'item.info' | 'status' | 'files.query' | 'sharings.list' | 'sharings.get', params: Record<string, unknown>) => Promise<unknown>;
   /** Request to the space with the device's OAuth token (ADR 015), e.g. `/apps/drive`; never given to a page. */
   apiFetch?: (path: string, init?: RequestInit) => Promise<Response>;
   serviceConnected: () => boolean;
@@ -115,8 +122,8 @@ class AppWindow {
     this.band = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true } });
     this.view = new WebContentsView({ webPreferences: {
       partition: APPS_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false,
-      // Drive only: navigator.onLine forced to true (no bridge, see preload.ts).
-      preload: slug === 'drive' ? path.join(d.distMain, 'apps-preload.cjs') : undefined,
+      // Drive and the applications kept offline: navigator.onLine forced to true (no bridge, see preload.ts).
+      preload: slug === 'drive' || KEPT_APPS.includes(slug) ? path.join(d.distMain, 'apps-preload.cjs') : undefined,
     } });
     this.base.contentView.addChildView(this.view);
     this.base.contentView.addChildView(this.band);
@@ -215,6 +222,8 @@ export class AppWindows {
   private wins = new Map<string, AppWindow>();
   private drive: DriveOffline | null = null;
   private driveKey = '';
+  /** Applications kept read-only offline (KEPT_APPS), per slug, with the space they belong to. */
+  private keptApps = new Map<string, { key: string; app: KeptApp }>();
   /** Network state: the service's `status.offline`, or a failed request to the space (no service answer). */
   private svcOffline = false;
   private netDown = false;
@@ -263,6 +272,24 @@ export class AppWindows {
     return this.drive;
   }
 
+  /** Kept copies of an application of KEPT_APPS (one directory per application, emptied when the space changes). */
+  keptApp(s: SpaceHosts, slug: string): KeptApp {
+    const hit = this.keptApps.get(slug);
+    if (hit && hit.key === s.origin) return hit.app;
+    const dir = path.join(this.d.userData, 'apps-cache', slug);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // One cache per space: another account must never see these copies.
+    const marker = path.join(dir, 'space.txt');
+    try { if (fs.readFileSync(marker, 'utf8') !== s.origin) { fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } } catch { /* new */ }
+    fs.writeFileSync(marker, s.origin, { mode: 0o600 });
+    const app = new KeptApp({
+      space: s, appOrigin: appUrl(s, slug).replace(/\/$/, ''), cache: new ResponseCache(dir), log: this.d.log,
+      notice: () => this.wins.get(slug)?.setBand({ kind: 'notice', text: 'Hors ligne : cette action sera disponible au retour du réseau.' }, 8000),
+    });
+    this.keptApps.set(slug, { key: s.origin, app });
+    return app;
+  }
+
   private offlineService(): OfflineService {
     const d = this.d;
     return {
@@ -284,6 +311,19 @@ export class AppWindows {
         // A service without files.query (twake-vfs before it adds it): -32601, the kept answers are used.
         try { return await d.rpc('files.query', { ...q }) as ServiceItem[]; } catch { return null; }
       },
+      // Sharings kept by the service (P6 b); a service without them (twake-vfs: -32601) or that never read them: the
+      // kept answers are used.
+      sharings: async filter => {
+        if (!d.serviceConnected()) return null;
+        try {
+          const r = await d.rpc('sharings.list', { filter }) as { sharings: unknown[]; synced_at: number | null };
+          return r.synced_at ? r.sharings as SharingResource[] : null;
+        } catch { return null; }
+      },
+      sharing: async id => {
+        if (!d.serviceConnected()) return null;
+        try { return (await d.rpc('sharings.get', { id }) as { sharing: SharingResource }).sharing; } catch { return null; }
+      },
     };
   }
 
@@ -294,10 +334,16 @@ export class AppWindows {
     const s = this.space();
     const slug = s ? slugOfHost(s, u.host) : null;
     const driveOrigin = s ? appUrl(s, 'drive').replace(/\/$/, '') : '';
-    // Local answers and copies: only for the Drive application (its pages, or requests it makes to the space).
-    const forDrive = !!s && slug !== null && (slug === 'drive' || (slug === '' && (req as GlobalRequest & { initiatorOrigin?: string }).initiatorOrigin === driveOrigin));
+    // Which application the request belongs to: its own host, or the application that asks the space.
+    const initiator = (req as GlobalRequest & { initiatorOrigin?: string }).initiatorOrigin;
+    const owner = !s || slug === null ? null : slug !== '' ? slug : initiator ? slugOfUrl(s, `${initiator}/`) : null;
+    // Local answers and copies: the Drive application (its pages, or requests it makes to the space), and the
+    // applications kept read-only offline (KEPT_APPS).
+    const forDrive = owner === 'drive';
+    const kept = owner && KEPT_APPS.includes(owner) ? this.keptApp(s!, owner) : null;
     if (forDrive && this.offline) return this.local(s!, req);
-    const keepBody = forDrive && req.method === 'POST' && /\/_find$/.test(u.pathname);
+    if (kept && this.offline) return this.localKept(kept, owner!, req);
+    const keepBody = (forDrive || !!kept) && req.method === 'POST' && /\/_find$/.test(u.pathname);
     const body = keepBody ? await req.clone().text() : '';
     try {
       const res = await this.passThrough(req);
@@ -316,8 +362,21 @@ export class AppWindows {
           if (slug === 'drive' && /javascript/.test(res.headers.get('content-type') ?? '')) this.prefetchReferenced(u.origin, Buffer.from(buf).toString('utf8'));
         }).catch(() => {});
       }
+      // Applications kept offline: their files and their reads of the space (never file contents nor credentials).
+      if (kept && res.status === 200 && (slug !== '' || keptPath(req.method, u.pathname))) {
+        const copy = res.clone();
+        void copy.arrayBuffer().then(buf => {
+          if (kept.record({ method: req.method, url: stripSessionCode(req.url), headers: {}, body }, { status: res.status, headers: res.headers }, Buffer.from(buf))) this.stats.recorded++;
+        }).catch(() => {});
+      }
       return res;
     } catch (e) {
+      if (kept) {
+        // Offline before the service noticed it: same as Drive, answered from the copies (writes refused).
+        this.d.log('apps-network-error', { host: u.host, path: u.pathname, error: String(e) });
+        this.setNetDown(true);
+        return this.localKept(kept, owner!, req, body);
+      }
       if (!forDrive || slug === null) throw e;
       // The request to the space failed: offline before the service noticed it. Answer locally.
       this.d.log('apps-network-error', { host: u.host, path: u.pathname, error: String(e) });
@@ -518,6 +577,26 @@ export class AppWindows {
     return new Response(out, { status: r.status, headers: r.headers });
   }
 
+  /** Offline answer for an application kept read-only (KEPT_APPS): its last copies, writes refused. */
+  private async localKept(kept: KeptApp, slug: string, req: GlobalRequest, body?: string): Promise<GlobalResponse> {
+    const u = new URL(req.url);
+    const w = this.wins.get(slug);
+    // Never opened online on this computer: no page to show.
+    if (u.origin === kept.origin && req.method === 'GET' && !kept.hasShell()) {
+      if (w) setImmediate(() => w.showNeedsNetwork(true));
+      return new Response('', { status: 503 });
+    }
+    const headers: Record<string, string> = {};
+    req.headers.forEach((v, k) => { headers[k] = v; });
+    const text = body ?? (req.method === 'POST' ? await req.text().catch(() => '') : '');
+    const r = kept.respond({ method: req.method, url: req.url, headers, body: text });
+    this.stats.local++;
+    this.d.log('app-offline-answer', { slug, method: req.method, host: u.host, path: u.pathname, status: r.status });
+    if (w && !w.servedOffline) { w.servedOffline = true; if (w.bandState.kind === 'hidden') w.setBand(this.restingBand(w)); }
+    const out = r.status === 204 || req.method === 'HEAD' ? null : typeof r.body === 'string' ? r.body : new Uint8Array(r.body as Buffer);
+    return new Response(out, { status: r.status, headers: r.headers });
+  }
+
   private notice(n: Notice) {
     const w = this.wins.get('drive');
     if (!w) return;
@@ -537,6 +616,9 @@ export class AppWindows {
     if (!this.offline) return { kind: 'hidden', text: '' };
     if (w.slug === 'drive') {
       return { kind: 'offline', text: 'Hors ligne : Twake Drive affiche les fichiers de cet ordinateur. Vos modifications seront envoyées au retour du réseau.' };
+    }
+    if (KEPT_APPS.includes(w.slug) && !w.showsNeedsNetwork) {
+      return { kind: 'offline', text: `Hors ligne : ${this.d.appName(w.slug)} affiche les dernières informations vues en ligne, en lecture seule. Il se mettra à jour au retour du réseau.` };
     }
     return { kind: 'needs-network', text: `Hors ligne : ${this.d.appName(w.slug)} a besoin du réseau. La fenêtre se rechargera seule au retour du réseau.` };
   }
@@ -650,7 +732,7 @@ export class AppWindows {
     w.base.show();
     w.setBand(this.restingBand(w));
     this.d.log('app-window-open', { slug });
-    if (this.offline && slug !== 'drive') w.showNeedsNetwork(false);
+    if (this.offline && slug !== 'drive' && !(KEPT_APPS.includes(slug) && this.keptApp(s, slug).hasShell())) w.showNeedsNetwork(false);
     else void this.entryUrl(s, target).then(u => w.wc.loadURL(u)).catch(() => { /* did-fail-load handles it */ });
     return w.base;
   }
@@ -752,19 +834,55 @@ export class AppWindows {
   }
 
   // ------------------------------------------------------------ account
-  /** "Déconnecter cet appareil": closes the windows, ends the web session, empties the partition and the copies. */
-  async signOut() {
+  /** "Déconnecter cet appareil": ends the web session on the server (P47), closes the windows, empties the partition
+   *  and the copies. Returns how the session was ended (log, tests). */
+  async signOut(): Promise<string> {
     const s = this.space();
+    const ended = s && !this.offline ? await this.endWebSession(s).catch(e => `error: ${String(e)}`) : 'skipped';
+    this.d.log('apps-signout', { webSession: ended });
     for (const w of [...this.wins.values()]) w.base.close();
-    if (s) {
-      try { await this.ses.fetch(`${s.origin}/auth/login`, { method: 'DELETE', credentials: 'include', bypassCustomProtocolHandlers: true, signal: AbortSignal.timeout(5000) } as RequestInit); }
-      catch (e) { this.d.log('apps-signout-failed', { error: String(e) }); }
-    }
     await this.ses.clearStorageData().catch(() => {});
     await this.ses.clearCache().catch(() => {});
     this.drive?.docs.clear();
     fs.rmSync(path.join(this.d.userData, 'apps-cache'), { recursive: true, force: true });
     this.drive = null; this.driveKey = '';
+    this.keptApps.clear();
+    return ended;
+  }
+
+  /** `DELETE /auth/login` ends the web session of the partition on the server; cozy-stack accepts it only with the
+   *  application token of a Twake page ("logout only from client-side apps"). The token is read from the page itself
+   *  (`data-cozy` JSON, or `data-cozy-token` of older applications) and the request sent from the page context, in an
+   *  isolated world (nothing exposed to the page, the token never leaves it, never logged). An application window
+   *  already open is used, else a hidden window of the Home application. 'ended' (204), 'no session' (no session
+   *  cookie, or the page went to the login page), or why it failed. */
+  private async endWebSession(s: SpaceHosts): Promise<string> {
+    if (!(await this.hasWebSession(s))) return 'no session';
+    const script = `(async () => {
+      let t = '';
+      const el = document.querySelector('[data-cozy]');
+      if (el) { try { t = JSON.parse(el.dataset.cozy).token || ''; } catch (e) { t = ''; } }
+      if (!t) { const o = document.querySelector('[data-cozy-token]'); t = o ? o.dataset.cozyToken || '' : ''; }
+      if (!t || t === 'offline') return 'no token';
+      const r = await fetch(${JSON.stringify(s.origin)} + '/auth/login', { method: 'DELETE', credentials: 'include', headers: { Authorization: 'Bearer ' + t } });
+      return r.status === 204 ? 'ended' : 'HTTP ' + r.status;
+    })()`;
+    const onApp = (wc: Electron.WebContents) => { const sl = slugOfUrl(s, wc.getURL()); return !!sl && !wc.getURL().includes('/auth/'); };
+    const open = [...this.wins.values()].find(w => !w.showsNeedsNetwork && !w.servedOffline && onApp(w.wc));
+    if (open) return await open.wc.executeJavaScriptInIsolatedWorld(1003, [{ code: script }], true) as string;
+    const w = new BrowserWindow({ show: false, width: 800, height: 600, webPreferences: {
+      partition: APPS_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+    const wc = w.webContents;
+    wc.setAudioMuted(true);
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // A redirect to the login page: no valid session to end (do not let a session code open one).
+    wc.on('will-redirect', e => { if (e.url.includes('/auth/login')) e.preventDefault(); });
+    try {
+      await Promise.race([wc.loadURL(appUrl(s, 'home')).catch(() => { /* checked below */ }), new Promise(r => setTimeout(r, 15_000))]);
+      if (!onApp(wc)) return 'no session';
+      return await Promise.race([wc.executeJavaScriptInIsolatedWorld(1003, [{ code: script }], true) as Promise<string>,
+        new Promise<string>(r => setTimeout(() => r('timeout'), 10_000))]);
+    } finally { if (!w.isDestroyed()) w.destroy(); }
   }
 
   // ------------------------------------------------------------ tests
@@ -776,7 +894,9 @@ export class AppWindows {
         windows: [...this.wins.values()].map(w => ({ slug: w.slug, id: w.base.id, url: w.wc.getURL(), title: w.base.getTitle(), band: w.bandState,
           servedOffline: w.servedOffline, wroteOffline: w.wroteOffline, needsNetwork: w.showsNeedsNetwork, bounds: w.base.getBounds() })),
         cache: this.drive ? this.drive.cache.usage() : null, docs: this.drive ? this.drive.docs.size : 0,
+        kept: Object.fromEntries([...this.keptApps].map(([slug, k]) => [slug, { ...k.app.cache.usage(), shell: k.app.hasShell(), stats: { ...k.app.stats } }])),
       }),
+      keptDir: (slug: string) => path.join(this.d.userData, 'apps-cache', slug),
       exec: (slug: string, js: string) => this.wins.get(slug)?.wc.executeJavaScript(js, true),
       capture: async (slug: string) => (await this.wins.get(slug)?.wc.capturePage())?.toPNG().toString('base64'),
       cookies: async () => (await this.ses.cookies.get({})).map(c => ({ name: c.name, domain: c.domain, httpOnly: c.httpOnly, session: c.session })),

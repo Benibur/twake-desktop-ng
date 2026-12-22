@@ -1155,3 +1155,94 @@ Suite de l'analyse de l'ADR cozy-desktop (`analyses/adr-cozy-desktop-drives-part
   inutilisable ; un `windows.sh` lancé juste après échoue (« accès refusé »). Une fois, le service de l'application
   installée s'est arrêté juste après son démarrage et l'application ne l'a pas relancé (cause non trouvée) :
   application relancée à la main.
+
+## 2026-12-22 — Accueil = home web, aussi hors ligne (P37) ; lanceur (P41-P43) ; déconnexion (P47)
+
+Décisions de Ben du point d'étape (§ 3 et § 4 P37, § 5 P41-P43, § 6 P47). Détail : `applications-pwa.md`
+§ 9 sexies, `app/README.md`, note de l'ADR 025.
+
+- **P37, Accueil** : la fenêtre de l'application `home` (titre « Accueil — domaine ») s'ouvre par « Ouvrir Twake »
+  (nouvelle entrée du menu de l'icône, **avant** « Ouvrir Twake Desktop », rien d'autre déplacé) et à l'activation de
+  l'application (relance sans argument, démarrage par l'utilisateur, Dock macOS). La fenêtre principale reste
+  « Ouvrir Twake Desktop » et Fenêtre › Twake Desktop NG. Choix : la même `AppWindow` que les autres applications
+  (pas une fenêtre à part), donc connexion par code de session (ADR 025) et liens identiques.
+- **Accueil hors ligne, lecture seule** : nouveau `app/src/apps/app-offline.ts` (`KeptApp`), branché dans
+  l'interception de `windows.ts` pour les applications de `KEPT_APPS` (`home` seulement). Pourquoi pas `DriveOffline` :
+  la home n'a besoin que des dernières réponses (pas d'arborescence, pas d'écriture), une classe de 100 lignes suffit
+  et ne touche pas au code de Drive (modifié en parallèle par un autre chantier). Le propriétaire d'une requête vers
+  l'espace est maintenant déduit de son `initiatorOrigin` pour toute application (avant : Drive seulement). Jeton
+  retiré des pages et des réponses JSON gardées ; `/auth`, `/realtime`, `/apps/:slug/open`, téléchargements jamais
+  gardés. Écritures hors ligne → 503 « disponible au retour du réseau » + bandeau. Pas de préchargement (vue en ligne
+  à chaque ouverture).
+- **P41** : « Rechercher… » juste après « Ouvrir Twake Desktop » (menu Linux et menu du clic droit Windows/macOS),
+  ouvre le lanceur.
+- **P42** : sous GNOME, Ctrl Alt Espace par défaut (`defaultShortcut`/`shortcutCandidates` reçoivent
+  `XDG_CURRENT_DESKTOP`, Préférences › Lanceur affiche le défaut de la session). GNOME Wayland sans portail : une
+  notification propose de créer le raccourci GNOME à la fin de l'assistant, ou une fois au premier démarrage d'une
+  installation existante (`launcherGnomeOffered`) ; clic → raccourci créé, seconde notification de confirmation.
+- **P43** : rien à changer (comportement de la v1). Vérifié et ajouté à `bin/e2e launcher` : document créé dans le
+  dernier dossier ouvert depuis le lanceur ; Tab part de ce dossier, ⌫ remonte, ↵ crée dans le dossier choisi.
+- **P47** : cause confirmée dans cozy-stack (`AllowLogout` = jeton d'application web exigé ; le `DELETE /auth/login`
+  du processus principal recevait 401). La requête part maintenant d'une page Twake de la partition, dans un monde
+  isolé (fenêtre d'application ouverte, sinon fenêtre cachée de l'Accueil), jeton lu dans `data-cozy`. Le crochet de
+  test `expireSession` faisait déjà ce geste dans le monde de la page : c'est ce qui a donné la piste.
+- **Vérifié** (conteneur `tdesk-e2e`, `flock`) : unitaires 144/144 (dont `app-offline.test.ts`, menu, raccourci
+  GNOME) ; `bin/e2e apps` complet 118/118 (nouveaux scénarios `home` : menu, activation, copies sans jeton, vraie
+  coupure, rechargement et démarrage hors ligne, écriture refusée, tuile Store → « a besoin du réseau », retour du
+  réseau ; `logout` : session disparue de `GET /settings/sessions`, 61 → 60) ; `bin/e2e launcher` complet 64/64 (P42
+  avec le faux `gsettings`, P43) ; `bin/e2e app` complet : 124/125 au premier passage (attente du menu du clic droit
+  du panneau à mettre à jour, corrigée puis `ONLY=panel` vert ; la suite `wizard` vérifie la fin de la session web de l'assistant sur `ui`,
+  et le clic D-Bus « Rechercher… »). Mesures : Accueil 34 à 44 réponses gardées, 8 Mo ; déconnexion 0,6 à 0,7 s de
+  plus.
+- **Non vérifié** : vrai GNOME (notification de P42 et son clic : crochet de test seulement), Windows et macOS
+  (activation, Dock, panneau : le pied du panneau n'a pas encore « Ouvrir Twake » ni « Rechercher… »), home de
+  twake.app (vérifié avec celle de la stack de test).
+- **Questions ouvertes** : libellés « Ouvrir Twake » / « Ouvrir Twake Desktop » côte à côte (renommer le second en
+  « État de la synchronisation » ?) ; ajouter l'Accueil au pied du panneau Windows/macOS ; démarrage par l'utilisateur :
+  Accueil (fait) plutôt que fenêtre principale ?
+
+## 2026-12-22 — Fiches de partage en local (P6 b), refus des drives dans l'appli (P48), drive injoignable en orange (P49), changements emportés par un drive retiré (P51)
+
+- **Découverte qui change le plan annoncé à Ben (§ 9 du point d'étape)** : `io.cozy.sharings` est un doctype
+  **réservé** de cozy-stack (`model/permission/doctype.go`) : l'API de données le refuse en lecture
+  (`GET /data/io.cozy.sharings/_changes`, `_all_docs`, `/:id` → 403 « reserved doctype io.cozy.sharings unreadable »,
+  quel que soit le jeton ; vérifié sur la stack). Pas de flux des changements avec position gardée pour ce doctype.
+  Retenu : la route **`GET /sharings/doctype/io.cozy.files?shared_docs=false`** (celle de Drive), qui donne tous les
+  partages de fichiers et de drives des deux côtés, avec membres, règles et droits, et ne demande que la lecture de
+  `io.cozy.files` (donc aussi pour les installations antérieures à l'ADR 025). Incrémental par comparaison des
+  révisions (`meta.rev`) : rien n'est écrit si rien n'a changé. Le temps réel `io.cozy.sharings`, lui, est permis
+  (avec la portée `*` ou `io.cozy.sharings`) et sert de déclencheur.
+- **Miroir générique** (`twake-core/src/mirror.rs`, schéma v7 : `mirror_docs`, `mirror_state`, vue SQL `sharings`) :
+  doctype + source + sélecteur (sous-ensemble de Mango). Deux sources : flux `/data/:doctype/_changes` avec `seq`
+  gardée (testé contre un faux serveur ; pour les doctypes lisibles, piste « applications Twake en local ») et routes
+  de liste comparées par révision (les doctypes réservés). Refus 403 : documents gardés, état `forbidden`.
+- **Synchro** : la découverte des partages lit le miroir (une requête au lieu de deux, `/sharings/drives` n'est plus
+  lu) ; un événement temps réel sur les partages la relance au cycle suivant. Un drive passé en **lecture seule** est
+  vu sans écriture refusée (**0,2 s** mesuré, EDGE-SD-09) : écritures refusées dans le montage, modifications en
+  attente retenues `refused` sans requête (P35), `drive_read_only`. `realtime::run_with` : un abonnement refusé
+  (jeton de portée réduite) est abandonné au lieu de faire reconnecter en boucle (EDGE-SD-10).
+- **Fenêtre Drive hors ligne** : « Partagés avec moi / par moi », `/sharings/drives` et `/sharings/:id` servis depuis
+  `sharings.list` / `sharings.get` ; copie gardée en ligne en repli.
+- **P48** : l'écran « Modifications refusées » montre aussi les refus d'un drive, un groupe par drive, « Envoyer
+  maintenant » / « Annuler » (avec confirmation) ; en-tête orange quand il n'y a que ceux-là.
+- **P49** : nouvel état `warning` du service (`warning_kind: drive_unavailable`) quand seul un drive illisible attend ;
+  les modifications de ce drive ne comptent pas pour le reste ; appli : pastille et en-tête orange, « Drive partagé
+  injoignable · Le reste est à jour ».
+- **P51** : activité `drive_changes_dropped` (dossiers créés, renommages `de → à`) écrite avant `share_removed`
+  quand un drive retiré emporte des changements faits hors ligne ; texte français dans l'appli.
+- Vérifié : Rust 111 tests (dont `mirror::tests`, `sharings::tests`, `recovery::tests::read_only_drive_holds_its_pending_changes`,
+  `removed_drive_names_the_dropped_folders_and_renames`), clippy sans avertissement, `twake-vfs-windows` compile
+  (`x86_64-pc-windows-gnu`) ; `ONLY=edge EDGE_ONLY=EDGE-SD` : **12/12** (SD-05 mis à jour pour P49, SD-09/10/11
+  nouveaux) ; appli : 145 tests unitaires, `tsc`, `bin/e2e app` **124/124** (groupe `refused` étendu : refus d'un drive
+  regroupé, en-tête orange, « Annuler », « Envoyer maintenant », drive injoignable en orange ; captures
+  `10-principale-refus-drive.png`, `10-principale-drive-injoignable.png`).
+- `bin/e2e apps` complet : 99/100, seul échec la nouvelle vérification « Avec moi » à cause de l'avatar du membre du
+  partage créé après la visite (jamais vu en ligne : 503 hors ligne, Drive montre les initiales ; affichage identique
+  à l'affichage en ligne) : vérification corrigée (avatars exclus), puis `ONLY=online,views,back` : les deux
+  vérifications Partages vertes ; « Par moi » hors ligne montre le dossier partagé **après** la visite (gardé par le
+  service en 59 s : compte de portée réduite, relecture toutes les minutes). Les deux échecs `[back]` de ce passage
+  partiel viennent de l'absence des scénarios `offline`/`writes` dont il dépend (verts dans le passage complet).
+- Windows : pas de partages ni de drives dans `twake-vfs` ; à ajouter (méthodes et appels listés dans
+  `core/README.md` « Miroir de doctypes »). Sans eux, la fenêtre Drive garde la dernière liste vue en ligne.
+- Limites : un partage reçu pendant la coupure n'apparaît qu'au retour du réseau ; la liste des documents partagés
+  (`shared_docs=true`) et les liens publics ne sont pas gardés par le service.

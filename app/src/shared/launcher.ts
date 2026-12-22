@@ -285,18 +285,22 @@ export type ShortcutMethod = 'global' | 'portal' | 'gnome' | 'none';
 
 export interface SessionInfo { platform: NodeJS.Platform | string; sessionType?: string; waylandDisplay?: boolean; desktop?: string }
 
+/** GNOME (and Ubuntu's GNOME session): Super+Space switches the input source there (P42). */
+export const isGnome = (desktop?: string) => /gnome|unity|ubuntu/i.test(desktop ?? '');
+
 /** Default accelerator (Electron syntax). Windows: Alt+Space is the window menu (and PowerToys Run), hence
- *  Ctrl+Alt+Space; macOS: ⌥ Space (⌘ Space stays Spotlight's); Linux: Super+Space. */
-export function defaultShortcut(platform: string): string {
+ *  Ctrl+Alt+Space; macOS: ⌥ Space (⌘ Space stays Spotlight's); Linux: Super+Space, except under GNOME where Super+Space
+ *  switches the input source: Ctrl+Alt+Space (P42). `desktop`: XDG_CURRENT_DESKTOP. */
+export function defaultShortcut(platform: string, desktop?: string): string {
   if (platform === 'win32') return 'Control+Alt+Space';
   if (platform === 'darwin') return 'Alt+Space';
-  return 'Super+Space';
+  return isGnome(desktop) ? 'Control+Alt+Space' : 'Super+Space';
 }
 
 /** Accelerators tried in order when none is configured (the first that registers wins). */
-export function shortcutCandidates(platform: string, configured?: string): string[] {
+export function shortcutCandidates(platform: string, configured?: string, desktop?: string): string[] {
   if (configured) return [configured];
-  if (platform === 'linux') return ['Super+Space', 'Control+Alt+Space'];
+  if (platform === 'linux') return isGnome(desktop) ? ['Control+Alt+Space', 'Super+Space'] : ['Super+Space', 'Control+Alt+Space'];
   if (platform === 'darwin') return ['Alt+Space', 'Control+Alt+Space'];
   return ['Control+Alt+Space'];
 }
@@ -310,7 +314,7 @@ export function shortcutMethods(s: SessionInfo, portal: boolean): ShortcutMethod
   if (!isWayland(s)) return ['global'];
   const out: ShortcutMethod[] = [];
   if (portal) out.push('portal');
-  if (/gnome|unity|ubuntu/i.test(s.desktop ?? '')) out.push('gnome');
+  if (isGnome(s.desktop)) out.push('gnome');
   return out.length ? out : ['none'];
 }
 

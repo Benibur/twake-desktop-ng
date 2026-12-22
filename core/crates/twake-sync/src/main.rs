@@ -718,8 +718,9 @@ fn mount(
             let tx = tx.clone();
             let instance = c.base_url().to_owned();
             std::thread::spawn(move || {
-                twake_core::realtime::run(
+                twake_core::realtime::run_with(
                     &instance,
+                    &[twake_core::mirror::SHARINGS],
                     || c.access_token(),
                     |sig| tx.send(engine::Wake::Realtime(sig)).is_ok(),
                 )

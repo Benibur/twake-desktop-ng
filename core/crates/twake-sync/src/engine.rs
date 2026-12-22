@@ -598,6 +598,9 @@ impl Engine {
         let mut retry_cycle: Option<Duration> = None;
         // The last cycle was cut short while still making progress.
         let mut more = false;
+        // A sharing changed (realtime event on io.cozy.sharings, or a reconnection): the
+        // sharings are read again at the next cycle (rights, new drives, P6 b).
+        let mut sharings_changed = false;
         loop {
             let paused = self.shared.paused.load(Ordering::Relaxed);
             if paused {
@@ -620,7 +623,10 @@ impl Engine {
                 );
                 // Sharings: at start, every minute, and when back online (a drive may have
                 // been revoked meanwhile).
-                let refresh = first || offline || last_shares.elapsed() > Duration::from_secs(60);
+                let refresh = first
+                    || offline
+                    || std::mem::take(&mut sharings_changed)
+                    || last_shares.elapsed() > Duration::from_secs(60);
                 let result = self.cycle(&mut store, refresh);
                 let gone = store.take_gone();
                 self.shared.kernel.invalidate(&store, &gone);
@@ -690,18 +696,32 @@ impl Engine {
                         }
                         extra["drives_unavailable"] =
                             serde_json::json!(down.iter().map(DriveDown::json).collect::<Vec<_>>());
-                        let state = if !down.is_empty() {
-                            // The rest is synchronized; this drive is named (H4).
+                        // The changes waiting for a drive that cannot be read do not count
+                        // for the rest (P49).
+                        let (pending, retrying) = if down.is_empty() {
+                            (pending, retrying)
+                        } else {
+                            let feeds: Vec<String> =
+                                down.iter().map(|d| drive_feed(&d.sharing_id)).collect();
+                            store
+                                .pending_ops_outside(&feeds)
+                                .unwrap_or((pending, retrying))
+                        };
+                        if !down.is_empty() {
                             let names: Vec<String> = down
                                 .iter()
                                 .map(|d| format!("{} ({})", d.name, d.status))
                                 .collect();
-                            extra["error_kind"] = serde_json::json!("drive_unavailable");
-                            extra["error"] = serde_json::json!(format!(
+                            extra["warning_kind"] = serde_json::json!("drive_unavailable");
+                            extra["warning"] = serde_json::json!(format!(
                                 "Shared drive(s) not reachable, retried automatically: {}",
                                 names.join(", ")
                             ));
-                            "error"
+                        }
+                        let state = if pending == 0 && !down.is_empty() {
+                            // Everything else is synchronized; the drive is named (H4):
+                            // a warning, not an error (P49).
+                            "warning"
                         } else if pending == 0 {
                             "up_to_date"
                         } else if retrying > 0 {
@@ -806,7 +826,12 @@ impl Engine {
             };
             let mut track = |w: &Wake| match w {
                 Wake::Realtime(sig) => {
-                    realtime_up = *sig != twake_core::realtime::Signal::Disconnected;
+                    use twake_core::realtime::Signal;
+                    realtime_up = *sig != Signal::Disconnected;
+                    // A sharing changed (or events may have been missed): read them again.
+                    if matches!(sig, Signal::Doc(_) | Signal::Connected) {
+                        sharings_changed = true;
+                    }
                 }
                 Wake::Net(NetEvent::Down) => {
                     store
@@ -844,19 +869,37 @@ fn add_plan(a: &mut twake_core::planner::PlanStats, b: &twake_core::planner::Pla
     a.name_clashes += b.name_clashes;
 }
 
-/// Discovers the sharings the account is a member of (recipient side):
-/// - synchronized folder sharings (`GET /sharings/doctype/io.cozy.files`): the folder lives
-///   in the personal drive (under "Partages reçus"); recorded with its read-only flag (the
-///   server does not refuse writes in a read-only folder sharing: they would just never be
-///   propagated, so the client refuses them, EACCES);
-/// - shared drives (`GET /sharings/drives`): one changes feed each, shown under the local
-///   "Drives partagés" folder.
+/// Discovers the sharings the account is a member of, from the sharings kept locally (P6 b):
+/// the `io.cozy.sharings` mirror is refreshed first (`GET /sharings/doctype/io.cozy.files`:
+/// every sharing with its members, rules and rights; also what the Drive window shows
+/// offline), then:
+/// - synchronized folder sharings (recipient side): the folder lives in the personal drive
+///   (under "Partages reçus"); recorded with its read-only flag (the server does not refuse
+///   writes in a read-only folder sharing: they would just never be propagated, so the client
+///   refuses them, EACCES);
+/// - shared drives (active, with a root): one changes feed each, shown under the local
+///   "Drives partagés" folder. A drive that turned read-only holds its pending changes as
+///   refused at once (P35), without waiting for the server to refuse them.
 pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result<usize> {
     let me = client.base_url().trim_end_matches('/').to_owned();
     let mut n = 0;
     let mut seen: HashSet<String> = HashSet::new();
-    let v = client.get_json("/sharings/doctype/io.cozy.files?shared_docs=false")?;
-    for s in v["data"].as_array().cloned().unwrap_or_default() {
+    let diff = twake_core::mirror::MirrorSpec::sharings().refresh(client, store)?;
+    if diff.status != "ok" {
+        return Err(twake_core::Error::Http {
+            status: 403,
+            body: "the sharings cannot be listed".into(),
+        });
+    }
+    if diff.changed() {
+        tracing::info!(
+            changed = diff.upserted.len(),
+            removed = diff.deleted.len(),
+            "sharings kept locally updated"
+        );
+    }
+    let all = twake_core::sharings::list(store, twake_core::sharings::Filter::All)?;
+    for s in &all {
         let a = &s["attributes"];
         if a["owner"].as_bool() == Some(true) || a["drive"].as_bool() == Some(true) {
             continue;
@@ -874,6 +917,22 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
             continue;
         };
         let name = a["description"].as_str().unwrap_or("").to_owned();
+        let was = share_of(store, &sid)?;
+        if let Some(b) = &was
+            && b.read_only != read_only
+        {
+            // The owner changed our rights: said in the activity (writes in a read-only
+            // shared folder are refused locally from now on, EACCES).
+            tracing::info!(folder = %name, read_only, "shared folder: our rights changed");
+            store.log_activity(
+                if read_only {
+                    "share_read_only"
+                } else {
+                    "share_writable"
+                },
+                serde_json::json!({"name": name, "sharing_id": sid, "kind": "folder"}),
+            )?;
+        }
         store.upsert_share(&Share {
             sharing_id: sid,
             kind: "folder".into(),
@@ -885,16 +944,11 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
         })?;
         n += 1;
     }
-    let drives = client.get_json("/sharings/drives")?;
-    let listed: Vec<serde_json::Value> = drives["data"]
-        .as_array()
+    // Shared drives (what `GET /sharings/drives` lists: active, with a root folder).
+    let listed: Vec<serde_json::Value> = all
+        .iter()
+        .filter(|s| twake_core::sharings::keep(s, twake_core::sharings::Filter::Drives))
         .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|s| {
-            s["attributes"]["rules"][0]["values"][0].is_string()
-                && s["attributes"]["active"].as_bool() != Some(false)
-        })
         .collect();
     for s in &listed {
         seen.insert(s["id"].as_str().unwrap_or_default().to_owned());
@@ -965,6 +1019,28 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
             tracing::info!(drive = %name, local = %local, "another shared drive has this name: shown as");
         }
         store.ensure_drive_root(&sid, &root_id, &local)?;
+        // Read-only now (P35, seen in the sharings before any refusal): pending changes held
+        // as refused, one alert for the drive.
+        if before.get(&sid).is_some_and(|b| !b.read_only) && read_only {
+            let until = twake_core_now() + ops::REFUSED_RETRY_S;
+            let (k, first) = store.refuse_pending_of_drive(&sid, until)?;
+            tracing::warn!(drive = %name, held = k, "shared drive turned read-only");
+            store.log_activity(
+                "drive_read_only",
+                serde_json::json!({"drive": name, "sharing_id": sid, "held": k,
+                    "reason": "the owner made this shared drive read-only for you: your \
+                               changes stay on this device"}),
+            )?;
+            if first {
+                store.log_activity(
+                    "write_refused",
+                    serde_json::json!({"drive": name, "sharing_id": sid, "read_only": true,
+                        "path": null, "retry_in_s": ops::REFUSED_RETRY_S,
+                        "reason": "the shared drive is read-only now: changes kept on this \
+                                   device, tried again every 10 minutes"}),
+                )?;
+            }
+        }
         // Writable again (P35): the changes it refused are sent at once.
         if before.get(&sid).is_some_and(|b| b.read_only) && !read_only {
             let k = store.requeue_refused(Some(&sid))?;
@@ -998,29 +1074,7 @@ fn share_of(store: &Store, sid: &str) -> twake_core::Result<Option<Share>> {
     Ok(store.shares()?.into_iter().find(|s| s.sharing_id == sid))
 }
 
-/// Read-only flag of our membership (`members[i].read_only`, or no rule synchronized).
-fn member_read_only(a: &serde_json::Value, me: &str) -> Option<bool> {
-    let members = a["members"].as_array()?;
-    let mine = members.iter().find(|m| {
-        m["instance"]
-            .as_str()
-            .is_some_and(|i| i.trim_end_matches('/') == me)
-    })?;
-    let no_sync = a["rules"].as_array().is_some_and(|rules| {
-        !rules
-            .iter()
-            .any(|r| r["update"] == "sync" || r["add"] == "sync")
-    });
-    let drive = a["drive"].as_bool() == Some(true);
-    Some(mine["read_only"].as_bool().unwrap_or(false) || (no_sync && !drive))
-}
-
-fn owner_name(a: &serde_json::Value) -> Option<String> {
-    a["members"][0]["public_name"]
-        .as_str()
-        .or(a["members"][0]["name"].as_str())
-        .map(str::to_owned)
-}
+use twake_core::sharings::{member_read_only, owner_name};
 
 /// Directory of the recipient referencing sharing `sid` (`referenced_by`).
 fn shared_root_of(client: &Client, sid: &str) -> twake_core::Result<Option<String>> {

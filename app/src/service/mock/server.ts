@@ -7,7 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { lineDecoder } from '../transport';
 import { RPC_ERRORS } from '../contract';
-import type { ActivityEntry, CachedFile, Conflict, PendingOp, ServiceEvent, ServiceSettings, SyncStatus, TreeNode } from '../contract';
+import type { ActivityEntry, CachedFile, Conflict, DriveRefused, PendingOp, ServiceEvent, ServiceSettings, SyncStatus, TreeNode } from '../contract';
 import { SCENARIOS, TREE, buildScenario } from './scenarios';
 import type { FolderSeed, ScenarioName } from './scenarios';
 import { relevance } from '../../shared/launcher';
@@ -27,6 +27,8 @@ export class MockService {
   activity: ActivityEntry[] = [];
   ops: PendingOp[] = [];
   conflicts: Conflict[] = [];
+  /** Ops refused by a shared drive (state `refused`): their drive. */
+  refusedDrives: Record<number, { sharing_id: string; name: string; read_only: boolean }> = {};
   settings: ServiceSettings = { cache_limit_bytes: 10 * 1024 * MB, min_free_bytes: 5 * 1024 * MB, evict_after_days: 30, upload_limit_bps: null, download_limit_bps: null };
   root!: Node;
   cache: CachedFile[] = [];
@@ -53,6 +55,7 @@ export class MockService {
     this.settings.cache_limit_bytes = d.status.cache_limit_bytes;
     this.ops = d.ops;
     this.conflicts = d.conflicts;
+    this.refusedDrives = d.refusedDrives ?? {};
     this.nextActivityId = 1;
     // Stored oldest first; `activity` returns the most recent first.
     this.activity = [...d.activity].reverse().map(a => ({ ...a, id: this.nextActivityId++ }));
@@ -109,7 +112,22 @@ export class MockService {
   private emit(e: ServiceEvent) { this.subscribers.forEach(cb => cb(e)); }
   private snapshot(): SyncStatus {
     const failed = this.ops.filter(o => o.state === 'failed').length;
-    return { ...this.status, at: now(), pending_ops: this.ops.length - failed, conflicts: this.openConflicts().length, failed_ops: failed };
+    const refused = this.ops.filter(o => o.state === 'refused').length;
+    return { ...this.status, at: now(), pending_ops: this.ops.length - failed - refused, conflicts: this.openConflicts().length, failed_ops: failed,
+      refused_ops: refused, drives_refused: this.drivesRefused() };
+  }
+  /** Like twake-sync's `drives.refused`: one entry per drive with refused writes. */
+  private drivesRefused(): DriveRefused[] {
+    const by = new Map<string, DriveRefused>();
+    for (const o of this.ops.filter(x => x.state === 'refused')) {
+      const d = this.refusedDrives[o.id];
+      if (!d) continue;
+      const e = by.get(d.sharing_id) ?? { ...d, ops: 0, items: [], next_retry: o.not_before ?? null };
+      e.ops++;
+      if (o.item_path && !e.items.includes(o.item_path)) e.items.push(o.item_path);
+      by.set(d.sharing_id, e);
+    }
+    return [...by.values()];
   }
   private pushStatus() { this.emit({ type: 'status', status: this.snapshot() }); }
   private openConflicts() { return this.conflicts.filter(c => c.state === 'open'); }
@@ -133,7 +151,7 @@ export class MockService {
         return [...this.activity].reverse().slice(0, limit);
       }
       // Like twake-sync: the pending ops; with `all`, also the ones set aside (refused for good: `failed`).
-      case 'ops.list': return p.all ? this.ops : this.ops.filter(o => o.state !== 'failed');
+      case 'ops.list': return p.all ? this.ops : this.ops.filter(o => o.state !== 'failed' && o.state !== 'refused');
       case 'ops.retry': {
         const ids = this.ops.filter(o => o.state === 'failed' && (p.id === undefined || o.id === p.id)).map(o => o.id);
         // The mock server accepts them this time: sent at once.
@@ -156,6 +174,23 @@ export class MockService {
         this.addActivity('sync_reverted', { path: o.item_path ?? '', kind: o.kind, recovered_path: recovered });
         this.pushStatus();
         return { reverted: o.id, kind: o.kind, recovered_path: recovered };
+      }
+      case 'drives.refused': return this.drivesRefused();
+      case 'drives.refused.send': case 'drives.refused.cancel': {
+        if (typeof p.sharing_id !== 'string') throw new Fail(RPC_ERRORS.INVALID_PARAMS, 'expected "sharing_id"');
+        const mine = this.ops.filter(o => o.state === 'refused' && this.refusedDrives[o.id]?.sharing_id === p.sharing_id);
+        const drive = mine.length ? this.refusedDrives[mine[0].id].name : '';
+        this.ops = this.ops.filter(o => !mine.includes(o));
+        if (method === 'drives.refused.send') {
+          // The mock drive accepts them this time (writable again).
+          for (const o of mine) this.addActivity(o.kind === 'mkdir' ? 'created' : 'uploaded', { path: o.item_path ?? '' });
+          this.pushStatus();
+          return { retried: mine.length };
+        }
+        const recovered = mine.filter(o => o.kind === 'upload').length;
+        this.addActivity('refused_cancelled', { drive, sharing_id: p.sharing_id, changes: mine.length, recovered });
+        this.pushStatus();
+        return { cancelled: mine.length, recovered };
       }
       case 'conflicts.list': return p.all ? this.conflicts : this.openConflicts();
       case 'conflicts.resolve': {

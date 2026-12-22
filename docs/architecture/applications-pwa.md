@@ -1,6 +1,6 @@
 # Twake Desktop NG — applications Twake en mode PWA, dont Drive hors ligne
 
-_Version 0.3, 2026-12-16 (Windows vérifié le 2026-12-16, § 9 ter ; troisième étape, § 9 quinquies). Statut : **accepté** (ADR 018) ; étapes 1 à 3 du lot 8 réalisées (§ 9 ter, § 9 quater, § 9 quinquies). Complète le dossier
+_Version 0.4, 2026-12-22 (Windows vérifié le 2026-12-16, § 9 ter ; troisième étape, § 9 quinquies ; Accueil hors ligne et déconnexion, § 9 sexies). Statut : **accepté** (ADR 018) ; étapes 1 à 3 du lot 8 réalisées (§ 9 ter, § 9 quater, § 9 quinquies). Complète le dossier
 d'architecture (`architecture.md` § 8 et § 9.1) pour le § 5 du cahier des charges. ADR associé : 018._
 
 **Exigence** : toutes les applications Twake s'ouvrent dans des fenêtres de type « PWA » (une fenêtre par
@@ -24,6 +24,7 @@ hypothèse que le prototype doit confirmer.
 | Lanceur | Liste des applications installées (`GET /apps/`, déjà autorisé au jeton de l'appareil), icônes mises en cache ; épinglage dans l'OS (raccourci Windows, `.desktop` Linux, Dock macOS à vérifier). |
 | Drive hors ligne | **Option C : la fenêtre Drive charge l'application web Twake Drive inchangée, et Twake Desktop NG intercepte ses requêtes (`protocol.handle('https')` sur sa partition)** : en ligne, tout passe au serveur ; hors ligne, les réponses viennent du service de synchronisation (SQLite, cache de contenu) et d'un cache des dernières réponses. **Vérifié en Electron 45, sans aucun réseau : Drive inchangé affiche son arborescence à partir de réponses locales.** |
 | Écritures hors ligne dans Drive | Traduites en opérations sur le **montage** (créer, renommer, déplacer, mettre à la corbeille, envoyer) : elles entrent dans la même file d'attente que l'Explorateur, et c'est le service qui les envoie (même principe que l'ADR 016 : un seul envoyeur). Deuxième étape du lot 8, après la lecture seule. |
+| Accueil (2026-12-22, P37) | L'application **home** de l'espace est l'**Accueil** de Twake Desktop NG (« Ouvrir Twake », activation de l'application) ; **hors ligne en lecture seule** : dernières réponses vues en ligne resservies, écritures refusées « disponible au retour du réseau » (§ 9 sexies). |
 | Autres applications | En ligne seulement en v1 ; hors ligne, page « Cette application a besoin du réseau » et rechargement automatique au retour du réseau. |
 | Sécurité | Aucun port TCP : l'interception se fait dans le processus principal, qui parle au service par le socket local existant (mode 600). Réponses locales servies seulement aux origines des applications de l'espace, et seulement pour les doctypes que leur manifeste autorise. |
 
@@ -764,7 +765,7 @@ qu'il donne les mêmes champs (voir « Pour `twake-vfs` »).
 | Point | Réalisation |
 |---|---|
 | Récents, Favoris, `referenced_by` | Le service garde désormais, depuis le flux des changements, `cozyMetadata.favorite` et `referenced_by` (champs ajoutés à `fields` ; table creuse `file_meta`, schéma v4, voir `core/README.md`). Nouvelle méthode **`files.query {view: recent \| favorites \| referenced, limit, offset, ref_type}`** ; `tree.list` et `item.info` donnent aussi `favorite` et `referenced_by`. La fenêtre reconnaît la vue d'un `_find` sans `dir_id` (`viewOfQuery` : champ `cozyMetadata.favorite` → favoris, `referenced_by` → références, tri ou filtre `updated_at` sur des fichiers → récents), demande les candidats au service (récents : `skip + limit + 1`, dans l'ordre de la requête ; favoris et références : tous, au plus 1 000) puis applique la requête elle-même (filtres, tri, page) avec le même sous-ensemble de Mango. Les documents servis portent le favori et les références du service (plus frais que la dernière réponse en ligne). Sans réponse du service (non connecté, ou service sans `files.query`) : dernière réponse en ligne, sinon liste vide, comme avant. |
-| Partages | La liste des partages (`/sharings/doctype/io.cozy.files` : membres, règles, propriétaire) reste la **copie gardée en ligne** (préchargée, voir ligne suivante) ; les éléments partagés viennent du service (`_all_docs` → `item.info`, avec `referenced_by`). Pas de liste de partages fabriquée hors ligne : le service ne connaît ni les membres ni les droits des partages dont l'utilisateur est propriétaire. |
+| Partages | _(Remplacé le 2026-12-22 : la liste vient désormais des partages gardés par le service, voir « Partages gardés par le service (P6 b) » ci-dessous.)_ La liste des partages (`/sharings/doctype/io.cozy.files` : membres, règles, propriétaire) reste la **copie gardée en ligne** (préchargée, voir ligne suivante) ; les éléments partagés viennent du service (`_all_docs` → `item.info`, avec `referenced_by`). Pas de liste de partages fabriquée hors ligne : le service ne connaît ni les membres ni les droits des partages dont l'utilisateur est propriétaire. |
 | Premier démarrage hors ligne | **Préchargement en arrière-plan** (`prefetch.ts`, `AppWindows.prefetchDrive`), en ligne : 20 s après le démarrage, 5 s après la connexion de l'assistant, 30 s après un retour du réseau, toutes les 6 h. 1) `GET /apps/drive` (jeton de l'appareil, portée `io.cozy.apps:GET` déjà demandée) donne la version ; si elle est celle notée dans `apps-cache/drive/prefetch.json`, rien d'autre (une requête, environ 30 ms). 2) Sinon, le **paquet** de cette version : `GET /apps/drive/download/<version>` → redirection vers l'archive du registre (adresse publique, aucun jeton envoyé là), lue en mémoire (au plus 64 Mo compressés), décompressée ; seuls les fichiers servis par l'hôte de Drive et chargés par la page sont gardés (`static/`, `assets/`, `favicons/` ; pas les modèles de page, services, licences, cartes de sources), au plus 64 Mo, scripts et styles d'abord. Drive 1.114 : 268 fichiers, 28 Mo (tous les morceaux du bundler, lecteur PDF, `pdfium.wasm`, polices). 3) Si la page n'est pas gardée ou si la version a changé (et que la fenêtre Drive n'est pas ouverte) : une **visite cachée** de Drive (fenêtre invisible de la même partition, donc même session web et même interception) charge la page rendue par la plateforme et ses premières réponses, puis Récents, Partages, Favoris et la racine. 4) Les fichiers de l'ancienne version sont retirés une fois la nouvelle page gardée (pas avant : l'ancienne page en a encore besoin). Les fichiers du paquet sont servis même quand la page les demande avec une chaîne de version (`?2cc21b99…` sur les styles). |
 | Téléchargements, aperçus | Contenus **en flux** depuis le montage (`fileSource` : `fs.createReadStream`, jamais lus entiers en mémoire), avec **`Range`** (une plage `bytes=a-b`, `a-`, `-n` → 206 et `Content-Range` ; plage impossible → 416 ; plusieurs plages → contenu entier) et `HEAD`. En ligne, l'interception ne copie plus les contenus de fichiers (`/files/download…`, réponses non JSON sous `/files/`) : ils passent au navigateur sans être gardés en mémoire. |
 | Imports hors ligne (H.2) | Le corps de `POST /files/:dir?Type=file` et `PUT /files/:id` est lu **en flux** et écrit dans le dossier Twake Drive (taille et md5 calculés au passage) : plus de copie entière dans la fenêtre, **plus de limite de taille**. Un fichier nouveau dont le corps est plus court que `Content-Length` (page fermée pendant l'envoi) est supprimé, jamais laissé à moitié écrit. Limite d'Electron constatée : un corps fait d'un *Blob en mémoire* (fabriqué par la page) est d'abord chargé entier par Electron (`protocol.handle`) ; un **fichier de l'ordinateur** (sélecteur « Importer », glisser-déposer) arrive bien en flux (mesuré ci-dessous). |
@@ -809,7 +810,7 @@ copies sans chaîne de version, retrait d'une ancienne version. Rust : `views::t
   dans la page viennent du service.
 - Partages : liste des partages = copie gardée (au plus aussi vieille que le dernier préchargement ou la dernière
   visite en ligne) ; un partage reçu depuis n'apparaît pas hors ligne (ses éléments sont pourtant dans le dossier
-  Twake Drive).
+  Twake Drive). _Levé le 2026-12-22 (P6 b) : voir ci-dessous._
 - Recherche, drives partagés (`/sharings/drives/:id/…`), dossiers Nextcloud : comme avant (copie, sinon vide).
 - Préchargement : il faut une session web (assistant fait depuis le lot 8) ; sans elle, les fichiers du paquet sont
   gardés mais pas la page, et Drive affiche « a besoin du réseau » au premier démarrage hors ligne. Le changement de
@@ -835,6 +836,100 @@ les fichiers par date) ; relecture des flux après migration v4 sur une vraie ba
 3. **Vignettes** des PDF et vidéos hors ligne : laissées à l'icône du type (sauf celles vues en ligne) ? Proposé : oui.
 4. **Migration v4 du service** : relecture complète des flux une fois à la mise à jour (quelques minutes pour
    100 000 éléments, synchronisation normale pendant ce temps) : acceptable ?
+
+## 9 sexies. Accueil = application home, hors ligne en lecture seule (P37) ; déconnexion (P47) (2026-12-22)
+
+Décisions de Ben (point d'étape § 3, § 4, § 6) : reprendre la home web fournie par la plateforme comme accueil,
+utilisable hors ligne en lecture seule par la même interception que Drive ; « Déconnecter cet appareil » doit aussi
+fermer la session web côté serveur, sans changement de la plateforme.
+
+### Accueil (code : `app/src/apps/app-offline.ts`, `windows.ts` (`KEPT_APPS`), `app/src/main/main.ts` (`openHome`))
+
+- **Ouverture** : la fenêtre « Accueil » est la fenêtre de l'application `home` (même fenêtre que depuis le lanceur
+  d'applications, même partition, ouverte connectée par un code de session, ADR 025). Elle s'ouvre par **« Ouvrir
+  Twake »** (menu de l'icône, ajouté avant « Ouvrir Twake Desktop », sans rien déplacer) et par l'**activation** de
+  l'application : relance sans argument (liste des applications, raccourci), démarrage par l'utilisateur (pas
+  l'entrée de démarrage de session `--hidden`), clic sur l'icône du Dock (macOS). La fenêtre principale (état de la
+  synchronisation, activité, préférences) reste dans le menu de l'icône (« Ouvrir Twake Desktop ») et dans le menu
+  Fenêtre › Twake Desktop NG de chaque fenêtre d'application. Sans compte : l'assistant.
+- **Copies gardées en ligne** (`<userData>/apps-cache/home/`, mode 700, une copie par espace) : la page et les
+  fichiers de l'application (toutes les routes sans extension partagent la page `/`), et les **lectures** qu'elle fait
+  à l'espace (GET, et POST qui ne font que lire : `_find`, `_all_docs`… ; clé = méthode, adresse, corps). Jamais :
+  `/auth`, `/realtime`, `/oidc`, `/apps/:slug/open`, `/konnectors/:slug/open`, téléchargements de fichiers, réponses
+  autres que 200. Le **jeton d'application** est retiré des pages (`data-cozy`, comme pour Drive) et de toute réponse
+  JSON qui en contiendrait un (`"token": "…"` → `offline`). Vérifié : aucun fichier gardé ne contient le jeton de la
+  page (`bin/e2e apps`, `ONLY=home`).
+- **Hors ligne** (même détection que Drive : état `offline` du service ou requête échouée) : les lectures sont
+  servies par ces copies ; une lecture jamais vue en ligne reçoit une réponse vide pour l'API `/data` (« rien
+  encore ») ou un 503 ; **chaque écriture** (installer une application, lancer un connecteur, changer un réglage,
+  supprimer…) reçoit un 503 « Hors ligne : action disponible au retour du réseau. » et le bandeau de Twake Desktop NG
+  affiche « Hors ligne : cette action sera disponible au retour du réseau. » (8 s). Rien n'est mis en file ni envoyé
+  plus tard. Bandeau permanent : « Hors ligne : Accueil affiche les dernières informations vues en ligne, en lecture
+  seule. Il se mettra à jour au retour du réseau. » `navigator.onLine` est forcé à vrai dans la page (même petit
+  préchargement que Drive, rien d'exposé). Les tuiles des applications ouvrent leurs fenêtres comme en ligne (Drive
+  fonctionne hors ligne, les autres affichent « a besoin du réseau »).
+- **Jamais ouvert en ligne** sur l'ordinateur : page « Accueil a besoin du réseau » (avec « Ouvrir Twake Drive »).
+  Pas de préchargement en arrière-plan comme pour Drive : l'Accueil est vu en ligne à chaque ouverture ordinaire.
+- **Retour du réseau** : comme Drive, bandeau « Connexion rétablie : Accueil se met à jour… », rechargement
+  automatique (nouveau jeton, état du serveur), puis « Accueil est à jour ».
+
+Mesures (`bin/e2e apps`, `ONLY=home`, instance `alice`, home de la stack de test, vraie coupure réseau) : 34 à 44 réponses
+gardées, 8,0 Mo (dont les polices et le script de l'application) ; hors ligne, rechargement : 26 réponses locales,
+2 non disponibles (`POST /files/downloads` et `GET /files/metadata` : probablement le fond d'écran personnalisé, absent sur alice [à vérifier],
+donc pas de réponse 200 en ligne à garder) ; même affichage qu'en ligne (nom, applications Drive, Notes, Settings, Store,
+« Ajouter ») ; démarrage de l'application hors ligne : l'Accueil s'ouvre depuis les copies. Captures
+`app/screenshots/12-apps-16` à `19`.
+
+**Limites** : les informations sont celles de la dernière ouverture en ligne (une application installée depuis un
+autre appareil n'apparaît qu'au retour du réseau) ; les actualités, connecteurs ou réglages jamais affichés en ligne
+sont vides hors ligne ; les WebSockets (temps réel) ne sont pas servis hors ligne (la page n'en a pas besoin pour
+s'afficher) ; vérifié avec la home de la stack de test (Twake Workplace), pas avec celle de twake.app.
+
+### Déconnexion : fin de la session web sur le serveur (P47)
+
+cozy-stack n'accepte `DELETE /auth/login` qu'avec le **jeton d'application** d'une page Twake (`AllowLogout` =
+`HasWebAppToken`, « The user can logout only from client-side apps », `web/auth/auth.go`) : la requête faite
+jusqu'ici par le processus principal avec le seul cookie recevait un 401, la session restait dans la liste des
+connexions du compte. Désormais (`AppWindows.endWebSession`) :
+1. s'il n'y a pas de cookie de session dans la partition : rien à faire (`no session`) ; hors ligne : `skipped` ;
+2. une page Twake chargée dans la partition est choisie : une fenêtre d'application ouverte (servie en ligne), sinon
+   une **fenêtre cachée de l'Accueil** (même partition ; une redirection vers la page de connexion est bloquée :
+   session déjà finie, et aucun code de session n'est utilisé) ;
+3. dans cette page, dans un **monde isolé** (rien d'exposé à la page, la page ne voit rien), le jeton est lu dans
+   `data-cozy` (ou `data-cozy-token` des applications plus anciennes), puis `fetch(DELETE /auth/login,
+   Authorization: Bearer <jeton>, credentials: include)` part de la page : le jeton ne quitte pas la page, n'est pas
+   journalisé (journal `apps-signout` : `ended`, `no session`, `HTTP <code>`, `timeout`) ;
+4. puis, comme avant, fenêtres fermées, partition et copies effacées.
+
+Vérifié (`bin/e2e apps`, `ONLY=logout`, alice) : session ouverte par un code dans la partition, identifiant lu par
+`GET /settings/sessions/current`, présent dans `GET /settings/sessions` ; aucune fenêtre ouverte ; « Déconnecter cet
+appareil » → `ended` en 0,6 s, la session a disparu de la liste (54 → 53), partition vide, aucun jeton dans les
+journaux. La suite `wizard` de `bin/e2e app` le vérifie aussi pour la session de la page de connexion de l'assistant
+(instance `ui`).
+
+### Partages gardés par le service (P6 b, 2026-12-22)
+
+Décision de Ben (point d'étape P6, réponse b) : le service garde aussi les **fiches de partage**
+(`io.cozy.sharings` : qui partage quoi avec qui, avec quels droits), pour que « Partagés avec moi / par moi » soient
+justes hors ligne, membres et droits compris.
+
+| Point | Réalisation |
+|---|---|
+| Lecture | Le doctype `io.cozy.sharings` est **réservé** par cozy-stack : l'API de données le refuse (`/data/io.cozy.sharings/_changes`, `_all_docs`, `/:id` → 403 « reserved doctype », quel que soit le jeton ; vérifié sur la stack). La route `GET /sharings/doctype/io.cozy.files?shared_docs=false` (celle de Drive) donne tous les partages de fichiers et de drives, des deux côtés, avec membres, règles et droits ; elle ne demande que la lecture de `io.cozy.files`. Le service la lit au démarrage, toutes les minutes, au retour du réseau et **dès qu'un événement temps réel `io.cozy.sharings`** arrive (droits changés, nouveau partage, retrait) ; il compare les révisions (`meta.rev`) et n'écrit que ce qui a changé. |
+| Composant | **Miroir générique** de doctypes dans `twake-core` (`mirror.rs` : doctype, source, sélecteur ; table `mirror_docs`, état `mirror_state`, schéma v7). Deux sources : flux des changements de l'API de données avec position gardée (les doctypes lisibles par `/data`, pour la suite : `todo.md` « Applications Twake en local ») et routes de liste comparées par révision (les doctypes réservés comme les partages). Voir `core/README.md` « Miroir de doctypes ». |
+| API du service | `sharings.list {filter: all \| by_me \| with_me \| drives}` (objets JSON:API tels que le serveur les liste, `synced_at`, `status`), `sharings.get {id}`, `mirror.status`. |
+| Fenêtre Drive hors ligne | `GET /sharings/doctype/io.cozy.files` (sans les documents partagés, comme Drive la demande), `GET /sharings/drives` et `GET /sharings/:id` sont servis depuis le service (`drive-offline.ts`, journal `drive-offline-sharings`) ; les éléments partagés viennent comme avant de `item.info` (avec `referenced_by`), donc les badges de partage des éléments suivent. Le service ne sait pas répondre (jamais lu, ou service sans ces méthodes : `twake-vfs`) : la copie gardée en ligne, comme avant. Avec `shared_docs=true` (pas demandé par Drive 1.114), la copie gardée passe d'abord (le service ne garde pas la liste des documents partagés). |
+| Synchro (P35) | La découverte des partages lit le miroir : une requête au lieu de deux (`/sharings/drives` n'est plus appelé). Un drive qui passe en **lecture seule** est vu sans attendre un refus d'écriture : nouvelles écritures refusées dans le dossier Twake Drive (`EACCES`), modifications en attente retenues (état `refused`, « Envoyer maintenant / Annuler ») sans requête vouée au 403. |
+| Comptes antérieurs à l'ADR 025 | Jeton de portée réduite (`io.cozy.files`…) : la liste reste lisible ; seul l'abonnement temps réel aux partages est refusé par la stack, il est abandonné sans couper celui des fichiers ; les partages sont relus toutes les minutes. |
+
+Vérifié : `bin/e2e apps` (scénario `views`) : un dossier partagé par alice **après** la visite en ligne apparaît dans
+« Par moi » hors ligne (avant : absent jusqu'au retour du réseau) ; « Avec moi » identique à l'affichage en ligne.
+Tests unitaires `apps.test.ts` (routes de partage servies par le service, repli sur la copie gardée), Rust
+`mirror::tests`, `sharings::tests`. Contre la stack (instances `edge`/`edge2`) : EDGE-SD-09, EDGE-SD-10.
+
+Limites : un partage reçu **pendant** la coupure n'apparaît qu'au retour du réseau (le service ne peut pas le lire) ;
+liens de partage publics (`/permissions/doctype/io.cozy.files/shared-by-link`) : copie gardée en ligne, comme avant ;
+`twake-vfs` (Windows) : à ajouter (voir `core/README.md`).
 
 ## 10. Questions pour Ben
 
