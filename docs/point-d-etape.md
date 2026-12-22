@@ -322,3 +322,18 @@ drive, notre version dans « Récupérés » (ta décision P35).
 | P49 | Un drive injoignable alors que tout le reste est synchronisé : état « avertissement » (orange) plutôt qu'« erreur » (rouge) | oui | |
 | P50 | Drives imbriqués (un drive à l'intérieur d'un autre) : une seule représentation, à l'intérieur du drive englobant (comme cozy-desktop), plutôt que deux | une seule | |
 | P51 | Dossiers créés et renommages faits hors ligne dans un drive retiré ensuite : les contenus vont déjà dans « Récupérés » ; le dire aussi dans l'activité | oui | |
+
+## 8. Tests fiabilisés, mesures Windows (2026-12-22), une décision
+
+Fait : les quatre tests instables ont chacun une cause trouvée et corrigée (dont **un vrai bug du service sous Linux** :
+un fichier écrit puis relu aussitôt après sa fermeture pouvait paraître vide ; corrigé et testé) ; suppressions sous
+Windows prises en compte en 0,5 s au lieu de 3,6 s ; trousseau de la VM Ubuntu sans mot de passe (P13).
+
+Mesures Windows sur l'espace de 100 000 éléments : **seuils non tenus** — 1 000 changements en 70 s (seuil 30 s),
+changement du serveur visible en 20 s environ (seuil 2 s). Linux tient les seuils (22 s et 0,4 s). Cause trouvée : à
+chaque cycle, le service Windows reparcourt tout le dossier synchronisé (environ 20 s à cette taille), même quand
+seul le serveur a changé.
+
+| # | Question | Recommandation | Réponse |
+|---|---|---|---|
+| P52 | Revoir le moteur du service Windows : ne parcourir que les dossiers signalés par les notifications du système, reconnaître les fichiers par leur identifiant NTFS au lieu de les ouvrir un par un (changement de fond du moteur Windows) | oui, prochain chantier Windows | |
