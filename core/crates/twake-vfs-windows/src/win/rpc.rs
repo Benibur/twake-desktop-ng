@@ -17,6 +17,10 @@
 //!   open in the local editor; a lease renewed by calling `edit.begin` again, dropped when the
 //!   connection that took it closes), `cache.keep_fresh {…, duration_s}` (new server versions
 //!   of a recently edited document are hydrated at once).
+//! - refused changes: `ops.retry {id?}` and `failed_ops` in the status as in `twake-sync`;
+//!   no `ops.revert` (-32601): undoing a local change here also means changing the files on
+//!   disk (placeholders, names, contents), which the engine would otherwise see as new local
+//!   changes; `ops.list` items say `revertible: false`.
 
 use super::cf;
 use super::engine::{Shared, Wake};
@@ -191,6 +195,8 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
         // "Conflit" state in Explorer.
         let open = store.conflicts(true).map(|c| c.len()).unwrap_or(0);
         o.insert("conflicts".into(), json!(open));
+        // Among them, ops refused for good (`failed`, `sync_error` in the activity): `ops.retry`.
+        o.insert("failed_ops".into(), json!(store.failed_ops().unwrap_or(0)));
         o.insert("edit_locks".into(), json!(shared.edit_locks.len()));
         o.insert("paused".into(), json!(paused));
         let offline = shared.offline_since.load(Ordering::Relaxed) != 0;
@@ -587,9 +593,18 @@ fn dispatch(
                 };
                 let mut o = serde_json::to_value(&op).unwrap_or_default();
                 o["item_path"] = json!(path);
+                o["revertible"] = json!(false); // no `ops.revert` on Windows (module doc)
                 v.push(o);
             }
             json!(v)
+        }
+        // Changes refused for good: sent again, all of them or the one `id`.
+        "ops.retry" => {
+            let n = store.retry_failed_ops(params["id"].as_i64())?;
+            if n > 0 {
+                shared.wake(Wake::Api);
+            }
+            json!({"retried": n})
         }
         "conflicts.list" => {
             let all = params["all"].as_bool().unwrap_or(false);

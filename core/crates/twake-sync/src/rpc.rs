@@ -2,9 +2,10 @@
 //! 600, one JSON object per line), for the Electron UI and the CLI. Documented in
 //! `core/README.md` (« API locale du service »).
 //!
-//! Methods: `status`, `activity`, `ops.list`, `ops.retry`, `conflicts.list`, `conflicts.resolve`, `pin`,
-//! `unpin`, `pause`, `resume`, `settings.get`, `settings.set`, `subscribe` (then the server
-//! pushes `event` notifications: `{"type": "activity", ...}` and `{"type": "status", ...}`).
+//! Methods: `status`, `activity`, `ops.list`, `ops.retry`, `ops.revert`, `conflicts.list`,
+//! `conflicts.resolve`, `pin`, `unpin`, `pause`, `resume`, `settings.get`, `settings.set`,
+//! `subscribe` (then the server pushes `event` notifications: `{"type": "activity", ...}` and
+//! `{"type": "status", ...}`).
 //!
 //! For the office editor (ADR 016): `item.info {path | local_path | id}` (server id, revision,
 //! state: what the extended attributes give, without `getfattr`), `edit.begin {id, lease_s}`
@@ -541,6 +542,8 @@ fn dispatch(
                 };
                 let mut o = serde_json::to_value(&op).unwrap_or_default();
                 o["item_path"] = json!(path);
+                // `ops.revert` possible (failed ops of a known kind, see twake_core::revert).
+                o["revertible"] = json!(twake_core::revert::revert_blocker(store, &op)?.is_none());
                 // Byte progress of the upload being sent (streamed body).
                 if op.kind == "upload"
                     && let Some((done, _)) = twake_core::transfer::transfers().progress_of(op.ino)
@@ -559,6 +562,19 @@ fn dispatch(
                 shared.wake(Wake::Api);
             }
             json!({"retried": n})
+        }
+        // A refused change undone instead: the item goes back to the server state, local
+        // content that would be lost is uploaded into « Récupérés » (see twake_core::revert).
+        "ops.revert" => {
+            let id = params["id"]
+                .as_i64()
+                .ok_or_else(|| err(-32602, "expected \"id\""))?;
+            let r = twake_core::revert::revert_op(store, id)?;
+            if !r.gone.is_empty() {
+                shared.kernel.invalidate(store, &r.gone);
+            }
+            shared.wake(Wake::Api);
+            json!({"reverted": r.id, "recovered_path": r.recovered_path, "kind": r.kind})
         }
         "conflicts.list" => conflicts_list(store, params["all"].as_bool().unwrap_or(false))?,
         "conflicts.resolve" => {

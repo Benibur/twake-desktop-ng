@@ -1637,6 +1637,51 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// `ops.revert`: a creation refused for good (403, read-only) is undone instead of
+    /// retried: the file leaves its folder for « Récupérés » with its content, created there
+    /// by the next run (the refused op is gone, nothing is lost).
+    #[test]
+    fn refused_creation_reverted_into_recovered() {
+        let refuse = Arc::new(Mutex::new(true));
+        let refuse2 = refuse.clone();
+        let (base, log) = testserver::start(Arc::new(move |req| {
+            if *refuse2.lock().unwrap() {
+                return (403, br#"{"errors":[{"status":"403"}]}"#.to_vec());
+            }
+            if req.target.contains("Type=directory") {
+                return (
+                    201,
+                    br#"{"data":{"type":"io.cozy.files","id":"rec","attributes":{"type":"directory","name":"R","dir_id":"io.cozy.files.root-dir"},"meta":{"rev":"1-r"}}}"#.to_vec(),
+                );
+            }
+            (
+                201,
+                file_json("srv", "1-s", "n.txt", 5, &md5_base64(b"hello")),
+            )
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-revert-{}", std::process::id()));
+        let (ino, p) = new_local_file(&mut s, &dir);
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().failed, 1);
+        let id = s.ops(false).unwrap()[0].id;
+        let r = crate::revert::revert_op(&mut s, id).unwrap();
+        let rp = r.recovered_path.unwrap();
+        assert!(rp.starts_with("/Récupérés/n (récupéré "), "{rp}");
+        assert_eq!(s.resolve(&rp).unwrap().unwrap().ino, ino);
+        assert_eq!(s.failed_ops().unwrap(), 0);
+        *refuse.lock().unwrap() = false;
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.done, st.failed), (2, 0), "{st:?}");
+        // (This fake server answers other names: renames follow, not the point here.)
+        let left = s.ops(false).unwrap();
+        assert!(left.iter().all(|o| o.kind == "move"), "{left:?}");
+        let reqs = log.lock().unwrap().join("\n");
+        assert!(reqs.contains("Type=directory"), "Récupérés created: {reqs}");
+        let _ = p;
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     /// Server of the move tests: items `id -> (dir, name, rev)`; PATCH answers 412 on a stale
     /// If-Match and 409 when the name is taken.
     type Items = Arc<Mutex<std::collections::HashMap<String, (String, String, u32)>>>;
