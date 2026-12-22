@@ -1246,3 +1246,47 @@ Décisions de Ben du point d'étape (§ 3 et § 4 P37, § 5 P41-P43, § 6 P47). 
   `core/README.md` « Miroir de doctypes »). Sans eux, la fenêtre Drive garde la dernière liste vue en ligne.
 - Limites : un partage reçu pendant la coupure n'apparaît qu'au retour du réseau ; la liste des documents partagés
   (`shared_docs=true`) et les liens publics ne sont pas gardés par le service.
+
+## 2026-12-22 — Moteur Windows revu pour les grands arbres (P52), « Annuler la modification » sous Windows (P46), surveillance du service
+
+- **P52** (`core/crates/twake-vfs-windows`) : le moteur ne parcourt plus tout le dossier Cloud Files à chaque cycle.
+  Il ne regarde que les chemins signalés par `ReadDirectoryChangesW` (tampon 1 Mio ; un dossier apparu ou déplacé est
+  parcouru avec son contenu) ; le parcours complet reste au démarrage, après un débordement du tampon et toutes les
+  30 min. Ce parcours liste chaque dossier en un appel (identifiants NTFS, dates, tailles) et n'ouvre une entrée que si
+  son **empreinte** (identifiant NTFS, création, écriture, taille ; nouvelles colonnes `stamp`, `fid` de `vfs.db`)
+  diffère de celle relevée quand elle était synchronisée. Un réveil par le serveur ne regarde plus le disque ; le moteur
+  relève l'empreinte de ce qu'il écrit. Les changements distants sont appliqués de façon incrémentale (`local_seq`
+  de `twake.db` > `applied_seq` gardé dans `vfs.db`), tout l'arbre au premier lancement, après resynchronisation ou
+  résolution de conflit, au-delà de 3 000 nœuds et avec le parcours périodique. Avant une mise à la corbeille,
+  l'identifiant NTFS de l'élément disparu est cherché (`OpenFileById`) : encore dans le dossier, c'est un déplacement.
+  Un dossier illisible n'est plus pris pour vidé (avant : tout son contenu serait parti à la corbeille). Aucune
+  modification de `twake-core`.
+- Mesures sur `large` (115 500 éléments, VM, `tests/perf/windows.sh`) : (a) 52 → **39,6 s**, (b) **4,0 s** (l'ancienne
+  mesure de 0,7 s lisait le `status.json` du lancement précédent : script corrigé), (c) 69,9 → **22,9 s** (arbre local
+  identique au serveur), (d) 19,6 → **0,34 s** ; suppression locale 25 → 0,63 s. Tous les seuils tenus.
+  `mesures-performances.md` § « Windows : moteur revu ».
+- Trouvé en mesurant : déplacements et suppressions de dossiers par le serveur qui relisaient toute la table de
+  `vfs.db` (16 s sur (c)) → index ; compte des éléments (0,5 s) au plus toutes les 30 s ; **bug** : un fichier mis à la
+  corbeille sur le serveur juste après un renommage était gardé comme « modifié localement » puis renvoyé comme nouveau
+  fichier (l'antivirus le relisait : état « synchronisé » perdu un instant) → supprimé aussi quand son empreinte n'a pas
+  changé. `server_changes.py` évite les noms allongés par les passages précédents (refus 422 du serveur).
+- **P46** : `ops.revert` dans `twake-vfs` (même code que Linux, `twake_core::revert`), `revertible` dans `ops.list` ;
+  le moteur réécrit le disque (nom et place rendus, version locale abandonnée retirée puis fichier fantôme du serveur
+  reposé, éléments de « Récupérés » écrits depuis le contenu de leur envoi). Nouveau scénario `revert` de
+  `vm-windows.mjs` : renommage et création refusés (noms de 400 octets, acceptés par NTFS, refusés par le serveur)
+  → **15/15**. Pas provoqués dans la VM : refus d'une nouvelle version, d'une restauration.
+- **Service arrêté ~1 s après son lancement (P52 § 8)** : cause probable, non reproduite : `twake-vfs run` qui échoue au
+  démarrage (enregistrement de la racine pendant qu'une racine de 115 000 éléments se désinscrit encore, ou deuxième
+  instance) ; l'erreur n'allait que sur la sortie d'erreur, jetée par l'application. Maintenant écrite dans le journal
+  du service, et l'application **surveille** le service (toutes les 10 s : il répond, ou un `twake-vfs.exe` de
+  l'utilisateur tourne encore ; sinon relancé aussitôt, puis après 2 s, 4 s… 5 min au plus). Vérifié dans la VM :
+  service tué, relancé par l'application en 8,7 s.
+- Vérifié : `cargo fmt`, clippy `-D warnings` (Linux ; Windows GNU `twake-core` + `twake-vfs-windows` comme la CI),
+  `cargo test` Linux (111), tests unitaires Windows dans la VM (`twake-vfs` 6, `twake-core` 99) ; appli : `tsc`, Vitest
+  (dont 2 nouveaux sur la surveillance) ; `vm-windows.mjs` complet après fusion de `main` : **137 ok, 6 échecs**, tous
+  dans `crash` : la boîte « Récupérer » ne peut pas être cliquée (`SendWait` : accès refusé) parce que la session de
+  `tdesk` dans la VM est **déconnectée et verrouillée** (`query user` : « Déco », `LogonUI` actif) ; rien côté service
+  (le même scénario passait le 2026-12-17). À refaire après une reconnexion RDP à la session.
+- Limites : changements faits service arrêté = parcours complet du démarrage (pas de journal USN) ; première version
+  de `vfs.db` sans empreintes : premier parcours ≈ 20 s sur `large`, une fois ; un chemin court (8.3) signalé par le
+  système attend le parcours périodique.

@@ -45,7 +45,9 @@ python3 -I tests/windows/run_tests.py                # scénarios (environ 5 min
 Installé par l'installateur Windows (`resources\bin\twake-vfs.exe`, voir `docs/environnement/paquets-windows.md`) :
 - lancé par l'application puis, à chaque ouverture de session, par la clé Run de l'utilisateur :
   `conhost.exe --headless twake-vfs.exe --root "<Twake Drive>" --log-file <journal> run` ; une seule instance par
-  session (mutex nommé) ; compte lu dans le Gestionnaire d'identifiants (attendu 60 s au plus : `--wait-account`),
+  session (mutex nommé) ; tant que l'application tourne, elle le **surveille** (toutes les 10 s) et le relance s'il
+  n'y a plus de `twake-vfs.exe` de l'utilisateur (aussitôt, puis après 2 s, 4 s… 5 min au plus s'il s'arrête encore) ;
+  une erreur fatale de `run` est écrite dans le journal ; compte lu dans le Gestionnaire d'identifiants (attendu 60 s au plus : `--wait-account`),
   jamais de `token.json` ;
 - **API locale** : le contrat JSON-RPC de `twake-sync` (`core/README.md`) sur un tube nommé réservé à l'utilisateur
   (`src/win/pipe.rs`, `src/win/rpc.rs`), plus `item.info` ; `twake-vfs rpc status`,
@@ -67,7 +69,15 @@ Installé par l'installateur Windows (`resources\bin\twake-vfs.exe`, voir `docs/
   tous les cas (renommage, déplacement) ;
 - performances (2026-12-16, `tests/perf/windows.sh`, `docs/environnement/mesures-performances.md`) : `vfs.db` en
   `synchronous=NORMAL`, fichiers fantômes d'un dossier créés en un appel `CfCreatePlaceholders`, `tree.list` qui lit
-  les attributs des enfants en une énumération du dossier : synchro initiale de 114 715 éléments en 52 s ;
+  les attributs des enfants en une énumération du dossier : synchro initiale de 114 715 éléments en 52 s ; après la
+  refonte du moteur (2026-12-22, P52, voir « Conception ») : (a) 39,6 s, (b) redémarrage 4,0 s, (c) 1 000 changements
+  22,9 s, (d) changement du serveur sur le disque 0,34 s, sur l'instance `large` (115 000 éléments) ;
+- **« Annuler la modification »** (`ops.revert {id}`, P46, 2026-12-22) : comme `twake-sync` (`twake_core::revert` :
+  élément revenu à l'état du serveur, contenu local dans « Récupérés ») ; le moteur réécrit le disque à son application
+  suivante (fichier fantôme renommé/déplacé en retour ; version locale abandonnée = fichier retiré puis fichier fantôme
+  du serveur reposé ; éléments de « Récupérés » écrits depuis le contenu de leur envoi). `ops.list` dit `revertible`.
+  Vérifié dans la VM (renommage et création refusés : noms de 400 octets) ; nouvelle version et restauration refusées
+  non provoquées dans la VM ;
 - `twake-vfs account save | show [--secrets] | delete | refresh` : ce que lance l'application ;
 - pause (`pause`, `resume`) : les modifications locales restent en file, rien ne part ni n'arrive ;
 - la base refuse un autre espace Twake que le sien (`meta.instance`, comme `twake-sync`) ;
@@ -103,8 +113,25 @@ utilisable pour `run_tests.py` ; `bin/deploy-windows` le retire avant d'installe
   n'a pas pu poser sur le disque (nom interdit sous Windows) passerait pour « supprimé localement ». Elle est
   séparée de `twake.db` pour ne pas toucher au schéma de `twake-core`.
 - **Modifications locales** (ce sont de vrais fichiers NTFS, elles ne passent pas par le service) :
-  `ReadDirectoryChangesW` sur toute la racine sert de **signal** (regroupé 500 ms), puis un parcours compare
-  le disque à `vfs.db` :
+  `ReadDirectoryChangesW` sur toute la racine (tampon de 1 Mio) donne les **chemins changés** (regroupés 500 ms) ;
+  le moteur ne regarde **que ces entrées** (P52, 2026-12-22 ; avant : tout le dossier à chaque signal) :
+  - un nom notifié est lu seul (`FindFirstFileEx`, puis ouverture pour l'identité Cloud Files) ; plus de 16 noms
+    notifiés dans un même dossier : le dossier est listé une fois ; un dossier apparu ou déplacé est parcouru
+    avec son contenu (ses entrées ne sont pas notifiées) ; un dossier parent inconnu est regardé à sa place ;
+  - le **parcours complet** n'a lieu qu'au démarrage, après des notifications perdues (tampon débordé, surveillance
+    rouverte) et toutes les 30 min (filet de sécurité). Il liste chaque dossier en un appel
+    (`GetFileInformationByHandleEx(FileIdBothDirectoryInfo)` : noms, attributs, dates, tailles, **identifiants
+    NTFS**) et n'ouvre une entrée que si son **empreinte** (identifiant NTFS, date de création, date d'écriture,
+    taille ; colonnes `stamp`, `fid` de `vfs.db`) diffère de celle relevée quand elle était synchronisée à cet
+    endroit ;
+  - le moteur relève lui-même l'empreinte de ce qu'il écrit (fichiers fantômes créés, mis à jour, remis
+    « synchronisés ») : leurs notifications coûtent un regard sur ces entrées, jamais un parcours ;
+  - un réveil par le serveur seul (WebSocket, minuterie) ne regarde pas le disque ;
+  - un dossier illisible n'est jamais pris pour vidé (rien de ce qu'il contient ne part à la corbeille) ;
+  - l'API locale qui attend « ses propres écritures » (`item.info` `settle` ou d'un chemin tout juste créé)
+    signale elle-même le chemin au moteur.
+
+  Ce qu'un regard sur une entrée trouve, en comparant à `vfs.db` :
   - fichier fantôme trouvé à un autre chemin (son identité le désigne) ⇒ renommage/déplacement (`PATCH`) ;
   - fichier fantôme « non synchronisé » (Windows retire l'état dès qu'on écrit) ⇒ contenu modifié ⇒ envoi
     (`PUT` avec `Content-MD5` et `If-Match` = révision de base) ;
@@ -114,16 +141,23 @@ utilisable pour `run_tests.py` ; `bin/deploy-windows` le retire avant d'installe
     supprimé) ; un fichier fantôme renommé par-dessus un autre passe par `Store::replace_target` ;
   - fichier ou dossier ordinaire ailleurs ⇒ création (`POST`), puis conversion en fichier fantôme
     (`CfConvertToPlaceholder`) ;
-  - élément de la base absent **depuis plus de 3 s** ⇒ suppression ⇒ corbeille Twake (un dossier supprimé avec
-    son contenu = une seule mise à la corbeille). Le délai évite de prendre un enregistrement « atomique » en
-    cours pour une suppression.
+  - élément de la base absent **depuis plus de 3 s** (300 ms si le système l'a signalé supprimé) ⇒ suppression ⇒
+    corbeille Twake (un dossier supprimé avec son contenu = une seule mise à la corbeille). Le délai évite de
+    prendre un enregistrement « atomique » en cours pour une suppression. Avant de mettre à la corbeille, son
+    identifiant NTFS est cherché (`OpenFileById`) : encore dans le dossier sous un autre nom (notification perdue),
+    c'est un déplacement, regardé là ; dans la Corbeille de Windows ou introuvable, c'est une suppression.
   - Noms ignorés : `~$*`, `.~lock.*`, `*.tmp`, `*~`, `desktop.ini`, `Thumbs.db`, `.DS_Store`. Fichier écrit il
     y a moins d'1 s : repris au parcours suivant (copie en cours).
   - Une fois l'opération confirmée par le serveur, le fichier est remis « synchronisé » (`CfSetInSyncState`),
     après vérification que son contenu n'a pas encore changé.
   - Choix : l'identité du fichier fantôme remplace l'identifiant de fichier NTFS prévu au § 4.3 (même
     propriété — conservée par un renommage —, mais lue directement, sans table de correspondance).
-- **Modifications distantes** (après chaque `pull`) : l'arbre SQLite est comparé à `vfs.db` : création de
+- **Modifications distantes** (après chaque `pull`) : seuls les nœuds de `twake.db` écrits depuis la dernière
+  application (`local_seq` > `applied_seq`, gardé dans `vfs.db`), les lignes supprimées par le flux et les nœuds à
+  reprendre (création, déplacement ou mise à jour qui a échoué) sont comparés à `vfs.db` ; un dossier apparu est
+  rempli en largeur (fichiers fantômes d'un dossier en un appel). Tout l'arbre est comparé au premier lancement,
+  après une resynchronisation ou une résolution de conflit par l'application, au-delà de 3 000 nœuds changés, et
+  avec le parcours complet périodique. Pour chaque nœud : création de
   fichiers fantômes, renommage/déplacement sur le disque, contenu changé ⇒ `CfUpdatePlaceholder` (nouvelle
   taille, déshydratation, puis réhydratation si le fichier est épinglé), suppression ⇒ fichier fantôme
   supprimé. Un fichier modifié localement n'est jamais écrasé ni supprimé (il redevient un nouvel élément ou
@@ -135,8 +169,9 @@ utilisable pour `run_tests.py` ; `bin/deploy-windows` le retire avant d'installe
 - **États personnalisés** (`StorageProviderItemProperties::SetAsync`, définition déclarée à
   l'enregistrement) : « En attente d'envoi » (flèches) et « Conflit » (triangle), en plus des états natifs.
   **Fonctionnent sans identité de paquet** sur ce build (voir capture 06).
-- **Moteur** : un seul fil, un cycle à la fois : parcours local → `pull` → application des changements
-  distants → file d'opérations → (`pull` + application tant qu'on a envoyé quelque chose) → confirmations.
+- **Moteur** : un seul fil, un cycle à la fois : regard sur les chemins notifiés (ou parcours complet) → `pull` →
+  application des changements distants → file d'opérations → (`pull` + application tant qu'on a envoyé quelque
+  chose) → confirmations. `status.json` donne aussi `last_scan` (`kind` : `full` ou `paths`, `entries`, `ms`).
   Réveillé par le dossier surveillé, le WebSocket temps réel, ou la minuterie (30 s ; 5 s hors ligne ; 1 s si
   un fichier était occupé). `status.json` : `state` (`up_to_date`, `pending`, `offline`), `pending_ops`,
   `dirty_items`, `parked_ops`, `started_at`…
@@ -170,8 +205,11 @@ l'Explorateur (`StorageProviderStatusUISource`, Windows 11 22H2+), les commandes
 
 ## Limites connues
 
-- Le parcours local relit toute l'arborescence à chaque signal (suffisant pour `small`, pas pour 100 000
-  éléments : il faudra exploiter les chemins renvoyés par `ReadDirectoryChangesW` ou le journal USN).
+- Modifications faites **service arrêté** : trouvées par le parcours complet du démarrage (pas de lecture du
+  journal USN). Une première version de `vfs.db` sans empreintes (mise à jour depuis une version d'avant le
+  2026-12-22) ouvre chaque entrée une fois à ce premier parcours (≈ 20 s sur 115 000 éléments), plus ensuite.
+- `ReadDirectoryChangesW` peut donner un nom court (8.3) quand un programme passe par lui : ce changement attend
+  alors le parcours complet suivant (30 min au plus).
 - Conflits : copie de conflit du planificateur depuis le 2026-12-15 (voir plus haut) ; une opération refusée
   deux fois de suite reste mise de côté (`parked_ops`, état « Conflit ») et n'est jamais purgée. Résolution par
   l'application (`conflicts.resolve`) : code de `twake-core` ; « garder les deux » vérifié dans la VM, « la mienne » et « celle du serveur » non.
