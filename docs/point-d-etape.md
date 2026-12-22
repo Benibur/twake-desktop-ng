@@ -279,3 +279,16 @@ actualités) : il suffit de **garder les dernières réponses vues en ligne** et
 lancer un connecteur) affiche « disponible au retour du réseau ». Recommandation : home utilisable hors ligne en
 lecture seule, de cette façon.
 Réponse :
+
+## 5. Lanceur v1 : livré (2026-12-22), quatre questions
+
+Fait : raccourci global, champ unique (fichiers et dossiers aussi hors ligne, applications, commandes, préfixes `/`
+et `>`), aperçu, préférences ; affichage en 7 à 43 ms ; recherche des noms en 2 à 12 ms sur 115 000 éléments.
+Vérifié sous Linux (X11 simulé, doubles du portail Wayland et de GNOME) ; Windows et macOS non essayés.
+
+| # | Question | Recommandation | Réponse |
+|---|---|---|---|
+| P41 | Ajouter « Rechercher… » au menu de l'icône (juste après « Ouvrir Twake Desktop NG ») : utile sous Wayland sans raccourci | oui | |
+| P42 | GNOME sous Wayland (pas de raccourci global possible sans le portail, absent de GNOME 46) : proposer de créer le raccourci GNOME **dès la fin de l'assistant** (une notification), et prendre Ctrl Alt Espace par défaut sous GNOME (Super Espace y change la source de saisie) | oui | |
+| P43 | « Nouveau document » : créé dans le dernier dossier ouvert depuis le lanceur, ou dans un dossier choisi par Tab (en attendant de savoir lire le dossier ouvert dans l'explorateur) | oui | |
+| P44 | Fenêtre du lanceur gardée prête en mémoire (un moteur de rendu, environ 50 à 80 Mo, à mesurer) pour s'afficher en moins de 100 ms | oui | |
