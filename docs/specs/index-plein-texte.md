@@ -93,3 +93,9 @@ l'indexation, fenêtre Drive hors ligne, fusion avec la recherche du serveur, me
 - **Q3** Intégration à la recherche du système dès la v1 sous GNOME ? (non, étape 3)
 - **Q4** Fichiers chiffrés côté client : index chiffré ou exclusion ? (index chiffré avec la clé du coffre)
 - **Q5** OCR (Tesseract, gros composant) : à prévoir en option téléchargeable ? (oui, plus tard)
+
+## 9. Orientation de Ben (2026-12-22)
+
+Objectif à long terme : une architecture **entièrement chiffrée de bout en bout**. Les index (plein texte et autres)
+ne se calculent **que sur les postes** ; le serveur n'en voit passer, s'il les stocke (par ex. pour les partager
+entre appareils), que des **versions chiffrées**. La v1 reste un index local à chaque poste.

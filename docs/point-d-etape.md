@@ -59,63 +59,108 @@ connectée, dans nos fenêtres **et dans le navigateur**, par un code de session
 jeton gardé dans le trousseau du système donne accès à tout l'espace (comme l'application mobile Twake).
 Option B : rester ainsi, et rendre la session de nos fenêtres persistante même sans « Se souvenir de moi ».
 Recommandation : **A**.
-Réponse : A
+- <u>**Réponse**</u> : A
 
 **P2. Publier notre x2t et le paquet de polices libres** (ex-I.1)
 Une « release » GitHub du dépôt public (binaires AGPL, sources : `infra/x2t-wasm`, `infra/fonts` et étiquettes
 ONLYOFFICE citées), adresses et empreintes inscrites dans l'application. Sans cela : x2t de CryptPad, et pas de
 polices libres dans l'installateur Windows de la CI. Recommandation : **oui**.
-Réponse : précise moi où tu fais cette publication
+- <u>**Réponse**</u> : précise moi où tu fais cette publication
 
 ### 2.2 Validations rapides (ma recommandation : oui partout)
 
-| #   | Sujet                                      | Proposition                                                                                                                         | Réponse |
-| --- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| P3  | Renommage hors ligne dans Drive (ex-H.1)   | Refuser (« disponible au retour du réseau ») si Drive envoie un changement qu'on ne sait pas vérifier, plutôt que de le perdre      | j'ai peut être mal compris ta question : tu propose d'empecher de modifier le filesystem local si pas de réseau ? si c'est la question, la réponse est forcément que non : il faut pouvoir modifier le VFS local meme s'il n'y a pas de réseau et pousser les modification côté serveur quand le réseau revient. Etait ce la question ? si oui pourquoi voulais tu empecher cette mise à jour ? |
-| P4  | Imports hors ligne (ex-H.2)                | Pas de limite de taille (désormais écrits en flux)                                                                                  | ok |
-| P5  | Retour du réseau (ex-H.3)                  | Drive attend jusqu'à 60 s que tout soit envoyé avant de se recharger (1,7 s en pratique)                                            | ok |
-| P6  | Vue « Partages » hors ligne (ex-K.1 Drive) | Dernière liste vue en ligne                                                                                                         | précise la question |
-| P7  | Préchargement de Drive (ex-K.2 Drive)      | Paquet de Drive (~28 Mo, registre des applications) + visite cachée, seulement quand Drive change de version                        | ok |
-| P8  | Vignettes hors ligne (ex-K.3 Drive)        | Icône du type pour les PDF et vidéos jamais vus en ligne                                                                            | précise la question|
-| P9  | Base locale v4 (ex-K.4 Drive)              | Relecture complète des flux une fois à la migration (quelques minutes pour 100 000 éléments)                                        | précise la question |
-| P10 | Erreur serveur persistante (ex-L.1)        | Au bout de 24 h, « refusée par le serveur » (visible, « Réessayer »)                                                                | précise |
-| P11 | Modifications refusées (ex-L.2)            | Écran avec la liste et un bouton « Réessayer »                                                                                      | ok |
-| P12 | Échange de deux noms (ex-L.3)              | Nom temporaire `…twake-swap-<n>…` visible une fraction de seconde                                                                   | ok |
-| P13 | VM Ubuntu : trousseau                      | Elle redemande le mot de passe du trousseau « login » à chaque redémarrage : lui donner un mot de passe vide (VM de test seulement) | ok |
+- **P3** — Renommage hors ligne dans Drive (ex-H.1)
+  - *Proposition* : Refuser (« disponible au retour du réseau ») si Drive envoie un changement qu'on ne sait pas vérifier, plutôt que de le perdre
+  - <u>**Réponse**</u> : j'ai peut être mal compris ta question : tu propose d'empecher de modifier le filesystem local si pas de réseau ? si c'est la question, la réponse est forcément que non : il faut pouvoir modifier le VFS local meme s'il n'y a pas de réseau et pousser les modification côté serveur quand le réseau revient. Etait ce la question ? si oui pourquoi voulais tu empecher cette mise à jour ?
+- **P4** — Imports hors ligne (ex-H.2)
+  - *Proposition* : Pas de limite de taille (désormais écrits en flux)
+  - <u>**Réponse**</u> : ok
+- **P5** — Retour du réseau (ex-H.3)
+  - *Proposition* : Drive attend jusqu'à 60 s que tout soit envoyé avant de se recharger (1,7 s en pratique)
+  - <u>**Réponse**</u> : ok
+- **P6** — Vue « Partages » hors ligne (ex-K.1 Drive)
+  - *Proposition* : Dernière liste vue en ligne
+  - <u>**Réponse**</u> : précise la question
+- **P7** — Préchargement de Drive (ex-K.2 Drive)
+  - *Proposition* : Paquet de Drive (~28 Mo, registre des applications) + visite cachée, seulement quand Drive change de version
+  - <u>**Réponse**</u> : ok
+- **P8** — Vignettes hors ligne (ex-K.3 Drive)
+  - *Proposition* : Icône du type pour les PDF et vidéos jamais vus en ligne
+  - <u>**Réponse**</u> : précise la question
+- **P9** — Base locale v4 (ex-K.4 Drive)
+  - *Proposition* : Relecture complète des flux une fois à la migration (quelques minutes pour 100 000 éléments)
+  - <u>**Réponse**</u> : précise la question
+- **P10** — Erreur serveur persistante (ex-L.1)
+  - *Proposition* : Au bout de 24 h, « refusée par le serveur » (visible, « Réessayer »)
+  - <u>**Réponse**</u> : précise
+- **P11** — Modifications refusées (ex-L.2)
+  - *Proposition* : Écran avec la liste et un bouton « Réessayer »
+  - <u>**Réponse**</u> : ok
+- **P12** — Échange de deux noms (ex-L.3)
+  - *Proposition* : Nom temporaire `…twake-swap-<n>…` visible une fraction de seconde
+  - <u>**Réponse**</u> : ok
+- **P13** — VM Ubuntu : trousseau
+  - *Proposition* : Elle redemande le mot de passe du trousseau « login » à chaque redémarrage : lui donner un mot de passe vide (VM de test seulement)
+  - <u>**Réponse**</u> : ok
 
 ### 2.3 Spécification « Index local plein texte » (`specs/index-plein-texte.md`)
 
-| #   | Question                                                                                       | Recommandation    | Réponse |
-| --- | ---------------------------------------------------------------------------------------------- | ----------------- | ------- |
-| P14 | Garder le texte indexé d'un fichier sorti du cache (retrouvé, réseau nécessaire pour l'ouvrir) | oui, avec plafond |         |
-| P15 | Indexer tout le cache (pas seulement épinglés / en attente)                                    | oui               |         |
-| P16 | Recherche du système GNOME dès la v1                                                           | non, étape 3      |         |
-| P17 | Fichiers du coffre : index chiffré plutôt qu'exclu                                             | chiffré           |         |
-| P18 | OCR en option téléchargeable                                                                   | oui, plus tard    |         |
+- **P14** — Garder le texte indexé d'un fichier sorti du cache (retrouvé, réseau nécessaire pour l'ouvrir)
+  - *Recommandation* : oui, avec plafond
+  - <u>**Réponse**</u> : 
+- **P15** — Indexer tout le cache (pas seulement épinglés / en attente)
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : 
+- **P16** — Recherche du système GNOME dès la v1
+  - *Recommandation* : non, étape 3
+  - <u>**Réponse**</u> : 
+- **P17** — Fichiers du coffre : index chiffré plutôt qu'exclu
+  - *Recommandation* : chiffré
+  - <u>**Réponse**</u> : 
+- **P18** — OCR en option téléchargeable
+  - *Recommandation* : oui, plus tard
+  - <u>**Réponse**</u> : 
 
 ### 2.4 Spécification « Chiffrement de bout en bout, coffre personnel » (`specs/chiffrement-e2e-perso.md`)
 
-| #   | Question                                                                         | Recommandation | Réponse |
-| --- | -------------------------------------------------------------------------------- | -------------- | ------- |
-| P19 | Unité chiffrée : dossier « coffre » plutôt que tout le Drive                     | coffre         | l'utilisateur choisi les répertoires qu'il veut chiffrer. La difficulté est d'organiser le partage des clés et leur révocation. Pour l'instant on va faire un chiffrage uniquement pour l'utilisateur et on verra plus tard à faire quelque chose ressemblant au partage pour bitwarden |
-| P20 | Noms chiffrés                                                                    | oui            |  oui       |
-| P21 | Format age (déchiffrable sans notre application)                                 | oui            | oui        |
-| P22 | Verrouillage automatique par défaut, option « rester déverrouillé sur ce poste » | oui            | oui        |
-| P23 | Clé de secours obligatoire à la création                                         | oui            | on verra plus tard à gérer proprement les clés        |
-| P24 | Enveloppe de la clé aussi dans le gestionnaire de mots de passe Twake            | plus tard      |    ok     |
-| P25 | Préparer le format pour un futur partage (sans l'activer)                        | oui            | ok, mais c'est un sujet délicat, une étude solide d'architecture et de sécurité sera nécessaire        |
+- **P19** — Unité chiffrée : dossier « coffre » plutôt que tout le Drive
+  - *Recommandation* : coffre
+  - <u>**Réponse**</u> : l'utilisateur choisi les répertoires qu'il veut chiffrer. La difficulté est d'organiser le partage des clés et leur révocation. Pour l'instant on va faire un chiffrage uniquement pour l'utilisateur et on verra plus tard à faire quelque chose ressemblant au partage pour bitwarden
+- **P20** — Noms chiffrés
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : oui
+- **P21** — Format age (déchiffrable sans notre application)
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : oui
+- **P22** — Verrouillage automatique par défaut, option « rester déverrouillé sur ce poste »
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : oui
+- **P23** — Clé de secours obligatoire à la création
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : on verra plus tard à gérer proprement les clés
+- **P24** — Enveloppe de la clé aussi dans le gestionnaire de mots de passe Twake
+  - *Recommandation* : plus tard
+  - <u>**Réponse**</u> : ok
+- **P25** — Préparer le format pour un futur partage (sans l'activer)
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : ok, mais c'est un sujet délicat, une étude solide d'architecture et de sécurité sera nécessaire
 
 ### 2.5 Prochaines étapes que je propose (dis lesquelles lancer)
 
-| #   | Chantier                                                                                                        | Réponse |
-| --- | --------------------------------------------------------------------------------------------------------------- | ------- |
-| P26 | Écran des modifications refusées avec « Réessayer » (si P11 ok)                                                 | ok        |
-| P27 | Fiabiliser les 3 tests instables listés au catalogue (§ 4 bis)                                                  | ok        |
-| P28 | Mesures Windows manquantes (1 000 changements, délai d'apparition) + délai de 3 s des suppressions sous Windows | ok        |
-| P29 | Moteur Office interchangeable (OnlyOffice isolé derrière une interface ; Euro-Office / ElixirOffice plus tard)  | ok        |
-| P30 | Connexion automatique des applications (si P1 = A)                                                              | ok        |
-| P31 | Passage de l'application à notre x2t et à nos polices (si P2 = oui)                                             | ok        |
-| P32 | Idées et risques retenus de l'analyse cozy-desktop (§ 2.6)                                                      | ok        |
+- **P26** — Écran des modifications refusées avec « Réessayer » (si P11 ok)
+  - <u>**Réponse**</u> : ok
+- **P27** — Fiabiliser les 3 tests instables listés au catalogue (§ 4 bis)
+  - <u>**Réponse**</u> : ok
+- **P28** — Mesures Windows manquantes (1 000 changements, délai d'apparition) + délai de 3 s des suppressions sous Windows
+  - <u>**Réponse**</u> : ok
+- **P29** — Moteur Office interchangeable (OnlyOffice isolé derrière une interface ; Euro-Office / ElixirOffice plus tard)
+  - <u>**Réponse**</u> : ok
+- **P30** — Connexion automatique des applications (si P1 = A)
+  - <u>**Réponse**</u> : ok
+- **P31** — Passage de l'application à notre x2t et à nos polices (si P2 = oui)
+  - <u>**Réponse**</u> : ok
+- **P32** — Idées et risques retenus de l'analyse cozy-desktop (§ 2.6)
+  - <u>**Réponse**</u> : ok
 
 ### 2.6 Analyse de l'ADR cozy-desktop sur les drives partagés
 
@@ -140,21 +185,33 @@ seulement sur deux signaux, identité par identifiant serveur, pas de nouvelle p
 niveau du système de fichiers dans un drive en lecture seule, et le 422 de la stack sur un `PATCH` qui traverse la
 frontière d'un drive possédé (leur ADR ne le traite pas).
 
-| # | Question | Recommandation | Réponse |
-|---|---|---|---|
-| P33 | Lancer un chantier « drives partagés : risques H1-H5 et moyens », avec les scénarios EDGE-SD (il faut un second compte propriétaire dans l'instance de test `edge`) | oui, en priorité (H3 est une perte de données possible) | ok |
-| P34 | Un drive injoignable : tout bloquer (leur choix) ou continuer les autres et **reporter seulement les suppressions**, en nommant le drive en cause dans l'état | continuer et reporter les suppressions | ok |
-| P35 | Drive passé en lecture seule avec des modifications en attente : comme eux (pas de copie de conflit dans le drive, réessai toutes les 10 min, une alerte par drive « Envoyer maintenant / Annuler »), mais notre version locale va dans « Récupérés » (ADR 021) plutôt qu'à la corbeille | oui | ok |
-| P36 | Partager plus tard nos constats avec l'équipe cozy-desktop (dans le cadre des contributions que tu veux préparer) | oui, plus tard, avec toi | ok |
+- **P33** — Lancer un chantier « drives partagés : risques H1-H5 et moyens », avec les scénarios EDGE-SD (il faut un second compte propriétaire dans l'instance de test `edge`)
+  - *Recommandation* : oui, en priorité (H3 est une perte de données possible)
+  - <u>**Réponse**</u> : ok
+- **P34** — Un drive injoignable : tout bloquer (leur choix) ou continuer les autres et **reporter seulement les suppressions**, en nommant le drive en cause dans l'état
+  - *Recommandation* : continuer et reporter les suppressions
+  - <u>**Réponse**</u> : ok
+- **P35** — Drive passé en lecture seule avec des modifications en attente : comme eux (pas de copie de conflit dans le drive, réessai toutes les 10 min, une alerte par drive « Envoyer maintenant / Annuler »), mais notre version locale va dans « Récupérés » (ADR 021) plutôt qu'à la corbeille
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : ok
+- **P36** — Partager plus tard nos constats avec l'équipe cozy-desktop (dans le cadre des contributions que tu veux préparer)
+  - *Recommandation* : oui, plus tard, avec toi
+  - <u>**Réponse**</u> : ok
 
 ### 2.7 Pistes d'UX (venues de l'autre discussion ; détail : `ux/accueil-et-assistant-ia.md`, maquette pages 8 et 9)
 
-| # | Question | Proposition | Réponse |
-|---|---|---|---|
-| P37 | Écran d'accueil (six pistes, ex-K.1 UX) | A « Bureau Twake » (reprend la home web) au quotidien, B « Deux portes » au premier lancement, E « Palette éclair » (Ctrl Espace) en raccourci ; C et D plus tard, F en option | il faut pour l'instant reprendre la home web fournie par la stack, jouable ? |
-| P38 | Assistant IA, périmètre v1 (douze pistes, ex-K.2 UX) | 1 (panneau ancré), 3 (cartes d'action, modèle des « chat actions » de cozy-stack), 4 (brouillon dans l'application), 12 (autonomie, planchers, journal) ; conséquence : donner aux fenêtres d'applications un pont de type WebMCP (`navigator.modelContext`) | non, on reporte l'ia à plus tard |
-| P39 | Applications hors stack Cozy (Mail, Chat, Agenda), ex-K.3 UX | demander à leurs équipes de déclarer des outils (WebMCP) ; sinon, cartes d'action et pilotage de la page seulement | plus tard |
-| P40 | Accueil orienté agents (page 8b, six pistes, ex-K.4 UX) | K « Dossiers qui travaillent » comme colonne vertébrale, avec J « Parapheur » et G « Missions » comme vues de l'accueil, I « La Une » en option ; remplace A à terme ? | plus tard |
+- **P37** — Écran d'accueil (six pistes, ex-K.1 UX)
+  - *Proposition* : A « Bureau Twake » (reprend la home web) au quotidien, B « Deux portes » au premier lancement, E « Palette éclair » (Ctrl Espace) en raccourci ; C et D plus tard, F en option
+  - <u>**Réponse**</u> : il faut pour l'instant reprendre la home web fournie par la stack, jouable ?
+- **P38** — Assistant IA, périmètre v1 (douze pistes, ex-K.2 UX)
+  - *Proposition* : 1 (panneau ancré), 3 (cartes d'action, modèle des « chat actions » de cozy-stack), 4 (brouillon dans l'application), 12 (autonomie, planchers, journal) ; conséquence : donner aux fenêtres d'applications un pont de type WebMCP (`navigator.modelContext`)
+  - <u>**Réponse**</u> : non, on reporte l'ia à plus tard
+- **P39** — Applications hors stack Cozy (Mail, Chat, Agenda), ex-K.3 UX
+  - *Proposition* : demander à leurs équipes de déclarer des outils (WebMCP) ; sinon, cartes d'action et pilotage de la page seulement
+  - <u>**Réponse**</u> : plus tard
+- **P40** — Accueil orienté agents (page 8b, six pistes, ex-K.4 UX)
+  - *Proposition* : K « Dossiers qui travaillent » comme colonne vertébrale, avec J « Parapheur » et G « Missions » comme vues de l'accueil, I « La Une » en option ; remplace A à terme ?
+  - <u>**Réponse**</u> : plus tard
 
 par contre implémenter une première version du lanceur serait pertinent.
 ## 3. Précisions demandées et suites (2026-12-22)
@@ -170,7 +227,7 @@ agents sont reportés (P38-P40). Spécification du chiffrement mise à jour (P19
 son empreinte sha512, sa notice de licence et l'adresse des sources (`infra/x2t-wasm`, `infra/fonts`). La CI GitHub et
 `bin/build` les téléchargent et vérifient l'empreinte. Autres possibilités : `builds.tdesk` (derrière Authelia : la CI
 ne peut pas y accéder) ou `updates.tdesk` (jeton : il faudrait le donner à la CI comme secret GitHub).
-Réponse : ok
+- <u>**Réponse**</u> : ok
 
 **P3 — Renommage hors ligne.** Non, rien à voir avec le dossier Twake Drive ni l'explorateur : là, tout reste
 modifiable hors ligne et part au retour du réseau. La question ne concerne que la **fenêtre Drive (web) hors ligne** :
@@ -178,37 +235,37 @@ quand on y renomme un fichier, Drive envoie tout le document (tous ses attributs
 le dossier via le dossier Twake Drive. Si la même requête changeait en plus un autre attribut que nous ne savons pas
 appliquer hors ligne (ex. favori), je propose de refuser cette requête-là (message « disponible au retour du réseau »)
 plutôt que d'appliquer le nom et de perdre l'autre changement sans le dire. Cas jamais observé.
-Réponse : ha, oui, l'app drive ouverte dans un browser (et non en tant qu'app du desktop) ne peut pas modifier les fichiers en mode hors ligne.
+- <u>**Réponse**</u> : ha, oui, l'app drive ouverte dans un browser (et non en tant qu'app du desktop) ne peut pas modifier les fichiers en mode hors ligne.
 
 **P6 — Vue « Partages » de la fenêtre Drive hors ligne.** Hors ligne, les listes « Partagés avec moi » / « Partagés
 par moi » de Drive viennent de la dernière réponse vue en ligne, car le service ne connaît pas les membres ni les
 droits des partages. Conséquence : un partage reçu pendant qu'on est hors ligne n'y apparaît qu'au retour du réseau
 (les fichiers, eux, sont bien dans le dossier Twake Drive). Alternative : fabriquer une liste partielle depuis le
 service (sans membres ni droits). Recommandation : dernière liste vue en ligne.
-Réponse : je commence à comprendre, mais que veux tu dire par "le service ne connaît pas les membres ni les droits des partages." reformule moi l'ensemble de la question.
+- <u>**Réponse**</u> : je commence à comprendre, mais que veux tu dire par "le service ne connaît pas les membres ni les droits des partages." reformule moi l'ensemble de la question.
 
 **P8 — Vignettes dans la fenêtre Drive hors ligne.** En mode grille, Drive affiche des aperçus. Hors ligne : les
 aperçus vus en ligne restent ; pour une image présente sur le poste, l'aperçu est fabriqué sur place ; pour un PDF ou
 une vidéo jamais vus en ligne, on affiche l'icône de son type (fabriquer l'aperçu demanderait un moteur PDF et vidéo
 dans l'application). Recommandation : l'icône suffit.
-Réponse : l'icone suffit
+- <u>**Réponse**</u> : l'icone suffit
 
 **P9 — Mise à jour de la base locale.** À l'installation de cette version, la base locale du service gagne de
 nouvelles informations (favoris, références). Pour les remplir, le service relit **une fois** tout l'historique des
 changements du serveur (métadonnées seulement, aucun contenu retéléchargé), en tâche de fond : quelques minutes pour
 100 000 éléments, synchro normale pendant ce temps. Alternative : remplir au fil des changements (les favoris
 anciens n'apparaîtraient hors ligne qu'après avoir été touchés). Recommandation : relecture unique.
-Réponse : relecture unique en effet
+- <u>**Réponse**</u> : relecture unique en effet
 
 **P10 — Erreur serveur qui ne cesse pas.** Exemple réel : un nom de fichier trop long pour le stockage du serveur
 fait répondre « erreur 500 » à chaque essai. Aujourd'hui le service réessaie indéfiniment (toutes les 10 min au
 plus) et affiche « Serveur Twake indisponible », ce qui est faux pour tout le reste. Proposition : au bout de 24 h
 d'échecs sur **une même modification**, la classer « refusée par le serveur » : elle apparaît dans la liste des
 modifications refusées (P26) avec « Réessayer », les autres modifications continuent, l'état redevient normal.
-Réponse : Ok pour ta proposition. 
+- <u>**Réponse**</u> : Ok pour ta proposition. 
 
 **P14-P18 (index plein texte)** : non remplies. « ok » valide les cinq recommandations du § 2.3.
-Réponse : ok, peux tu me dire quelle moteur d'indexation tu comptes utiliser ? est ce un index qui serait partageable avec un autre terminal, par ex u mobile, pour qu'il puisse faire une recherche plein texte sans avoir eu à calculer l'index ? est il possible de synchroniser efficacement des index ? ou de les mirorrer ?
+- <u>**Réponse**</u> : ok, peux tu me dire quelle moteur d'indexation tu comptes utiliser ? est ce un index qui serait partageable avec un autre terminal, par ex u mobile, pour qu'il puisse faire une recherche plein texte sans avoir eu à calculer l'index ? est il possible de synchroniser efficacement des index ? ou de les mirorrer ?
 
 **P37 — Reprendre la home web de la stack : jouable ?** Oui : la home est une application Twake installée sur
 l'espace (`home`), comme Drive ; elle s'ouvre déjà dans sa fenêtre depuis le lanceur d'applications. Proposition :
@@ -216,7 +273,7 @@ en faire l'**accueil** de Twake Desktop NG — « Ouvrir Twake » (menu de l'ic�
 barre des tâches / le dock ouvrent la fenêtre « Accueil » (home web) ; la fenêtre actuelle (état de la synchro,
 activité, préférences) reste accessible depuis le menu de l'icône. Hors ligne, la home n'a pas de mode hors ligne :
 message « disponible au retour du réseau » avec un accès à la fenêtre Drive.
-Réponse : ok, mais pour le hors ligne, en quoi en a t elle besoin puisque tu peux intercepter toutes ces requêtes vers le serveur et y répondre avec des données locales. 
+- <u>**Réponse**</u> : ok, mais pour le hors ligne, en quoi en a t elle besoin puisque tu peux intercepter toutes ces requêtes vers le serveur et y répondre avec des données locales. 
 
 **Lanceur v1** (ta demande ; maquette page 10, `ux/accueil-et-assistant-ia.md` § 3). Périmètre proposé, **sans IA**
 (P38 reporté) : raccourci global, champ unique qui complète au fil de la frappe ; résultats : dossiers et fichiers
@@ -226,7 +283,7 @@ et commandes) ; aperçu à droite (emplacement, état, actions). Plus tard : `#`
 contenu (après l'index plein texte), assistant.
 - **Raccourci par défaut sous Windows** : Alt Espace est déjà pris (menu de fenêtre, PowerToys Run). Proposition :
   **Ctrl Alt Espace** sous Windows, Super Espace sous Linux (réglable, avec détection de conflit).
-Réponse : ok
+- <u>**Réponse**</u> : ok
 
 
 ## 4. Réponses à tes questions du 2026-12-22 (second passage)
@@ -254,7 +311,7 @@ partage, mais pas la liste des partages, leurs membres ni leurs droits. Or les v
   automatique P1 = A, le jeton de l'appareil a le droit de les lire) : les vues sont alors justes hors ligne,
   membres et droits compris.
 Nouvelle recommandation : **(b)**, maintenant que P1 = A le permet ; (a) reste le repli.
-Réponse : b : peux tu me dire comment tu récupères les doctypes tel que les `io.cozy.sharings` en local ? comment les synchronises tu ?
+- <u>**Réponse**</u> : b : peux tu me dire comment tu récupères les doctypes tel que les `io.cozy.sharings` en local ? comment les synchronises tu ?
 
 **P14-P18 — ok, noté.** Tes questions sur le moteur :
 - **Moteur** : **tantivy** (bibliothèque Rust du type Lucene, intégrée au service, sans serveur à part), avec un
@@ -279,7 +336,7 @@ actualités) : il suffit de **garder les dernières réponses vues en ligne** et
 (ce que fait déjà la fenêtre Drive pour ses vues). Ce qui ne peut pas marcher hors ligne (installer une application,
 lancer un connecteur) affiche « disponible au retour du réseau ». Recommandation : home utilisable hors ligne en
 lecture seule, de cette façon.
-Réponse : ok
+- <u>**Réponse**</u> : ok
 
 ## 5. Lanceur v1 : livré (2026-12-22), quatre questions
 
@@ -287,12 +344,18 @@ Fait : raccourci global, champ unique (fichiers et dossiers aussi hors ligne, ap
 et `>`), aperçu, préférences ; affichage en 7 à 43 ms ; recherche des noms en 2 à 12 ms sur 115 000 éléments.
 Vérifié sous Linux (X11 simulé, doubles du portail Wayland et de GNOME) ; Windows et macOS non essayés.
 
-| #   | Question                                                                                                                                                                                                                                                                        | Recommandation | Réponse |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ------- |
-| P41 | Ajouter « Rechercher… » au menu de l'icône (juste après « Ouvrir Twake Desktop NG ») : utile sous Wayland sans raccourci                                                                                                                                                        | oui            |  ok     |
-| P42 | GNOME sous Wayland (pas de raccourci global possible sans le portail, absent de GNOME 46) : proposer de créer le raccourci GNOME **dès la fin de l'assistant** (une notification), et prendre Ctrl Alt Espace par défaut sous GNOME (Super Espace y change la source de saisie) | oui            |  ok     |
-| P43 | « Nouveau document » : créé dans le dernier dossier ouvert depuis le lanceur, ou dans un dossier choisi par Tab (en attendant de savoir lire le dossier ouvert dans l'explorateur)                                                                                              | oui            |  ok     |
-| P44 | Fenêtre du lanceur gardée prête en mémoire (un moteur de rendu, environ 50 à 80 Mo, à mesurer) pour s'afficher en moins de 100 ms                                                                                                                                               | oui            |  ok     |
+- **P41** — Ajouter « Rechercher… » au menu de l'icône (juste après « Ouvrir Twake Desktop NG ») : utile sous Wayland sans raccourci
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : ok
+- **P42** — GNOME sous Wayland (pas de raccourci global possible sans le portail, absent de GNOME 46) : proposer de créer le raccourci GNOME **dès la fin de l'assistant** (une notification), et prendre Ctrl Alt Espace par défaut sous GNOME (Super Espace y change la source de saisie)
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : ok
+- **P43** — « Nouveau document » : créé dans le dernier dossier ouvert depuis le lanceur, ou dans un dossier choisi par Tab (en attendant de savoir lire le dossier ouvert dans l'explorateur)
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : ok
+- **P44** — Fenêtre du lanceur gardée prête en mémoire (un moteur de rendu, environ 50 à 80 Mo, à mesurer) pour s'afficher en moins de 100 ms
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : ok
 
 ## 6. Connexion automatique et modifications refusées : livrés (2026-12-22), trois questions
 
@@ -302,11 +365,15 @@ quitte jamais le trousseau ni le processus principal) ; les anciennes installati
 Préférences › Compte ; liste des modifications refusées avec « Réessayer » et « Annuler la modification » (contenu
 local mis dans « Récupérés »). ADR 025.
 
-| #   | Question                                                                                                                                                                                                                                                             | Recommandation | Réponse |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ------- |
-| P45 | La page de cozy-stack qui demande le code s'intitule « Application non certifiée » : la garder telle quelle pour l'instant, et proposer plus tard à la plateforme une formulation adaptée aux applications de bureau (dans nos contributions)                        | oui            |  reformule       |
-| P46 | « Annuler la modification » aussi sous Windows (demande un vrai travail dans le service Windows)                                                                                                                                                                     | plus tard      |  précise |
-| P47 | Bug existant : « Déconnecter cet appareil » ne ferme pas la session web côté serveur (cozy-stack exige un jeton d'application). Correction sans toucher au serveur : la faire depuis une page Twake ouverte en arrière-plan dans notre fenêtre, qui détient ce jeton | oui            | ok       |
+- **P45** — La page de cozy-stack qui demande le code s'intitule « Application non certifiée » : la garder telle quelle pour l'instant, et proposer plus tard à la plateforme une formulation adaptée aux applications de bureau (dans nos contributions)
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : reformule
+- **P46** — « Annuler la modification » aussi sous Windows (demande un vrai travail dans le service Windows)
+  - *Recommandation* : plus tard
+  - <u>**Réponse**</u> : précise
+- **P47** — Bug existant : « Déconnecter cet appareil » ne ferme pas la session web côté serveur (cozy-stack exige un jeton d'application). Correction sans toucher au serveur : la faire depuis une page Twake ouverte en arrière-plan dans notre fenêtre, qui détient ce jeton
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : ok
 
 ## 7. Drives partagés : risques H1-H5 corrigés (2026-12-22), quatre questions
 
@@ -317,12 +384,18 @@ entre instances interrompu sans doublon (H5), deux drives de même nom (« Proje
 lecture seule : modifications gardées, réessayées toutes les 10 min et dès que les droits reviennent, une alerte par
 drive, notre version dans « Récupérés » (ta décision P35).
 
-| #   | Question                                                                                                                                                      | Recommandation | Réponse |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ------- |
-| P48 | Afficher les modifications refusées par un drive en lecture seule (« Envoyer maintenant / Annuler ») dans le même écran que les autres modifications refusées | oui            |  oui    |
-| P49 | Un drive injoignable alors que tout le reste est synchronisé : état « avertissement » (orange) plutôt qu'« erreur » (rouge)                                   | oui            |  oui    |
-| P50 | Drives imbriqués (un drive à l'intérieur d'un autre) : une seule représentation, à l'intérieur du drive englobant (comme cozy-desktop), plutôt que deux       | une seule      |  2 représentation serait un pb ? les binaires en cache ne seraient là qu'une fois non ? c'est l'avantage du vfs non ?       |
-| P51 | Dossiers créés et renommages faits hors ligne dans un drive retiré ensuite : les contenus vont déjà dans « Récupérés » ; le dire aussi dans l'activité        | oui            |  oui    |
+- **P48** — Afficher les modifications refusées par un drive en lecture seule (« Envoyer maintenant / Annuler ») dans le même écran que les autres modifications refusées
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : oui
+- **P49** — Un drive injoignable alors que tout le reste est synchronisé : état « avertissement » (orange) plutôt qu'« erreur » (rouge)
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : oui
+- **P50** — Drives imbriqués (un drive à l'intérieur d'un autre) : une seule représentation, à l'intérieur du drive englobant (comme cozy-desktop), plutôt que deux
+  - *Recommandation* : une seule
+  - <u>**Réponse**</u> : 2 représentation serait un pb ? les binaires en cache ne seraient là qu'une fois non ? c'est l'avantage du vfs non ?
+- **P51** — Dossiers créés et renommages faits hors ligne dans un drive retiré ensuite : les contenus vont déjà dans « Récupérés » ; le dire aussi dans l'activité
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> : oui
 
 ## 8. Tests fiabilisés, mesures Windows (2026-12-22), une décision
 
@@ -335,7 +408,65 @@ changement du serveur visible en 20 s environ (seuil 2 s). Linux tient les seuil
 chaque cycle, le service Windows reparcourt tout le dossier synchronisé (environ 20 s à cette taille), même quand
 seul le serveur a changé.
 
-| #   | Question                                                                                                                                                                                                                                 | Recommandation                 | Réponse |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------- |
-| P52 | Revoir le moteur du service Windows : ne parcourir que les dossiers signalés par les notifications du système, reconnaître les fichiers par leur identifiant NTFS au lieu de les ouvrir un par un (changement de fond du moteur Windows) | oui, prochain chantier Windows |   ok    |
+- **P52** — Revoir le moteur du service Windows : ne parcourir que les dossiers signalés par les notifications du système, reconnaître les fichiers par leur identifiant NTFS au lieu de les ouvrir un par un (changement de fond du moteur Windows)
+  - *Recommandation* : oui, prochain chantier Windows
+  - <u>**Réponse**</u> : ok
 
+
+## 9. Suites de tes réponses du 2026-12-22 (troisième passage)
+
+_Tous les tableaux de ce fichier sont désormais des listes. Lancé ce jour : **fiches de partage en local** (P6 b) avec
+P48, P49 et P51 ; **accueil = home web**, aussi hors ligne (P37), retouches du **lanceur** (P41-P43) et correction de
+la **déconnexion** (P47) ; **refonte du moteur Windows** (P52). Ton objectif d'architecture **entièrement chiffrée de
+bout en bout** (index calculés seulement sur le poste, le serveur n'en voit que des versions chiffrées) est noté dans
+les deux spécifications._
+
+- **P6 (b) — Comment le service récupère et synchronise les `io.cozy.sharings` ?**
+  - **Lecture initiale** : `GET /data/io.cozy.sharings/_all_docs?include_docs=true` (ou la route de cozy-stack
+    `/sharings/…` qui liste les partages avec leurs membres), permise par le jeton à droits complets (P1 = A).
+  - **Mises à jour** : le **flux des changements** de ce doctype (`GET /data/io.cozy.sharings/_changes?since=<seq>`),
+    exactement comme pour les fichiers : on garde la dernière position (`seq`) et on ne relit que ce qui a changé ;
+    plus la connexion **temps réel** (WebSocket `/realtime`, déjà utilisée pour les fichiers) qui signale un
+    changement et déclenche la lecture.
+  - **Stockage** : une table de la base SQLite locale (identifiant, révision, document JSON, plus quelques colonnes
+    utiles : propriétaire, membres, droits, dossier racine), mise à jour au fil du flux.
+  - **Usage** : les vues « Partagés avec moi / par moi » de la fenêtre Drive hors ligne, et la détection d'un droit qui
+    passe en lecture seule (P35) sans attendre un refus d'écriture.
+  - C'est le **même mécanisme générique** que celui qu'on pourra réutiliser pour d'autres doctypes (piste « applications
+    Twake servies depuis la base locale », `todo.md`).
+  - <u>**Réponse**</u> : _(rien à faire si ça te va : le chantier est lancé)_
+
+- **P45 — reformulation.**
+  - Pour obtenir les droits complets (P1 = A), cozy-stack affiche **sa propre page** (on ne peut pas la modifier sans
+    toucher au serveur), qui demande le code à 6 chiffres reçu par e-mail. Son titre actuel est **« Application non
+    certifiée »**, ce qui peut inquiéter l'utilisateur alors que c'est notre application officielle.
+  - Ce qu'on fait déjà : notre assistant affiche **au-dessus** de cette page une phrase d'explication (« Pour ouvrir vos
+    applications sans vous reconnecter, saisissez le code reçu par e-mail »).
+  - *Proposition* : garder cette page telle quelle pour l'instant, et proposer plus tard, dans nos contributions à
+    cozy-stack, un titre adapté (par ex. « Confirmer cet appareil »), ou que Twake Desktop NG soit « certifié » par la
+    plateforme comme l'application mobile (alors plus de code e-mail).
+  - <u>**Réponse**</u> :
+
+- **P46 — précision.**
+  - Dans l'écran des **modifications refusées**, le bouton « Annuler la modification » remet l'élément dans l'état du
+    serveur (et garde notre version dans « Récupérés »). Il marche sous **Linux**.
+  - Sous **Windows**, le service utilise l'API Cloud Files : annuler veut dire réécrire proprement le fichier
+    « fantôme » sur le disque (contenu, nom, place), ce qui n'est pas encore codé ; le bouton y est donc **masqué**
+    (seul « Réessayer » apparaît).
+  - *Proposition* : le faire **plus tard**, avec la refonte du moteur Windows (P52), qui touche les mêmes parties.
+  - <u>**Réponse**</u> :
+
+- **P50 — deux représentations d'un drive imbriqué : un problème ?**
+  - Tu as raison sur un point : sous **Linux**, le contenu en cache est rangé par identifiant, il ne serait stocké
+    **qu'une fois** même montré à deux endroits.
+  - Mais deux représentations posent d'autres problèmes :
+    - **Windows** : chaque fichier fantôme a **son propre contenu** sur le disque ; deux représentations = deux
+      téléchargements et **double place** (pas de lien partagé entre fantômes) ;
+    - **un même fichier à deux chemins** : un logiciel qui l'ouvre par un chemin et un autre par le second, une
+      modification faite d'un côté doit apparaître instantanément de l'autre (cache du noyau à invalider aux deux
+      endroits) ; risques de doublons dans les sauvegardes et les recherches de l'utilisateur ;
+    - **déplacements ambigus** : déplacer l'élément sous un chemin le fait aussi « bouger » sous l'autre ;
+    - c'est aussi le choix de cozy-desktop, et celui de l'interface web de Drive.
+  - *Recommandation* : **une seule représentation** (dans le drive englobant), avec dans « Drives partagés » un
+    raccourci vers ce dossier si l'utilisateur veut le retrouver à cet endroit.
+  - <u>**Réponse**</u> :

@@ -118,3 +118,9 @@ clés matérielles (FIDO2 / YubiKey), chiffrement de tout le Drive.
 - Enveloppe dans le gestionnaire de mots de passe Twake : plus tard.
 - Format prêt pour le partage : oui, mais **le partage exigera une étude solide d'architecture et de sécurité**
   avant toute implémentation.
+
+## 12. Orientation à long terme (Ben, 2026-12-22)
+
+Le coffre personnel est la première étape d'un basculement **progressif vers une architecture entièrement chiffrée de
+bout en bout** : à terme, le serveur ne voit que des données chiffrées, y compris les données dérivées (index de
+recherche, etc.), calculées seulement sur les postes.
