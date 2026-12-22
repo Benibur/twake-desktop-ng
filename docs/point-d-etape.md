@@ -491,3 +491,26 @@ sur le serveur (vérifié)._
 - **P56** — **Précharger l'Accueil** en arrière-plan (comme Drive), pour qu'il s'ouvre hors ligne même s'il n'a jamais été ouvert en ligne sur ce poste
   - *Recommandation* : oui
   - <u>**Réponse**</u> :
+
+## 11. Fiches de partage en local, état orange, refus par drive : livrés (2026-12-22), deux questions
+
+_Fait : le service garde les partages (membres, droits) dans sa base ; les vues « Partagés avec moi / par moi » de la
+fenêtre Drive sont justes hors ligne ; un drive passé en lecture seule est repéré en 0,2 s, avant toute écriture
+refusée ; refus par drive dans l'écran des modifications refusées (« Envoyer maintenant / Annuler ») ; état **orange**
+quand seul un drive est injoignable ; pertes de dossiers créés et de renommages signalées dans l'activité. Le
+mécanisme est générique (« miroir de doctypes ») et resservira pour d'autres données._
+
+- **P57** — **Le mécanisme diffère de celui que je t'avais décrit** (§ 9, P6) : cozy-stack interdit de lire
+  `io.cozy.sharings` par l'API de données (doctype réservé, réponse 403 quel que soit le jeton), donc **pas de flux des
+  changements** pour ce type.
+  - *Ce qui est fait à la place* : le service lit la liste des partages par la route que Drive utilise lui-même
+    (`/sharings/doctype/io.cozy.files`), ne met à jour que ce qui a changé (comparaison des révisions), et relit dès
+    qu'un événement **temps réel** signale un changement (sinon toutes les minutes pour les anciennes installations).
+  - Le flux des changements avec position gardée existe dans le mécanisme générique, pour les types de données
+    lisibles.
+  - *Recommandation* : accepter
+  - <u>**Réponse**</u> :
+- **P58** — **Avatars des membres** d'un partage hors ligne : aujourd'hui, pour un membre jamais vu en ligne, Drive
+  affiche ses initiales. Les garder aussi hors ligne (copie vue en ligne, ou fournis par le service) ?
+  - *Recommandation* : les initiales suffisent pour l'instant
+  - <u>**Réponse**</u> :
