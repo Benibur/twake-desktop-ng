@@ -1,6 +1,6 @@
 // Presentation helpers shared by the main process (tray menu, notifications) and the renderers.
 // They only turn what the service reports into French texts: no sync logic here.
-import type { ActivityEntry, Conflict, PendingOp, SyncStatus } from '../service/contract';
+import type { ActivityEntry, Conflict, DriveRefused, PendingOp, SyncStatus } from '../service/contract';
 
 const nbsp = ' ';
 
@@ -44,7 +44,7 @@ export function formatDuration(s: number): string {
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
 
-export type ViewKind = 'ok' | 'sync' | 'offline' | 'conflict' | 'error' | 'paused' | 'stopped' | 'starting';
+export type ViewKind = 'ok' | 'sync' | 'offline' | 'conflict' | 'error' | 'warning' | 'paused' | 'stopped' | 'starting';
 export interface Banner { tone: 'info' | 'warn' | 'err'; text: string; action?: { id: 'resume' | 'conflicts' | 'free-space' | 'restart-service' | 'reconnect' | 'refused'; label: string } }
 export interface StatusView { kind: ViewKind; title: string; sub: string; banner?: Banner }
 
@@ -124,6 +124,25 @@ export function statusView(status: SyncStatus | null, connected: boolean, confli
       banner: { tone: 'err', text: 'Le serveur Twake a refusé certaines modifications ; elles sont conservées sur cet ordinateur.', action: { id: 'refused', label: 'Voir les modifications refusées' } },
     };
   }
+  if (status.refused_ops) {
+    // Changes refused by a shared drive (read-only now, P35): kept and tried again; the user decides (P48).
+    const drives = (status.drives_refused ?? []).map(d => `« ${d.name} »`);
+    return {
+      kind: 'warning', title: `${plural(status.refused_ops, 'modification refusée', 'modifications refusées')} par un drive partagé`,
+      sub: 'Le reste est à jour',
+      banner: { tone: 'warn', text: `${drives.length ? `${drives.join(', ')} n'accepte plus vos modifications` : 'Un drive partagé n\'accepte plus vos modifications'} (lecture seule ?). Elles sont conservées sur cet ordinateur et réessayées toutes les 10 minutes.`, action: { id: 'refused', label: 'Voir les modifications refusées' } },
+    };
+  }
+  if (status.state === 'warning') {
+    // A shared drive cannot be read while everything else is synchronized (H4): orange, not red (P49).
+    const down = status.drives_unavailable ?? [];
+    const names = down.map(d => `« ${d.name} »`).join(', ');
+    return {
+      kind: 'warning', title: down.length > 1 ? 'Drives partagés injoignables' : 'Drive partagé injoignable',
+      sub: 'Le reste est à jour',
+      banner: { tone: 'warn', text: `${names || 'Un drive partagé'} ne répond pas pour le moment ; nouvel essai automatique. Le reste de votre Drive est synchronisé.` },
+    };
+  }
   return {
     kind: 'ok', title: 'Votre Drive est à jour',
     sub: status.last_sync_at ? `Dernière synchronisation ${formatRelative(status.last_sync_at, now)}` : (pending ? `${plural(pending, 'modification', 'modifications')} en attente` : 'Tout est synchronisé'),
@@ -189,8 +208,43 @@ export function describeActivity(e: ActivityEntry, now = Date.now() / 1000): Row
     case 'resume': return r('Synchronisation reprise', 'play', 'Reprise');
     case 'evicted': return r(`Espace libéré${e.data.files ? ` · ${plural(e.data.files, 'fichier', 'fichiers')}` : ''}${e.data.bytes ? ` (${formatBytes(e.data.bytes as number)})` : ''}`, 'unpin', name || 'Espace libéré');
     case 'resync': return r('Vérification de tous les fichiers demandée', 'sync', 'Vérification');
+    // Shared drives (H4, P35, P51) and sharings.
+    case 'drive_unavailable': return r('Drive partagé injoignable · nouvel essai automatique', 'error', driveName(e));
+    case 'drive_available': return r('Drive partagé de nouveau joignable', 'online', driveName(e));
+    case 'write_refused': return r('Modifications refusées (lecture seule ?) · conservées ici, nouvel essai toutes les 10 min', 'error', driveName(e));
+    case 'drive_read_only': return r(`Passé en lecture seule${e.data.held ? ` · ${plural(Number(e.data.held), 'modification conservée', 'modifications conservées')} ici` : ''}`, 'info', driveName(e));
+    case 'drive_writable': return r('De nouveau modifiable · modifications en attente envoyées', 'check', driveName(e));
+    case 'share_read_only': return r('Dossier partagé passé en lecture seule', 'info', String(e.data.name ?? ''));
+    case 'share_writable': return r('Dossier partagé de nouveau modifiable', 'check', String(e.data.name ?? ''));
+    case 'refused_cancelled': return r(`Modifications refusées abandonnées${e.data.recovered ? ' · vos versions sont dans « Récupérés »' : ''}`, 'info', driveName(e));
+    case 'share_removed': return r(`Partage retiré${e.data.recovered ? ` · ${plural(Number(e.data.recovered), 'fichier mis', 'fichiers mis')} dans « Récupérés »` : ''}`, 'info', String(e.data.name ?? ''));
+    case 'drive_changes_dropped': return r(droppedText(e), 'info', driveName(e));
     default: return r(e.kind, 'info', name || e.kind);
   }
+}
+
+const driveName = (e: ActivityEntry) => String(e.data.drive ?? e.data.name ?? 'Drive partagé');
+
+/** P51: what a removed shared drive took with it (folders created and renames made on this device, not sent). */
+export function droppedText(e: ActivityEntry): string {
+  const folders = Array.isArray(e.data.folders) ? (e.data.folders as string[]) : [];
+  const renames = Array.isArray(e.data.renames) ? (e.data.renames as { path: string; from: string }[]) : [];
+  const parts = [
+    folders.length ? `${plural(folders.length, 'dossier créé', 'dossiers créés')} (${folders.map(baseName).join(', ')})` : '',
+    renames.length ? `${plural(renames.length, 'renommage', 'renommages')} (${renames.map(x => `${x.from} → ${baseName(x.path)}`).join(', ')})` : '',
+  ].filter(Boolean).join(' et ');
+  return `Drive retiré : ${parts || 'modifications'} faits ici non envoyés${e.data.recovered ? ' · les fichiers modifiés sont dans « Récupérés »' : ''}`;
+}
+
+/** Writes refused by one shared drive (`drives.refused`, P35), for the « Modifications refusées » screen (P48). */
+export interface DriveRefusedView { sharingId: string; name: string; title: string; items: string[]; more: number; next: string }
+export function describeDriveRefused(d: DriveRefused, now = Date.now() / 1000): DriveRefusedView {
+  const shown = d.items.slice(0, 5).map(p => baseName(p) || p);
+  const next = d.next_retry && d.next_retry > now ? `nouvel essai dans ${formatDuration(d.next_retry - now)}` : 'nouvel essai automatique';
+  return {
+    sharingId: d.sharing_id, name: d.name, items: shown, more: Math.max(0, d.items.length - shown.length), next,
+    title: `${plural(d.ops, 'modification refusée', 'modifications refusées')} par « ${d.name} »${d.read_only ? ' (lecture seule)' : ''}`,
+  };
 }
 
 /** A queued operation as a list row. */

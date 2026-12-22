@@ -29,7 +29,8 @@ DRIVES = {
     "A": ("Drive A", "Drive A"),
     "B": ("Drive B", "Drive B"),
     "R": ("Drive Retiré", "Drive Retiré"),   # edge is removed from it (EDGE-SD-04)
-    "L": ("Drive Lecture", "Drive Lecture"),  # turned read-only (EDGE-SD-08)
+    "X": ("Drive Retiré 2", "Drive Retiré 2"),  # removed after offline changes (EDGE-SD-11)
+    "L": ("Drive Lecture", "Drive Lecture"),  # turned read-only (EDGE-SD-08, EDGE-SD-09)
     "P1": ("Projet", "Projet un"),            # two drives with the same name (EDGE-SD-07)
     "P2": ("Projet", "Projet deux"),
 }

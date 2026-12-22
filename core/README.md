@@ -24,7 +24,7 @@ des manques ».
 
 | Crate | Rôle |
 |---|---|
-| `crates/twake-core` (bibliothèque) | `api` (client HTTP bloquant, reqwest + rustls ; Drive personnel et drives partagés ; envois en flux), `store` (SQLite WAL, modèle à trois états, file d'opérations, conflits, activité, réglages, partages), `planner` (règles du planificateur et des conflits), `sync` (ingestion des flux de changements), `cache` (cache de contenu, promotion depuis le dossier « en attente d'envoi », éviction LRU, espace libre, ancienneté), `ops` (exécuteur de la file : envois en parallèle, création de dossier, renommage/déplacement, déplacement entre drives, corbeille, restauration), `drives` (zones et déplacements entre drives), `names` (noms entre systèmes), `recovery` (rapprochement après plantage, partages retirés, « Récupérés »), `revert` (annulation d'une modification refusée par le serveur, `ops.revert`), `settings` (réglages du service), `transfer` (progression, limites de débit), `netwatch` (détection du réseau : rtnetlink, NetworkManager, connexion limitée), `realtime` (WebSocket `/realtime/`, tungstenite + rustls), `model`, `util` |
+| `crates/twake-core` (bibliothèque) | `mirror` (miroir générique d'un doctype du serveur, schéma v7), `sharings` (partages gardés en local), `api` (client HTTP bloquant, reqwest + rustls ; Drive personnel et drives partagés ; envois en flux), `store` (SQLite WAL, modèle à trois états, file d'opérations, conflits, activité, réglages, partages), `planner` (règles du planificateur et des conflits), `sync` (ingestion des flux de changements), `cache` (cache de contenu, promotion depuis le dossier « en attente d'envoi », éviction LRU, espace libre, ancienneté), `ops` (exécuteur de la file : envois en parallèle, création de dossier, renommage/déplacement, déplacement entre drives, corbeille, restauration), `drives` (zones et déplacements entre drives), `names` (noms entre systèmes), `recovery` (rapprochement après plantage, partages retirés, « Récupérés »), `revert` (annulation d'une modification refusée par le serveur, `ops.revert`), `settings` (réglages du service), `transfer` (progression, limites de débit), `netwatch` (détection du réseau : rtnetlink, NetworkManager, connexion limitée), `realtime` (WebSocket `/realtime/`, tungstenite + rustls), `model`, `util` |
 | `crates/twake-sync` (binaire) | CLI (`sync`, `ls`, `stats`, `changed-since`, `ops`, `push`, `dump`, `mount`, `pin`, `unpin`, `conflicts`, `rpc`), moteur de synchro du montage (`engine.rs`), API locale JSON-RPC (`rpc.rs`), système de fichiers FUSE (`fs.rs`, crate `fuser` 0.20 en Rust pur, sans libfuse : il faut seulement `fusermount3`) et invalidation du cache du noyau (`kcache.rs`) |
 
 ## Construire et tester
@@ -298,9 +298,64 @@ seul ensuite.
 - Déplacement entre le Drive personnel et un drive partagé, ou entre deux drives : `POST /sharings/drives/move`
   (ADR 019, voir « Comblement des manques »). Les drives qu'on possède sont enregistrés (`owned_drive`) : un
   déplacement à travers leur frontière passe aussi par cette route (un `PATCH` reçoit 422).
+- **Fiches de partage gardées en local (P6 b, 2026-12-22)** : la découverte lit les partages dans la base locale,
+  rafraîchie juste avant par le **miroir** `io.cozy.sharings` (voir « Miroir de doctypes ») ; une seule requête
+  (`GET /sharings/doctype/io.cozy.files?shared_docs=false`) au lieu de deux (`/sharings/drives` n'est plus lu : ses
+  drives sont ceux de la liste qui ont `drive` et `active`). Un événement temps réel sur `io.cozy.sharings` (droits
+  changés, nouveau partage, retrait) fait relire les partages au cycle suivant, sans attendre la minute. Un drive qui
+  **passe en lecture seule** est vu là, avant tout refus d'écriture : ses modifications en attente (hors suppressions)
+  passent aussitôt à l'état `refused` (dernière erreur « read-only: … », aucune requête envoyée), une alerte
+  `write_refused` et une entrée `drive_read_only` ; un dossier partagé dont nos droits changent donne `share_read_only`
+  / `share_writable`.
 - Jeu `sharing` : `bin/stack reset sharing` (jeu `small`, puis alice partage « Projet partagé » et le drive
   « Drive Équipe » avec bob en écriture et claire en lecture seule ; invitations lues dans Mailpit et acceptées
   sans navigateur : `infra/datasets/sharing/setup.py`).
+
+### Miroir de doctypes (`mirror.rs`, `sharings.rs`, schéma v7, 2026-12-22)
+
+Composant générique qui garde dans la base locale les documents d'un doctype du serveur (première utilisation :
+`io.cozy.sharings`, P6 b ; ensuite la piste « applications Twake servies depuis la base locale », `docs/todo.md`).
+Un miroir = `MirrorSpec { doctype, source, selector }` :
+
+- **source `Changes`** : flux des changements de l'API de données (`GET /data/:doctype/_changes?since=<seq>
+  &include_docs=true&limit=1000`), incrémental depuis la position gardée (`mirror_state.seq`), pages jusqu'à
+  `pending = 0`, documents `_design/` ignorés, suppression = ligne effacée. C'est le mécanisme des fichiers, pour tout
+  doctype lisible par `/data`.
+- **source `Listing`** : routes JSON:API lues entières (`links.next` suivi) et comparées aux révisions gardées
+  (`meta.rev`) : seuls les documents nouveaux ou changés sont écrits, ceux qui ne sont plus listés sont effacés.
+  **Nécessaire pour `io.cozy.sharings`** : cozy-stack le classe parmi les doctypes réservés, illisibles par l'API
+  de données (`model/permission/doctype.go`, `CheckReadable`) : `GET /data/io.cozy.sharings/_changes` répond
+  **403 « reserved doctype io.cozy.sharings unreadable »** quel que soit le jeton (vérifié sur la stack de test), de même
+  `_all_docs` et `GET /data/io.cozy.sharings/:id`. La route `GET /sharings/doctype/io.cozy.files?shared_docs=false`
+  donne **tous** les partages qui portent sur des fichiers (côté propriétaire et destinataire, dossiers, fichiers et
+  drives, actifs ou non), avec membres, règles et droits ; elle ne demande que `io.cozy.files` en lecture (donc
+  aussi les installations antérieures à l'ADR 025). C'est aussi la requête de Drive. Quelques kilooctets, une requête.
+- **selector** : sous-ensemble de Mango (`champ` à valeur, `$eq`, `$ne`, `$exists`, `$in`, `$nin`, `$gt`, `$lt`,
+  `$and`, `$or`) ; un document qui ne correspond pas n'est pas gardé (effacé s'il cesse de correspondre). Aucun pour
+  les partages.
+- **Stockage** : `mirror_docs (doctype, id, rev, doc, updated_at)` (document entier, tel que la source le donne :
+  objet JSON:API d'une route de liste, document CouchDB d'un flux) et `mirror_state (doctype, seq, synced_at, status,
+  error)`. Une **vue SQL `sharings`** donne les colonnes utiles des partages (`sharing_id, rev, description, owner,
+  drive, active, root_id, app_slug, members, rules`, par `json_extract`). Une lecture = une transaction.
+- **Temps réel** : signal seulement, comme pour les fichiers. `realtime::run_with` s'abonne aussi aux doctypes
+  miroirs (`Signal::Doc`) ; le moteur relit alors les partages au cycle suivant (et à chaque reconnexion, pour ce qui
+  a pu être manqué). Un jeton qui n'a pas le droit de les suivre (installation antérieure à l'ADR 025, portée
+  `io.cozy.files`) : la stack répond `forbidden` à cet abonnement, il est **abandonné** (journal « not allowed to watch
+  it ») et la connexion reste ouverte pour les fichiers (avant, toute erreur faisait reconnecter) ; les partages sont
+  alors relus toutes les minutes comme avant. Le jeton à portée `*` (ADR 025) peut s'abonner.
+- **Refus** (403 sur la source) : les documents gardés restent, `status = forbidden`, l'appelant garde son
+  comportement d'avant (la découverte des partages échoue comme avant : rien n'est retiré sur un refus).
+- Vérifié : tests unitaires `mirror::tests` (liste comparée par révision, refus, flux incrémental filtré, sélecteur),
+  `sharings::tests`, `realtime::tests::refused_subscription_is_recognized`, `recovery::tests::read_only_drive_holds_its_pending_changes`
+  ; contre la stack : EDGE-SD-09 (droits vus par le temps réel), EDGE-SD-10 (jeton sans `io.cozy.sharings`).
+
+**Windows (`twake-vfs`)** : n'a pas encore de partages ni de drives partagés (pas de découverte) ; il compile avec ces
+changements (`run` garde l'abonnement aux seuls fichiers). Pour s'en servir : appeler
+`twake_core::mirror::MirrorSpec::sharings().refresh(client, store)` dans son cycle (au démarrage, toutes les minutes,
+sur `Signal::Doc`), passer à `realtime::run_with(&instance, &[mirror::SHARINGS], …)`, et exposer `sharings.list`,
+`sharings.get`, `mirror.status` (lecture de la base : `twake_core::sharings::list`, `get`, `mirror::states`) ; sans
+elles (`-32601`), la fenêtre Drive garde la dernière liste vue en ligne. L'état `warning` (P49) et
+`drive_changes_dropped` (P51) viendront avec les drives partagés.
 
 ## API locale du service (JSON-RPC 2.0)
 
@@ -311,7 +366,10 @@ JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. C
 
 | Méthode | Paramètres | Résultat |
 |---|---|---|
-| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error` (et `starting`). Depuis l'intégration du lot 6 : `transfer {items, uploads, downloads, done_bytes, total_bytes, eta_s?}` (absent au repos ; les envois progressent octet par octet depuis le 2026-12-15), `last_sync_at`, `offline_since` (hors ligne seulement), `quota {used_bytes, total_bytes}` (portée `io.cozy.settings`, `GET /settings/disk-usage`, relu toutes les 60 s), `items`, `pinned_bytes`, `db_bytes`, `paused_until`, `error_kind` (`auth_expired`, `disk_full`, `service`, `server_unavailable` depuis le 2026-12-16 : erreur 5xx / 429, nouvel essai à `retry_at`), `failed_ops` (modifications refusées pour de bon, 2026-12-16) ; depuis le 2026-12-15 : `metered` (connexion limitée), `prefetch_suspended`, `kernel_cache {known_inodes, notifications}` |
+| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error`, `warning` (et `starting`) ; **`warning`**
+(2026-12-22, P49) : tout est synchronisé sauf un drive partagé illisible pour le moment (`warning_kind:
+drive_unavailable`, `warning` = message en anglais, `drives_unavailable` le nomme ; les modifications qui attendent ce
+drive ne comptent pas pour le reste) ; avant, c'était `error` / `error_kind: drive_unavailable`. Depuis l'intégration du lot 6 : `transfer {items, uploads, downloads, done_bytes, total_bytes, eta_s?}` (absent au repos ; les envois progressent octet par octet depuis le 2026-12-15), `last_sync_at`, `offline_since` (hors ligne seulement), `quota {used_bytes, total_bytes}` (portée `io.cozy.settings`, `GET /settings/disk-usage`, relu toutes les 60 s), `items`, `pinned_bytes`, `db_bytes`, `paused_until`, `error_kind` (`auth_expired`, `disk_full`, `service`, `server_unavailable` depuis le 2026-12-16 : erreur 5xx / 429, nouvel essai à `retry_at`), `failed_ops` (modifications refusées pour de bon, 2026-12-16) ; depuis le 2026-12-15 : `metered` (connexion limitée), `prefetch_suspended`, `kernel_cache {known_inodes, notifications}` |
 | `activity` | `{limit?: 50 (≤ 500), after_id?}` | entrées `{id, at, kind, data}`, les plus récentes d'abord (ou à partir de `after_id`, dans l'ordre) |
 | `ops.list` | `{all?: false}` | opérations en attente (avec `all` : aussi mises de côté) `{id, kind, ino, base_rev, size, state, attempts, last_error, not_before, item_path, progress_bytes?, revertible, …}` (`progress_bytes` : octets déjà envoyés de l'envoi en cours ; `revertible` (2026-12-22) : `ops.revert` possible, c'est-à-dire opération `failed` d'un type connu, hors création dans « Récupérés ») |
 | `ops.retry` | `{id?}` | remet en file les opérations `failed` (toutes, ou `id`) ; `{retried}` (2026-12-16) |
@@ -325,6 +383,9 @@ JSON par ligne dans chaque sens ; une connexion peut enchaîner les requêtes. C
 | `tree.list` | `{path \| id, files?: false}` | enfants d'un dossier (dossiers seulement, sauf `files`) : `{id, path, name, type, size, files, pinned, pinned_by_parent, partially_pinned, offline_state: none \| downloading \| up_to_date, progress?, has_children}` ; `size` = total des fichiers du sous-arbre ; depuis le lot 8 aussi `dir_id, rev, md5, mime, mtime` (secondes Unix) : la fenêtre Drive hors ligne en fait des documents `io.cozy.files` |
 | `files.query` | `{view: "recent" \| "favorites" \| "referenced", limit?: 50 (≤ 1000), offset?: 0, ref_type?}` | (2026-12-16, lot 8) les vues de Twake Drive qui ne sont pas un dossier, pour la fenêtre Drive hors ligne : `recent` = fichiers du Drive personnel, les plus récemment modifiés d'abord (date du serveur, ou de la modification locale) ; `favorites` = favoris ; `referenced` = éléments qui ont des références (`ref_type` : d'un seul type, par exemple `io.cozy.sharings` pour les partages). Seulement les éléments visibles du Drive personnel (ni corbeille, ni drives partagés, ni dossiers locaux). Entrées : `{id, path, name, type, size, dir_id, rev, md5, mime, mtime, pinned, available, favorite, referenced_by}`. `tree.list` et `item.info` donnent aussi `favorite` et `referenced_by` (`[{type, id}]`). **À ajouter à `twake-vfs`** (Windows) : sans elle (`-32601`), la fenêtre Drive garde la dernière réponse vue en ligne pour ces vues |
 | `search.names` | `{q, limit?: 50 (≤ 500), dir?, type?: "file" \| "directory"}` | (2026-12-22, lanceur) recherche par **nom** dans toute l'arborescence visible (hors corbeille et éléments cachés du montage), **hors ligne compris**, sans tenir compte des accents, de la casse ni de la forme Unicode (NFC/NFD) : `{items: [{id, path, local_path, name, type, size, mime, mtime, dir_id, state, pinned, available, score, favorite?, referenced_by?}], total, indexed, took_ms}`, meilleurs d'abord. `score` (0 à 1000) : nom exact (ou sans extension) 1000, début du nom 900, début d'un mot 750, ailleurs 600, tous les mots 400+, certains mots dans le nom d'un dossier parent 250+ ; moins un peu pour les noms longs et les éléments profonds. `dir` : seulement les enfants de ce dossier (parcours `/` du lanceur ; `q` vide : dossiers d'abord puis par nom ; `-32004` si inconnu). Même méthode dans `twake-vfs` (Windows), même index (`twake_core::search`) |
+| `sharings.list` | `{filter?: "all" \| "by_me" \| "with_me" \| "drives"}` | (2026-12-22, P6 b) partages gardés en local (miroir `io.cozy.sharings`) : `{sharings: [objets JSON:API tels que les liste `GET /sharings/doctype/io.cozy.files?shared_docs=false`], synced_at, status}` ; `by_me` : `owner`, `with_me` : les autres, `drives` : drives actifs (comme `GET /sharings/drives`). `synced_at` : dernière lecture réussie (`null` : jamais), `status` ∈ `ok`, `forbidden`, `error`, `never`. Lu hors ligne par la fenêtre Drive. `-32602` filtre inconnu |
+| `sharings.get` | `{id}` | `{sharing}` (objet JSON:API) ; `-32004` inconnu |
+| `mirror.status` | — | état de chaque miroir : `[{doctype, seq, synced_at, status, error, docs}]` |
 | `cache.list` | `{limit?: 20}` | plus gros fichiers en cache : `{id, path, size, last_open_at, pinned}` |
 | `cache.evict` | `{path \| id}` ou `{all: true}` | `{evicted_files, evicted_bytes}` : « Libérer de l'espace » (retire l'épinglage de l'élément puis ses contenus en cache ; refusé, `-32000`, si un dossier parent est épinglé) ; `all` : tout le cache non épinglé. Les contenus en attente d'envoi ne sont jamais dans le cache |
 | `resync` | — | `{started: true}` : tous les flux sont relus depuis le début au cycle suivant |
@@ -362,7 +423,13 @@ ou d'`error_kind` déclenche aussi un événement `status`. Depuis le 2026-12-15
 nouveaux types `name_warning` (`name`, `reasons` : `windows`, `case`, `clashes_with`), `recovered`, `upload_lost`,
 `share_removed` (`name`, `kind`, `recovered`), `prefetch_suspended` / `prefetch_resumed`, `conflict` avec
 `kind: deleted_remote` ; depuis le 2026-12-16 : `sync_retry`, `sync_error` (modification refusée pour de bon) ; depuis
-le 2026-12-22 : `sync_reverted` (`path`, `kind`, `recovered_path` : modification refusée annulée, `ops.revert`). Événement `{"type": "conflicts", "conflicts": [...]}` (même contenu que `conflicts.list`)
+le 2026-12-22 : `sync_reverted` (`path`, `kind`, `recovered_path` : modification refusée annulée, `ops.revert`) ;
+drives partagés (H4, P35) : `drive_unavailable`, `drive_available`, `write_refused` (`path` `null` quand le drive est vu en
+lecture seule avant tout envoi), `drive_writable`, `refused_cancelled`, `moved_out_kept` ; depuis le 2026-12-22 (P6 b,
+P51) : `drive_read_only` (`drive`, `sharing_id`, `held` : modifications retenues), `share_read_only` /
+`share_writable` (`name` : dossier partagé), `drive_changes_dropped` (`drive`, `folders` : chemins des dossiers créés
+ici, `renames` : `[{path, from}]`, `recovered`, `recovered_in` : un drive retiré a emporté des dossiers créés et des
+renommages faits sur cet appareil et pas encore envoyés ; écrite juste avant `share_removed`). Événement `{"type": "conflicts", "conflicts": [...]}` (même contenu que `conflicts.list`)
 quand la liste des conflits ouverts change (nouveau, résolu, auteur trouvé).
 
 ## Compte et jetons (coffre du système, ADR 015)
@@ -595,7 +662,7 @@ partages a lieu aussi au retour du réseau. Modification refusée pour de bon pu
 - Une source d'enregistrement « atomique » déjà envoyée au serveur laisse un fichier temporaire dans la corbeille
   Twake (en pratique, les éditeurs renomment en quelques millisecondes).
 - Partages : la racine locale d'un partage synchronisé est retrouvée par ses références (une requête par partage
-  toutes les 60 s).
+  toutes les 60 s). La liste des documents partagés (`shared_docs=true`) n'est pas gardée.
 - Conflits : la date du nom de la copie est en UTC ; « garder ma version » d'une copie déjà évincée du cache
   demande le réseau (téléchargement).
 - Règles réservées aux clients `desktop` (antivirus) : le client n'est pas encore enregistré comme tel.

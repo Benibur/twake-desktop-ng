@@ -1200,3 +1200,49 @@ Décisions de Ben du point d'étape (§ 3 et § 4 P37, § 5 P41-P43, § 6 P47). 
 - **Questions ouvertes** : libellés « Ouvrir Twake » / « Ouvrir Twake Desktop » côte à côte (renommer le second en
   « État de la synchronisation » ?) ; ajouter l'Accueil au pied du panneau Windows/macOS ; démarrage par l'utilisateur :
   Accueil (fait) plutôt que fenêtre principale ?
+
+## 2026-12-22 — Fiches de partage en local (P6 b), refus des drives dans l'appli (P48), drive injoignable en orange (P49), changements emportés par un drive retiré (P51)
+
+- **Découverte qui change le plan annoncé à Ben (§ 9 du point d'étape)** : `io.cozy.sharings` est un doctype
+  **réservé** de cozy-stack (`model/permission/doctype.go`) : l'API de données le refuse en lecture
+  (`GET /data/io.cozy.sharings/_changes`, `_all_docs`, `/:id` → 403 « reserved doctype io.cozy.sharings unreadable »,
+  quel que soit le jeton ; vérifié sur la stack). Pas de flux des changements avec position gardée pour ce doctype.
+  Retenu : la route **`GET /sharings/doctype/io.cozy.files?shared_docs=false`** (celle de Drive), qui donne tous les
+  partages de fichiers et de drives des deux côtés, avec membres, règles et droits, et ne demande que la lecture de
+  `io.cozy.files` (donc aussi pour les installations antérieures à l'ADR 025). Incrémental par comparaison des
+  révisions (`meta.rev`) : rien n'est écrit si rien n'a changé. Le temps réel `io.cozy.sharings`, lui, est permis
+  (avec la portée `*` ou `io.cozy.sharings`) et sert de déclencheur.
+- **Miroir générique** (`twake-core/src/mirror.rs`, schéma v7 : `mirror_docs`, `mirror_state`, vue SQL `sharings`) :
+  doctype + source + sélecteur (sous-ensemble de Mango). Deux sources : flux `/data/:doctype/_changes` avec `seq`
+  gardée (testé contre un faux serveur ; pour les doctypes lisibles, piste « applications Twake en local ») et routes
+  de liste comparées par révision (les doctypes réservés). Refus 403 : documents gardés, état `forbidden`.
+- **Synchro** : la découverte des partages lit le miroir (une requête au lieu de deux, `/sharings/drives` n'est plus
+  lu) ; un événement temps réel sur les partages la relance au cycle suivant. Un drive passé en **lecture seule** est
+  vu sans écriture refusée (**0,2 s** mesuré, EDGE-SD-09) : écritures refusées dans le montage, modifications en
+  attente retenues `refused` sans requête (P35), `drive_read_only`. `realtime::run_with` : un abonnement refusé
+  (jeton de portée réduite) est abandonné au lieu de faire reconnecter en boucle (EDGE-SD-10).
+- **Fenêtre Drive hors ligne** : « Partagés avec moi / par moi », `/sharings/drives` et `/sharings/:id` servis depuis
+  `sharings.list` / `sharings.get` ; copie gardée en ligne en repli.
+- **P48** : l'écran « Modifications refusées » montre aussi les refus d'un drive, un groupe par drive, « Envoyer
+  maintenant » / « Annuler » (avec confirmation) ; en-tête orange quand il n'y a que ceux-là.
+- **P49** : nouvel état `warning` du service (`warning_kind: drive_unavailable`) quand seul un drive illisible attend ;
+  les modifications de ce drive ne comptent pas pour le reste ; appli : pastille et en-tête orange, « Drive partagé
+  injoignable · Le reste est à jour ».
+- **P51** : activité `drive_changes_dropped` (dossiers créés, renommages `de → à`) écrite avant `share_removed`
+  quand un drive retiré emporte des changements faits hors ligne ; texte français dans l'appli.
+- Vérifié : Rust 111 tests (dont `mirror::tests`, `sharings::tests`, `recovery::tests::read_only_drive_holds_its_pending_changes`,
+  `removed_drive_names_the_dropped_folders_and_renames`), clippy sans avertissement, `twake-vfs-windows` compile
+  (`x86_64-pc-windows-gnu`) ; `ONLY=edge EDGE_ONLY=EDGE-SD` : **12/12** (SD-05 mis à jour pour P49, SD-09/10/11
+  nouveaux) ; appli : 145 tests unitaires, `tsc`, `bin/e2e app` **124/124** (groupe `refused` étendu : refus d'un drive
+  regroupé, en-tête orange, « Annuler », « Envoyer maintenant », drive injoignable en orange ; captures
+  `10-principale-refus-drive.png`, `10-principale-drive-injoignable.png`).
+- `bin/e2e apps` complet : 99/100, seul échec la nouvelle vérification « Avec moi » à cause de l'avatar du membre du
+  partage créé après la visite (jamais vu en ligne : 503 hors ligne, Drive montre les initiales ; affichage identique
+  à l'affichage en ligne) : vérification corrigée (avatars exclus), puis `ONLY=online,views,back` : les deux
+  vérifications Partages vertes ; « Par moi » hors ligne montre le dossier partagé **après** la visite (gardé par le
+  service en 59 s : compte de portée réduite, relecture toutes les minutes). Les deux échecs `[back]` de ce passage
+  partiel viennent de l'absence des scénarios `offline`/`writes` dont il dépend (verts dans le passage complet).
+- Windows : pas de partages ni de drives dans `twake-vfs` ; à ajouter (méthodes et appels listés dans
+  `core/README.md` « Miroir de doctypes »). Sans eux, la fenêtre Drive garde la dernière liste vue en ligne.
+- Limites : un partage reçu pendant la coupure n'apparaît qu'au retour du réseau ; la liste des documents partagés
+  (`shared_docs=true`) et les liens publics ne sont pas gardés par le service.

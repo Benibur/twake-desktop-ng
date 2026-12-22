@@ -259,6 +259,9 @@ pub fn retire_share(store: &mut Store, share: &Share) -> Result<(Vec<u64>, Vec<S
     // destination, as a new item; what was moved into it goes back to its server place.
     let (kept, unavailable, mut obsolete) = keep_moved_out(store, &feed)?;
     let returned = return_moved_in(store, &feed)?;
+    // P51: folders created and renames made on this device in the drive, not sent: they go
+    // with the drive (their files go to « Récupérés »); said in the activity.
+    let dropped = unsent_tree_changes(store, &feed)?;
     // Local changes of the drive: contents of uploads in any state (pending, conflict,
     // failed: a read-only refusal too), newest per item.
     let pending: Vec<(u64, String, String, String, u64)> = {
@@ -337,6 +340,20 @@ pub fn retire_share(store: &mut Store, share: &Share) -> Result<(Vec<u64>, Vec<S
             Ok(())
         })?;
     }
+    if !dropped.is_empty() {
+        tracing::warn!(drive = %share.name, folders = dropped.folders.len(),
+            renames = dropped.renames.len(), "removed shared drive: unsent folders and renames dropped");
+        store.log_activity(
+            "drive_changes_dropped",
+            serde_json::json!({"drive": share.name, "sharing_id": share.sharing_id,
+                "folders": dropped.folders, "renames": dropped.renames,
+                "recovered": recovered,
+                "recovered_in": format!("/{RECOVERED_DIR_NAME}/{}", share.name),
+                "reason": "the shared drive was removed before these changes made on this device \
+                           were sent: the folders and new names are gone with it, the files \
+                           changed here are in « Récupérés »"}),
+        )?;
+    }
     tracing::warn!(drive = %share.name, recovered, kept, unavailable, returned,
         rows = inos.len(), "shared drive removed locally");
     store.log_activity(
@@ -346,6 +363,58 @@ pub fn retire_share(store: &mut Store, share: &Share) -> Result<(Vec<u64>, Vec<S
     )?;
     let _ = keep_paths;
     Ok((inos, obsolete, recovered))
+}
+
+/// Folders created and renames/moves made locally in a drive's feed and not sent yet (P51).
+#[derive(Debug, Default)]
+struct UnsentTreeChanges {
+    /// Paths (Drive paths, local names) of the folders created on this device.
+    folders: Vec<String>,
+    /// `{path, from}`: current path, and the name on the server before the rename.
+    renames: Vec<serde_json::Value>,
+}
+
+impl UnsentTreeChanges {
+    fn is_empty(&self) -> bool {
+        self.folders.is_empty() && self.renames.is_empty()
+    }
+}
+
+fn unsent_tree_changes(store: &Store, feed: &str) -> Result<UnsentTreeChanges> {
+    let rows: Vec<(u64, String, Option<String>, String)> = {
+        let mut st = store.conn.prepare(
+            "SELECT n.ino, o.kind, n.b_name, n.name FROM ops o JOIN nodes n ON n.ino = o.ino \
+             WHERE n.feed = ?1 AND o.kind IN ('mkdir', 'move') \
+             AND o.state IN ('pending', 'conflict', 'failed', 'refused') ORDER BY o.id",
+        )?;
+        st.query_map(params![feed], |r| {
+            Ok((
+                r.get::<_, i64>(0)? as u64,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    let mut out = UnsentTreeChanges::default();
+    let mut seen = std::collections::HashSet::new();
+    for (ino, kind, base_name, remote_name) in rows {
+        if !seen.insert((ino, kind.clone())) {
+            continue;
+        }
+        let Some(n) = store.node_by_ino(ino)? else {
+            continue;
+        };
+        let path = store.path_of(&n)?;
+        if kind == "mkdir" {
+            out.folders.push(path);
+        } else if !n.is_tmp() {
+            let from = base_name.unwrap_or(remote_name);
+            out.renames.push(serde_json::json!({"path": path, "from": from}));
+        }
+    }
+    Ok(out)
 }
 
 /// H3: items of drive feed `feed` moved locally out of the drive (the move was not sent yet:
@@ -798,6 +867,62 @@ mod tests {
             ("share_removed", Some(2), Some(1))
         );
         std::fs::remove_dir_all(d).ok();
+    }
+
+    /// P51: a folder created and a rename made offline in a drive, then the drive removed:
+    /// both are named in the activity (before `share_removed`).
+    #[test]
+    fn removed_drive_names_the_dropped_folders_and_renames() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let share = member_drive(&mut s, false);
+        s.create_local_dir("dsub", "Nouveau").unwrap();
+        let f = s.node_by_id("dnot").unwrap().unwrap();
+        s.local_move(f.ino, "dsub", "renommé.txt").unwrap();
+        retire_share(&mut s, &share).unwrap();
+        let recent = s.activity_recent(2).unwrap();
+        assert_eq!(recent[0].kind, "share_removed");
+        let a = &recent[1];
+        assert_eq!(a.kind, "drive_changes_dropped");
+        assert_eq!(a.data["drive"], "Équipe");
+        assert_eq!(
+            a.data["folders"],
+            serde_json::json!(["/Drives partagés/Équipe/Sub/Nouveau"])
+        );
+        assert_eq!(
+            a.data["renames"],
+            serde_json::json!([{"path": "/Drives partagés/Équipe/Sub/renommé.txt", "from": "absent.txt"}])
+        );
+        assert_eq!(a.data["recovered_in"], "/Récupérés/Équipe");
+    }
+
+    /// P35 + P6 b: a drive seen read-only in the sharings holds its pending changes as
+    /// refused at once (deletions excepted); P49: what waits for a drive does not count for
+    /// the rest.
+    #[test]
+    fn read_only_drive_holds_its_pending_changes() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        member_drive(&mut s, false);
+        let f = s.node_by_id("dfile").unwrap().unwrap();
+        s.set_local_content(f.ino, 4, &md5_base64(b"mine")).unwrap();
+        s.enqueue_upload(f.ino, Some("1-x"), "/nowhere", &md5_base64(b"mine"), 4)
+            .unwrap();
+        s.create_local_dir("dsub", "Nouveau").unwrap();
+        s.create_local_dir("d1", "Perso").unwrap();
+        assert_eq!(s.pending_ops().unwrap(), 3);
+        assert_eq!(
+            s.pending_ops_outside(&["drive:S1".to_owned()]).unwrap(),
+            (1, 0)
+        );
+        let (k, first) = s.refuse_pending_of_drive("S1", f64::MAX).unwrap();
+        assert_eq!((k, first), (2, true));
+        assert_eq!((s.refused_ops().unwrap(), s.pending_ops().unwrap()), (2, 1));
+        let by = s.refused_by_drive().unwrap();
+        assert_eq!(by[0]["ops"], 2);
+        // Already alerted: no second alert for this drive.
+        s.create_local_dir("dsub", "Autre").unwrap();
+        assert_eq!(s.refuse_pending_of_drive("S1", f64::MAX).unwrap(), (1, false));
     }
 
     /// P35 (EDGE-SD-08): « Annuler » on refused writes of a drive: contents go to
