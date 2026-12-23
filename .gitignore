@@ -11,3 +11,21 @@ app/test-results/
 # OnlyOffice converter (x2t-wasm) downloaded by app/scripts/fetch-x2t.mjs
 app/vendor/
 app/release/
+
+# Secrets and signing material never belong in the repository (test secrets live in ~/.config/tdesk/)
+.env.*
+!.env.example
+stack.env
+update-token
+*.pem
+*.key
+*.p12
+*.pfx
+# Local tool and editor files
+__pycache__/
+*.pyc
+.DS_Store
+.idea/
+.vscode/
+# Contributor's own compose overrides for the test stack (infra/stack/compose.local.example.yml is the template)
+infra/stack/compose.local.yml

@@ -1,8 +1,9 @@
 # Infrastructure de test (Twake Desktop NG)
 
 ## Stack Twake de test (`infra/stack/`)
-cozy-stack + CouchDB + serveur OnlyOffice + Mailpit, en Docker rootless, publiés par
-[dev-hub](https://dev.sonadresse.com) :
+cozy-stack + CouchDB + serveur OnlyOffice + Mailpit, en Docker rootless. Sur le serveur du mainteneur, publiés par
+[dev-hub](https://dev.sonadresse.com) (`compose.dev-hub.yml`, ajouté par `bin/stack` quand le réseau
+`dev-hub_default` existe) :
 
 | Adresse | Rôle | Accès |
 |---|---|---|
@@ -21,7 +22,14 @@ bin/stack token alice       # client OAuth + jeton pour les tests automatiques (
 bin/stack account ui        # compte complet (secret du client, jeton de rafraîchissement) au format du coffre
 bin/stack cli <args…>       # cozy-stack <args…> dans le conteneur (le port admin 6060 n'est jamais publié)
 node tests/stack/smoke.mjs <file-id> <dossier>   # connexion, Drive, ouverture d'un docx dans OnlyOffice
+bin/stack domain            # suffixe des instances (TDESK_STACK_DOMAIN)
 ```
+
+Ailleurs que sur ce serveur (2026-12-23) : `TDESK_STACK_DOMAIN=<suffixe>` (retenu dans `stack.env` par `init`)
+change le domaine des instances, de l'URL d'OnlyOffice (`cozy.yml`), des jeux de données et des tests ;
+`TDESK_STACK_COMPOSE=<fichier>[:<fichier>…]` ajoute des fichiers Compose (exemple : `compose.local.example.yml`,
+qui publie la stack sur la boucle locale pour un proxy TLS à soi) ; `TDESK_STACK_DEVHUB=0|1` force l'ajout de
+`compose.dev-hub.yml`. Prérequis (nom de domaine générique, certificat reconnu) : `CONTRIBUTING.md` § 7.
 
 ## Jeux de données (`infra/datasets/`)
 - `small` : l'arborescence de la maquette (Projets/Lancement 2027 avec docx, xlsx, pptx, pdf, images)

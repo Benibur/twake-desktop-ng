@@ -35,7 +35,8 @@ Cache cargo dans le volume Docker `tdesk-cargo` (environ 0,5 Go), sorties dans `
 ```
 docker build -t tdesk-rust:22.04 infra/rust                       # une fois
 docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
-  tdesk-rust:22.04 cargo test                                      # tests unitaires (57)
+  tdesk-rust:22.04 cargo test                                      # tests unitaires
+docker run --rm -v "$PWD:/repo" -w /repo/core tdesk-rust:22.04 cargo fmt --all -- --check   # format (CI)
 docker run --rm -v "$PWD:/repo" -v tdesk-cargo:/usr/local/cargo/registry -w /repo/core \
   tdesk-rust:22.04 cargo build --release                           # binaire core/target/release/twake-sync
 tests/core/run.sh                                                  # tests d'intégration (stack de test)

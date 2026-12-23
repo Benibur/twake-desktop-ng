@@ -454,7 +454,7 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
   hors ligne en lecture seule, puis profil vide : préchargement de l'Accueil et démarrage à froid hors ligne, P56 ; `logout` : fin de la session web sur le serveur, P47). Voir
   `tests/e2e/apps/run-apps-e2e.mjs` et le rapport `report-apps.md` ; captures `screenshots/12-apps-*`. La suite
   `wizard` de `bin/e2e app` vérifie aussi que Drive s'ouvre sans seconde connexion après l'assistant
-  (`TDESK_E2E_INSTANCE=alice.cozy.tdesk.dev.sonadresse.com` pour la lancer sur `alice`).
+  (`TDESK_E2E_INSTANCE=alice.$(bin/stack domain)` pour la lancer sur `alice`).
 - **Lanceur** (`bin/e2e launcher`, `ONLY=mock,portal,gnome,real`) : `tests/e2e/launcher/run-launcher-e2e.mjs` ; service
   simulé (`--launcher` en seconde instance, délai d'affichage, recherche, accents, complétion, historique, `/`, `>`,
   nouveau document dans le dernier dossier ou choisi par Tab (P43), applications, hors ligne, Échap, perte du focus,

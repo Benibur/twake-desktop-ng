@@ -55,6 +55,7 @@
       ['environnement/paquets-linux.md', 'Paquets Linux et mises à jour (lot 9)'],
       ['parcours-utilisateurs.md', 'Parcours utilisateurs (VM Ubuntu)'],
       ['environnement/paquets-windows.md', 'Windows : installateur, service, mises à jour (lot 9)'],
+      ['environnement/mesures-performances.md', 'Mesures de performances'],
     ]],
     ['UX (pistes)', [
       ['ux/accueil-et-assistant-ia.md', 'Écran d\'accueil et assistant IA'],
@@ -97,10 +98,15 @@
     ['Analyses', [['analyses/adr-cozy-desktop-drives-partages.md', 'ADR cozy-desktop « drives partagés » comparé au nôtre']]],
     ['Projet', [['point-d-etape.md', 'Point d\'étape (à remplir par Ben)'], ['captures/questions-section-13.md', 'Captures pour P59-P62'], ['acces-et-outils.md', 'Accès et outils (aide-mémoire)'], ['questions-en-attente.md', 'Questions et points à valider'], ['arbitrages.md', 'Arbitrages (historique)'], ['journal.md', 'Journal'], ['todo.md', 'À faire plus tard']]],
   ];
+  const REPO = 'https://github.com/Benibur/twake-desktop-ng';
+  const REPO_FILES = [['README.md', 'Présentation et démarrage rapide'], ['CONTRIBUTING.md', 'Contribuer'],
+    ['SECURITY.md', 'Signaler une faille'], ['THIRD_PARTY_NOTICES.md', 'Composants tiers et licences']];
   const cur = new URLSearchParams(location.search).get('f') || DOCS[0][1][0][0];
   document.getElementById('nav').innerHTML = DOCS.map(([g, items]) =>
     `<h4>${g}</h4>` + items.map(([f, t]) => `<a href="?f=${encodeURIComponent(f)}"${f === cur ? ' class="on"' : ''}>${t}</a>`).join('')).join('') +
-    '<h4>Maquette</h4><a href="https://maquette.tdesk.dev.sonadresse.com/">Maquette des interfaces</a>';
+    '<h4>Maquette</h4><a href="https://maquette.tdesk.dev.sonadresse.com/">Maquette des interfaces</a>' +
+    // Files at the repository root (outside docs/, which is all this site serves): read on the forge.
+    '<h4>Dépôt (GitHub)</h4>' + REPO_FILES.map(([f, t]) => `<a href="${REPO}/blob/main/${f}" target="_blank" rel="noopener">${t}</a>`).join('');
 
   const main = document.getElementById('doc');
   if (!DOCS.some(([, items]) => items.some(([f]) => f === cur))) {

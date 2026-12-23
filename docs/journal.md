@@ -1376,3 +1376,36 @@ Décisions de Ben du point d'étape (§ 3 et § 4 P37, § 5 P41-P43, § 6 P47). 
   ≈ 60 ms chacun sur la stack de test) : loin de la limite de 300 s du test ; pas de lenteur à corriger.
 - Non vérifié : la course elle-même en conditions réelles (fenêtre trop étroite pour la reproduire à la demande dans
   le montage ; reproduite de façon déterministe par les tests unitaires) ; sous Windows, seulement compilé.
+
+## 2026-12-23 — Dépôt prêt pour des contributeurs extérieurs
+
+Demande de Ben : « mettre le dépôt dans un état où un tiers peut contribuer : documentation, tests, vérifications ».
+
+- **Points d'entrée** : `README.md` refait (résumé en anglais en tête, statut, schéma d'architecture, organisation,
+  démarrage rapide avec le service simulé ou un vrai compte), `CONTRIBUTING.md` (flux fork / branche / PR, style,
+  pyramide de tests et `bin/test`, règle « bogue corrigé = test de non-régression », ce que vérifie la CI, ADR,
+  stack de test à soi, ce qui est réservé au mainteneur), `SECURITY.md` (signalement privé par GitHub),
+  `THIRD_PARTY_NOTICES.md` (x2t-wasm AGPL modifié, polices, modèles ONLYOFFICE, dépendances), modèles de tickets et
+  de PR (`.github/`), `prototypes/README.md` (historique, plus maintenu), `.nvmrc` (Node 24).
+- **Stack de test hors du serveur** : le domaine était codé en dur et `compose.yml` exigeait le réseau de dev-hub et
+  `~/dev/twake-drive-ng`. Désormais `TDESK_STACK_DOMAIN` (défaut inchangé, retenu dans `stack.env` s'il est donné à
+  `init`) pour `bin/stack`, `cozy.yml` (URL d'OnlyOffice), les jeux de données, `tests/core`, `bin/e2e` ;
+  `compose.dev-hub.yml` (réseau dev-hub, montage de twake-drive-ng) ajouté seulement si le réseau existe ;
+  `TDESK_STACK_COMPOSE` pour un proxy à soi (`compose.local.example.yml`). Sur ce serveur, la configuration rendue
+  est identique, à une variable près (`TDESK_STACK_DOMAIN` du service `stack`) : **le prochain `bin/stack up`
+  recrée le conteneur `stack`** (quelques secondes, données dans les volumes). Choix : garder les adresses publiques
+  en HTTPS (comme un vrai client) plutôt qu'un mode HTTP local, qui aurait demandé de changer le produit.
+- **CI** : nouvelle tâche `rust` (fmt, clippy, tests Linux : il n'y avait que le clippy Windows), `lint` passe par
+  `bin/test lint` (qui couvre maintenant tous les scripts shell propres et le YAML), Node pris dans `.nvmrc`.
+  `bin/test` : suite `rust-fmt`, `--locked`, image `tdesk-rust` construite si absente (clone neuf).
+- **Vérifié** : clone neuf dans des conteneurs propres (node:24 et image construite depuis `infra/rust`, store pnpm
+  et registre cargo par défaut, sans `~/.config/tdesk`) : `pnpm install --frozen-lockfile`, `tsc`, Vitest
+  (152 tests), build, `cargo fmt --check`, clippy `-D warnings`, `cargo test` (122), shellcheck : tout vert, avant
+  et après les changements. `tests/core/run.sh` en lecture seule (alice) depuis la branche : 19/19 (non-régression du
+  paramétrage). `ONLY=tray,panel,prefs,conflicts bin/e2e app` depuis le clone neuf, avec un `HOME` vide (aucun
+  secret) : 54/54. Recherche de secrets dans tout l'historique (gitleaks, 262 commits) : aucun. Plus gros fichier
+  suivi : 470 Ko (capture).
+- **Non vérifié** : une stack de test complète sur une autre machine (domaine et certificat à soi) ; les gabarits
+  GitHub (rendu après publication).
+- **Pour Ben** (réglages GitHub, non faits) : activer le signalement privé de vulnérabilités (désactivé aujourd'hui),
+  protéger `main`, activer Dependabot ; détail dans le rapport de la session.
