@@ -355,7 +355,9 @@ sur macOS, il est placé dans le conteneur du groupe d'applications partagé ave
   avec `Content-MD5` (le serveur vérifie l'intégrité, 412 en cas d'écart) et `If-Match: <révision>` (412
   si quelqu'un a modifié le fichier entre-temps, d'où la détection de conflit côté serveur).
 - **Drives partagés** : un flux de changements par drive (`GET /sharings/drives/:id/_changes`, même
-  format que `/files/_changes`), chacun avec sa position `last_seq`.
+  format que `/files/_changes`), chacun avec sa position `last_seq`. Un drive situé dans un autre drive ou dans
+  un dossier partagé avec nous n'est montré qu'à cet endroit (son flux n'est pas lu), avec un lien local dans
+  « Drives partagés » (ADR 027, P50).
 - **Déplacements et renommages** : `PATCH /files/:id` (`name`, `dir_id`) avec `If-Match`. Les
   déplacements vers ou depuis un **drive partagé** passent par `POST /sharings/drives/move` (422 sinon).
 - **Suppressions** : toujours vers la **corbeille** du Drive (`DELETE /files/:id`), jamais de

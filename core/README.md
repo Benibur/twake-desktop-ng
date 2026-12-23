@@ -24,7 +24,7 @@ des manques ».
 
 | Crate | Rôle |
 |---|---|
-| `crates/twake-core` (bibliothèque) | `mirror` (miroir générique d'un doctype du serveur, schéma v7), `sharings` (partages gardés en local), `api` (client HTTP bloquant, reqwest + rustls ; Drive personnel et drives partagés ; envois en flux), `store` (SQLite WAL, modèle à trois états, file d'opérations, conflits, activité, réglages, partages), `planner` (règles du planificateur et des conflits), `sync` (ingestion des flux de changements), `cache` (cache de contenu, promotion depuis le dossier « en attente d'envoi », éviction LRU, espace libre, ancienneté), `ops` (exécuteur de la file : envois en parallèle, création de dossier, renommage/déplacement, déplacement entre drives, corbeille, restauration), `drives` (zones et déplacements entre drives), `names` (noms entre systèmes), `recovery` (rapprochement après plantage, partages retirés, « Récupérés »), `revert` (annulation d'une modification refusée par le serveur, `ops.revert`), `settings` (réglages du service), `transfer` (progression, limites de débit), `netwatch` (détection du réseau : rtnetlink, NetworkManager, connexion limitée), `realtime` (WebSocket `/realtime/`, tungstenite + rustls), `model`, `util` |
+| `crates/twake-core` (bibliothèque) | `mirror` (miroir générique d'un doctype du serveur, schéma v7), `sharings` (partages gardés en local), `api` (client HTTP bloquant, reqwest + rustls ; Drive personnel et drives partagés ; envois en flux), `store` (SQLite WAL, modèle à trois états, file d'opérations, conflits, activité, réglages, partages), `planner` (règles du planificateur et des conflits), `sync` (ingestion des flux de changements), `cache` (cache de contenu, promotion depuis le dossier « en attente d'envoi », éviction LRU, espace libre, ancienneté), `ops` (exécuteur de la file : envois en parallèle, création de dossier, renommage/déplacement, déplacement entre drives, corbeille, restauration), `drives` (zones et déplacements entre drives), `nested` (drives imbriqués : une seule représentation, liens de « Drives partagés », P50), `names` (noms entre systèmes), `recovery` (rapprochement après plantage, partages retirés, « Récupérés »), `revert` (annulation d'une modification refusée par le serveur, `ops.revert`), `settings` (réglages du service), `transfer` (progression, limites de débit), `netwatch` (détection du réseau : rtnetlink, NetworkManager, connexion limitée), `realtime` (WebSocket `/realtime/`, tungstenite + rustls), `model`, `util` |
 | `crates/twake-sync` (binaire) | CLI (`sync`, `ls`, `stats`, `changed-since`, `ops`, `push`, `dump`, `mount`, `pin`, `unpin`, `conflicts`, `rpc`), moteur de synchro du montage (`engine.rs`), API locale JSON-RPC (`rpc.rs`), système de fichiers FUSE (`fs.rs`, crate `fuser` 0.20 en Rust pur, sans libfuse : il faut seulement `fusermount3`) et invalidation du cache du noyau (`kcache.rs`) |
 
 ## Construire et tester
@@ -307,6 +307,19 @@ seul ensuite.
   passent aussitôt à l'état `refused` (dernière erreur « read-only: … », aucune requête envoyée), une alerte
   `write_refused` et une entrée `drive_read_only` ; un dossier partagé dont nos droits changent donne `share_read_only`
   / `share_writable`.
+- **Drives imbriqués (P50, ADR 027, 2026-12-23, `nested.rs`)** : un drive dont la racine est dans un autre drive
+  dont on est membre, ou dans un dossier partagé avec nous, n'est montré **qu'une fois**, à cet endroit ; son flux
+  n'est pas lu (`feeds_to_pull`, `pull_feed`), ses lignes restent celles de l'endroit englobant (un seul
+  téléchargement), les écritures passent par les routes du drive englobant (droits effectifs : un drive intérieur
+  modifiable reste modifiable dans un drive englobant en lecture seule, `is_read_only`). Reconnaissance sans
+  requête : la ligne de sa racine vient du flux d'un autre drive ; ou un dossier du partage a pour identifiant le
+  `XorID` de la racine (`xor_related`, contrôle sur 64 bits) — les lignes déjà lues du drive sont alors retirées si
+  aucune n'a de modification locale. « Drives partagés » reçoit un **lien symbolique relatif** au nom du drive (table
+  `drive_links`, schéma v8, recalculée après chaque lecture : `refresh_drive_links`) : synthétisé par le montage
+  (inode = celui de la cible avec le bit 60), jamais une ligne, jamais envoyé, `EACCES` pour le supprimer ou le
+  renommer. Quitter le drive englobant, ou sa racine sortie par le propriétaire : le sous-arbre est **rendu** au
+  drive intérieur (mêmes lignes, inodes, cache, épinglages ; `nested::hand_over`), son flux reprend. RPC
+  `drives.links`. Tests : `nested::tests` (9), **EDGE-SD-12**, **EDGE-SD-13**.
 - Jeu `sharing` : `bin/stack reset sharing` (jeu `small`, puis alice partage « Projet partagé » et le drive
   « Drive Équipe » avec bob en écriture et claire en lecture seule ; invitations lues dans Mailpit et acceptées
   sans navigateur : `infra/datasets/sharing/setup.py`).
@@ -386,6 +399,7 @@ drive ne comptent pas pour le reste) ; avant, c'était `error` / `error_kind: dr
 | `sharings.list` | `{filter?: "all" \| "by_me" \| "with_me" \| "drives"}` | (2026-12-22, P6 b) partages gardés en local (miroir `io.cozy.sharings`) : `{sharings: [objets JSON:API tels que les liste `GET /sharings/doctype/io.cozy.files?shared_docs=false`], synced_at, status}` ; `by_me` : `owner`, `with_me` : les autres, `drives` : drives actifs (comme `GET /sharings/drives`). `synced_at` : dernière lecture réussie (`null` : jamais), `status` ∈ `ok`, `forbidden`, `error`, `never`. Lu hors ligne par la fenêtre Drive. `-32602` filtre inconnu |
 | `sharings.get` | `{id}` | `{sharing}` (objet JSON:API) ; `-32004` inconnu |
 | `mirror.status` | — | état de chaque miroir : `[{doctype, seq, synced_at, status, error, docs}]` |
+| `drives.links` | — | (2026-12-23, P50, ADR 027) liens de « Drives partagés » vers les drives montrés dans un autre drive ou dans un dossier partagé (lecture seule) : `[{sharing_id, name, path, target_id, target_path, enclosure}]` ; `path` = chemin du lien (`/Drives partagés/<nom>`), `target_path` = chemin du dossier montré (`null` tant qu'il n'est pas visible), `enclosure` = `drive:<id>` ou `folder:<id>`. Sous Linux, le montage les montre en liens symboliques ; **à reprendre dans `twake-vfs`** (Windows) quand il aura les drives partagés : raccourcis `.lnk` posés par le service, hors synchronisation (ADR 027) |
 | `cache.list` | `{limit?: 20}` | plus gros fichiers en cache : `{id, path, size, last_open_at, pinned}` |
 | `cache.evict` | `{path \| id}` ou `{all: true}` | `{evicted_files, evicted_bytes}` : « Libérer de l'espace » (retire l'épinglage de l'élément puis ses contenus en cache ; refusé, `-32000`, si un dossier parent est épinglé) ; `all` : tout le cache non épinglé. Les contenus en attente d'envoi ne sont jamais dans le cache |
 | `resync` | — | `{started: true}` : tous les flux sont relus depuis le début au cycle suivant |
