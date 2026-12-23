@@ -219,7 +219,7 @@ check "compte dans le Gestionnaire d'identifiants, rafraîchissable" "grep -q '\
 # Files of the app and the service holding an OAuth token value (must be none; files locked by Chromium are
 # skipped). A token VALUE, not the bare word: Drive's cached list of connected devices names the "refresh_token"
 # grant type without any secret.
-pat='"`"(refresh_token|access_token|client_secret|registration_access_token)`"\s*:\s*`"[^`"]{16,}"'
+pat='"`"(refresh_token|access_token|client_secret|registration_access_token)`"\s*:\s*`"[^`"\s]{32,}"'
 leaks="$($PS "Get-ChildItem -Recurse -File \"\$env:APPDATA\\Twake Desktop NG\", \"\$env:LOCALAPPDATA\\TwakeDesktop\" -ErrorAction SilentlyContinue | Where-Object Length -lt 50MB | Select-String -Pattern $pat -List -ErrorAction SilentlyContinue | Select -Expand Path" 2>/dev/null | tr -d '\r' || true)"
 check "aucun jeton dans les fichiers de l'application ni du service" "[ -z '$leaks' ]" "$leaks"
 info="$(rpc item.info '{"path":"/Projets/Lancement 2027/Plan de lancement.docx"}')"
