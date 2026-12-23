@@ -28,21 +28,23 @@ const check = (name, ok, detail = '') => { results.push({ name, ok: !!ok, detail
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const waitFor = async (pred, ms = 10000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (await pred()) return true; } catch { /* retry */ } await sleep(80); } return false; };
 const MNT = '/tmp/launcher-mnt';
+// Domain suffix of the test stack's instances (bin/stack domain), passed by bin/e2e.
+const STACK_DOMAIN = process.env.TDESK_STACK_DOMAIN || 'cozy.tdesk.dev.sonadresse.com';
 
 async function launch(name, env = {}, args = []) {
   const userData = `/tmp/tdesk-launcher-${name}`;
   fs.rmSync(userData, { recursive: true, force: true });
   fs.mkdirSync(userData, { recursive: true, mode: 0o700 });
   // Applications of the space, as the main window keeps them (apps.json): the launcher lists them offline too.
-  fs.writeFileSync(path.join(userData, 'apps.json'), JSON.stringify({ url: 'https://ui.cozy.tdesk.dev.sonadresse.com', list: [
-    { slug: 'drive', name: 'Twake Drive', url: 'https://ui-drive.cozy.tdesk.dev.sonadresse.com/' },
-    { slug: 'notes', name: 'Notes', url: 'https://ui-notes.cozy.tdesk.dev.sonadresse.com/' },
-    { slug: 'mail', name: 'Mail', url: 'https://ui-mail.cozy.tdesk.dev.sonadresse.com/' },
-    { slug: 'contacts', name: 'Contacts', url: 'https://ui-contacts.cozy.tdesk.dev.sonadresse.com/' },
+  fs.writeFileSync(path.join(userData, 'apps.json'), JSON.stringify({ url: `https://ui.${STACK_DOMAIN}`, list: [
+    { slug: 'drive', name: 'Twake Drive', url: `https://ui-drive.${STACK_DOMAIN}/` },
+    { slug: 'notes', name: 'Notes', url: `https://ui-notes.${STACK_DOMAIN}/` },
+    { slug: 'mail', name: 'Mail', url: `https://ui-mail.${STACK_DOMAIN}/` },
+    { slug: 'contacts', name: 'Contacts', url: `https://ui-contacts.${STACK_DOMAIN}/` },
   ] }));
   const fullEnv = {
     ...process.env, TDESK_TEST: '1', TDESK_SINGLE_INSTANCE: '1', TDESK_USER_DATA: userData, TDESK_MOUNT_POINT: MNT,
-    TDESK_TEST_ACCOUNT: JSON.stringify({ url: 'https://ui.cozy.tdesk.dev.sonadresse.com', name: 'UI', deviceName: 'e2e' }), ...env,
+    TDESK_TEST_ACCOUNT: JSON.stringify({ url: `https://ui.${STACK_DOMAIN}`, name: 'UI', deviceName: 'e2e' }), ...env,
   };
   const app = await electron.launch({ executablePath: ELECTRON, args: ['--no-sandbox', '.', ...args], env: fullEnv });
   app.process().stdout?.on('data', d => fs.appendFileSync(path.join(LOGS, `${name}.stdout.log`), d));

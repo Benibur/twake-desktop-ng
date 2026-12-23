@@ -2,6 +2,8 @@
 # Runs inside tdesk-e2e:22.04 (see run.sh). Writes logs to /out, prints a PASS/FAIL summary.
 set -uo pipefail
 export TWAKE_TOKEN_FILE=/out/token.json
+# Instance under test (https://alice.<domain>), from the token made by run.sh.
+INSTANCE_URL=$(python3 -c 'import json; print(json.load(open("/out/token.json"))["instance"])')
 D="--data-dir /out/data --cache-dir /out/cache"
 MNT=/mnt/twake
 FAILS=0
@@ -71,7 +73,7 @@ step "xattr before reading"
 getfattr -d -m 'user.twake' "$MNT$DOCX"
 s=$(getfattr --only-values -n user.twake.state "$MNT$DOCX")
 [ "$s" = online ] && pass "state before read = online" || fail "state before read = $s"
-c=$(ls /out/cache | grep -vc tmp); echo "cache entries before reads: $c"
+c=$(find /out/cache -mindepth 1 -maxdepth 1 ! -name '*tmp*' | wc -l); echo "cache entries before reads: $c"
 
 step "on-demand read (docx, pdf, md, empty file)"
 for f in "$DOCX" "$PDF" "$MD" "$EMPTY"; do
@@ -93,7 +95,7 @@ step "offline (ip link set eth0 down)"
 DEF4=$(ip route show default); DEF6=$(ip -6 route show default 2>/dev/null)
 echo "saved routes: v4='$DEF4' v6='$DEF6'"
 ip link set eth0 down
-curl -s -m 5 -o /dev/null https://alice.cozy.tdesk.dev.sonadresse.com/ && fail "network still up" || pass "server unreachable"
+curl -s -m 5 -o /dev/null "$INSTANCE_URL/" && fail "network still up" || pass "server unreachable"
 t=$(now)
 n=$(find $MNT -mindepth 1 | wc -l)
 [ "$n" -eq "$(wc -l < /out/find.txt)" ] && pass "offline listing: $n entries in $(elapsed $t)s" || fail "offline listing: $n entries"
@@ -118,7 +120,7 @@ step "back online"
 ip link set eth0 up
 [ -n "$DEF4" ] && ip route replace $DEF4
 [ -n "$DEF6" ] && ip -6 route replace $DEF6
-for _ in $(seq 1 30); do curl -s -m 3 -o /dev/null https://alice.cozy.tdesk.dev.sonadresse.com/ && break; sleep 0.5; done
+for _ in $(seq 1 30); do curl -s -m 3 -o /dev/null "$INSTANCE_URL/" && break; sleep 0.5; done
 ip route show default
 # The poll thread (every 5 s) notices the network is back and clears the offline hint.
 t=$(now)

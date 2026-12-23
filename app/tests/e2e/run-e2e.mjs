@@ -12,7 +12,9 @@ const SHOTS = path.join(OUT, 'screenshots');
 const LOGS = path.join(OUT, 'logs');
 for (const d of [SHOTS, LOGS]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); }
 const ELECTRON = path.resolve('node_modules/electron/dist/electron');
-const INSTANCE = process.env.TDESK_E2E_INSTANCE || 'ui.cozy.tdesk.dev.sonadresse.com';
+// Domain suffix of the test stack's instances (bin/stack domain), passed by bin/e2e.
+const STACK_DOMAIN = process.env.TDESK_STACK_DOMAIN || 'cozy.tdesk.dev.sonadresse.com';
+const INSTANCE = process.env.TDESK_E2E_INSTANCE || `ui.${STACK_DOMAIN}`;
 const PASSWORD = process.env.TDESK_UI_PASSWORD || '';
 const ONLY = process.env.ONLY;
 const EMAIL = `${INSTANCE.split('.')[0]}@example.invalid`;
@@ -224,7 +226,7 @@ async function testWizard() {
     await wiz.getByTestId('address').waitFor();
     check('Fenêtre de l\'assistant au premier lancement', await wiz.getByText('Connectez votre compte Twake').isVisible());
     await shot(app, 'wizard', '01-assistant-1-adresse.png');
-    await wiz.getByTestId('address').fill(`nobody-${Date.now()}.cozy.tdesk.dev.sonadresse.com`);
+    await wiz.getByTestId('address').fill(`nobody-${Date.now()}.${STACK_DOMAIN}`);
     await wiz.getByTestId('address-continue').click();
     const err = await wiz.getByTestId('address-error').textContent({ timeout: 15000 }).catch(() => '');
     check('Adresse invalide refusée', err.startsWith('Aucun espace Twake'), err);

@@ -2,7 +2,7 @@
 // desktop client, log in (password hashed as the login page does), authorize with scope `*`, confirm with the 6-digit
 // code mailed by cozy-stack (read in Mailpit), consent, exchange the code (PKCE). Prints the account JSON in the schema
 // of the secret store (core/README.md « Compte et jetons »; same as `bin/stack account`). Runs on the HOST.
-// Usage: node tests/e2e/full-account.mjs https://alice.cozy.tdesk.dev.sonadresse.com <password> > token.json
+// Usage: node tests/e2e/full-account.mjs https://alice.<bin/stack domain> <password> > token.json
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { flagshipCode } from './mailpit.mjs';

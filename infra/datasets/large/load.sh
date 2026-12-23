@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Dataset "large": 100 000 elements (5 000 folders, 95 000 small files) on the dedicated instance
-# large.cozy.tdesk.dev.sonadresse.com only (alice, bob and claire are never touched).
+# large.<TDESK_STACK_DOMAIN> only (alice, bob and claire are never touched).
 # Called by `bin/stack reset large` after the instance is recreated. Arg 1: repo root.
 # The tree is generated on the host if missing (generate.py, deterministic), then imported with
 # `cozy-stack files import` from /datasets/large/tree (read-only mount of infra/datasets),
 # one import per top-level folder, run in parallel (the importer itself is sequential).
 set -euo pipefail
 cd "$1"
-S="cozy.tdesk.dev.sonadresse.com"
+S="${TDESK_STACK_DOMAIN:-cozy.tdesk.dev.sonadresse.com}"   # exported by bin/stack
 D="large.$S"
 TREE=infra/datasets/large/tree
 PARALLEL="${LARGE_IMPORT_PARALLEL:-6}"

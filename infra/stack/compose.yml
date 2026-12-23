@@ -1,8 +1,9 @@
-# Twake test platform for Twake Desktop NG (cozy-stack + CouchDB + OnlyOffice + Mailpit).
-# Public names (via dev-hub, host nginx -> dev-hub Caddy -> here), OUTSIDE the SSO:
-#   https://<instance>.cozy.tdesk.dev.sonadresse.com      (instances, flat app subdomains)
-#   https://onlyoffice.cozy.tdesk.dev.sonadresse.com      (OnlyOffice, protected by JWT)
-# Mailpit UI is behind the SSO: https://mail.tdesk.dev.sonadresse.com
+# Twake test platform for Twake Desktop NG (cozy-stack + CouchDB + OnlyOffice + Mailpit). Run it with bin/stack.
+# Names: https://<instance>.<TDESK_STACK_DOMAIN> (instances, flat app subdomains) and
+# https://onlyoffice.<TDESK_STACK_DOMAIN> (OnlyOffice, protected by JWT); TLS is terminated in front of the stack.
+# This file publishes nothing: the maintainer's server adds compose.dev-hub.yml (dev-hub's Caddy, public names,
+# TDESK_STACK_DOMAIN=cozy.tdesk.dev.sonadresse.com); a contributor adds their own reverse proxy
+# (TDESK_STACK_COMPOSE, example: compose.local.example.yml; CONTRIBUTING.md « Stack de test »).
 # Secrets: ~/.config/tdesk/stack.env (created by bin/stack init). Admin port 6060 never published.
 name: tdesk-stack
 
@@ -26,6 +27,8 @@ services:
       COZY_ADMIN_PASSPHRASE: ${COZY_ADMIN_PASSPHRASE:?run bin/stack init}
       COZY_COUCHDB_URL: http://cozy:${COUCHDB_PASSWORD}@couchdb:5984/
       ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?run bin/stack init}
+      # Domain suffix of the instances (OnlyOffice URL in cozy.yml), set by bin/stack.
+      TDESK_STACK_DOMAIN: ${TDESK_STACK_DOMAIN:-cozy.tdesk.dev.sonadresse.com}
     # No --dev: a prod release builds https URLs (TLS is terminated by the host nginx).
     command: ["cozy-stack", "serve", "--config", "/etc/cozy/cozy.yml"]
     volumes:
@@ -33,14 +36,6 @@ services:
       - stack-etc:/etc/cozy
       - stack-data:/var/lib/cozy
       - ../datasets:/datasets:ro   # test datasets, loaded by bin/stack reset
-      # Twake Drive NG (~/dev/twake-drive-ng): its app folder, read-only, so its build can be installed with
-      # `cozy-stack apps install drive-ng file:///apps/twake-drive-ng/build` (mount the stable repository folder,
-      # not build/, which each build recreates). Added 2026-12-21 with Ben's agreement.
-      - ../../../twake-drive-ng:/apps/twake-drive-ng:ro
-    networks:
-      default:
-      dev-hub:
-        aliases: [tdesk-stack]
 
   onlyoffice:
     image: onlyoffice/documentserver:latest
@@ -52,25 +47,12 @@ services:
     volumes:
       - onlyoffice-data:/var/www/onlyoffice/Data
       - onlyoffice-logs:/var/log/onlyoffice
-    networks:
-      default:
-      dev-hub:
-        aliases: [tdesk-onlyoffice]
 
   mailpit:
     image: axllent/mailpit:latest
     restart: unless-stopped
     environment:
       MP_MAX_MESSAGES: "2000"
-    networks:
-      default:
-      dev-hub:
-        aliases: [tdesk-mailpit]
-
-networks:
-  dev-hub:
-    name: dev-hub_default
-    external: true
 
 volumes:
   couchdb:
