@@ -10,7 +10,7 @@ en parle.
   OnlyOffice isolé dans `app/src/office/engines/onlyoffice/`, registre, sélection (plateforme, réglage
   `office.json`). Reste : un adaptateur Euro-Office ou ElixirOffice (vérifications listées dans l'ADR 026), et le
   choix dans les préférences quand il y aura un deuxième moteur.
-- [ ] **Applications Twake en local** : tous les doctypes dans la base locale, servis aux applications
+- [ ] **Applications Twake en local** (spécifié le 2026-12-23 : `specs/applications-hors-ligne.md`, chantier « apps-hors-ligne ») : tous les doctypes dans la base locale, servis aux applications
   web au lieu du CouchDB du serveur. → `architecture/architecture.md` § 9.1.
 - [x] **Partie PWA du dossier d'architecture** : rédigée le 2026-12-15 (`architecture/applications-pwa.md`, ADR 018 proposé).
 - [ ] **macOS** : Mac (location ou achat) et compte Apple Developer. → ADR 011.
