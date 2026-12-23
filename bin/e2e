@@ -28,6 +28,10 @@
 #                                 ONLY=launcher,online,views,offline,writes,back,cold,autologin,home,logout (default: all);
 #                                 screenshots 12-* copied
 #                                 to app/screenshots/ (default out: /tmp/tdesk-e2e-apps)
+#        bin/e2e apps-offline [outdir] Twake applications offline (stream « apps-hors-ligne », ADR 033): Contacts in its
+#                                 window on instance apps, its /data answered offline from the replicas of the REAL
+#                                 twake-sync (real network cut, cold start offline, network return); test contacts made
+#                                 then deleted; ONLY=online,offline,cold,back; screenshots 14-* (default out: /tmp/tdesk-e2e-apps-offline)
 #        bin/e2e launcher [outdir] launcher (global shortcut): mock service (--launcher, search, /, >, offline, Esc, focus
 #                                 loss, preferences, shortcut conflict), Wayland portal (fake GlobalShortcuts) and GNOME
 #                                 fallback (stand-in gsettings), real twake-sync of instance ui (search.names timings, real
@@ -148,6 +152,30 @@ case "${1:-help}" in
     rm -f "$OUT/token.json" "$OUT/token-full.json" "$OUT/token-sessions.json"
     mkdir -p app/screenshots && cp "$OUT"/screenshots/12-*.png app/screenshots/ 2>/dev/null || true
     echo "report: $OUT/report-apps.md"
+    exit "$rc"
+    ;;
+  apps-offline)
+    OUT="${2:-/tmp/tdesk-e2e-apps-offline}"; rm -rf "$OUT"; mkdir -p "$OUT"; chmod 700 "$OUT"; ensure_deps   # holds a token
+    build_sync
+    ( cd app && pnpm build )
+    # Account of the instance apps (stream « apps-hors-ligne », its own space): files for the mount, the doctypes of
+    # Contacts for the replicas (ADR 033), the applications' manifests; and its password (login page of the window).
+    ( umask 077; bin/stack account apps io.cozy.files io.cozy.settings:GET io.cozy.apps:GET io.cozy.contacts \
+        io.cozy.contacts.groups io.cozy.contacts.accounts io.cozy.triggers:GET > "$OUT/token.json" )
+    TDESK_APPS_PASSWORD="$(sed -n 's/^PASSWORD_apps=//p' "$HOME/.config/tdesk/stack.env")"
+    export TDESK_APPS_PASSWORD
+    # Host-side helper: a contact added on the server while the container's network is cut.
+    mkdir -p "$OUT/rpc"
+    node app/tests/e2e/apps/helper.mjs "$OUT" "$OUT/token.json" > "$OUT/helper.log" 2>&1 &
+    HELPER=$!
+    trap 'touch "$OUT/rpc/stop"; wait $HELPER 2>/dev/null || true' EXIT
+    rc=0
+    run -w /repo/app -e ONLY="${ONLY:-}" -e TDESK_APPS_PASSWORD \
+      -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" node tests/e2e/apps/run-apps-offline-e2e.mjs || rc=$?
+    touch "$OUT/rpc/stop"; wait $HELPER 2>/dev/null || true
+    rm -f "$OUT/token.json"
+    mkdir -p app/screenshots && cp "$OUT"/screenshots/14-*.png app/screenshots/ 2>/dev/null || true
+    echo "report: $OUT/report-apps-offline.md"
     exit "$rc"
     ;;
   launcher)

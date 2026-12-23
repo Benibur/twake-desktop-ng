@@ -32,7 +32,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -182,6 +182,14 @@ CREATE TABLE IF NOT EXISTS mirror_state (
   synced_at REAL,                           -- last successful refresh
   status    TEXT NOT NULL,                  -- ok | forbidden | error
   error     TEXT
+);
+-- Doctypes replicated for the Twake applications offline (schema v10, `replica.rs`, ADR 033):
+-- documents and position in `mirror_docs` / `mirror_state`; `apps`: JSON array of the slugs
+-- of the applications that read the doctype online.
+CREATE TABLE IF NOT EXISTS replicas (
+  doctype  TEXT PRIMARY KEY,
+  apps     TEXT NOT NULL DEFAULT '[]',
+  added_at REAL NOT NULL
 );
 -- Shared drives shown inside another drive or a folder shared with us (schema v8, P50, `nested.rs`):
 -- one representation, there; a local link in « Drives partagés » (never a row of `nodes`, never sent).

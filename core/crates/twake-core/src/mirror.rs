@@ -63,7 +63,8 @@ pub struct MirrorDiff {
     /// Ids removed (deleted on the server, no longer listed, or no longer matching).
     pub deleted: Vec<String>,
     pub unchanged: u64,
-    /// `ok`, or `forbidden` (the server refused: previous documents kept).
+    /// `ok`, `missing` (no database on the server), or `forbidden` (the server refused:
+    /// previous documents kept).
     pub status: String,
 }
 
@@ -81,7 +82,8 @@ pub struct MirrorState {
     pub seq: String,
     /// Unix time of the last successful refresh (None: never).
     pub synced_at: Option<f64>,
-    /// `ok`, `forbidden`, `error`, `never`.
+    /// `ok`, `missing` (no database for the doctype on the server: 404 there), `forbidden`,
+    /// `error`, `too_large` (over the bound of a replica, see `replica`), `never`.
     pub status: String,
     pub error: Option<String>,
     pub docs: u64,
@@ -230,9 +232,25 @@ impl MirrorSpec {
             );
             let v = match client.get_json(&path) {
                 Ok(v) => v,
-                // No database yet for this doctype: nothing to mirror.
+                // No database for this doctype (never written on the server): nothing to
+                // mirror; `missing` lets a local reader answer 404 like the stack.
                 Err(Error::NotFound(_)) => {
-                    set_state(store, &self.doctype, Some(&since), "ok", None)?;
+                    let doctype = self.doctype.clone();
+                    let gone = store.transaction(|tx| {
+                        let mut st = tx.prepare("SELECT id FROM mirror_docs WHERE doctype = ?1")?;
+                        let ids: Vec<String> = st
+                            .query_map(params![doctype], |r| r.get(0))?
+                            .collect::<rusqlite::Result<_>>()?;
+                        drop(st);
+                        tx.execute(
+                            "DELETE FROM mirror_docs WHERE doctype = ?1",
+                            params![doctype],
+                        )?;
+                        set_state_tx(tx, &doctype, Some(""), "missing", None)?;
+                        Ok(ids)
+                    })?;
+                    diff.deleted.extend(gone);
+                    diff.status = "missing".into();
                     return Ok(diff);
                 }
                 Err(e) => return Err(e),
@@ -313,14 +331,14 @@ fn set_state(
 }
 
 /// Records the outcome of a refresh; `synced_at` only moves on success, `seq` only when given.
-fn set_state_tx(
+pub(crate) fn set_state_tx(
     tx: &rusqlite::Transaction<'_>,
     doctype: &str,
     seq: Option<&str>,
     status: &str,
     error: Option<&str>,
 ) -> Result<()> {
-    let ok = status == "ok";
+    let ok = status == "ok" || status == "missing";
     tx.execute(
         "INSERT INTO mirror_state (doctype, seq, synced_at, status, error) \
          VALUES (?1, coalesce(?2, ''), CASE WHEN ?3 THEN ?4 END, ?5, ?6) \

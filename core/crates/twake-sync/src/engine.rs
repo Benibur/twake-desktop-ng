@@ -58,6 +58,8 @@ pub struct Shared {
     pub mountpoint: Mutex<Option<PathBuf>>,
     /// Full-text indexer (`search.query`, `search.status`, `search.reindex`), once started.
     pub index: std::sync::OnceLock<twake_index::indexer::Handle>,
+    /// A doctype was just tracked (`replica.track`): read the replicas at the next cycle.
+    pub replicas_dirty: AtomicBool,
     tx: Mutex<Option<Sender<Wake>>>,
 }
 
@@ -87,6 +89,7 @@ impl Shared {
             edit_locks: EditLocks::default(),
             mountpoint: Mutex::new(None),
             index: Default::default(),
+            replicas_dirty: AtomicBool::new(false),
             tx: Mutex::new(None),
         }
     }
@@ -168,7 +171,13 @@ pub struct Engine {
     /// Shared drives whose feed could not be read (server error, or refused while still
     /// listed), by sharing id: the other zones go on, the drive is named in the status (H4).
     pub drives_down: Mutex<std::collections::BTreeMap<String, DriveDown>>,
+    /// Last refresh of the replicas of the Twake applications (ADR 033).
+    pub replicas_at: Mutex<Option<Instant>>,
 }
+
+/// Least interval between two refreshes of the replicas (one changes feed request per
+/// tracked doctype), unless a doctype was just tracked.
+const REPLICAS_EVERY: Duration = Duration::from_secs(10);
 
 /// A shared drive that cannot be read right now (H4, Ben's P34: the other zones go on).
 #[derive(Debug, Clone)]
@@ -224,6 +233,31 @@ impl Engine {
         }
     }
 
+    /// Doctypes replicated for the Twake applications offline (ADR 033): read at most every
+    /// [`REPLICAS_EVERY`], at once after a `replica.track`. Offline (network, authentication):
+    /// the cycle stops like for the files.
+    fn refresh_replicas(&self, store: &mut Store) -> twake_core::Result<()> {
+        let dirty = self
+            .shared
+            .replicas_dirty
+            .swap(false, std::sync::atomic::Ordering::Relaxed);
+        let mut at = self.replicas_at.lock().unwrap();
+        if !dirty && at.is_some_and(|t| t.elapsed() < REPLICAS_EVERY) {
+            return Ok(());
+        }
+        match twake_core::replica::refresh_all(self.client(), store) {
+            Ok(_) => *at = Some(Instant::now()),
+            Err(e) if e.is_network() || e.is_auth() => {
+                self.shared
+                    .replicas_dirty
+                    .fetch_or(dirty, std::sync::atomic::Ordering::Relaxed);
+                return Err(e);
+            }
+            Err(e) => tracing::warn!("replicas: refresh failed: {e}"),
+        }
+        Ok(())
+    }
+
     /// Pull every feed, plan, push; again while the push did something (our own echoes,
     /// 412 replans), until a cycle has nothing left: "up to date" in both directions.
     fn cycle(&self, store: &mut Store, refresh_shares: bool) -> twake_core::Result<CycleStats> {
@@ -245,6 +279,7 @@ impl Engine {
                 Err(e) => tracing::debug!("quota not available: {e}"),
             }
         }
+        self.refresh_replicas(store)?;
         let mut shares_checked = refresh_shares;
         let settings = twake_core::settings::Settings::load(store)?;
         settings.apply_limits();

@@ -707,6 +707,41 @@ fn dispatch(
             }
         }
         "mirror.status" => json!(twake_core::mirror::states(store)?),
+        // Replicas of the doctypes read by the Twake applications, for their offline use
+        // (ADR 033). `replica.track`: the window of `app` read these doctypes online.
+        "replica.track" => {
+            let app = params["app"].as_str().unwrap_or("");
+            let doctypes = params["doctypes"]
+                .as_array()
+                .ok_or_else(|| err(-32602, "expected \"doctypes\": [string]"))?;
+            let mut added = Vec::new();
+            for d in doctypes {
+                let d = d
+                    .as_str()
+                    .ok_or_else(|| err(-32602, "expected \"doctypes\": [string]"))?;
+                if twake_core::replica::track(store, d, app)
+                    .map_err(|e| err(-32602, e.to_string()))?
+                {
+                    added.push(d.to_owned());
+                }
+            }
+            if !added.is_empty() {
+                shared
+                    .replicas_dirty
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                shared.wake(Wake::Api);
+            }
+            json!({"added": added})
+        }
+        // The documents of a replica (when it can be served) and its state: ok, missing (no
+        // database on the server), never, untracked, forbidden, error, too_large.
+        "replica.docs" => {
+            let d = params["doctype"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"doctype\""))?;
+            twake_core::replica::docs_value(store, d).map_err(|e| err(-32602, e.to_string()))?
+        }
+        "replica.list" => twake_core::replica::list_value(store)?,
         "conflicts.list" => conflicts_list(store, params["all"].as_bool().unwrap_or(false))?,
         "conflicts.resolve" => {
             let id = params["id"]
