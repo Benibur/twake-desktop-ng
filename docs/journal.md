@@ -1246,3 +1246,58 @@ Décisions de Ben du point d'étape (§ 3 et § 4 P37, § 5 P41-P43, § 6 P47). 
   `core/README.md` « Miroir de doctypes »). Sans eux, la fenêtre Drive garde la dernière liste vue en ligne.
 - Limites : un partage reçu pendant la coupure n'apparaît qu'au retour du réseau ; la liste des documents partagés
   (`shared_docs=true`) et les liens publics ne sont pas gardés par le service.
+
+## 2026-12-23 — Drives imbriqués (P50, ADR 027), « Synchronisation et activité » (P53), Accueil et « Rechercher… » dans le panneau (P54), Accueil préchargé (P56)
+
+- **P50 — drives imbriqués, une seule représentation** (décision de Ben, ADR 027, `twake-core/src/nested.rs`) : un drive
+  dont la racine est dans un autre drive dont on est membre, ou dans un dossier partagé avec nous, n'est montré qu'à
+  cet endroit. Son flux n'est pas lu ; ses lignes restent celles de l'endroit englobant (une ligne par identifiant,
+  un seul téléchargement) ; les écritures passent par les routes du drive englobant, que cozy-stack autorise d'après
+  les droits effectifs (un drive intérieur modifiable reste modifiable dans un drive englobant en lecture seule).
+  - Reconnaissance sans requête : la racine arrive par le flux d'un autre drive ; ou, pour un dossier partagé, un de
+    ses dossiers a pour identifiant le `XorID` de la racine du drive (clé du partage non donnée par l'API, mais la
+    seconde moitié de l'identifiant doit concorder avec la clé que donne la première : une chance sur 2^64). Vérifié
+    contre la vraie stack (EDGE-SD-13). Les lignes déjà lues du drive sont alors retirées, sauf modification locale.
+  - « Drives partagés » : **lien symbolique relatif** au nom du drive (Nautilus le suit ; un `.desktop` aurait demandé
+    une confirmation et ne s'ouvre pas comme un dossier). Synthétisé par le montage depuis la table `drive_links`
+    (schéma v8) : jamais une ligne, jamais envoyé, `EACCES` pour le supprimer ou le renommer ; RPC `drives.links`
+    (lecture seule). Windows : `twake-vfs` n'a pas encore les drives partagés ; à faire alors, des raccourcis `.lnk`
+    hors synchronisation (pas de lien symbolique : privilège requis ; jonction : point d'analyse étranger dans la racine
+    Cloud Files), détaillé dans l'ADR 027 ; macOS : élément lien symbolique du File Provider.
+  - Fin de l'imbrication (drive englobant quitté, racine sortie par le propriétaire) : le sous-arbre est **rendu** au
+    drive intérieur (mêmes lignes, inodes, cache, épinglages), son flux reprend où il s'était arrêté.
+  - Vérifié : `nested::tests` (9 tests unitaires : les deux ordres de lecture des flux, droits, racine sortie, drive
+    englobant ou intérieur quitté, dossier partagé avec et sans modification locale, noms) ; Rust : fmt, clippy
+    `-D warnings` Linux et Windows (`twake-core`, `twake-vfs-windows`), 120 tests ; **EDGE-SD-12** (26 vérifications :
+    lien, un seul contenu en cache, même inode par les deux chemins, modification par le lien, déplacement vers le
+    drive englobant, lien absent du serveur et non supprimable, puis drive englobant quitté : même inode, toujours
+    épinglé, local == serveur) et **EDGE-SD-13** (7) ; `edge_drives.py` crée aussi un drive dans un drive et un
+    dossier partagé (accepté par le formulaire d'autorisation d'`edge`) contenant un drive.
+  - Suite complète `ONLY=edge` : **50/51**. Seul échec EDGE-TR-02 (1 000 fichiers) : un fichier créé à la milliseconde
+    où le `mkdir` de son dossier aboutissait est resté en attente jusqu'au réveil suivant du service (Drive personnel,
+    aucun drive en jeu) ; relancé seul : vert (14,5 s). Course préexistante probable, non corrigée, à surveiller.
+  - Limites : au tout premier démarrage, un drive intérieur peut apparaître quelques secondes sous « Drives partagés »
+    avant la lecture du flux englobant (métadonnées seulement) ; un drive dans un dossier partagé suit les droits du
+    partage du dossier ; non testé : drive intérieur modifiable dans un englobant en lecture seule contre la stack
+    (seulement en test unitaire), racine sortie du drive englobant par le propriétaire (seulement en test unitaire).
+- **P53** : l'entrée « Ouvrir Twake Desktop » du menu de l'icône devient « **Synchronisation et activité** » (même
+  place, après « Ouvrir Twake ») ; même libellé dans le menu du clic droit, le lanceur et le bouton final de
+  l'assistant. Vérifié : `bin/e2e app` (132/132).
+- **P54** : le panneau Windows/macOS a en bas une ligne « **Accueil** » | « **Rechercher…** » au-dessus des boutons
+  Synchronisation, Préférences, Répertoires synchronisés, pause, Twake web (maquette mise à jour). Vérifié sous Linux,
+  panneau forcé : textes, « Rechercher… » ouvre le lanceur, « Accueil » ouvre la fenêtre home. Pas vu sous Windows ni
+  macOS.
+- **P56** : l'**Accueil est préchargé en arrière-plan comme Drive** (`prefetchApps` : Drive puis Accueil ; paquet de
+  la version de home depuis le registre et visite cachée, seulement quand la version change). Vérifié (`bin/e2e apps`,
+  `ONLY=home`, profil vide, vraie coupure) : 8,7 s, 27 fichiers, 9,1 Mo, aucune fenêtre affichée ; second appel
+  29 ms ; aucune copie avec un jeton ; démarrage hors ligne : l'Accueil s'affiche sans avoir jamais été ouvert en
+  ligne, aucun fichier manquant. Non vérifié : changement de version de home, Windows, macOS, home de twake.app.
+  Environ 8 Mo des 17 Mo gardés sont les fichiers du paquet stockés une seconde fois (demandés avec un numéro de
+  version) : non corrigé.
+- Tests de l'appli : 150 tests unitaires, `tsc` ; `bin/e2e app` 132/132 ; `bin/e2e apps` complet 125/126 (seul échec :
+  « Rechercher… » du menu de l'icône, P41 : lanceur affiché puis masqué à la perte du focus 5 ms après ; vert au
+  passage précédent, chemin non modifié).
+- Questions pour Ben : disposition du panneau (ligne Accueil | Rechercher… au-dessus des icônes, bouton raccourci en
+  « Synchronisation ») ; bouton final de l'assistant « Synchronisation et activité » ; visite cachée de l'Accueil en
+  arrière-plan (9 s, 17 Mo, seulement au changement de version) ; nom du lien d'un drive imbriqué (le nom du drive,
+  sans suffixe) et choix du `.lnk` pour Windows.
