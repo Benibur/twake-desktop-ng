@@ -261,6 +261,8 @@ export interface SearchHit {
   /** `search.query` only: what matched, and the highlighted fragment of the text (`hl`: a matched word). */
   match?: 'name' | 'content' | 'both';
   snippet?: SnippetPart[];
+  /** Found by the platform's search (`POST /files/search`, launcher online), its content not on this device. */
+  remote?: boolean;
 }
 export interface SearchNamesResult { items: SearchHit[]; total: number; indexed: number; took_ms: number }
 

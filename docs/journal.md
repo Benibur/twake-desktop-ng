@@ -1481,3 +1481,9 @@ Session reprise (branche `stream/index-plein-texte`). Réponses de Ben à Q1-Q5 
 - **Vérifié** : tests unitaires ; `bin/e2e apps` (online + offline, 29 vérifications) : coupure réelle du réseau, rechargement à froid de Drive, « presents claire » tapé dans le champ de Drive → « Compte rendu réunion 08-12.docx » en 0,4 s (capture `12-apps-21-recherche-hors-ligne.png`).
 - **Suite** : fusion avec la recherche du serveur dans le lanceur (Q6 : pas d'OpenSearch sur la pile de test) ; Windows après la PR #9.
 
+## 2026-12-23 — Index plein texte, étape 2 : fusion avec la recherche du serveur dans le lanceur
+
+- **Où fusionner** : pas dans le service. Une connexion au service traite ses requêtes une à une (`rpc.rs`, `handle`) ; un appel au serveur de quelques secondes dans `search.query` bloquerait la recherche des noms du lanceur sur la même connexion. Le processus principal de l'application sait déjà parler à l'espace avec le jeton de l'appareil (`deviceFetch`, préchargement de Drive) : il fait `POST /files/search`, le lanceur fusionne (`shared/remote-search.ts`).
+- **Règle** : les résultats locaux d'abord (instantanés, hors ligne compris) ; puis les fichiers que le serveur trouve **par leur texte** et qui ne sont ni dans les résultats par nom ni dans « Dans le contenu » ; un fichier que le service connaît garde son état local (`item.info`), le serveur apporte l'extrait. Une requête par pause de frappe (350 ms), 4 s au plus, rien hors ligne.
+- **Vérifié** : tests unitaires ; `bin/e2e launcher` mock + réel (53 vérifications) avec une réponse du serveur enregistrée au format de cozy-stack (la pile de test n'a pas OpenSearch : en réel elle répond 503 et rien n'est ajouté). **Pas vérifié** : contre une vraie recherche du serveur (Q6).
+

@@ -10,7 +10,8 @@ import path from 'node:path';
 import { ServiceClient, RpcError } from '../service/client';
 import { SocketTransport } from '../service/transport';
 import { defaultSocketPath, METHODS } from '../service/contract';
-import type { ActivityEntry, Conflict, MethodName, ServiceEvent, SyncStatus } from '../service/contract';
+import type { ActivityEntry, Conflict, MethodName, SearchHit, ServiceEvent, SyncStatus } from '../service/contract';
+import { hitsOfServerSearch } from '../shared/remote-search';
 import { MockService, serveMock } from '../service/mock/server';
 import type { ScenarioName } from '../service/mock/scenarios';
 import { IPC } from '../shared/ipc';
@@ -753,10 +754,26 @@ async function deviceFetch(p: string, init: RequestInit = {}): Promise<Response>
   let sec = await secrets.load().catch(() => null);
   if (!sec && TEST && process.env.TDESK_TEST_TOKEN_FILE) sec = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8'));
   if (!sec) throw new Error('account not found in the secret store');
-  const go = (token: string) => fetch(`${acc.url}${p}`, { ...init, headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: init.signal ?? AbortSignal.timeout(30_000) });
+  const go = (token: string) => fetch(`${acc.url}${p}`, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: init.signal ?? AbortSignal.timeout(30_000) });
   let r = await go(sec.access_token);
   if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); sec = (await secrets.load().catch(() => null)) ?? sec; r = await go(sec.access_token); }
   return r;
+}
+
+/** The platform's search (ADR 028 F6, launcher online): `POST /files/search`, files found by their text; null when
+ *  it cannot answer (offline, search not configured on the platform: 503, older platform: 404, no right: 403). Short
+ *  timeout: the local results are already shown, these only add to them. */
+async function remoteSearch(q: string): Promise<SearchHit[] | null> {
+  // Tests: the platform's answer read from a file (the test stack has no server-side search).
+  if (TEST && process.env.TDESK_TEST_REMOTE_SEARCH) return hitsOfServerSearch(JSON.parse(fs.readFileSync(process.env.TDESK_TEST_REMOTE_SEARCH, 'utf8')));
+  if (hub.status?.offline) return null;
+  try {
+    const r = await deviceFetch('/files/search?page%5Blimit%5D=20', { method: 'POST', body: JSON.stringify({ q }), headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(4000) });
+    if (!r.ok) { log('launcher-remote-search', { status: r.status }); return null; }
+    const hits = hitsOfServerSearch(await r.json());
+    log('launcher-remote-search', { status: r.status, count: hits.length, content: hits.filter(h => h.match === 'content').length });
+    return hits;
+  } catch (e) { log('launcher-remote-search', { error: String((e as Error).message ?? e).slice(0, 120) }); return null; }
 }
 
 /** Installed web apps of the space (GET /apps/, scope io.cozy.apps:GET), icons inlined as data URLs. All of them
@@ -815,6 +832,7 @@ function startLauncher() {
     openFolder, openOffice, openUrl: u => void openUrl(u), openApp: (slug, url) => appWindows?.open(slug, url),
     openView: (v, args) => void openView(v, args), uiAction: a => uiAction(a), appUrl, launchCommand,
     templates: path.join(__dirname, '..', 'templates'), icon: nativeImage.createFromBuffer(iconPng(64)),
+    remoteSearch,
   });
   launcher.register();
   // GNOME under Wayland (P42): an install made before gets the offer of the GNOME shortcut once, at its first start
