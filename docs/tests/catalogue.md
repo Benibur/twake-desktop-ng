@@ -223,7 +223,8 @@ priorité).
 
 ### Recherche : index plein texte (ADR 028)
 - Couvert : `rust-unit` (ci-dessus) ; `service.test.ts` (contrat `search.query` sur le service simulé) ; `bin/e2e launcher` (section « Dans le contenu », mots surlignés, capture `13-lanceur-2b-contenu.png`) ; mesures `bench_large_tree`.
-- Manques : recherche dans le contenu contre la vraie pile (téléchargement → indexation → `search.query` par le socket) ; fichiers réels (PDF et Office produits par des logiciels, pas seulement fabriqués par les tests) ; noms et textes NFD venus de macOS ; mémoire de l'indexeur sur une longue durée ; fenêtre Drive hors ligne (étape 2) ; Windows (étape 2) ; isolement réseau du processus fils (Q4).
+- Couvert aussi : groupe `core` « read » (alice) : docx, PDF et Markdown lus à la demande, indexés, retrouvés hors ligne par `search.query` avec extrait.
+- Manques : fichiers réels (PDF et Office produits par des logiciels, pas seulement fabriqués par les tests) ; noms et textes NFD venus de macOS ; mémoire de l'indexeur sur une longue durée ; fenêtre Drive hors ligne (étape 2) ; Windows (étape 2) ; isolement réseau du processus fils (Q4).
 
 ### Office : un seul envoyeur, bascules
 - Couvert : ADR 016 de bout en bout (`e2e-office` : online, offline, switch, div, lock, crash), `core-editlock`,
