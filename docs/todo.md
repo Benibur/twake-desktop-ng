@@ -44,3 +44,5 @@ en parle.
 - [ ] **Avertissements shellcheck restants** dans `tests/core/*-in-container.sh` (bigfile, cache, conflicts, drives,
   names, nm, recovery, revoke, sharing), `tests/demo/vm-flow.sh`, `tests/nautilus/run.sh`, `tests/perf/windows.sh`,
   `tests/windows/net.sh`, `app/packaging/linux/*.tpl` : à corriger puis ajouter à `bin/test lint` (2026-12-23).
+- [ ] **Twake Drive NG : affichage des dossiers chiffrés** (décision de Ben, Q15 du chantier `coffre-chiffre`) : reconnaître `metadata.twake_encrypted`, cadenas, éléments illisibles masqués, envoi / renommage / déplacement / partage bloqués, renvoi vers l'application installée ; à spécifier quand le chantier Drive NG en sera là → `specs/coffre-chiffre-etude.md` § 5.3 P8 (2026-12-23).
+- [ ] **Twake Pass client du trousseau Twake** (Q17 du chantier `coffre-chiffre`) : proposer à l'équipe Pass, une fois leur refonte avancée, que la clé de Pass soit gardée dans le trousseau (un seul secret pour tout Twake) et que leurs organisations reprennent nos identités et la confirmation par code → `specs/coffre-chiffre-etude.md` § 6.3, § 9.7 (2026-12-23).
