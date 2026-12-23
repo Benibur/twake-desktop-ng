@@ -46,6 +46,15 @@ pub fn pull_feed(
         since: since.clone(),
         ..Default::default()
     };
+    // A drive shown inside another drive or a shared folder (P50): its content comes with that
+    // place (possibly found earlier in this very round).
+    if let Some(drive) = crate::drive_of(feed)
+        && let Some(enclosure) = store.drive_enclosure(drive)?
+    {
+        tracing::debug!(feed, enclosure, "nested shared drive: its feed is not read");
+        stats.last_seq = since;
+        return Ok(stats);
+    }
     loop {
         let th = Instant::now();
         let mut page = client.changes(crate::drive_of(feed), &since, page_size)?;

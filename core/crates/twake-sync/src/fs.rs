@@ -18,6 +18,9 @@
 //!   the target (same server id, `If-Match`).
 //! - read-only shared folders and drives (and the "Drives partagés" folder): EACCES on any
 //!   change.
+//! - a shared drive shown inside another drive or a shared folder (P50, `twake_core::nested`)
+//!   has a symbolic link in "Drives partagés" (relative target, inode = target's inode with
+//!   [`LINK_INO_FLAG`]): synthesized from `drive_links`, never a row, never sent, not removable.
 
 use crate::engine::Shared;
 use fuser::{
@@ -35,6 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use twake_core::api::Client;
 use twake_core::cache::ContentCache;
+use twake_core::nested::LINK_INO_FLAG;
 use twake_core::store::{Node, Store};
 use twake_core::util::Md5Writer;
 use twake_core::{Error, ROOT_DIR_ID, SHARED_DRIVES_DIR_ID};
@@ -266,7 +270,86 @@ impl TwakeFs {
             let name = twake_core::names::local_name(&c.name).into_owned();
             (c.ino, t, name)
         }));
+        if dir.id == SHARED_DRIVES_DIR_ID {
+            let mut links: Vec<DirEntry> = self
+                .links()
+                .into_iter()
+                .map(|(ino, name, _)| (ino, FileType::Symlink, name))
+                .collect();
+            entries.append(&mut links);
+            entries[2..].sort_by(|a, b| a.2.cmp(&b.2));
+        }
         Ok(entries)
+    }
+
+    /// Links of « Drives partagés » to nested drives (P50) whose target is visible:
+    /// (inode, name, target path relative to « Drives partagés »).
+    fn links(&self) -> Vec<(u64, String, String)> {
+        let store = self.store.lock().unwrap();
+        let Ok(links) = store.drive_links() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for l in links {
+            let Ok(Some(t)) = store.node_by_id(&l.target_id) else {
+                continue;
+            };
+            if store.link_target_path(&l).ok().flatten().is_none() {
+                continue;
+            }
+            let Ok(mut chain) = store.ancestors(&t) else {
+                continue;
+            };
+            chain.reverse();
+            chain.push(t.clone());
+            let parts: Vec<String> = chain
+                .iter()
+                .map(|n| twake_core::names::local_name(&n.name).into_owned())
+                .collect();
+            // Relative, so that the link also works through another mount point or a copy.
+            let rel = if chain.first().map(|n| n.id.as_str()) == Some(SHARED_DRIVES_DIR_ID) {
+                parts[1..].join("/")
+            } else {
+                format!("../{}", parts.join("/"))
+            };
+            out.push((LINK_INO_FLAG | t.ino, l.name, rel));
+        }
+        out
+    }
+
+    fn link_by_ino(&self, ino: u64) -> Option<(u64, String, String)> {
+        if ino & LINK_INO_FLAG == 0 {
+            return None;
+        }
+        self.links().into_iter().find(|l| l.0 == ino)
+    }
+
+    fn link_by_name(&self, parent_id: &str, name: &str) -> Option<(u64, String, String)> {
+        if parent_id != SHARED_DRIVES_DIR_ID {
+            return None;
+        }
+        self.links().into_iter().find(|l| l.1 == name)
+    }
+
+    fn link_attr(&self, ino: u64, target: &str) -> FileAttr {
+        let t = UNIX_EPOCH;
+        FileAttr {
+            ino: INodeNo(ino),
+            size: target.len() as u64,
+            blocks: 0,
+            atime: t,
+            mtime: t,
+            ctime: t,
+            crtime: t,
+            kind: FileType::Symlink,
+            perm: 0o777,
+            nlink: 1,
+            uid: self.uid,
+            gid: self.gid,
+            rdev: 0,
+            flags: 0,
+            blksize: 4096,
+        }
     }
 
     fn node(&self, ino: INodeNo) -> Result<Node, Errno> {
@@ -400,13 +483,20 @@ impl TwakeFs {
     fn remove(&self, parent: INodeNo, name: &OsStr, dir: bool) -> Result<(), Errno> {
         let name = name.to_str().ok_or(Errno::ENOENT)?;
         let p = self.node(parent)?;
-        let n = self
+        let found = self
             .store
             .lock()
             .unwrap()
             .lookup_child(&p.id, name)
-            .map_err(|e| Self::store_err("remove", e))?
-            .ok_or(Errno::ENOENT)?;
+            .map_err(|e| Self::store_err("remove", e))?;
+        let Some(n) = found else {
+            // A link of « Drives partagés » (P50) cannot be removed.
+            return Err(if self.link_by_name(&p.id, name).is_some() {
+                Errno::EACCES
+            } else {
+                Errno::ENOENT
+            });
+        };
         self.check_writable(&n)?;
         if p.id == SHARED_DRIVES_DIR_ID {
             return Err(Errno::EACCES); // a drive root cannot be deleted by a member
@@ -467,6 +557,9 @@ impl TwakeFs {
         let np = self.node(newparent)?;
         if !np.is_dir() {
             return Err(Errno::ENOTDIR);
+        }
+        if p.id == SHARED_DRIVES_DIR_ID || np.id == SHARED_DRIVES_DIR_ID {
+            return Err(Errno::EACCES); // drive roots and links (P50) stay where they are
         }
         let (src, dst, crossing) = {
             let store = self.store.lock().unwrap();
@@ -731,7 +824,13 @@ impl Filesystem for TwakeFs {
                 self.shared.kernel.remember(n.ino, p.ino, name);
                 reply.entry(&self.ttl, &self.attr(&n), Generation(0))
             }
-            Ok(None) => reply.error(Errno::ENOENT),
+            Ok(None) => match self.link_by_name(&p.id, name) {
+                Some((ino, _, target)) => {
+                    self.shared.kernel.remember(ino, p.ino, name);
+                    reply.entry(&self.ttl, &self.link_attr(ino, &target), Generation(0))
+                }
+                None => reply.error(Errno::ENOENT),
+            },
             Err(e) => {
                 tracing::error!("lookup: {e}");
                 reply.error(Errno::EIO)
@@ -744,6 +843,12 @@ impl Filesystem for TwakeFs {
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+        if u64::from(ino) & LINK_INO_FLAG != 0 {
+            return match self.link_by_ino(u64::from(ino)) {
+                Some((ino, _, target)) => reply.attr(&self.ttl, &self.link_attr(ino, &target)),
+                None => reply.error(Errno::ENOENT),
+            };
+        }
         match self.node(ino) {
             Ok(n) => {
                 let mut a = self.attr(&n);
@@ -1274,7 +1379,18 @@ impl Filesystem for TwakeFs {
         reply.error(Errno::from_i32(libc::ENOTTY)); // e.g. TCGETS from isatty(): not a tty
     }
 
+    /// Target of a link of « Drives partagés » (P50), relative to that folder.
+    fn readlink(&self, _req: &Request, ino: INodeNo, reply: fuser::ReplyData) {
+        match self.link_by_ino(u64::from(ino)) {
+            Some((_, _, target)) => reply.data(target.as_bytes()),
+            None => reply.error(Errno::EINVAL),
+        }
+    }
+
     fn getxattr(&self, _req: &Request, ino: INodeNo, name: &OsStr, size: u32, reply: ReplyXattr) {
+        if u64::from(ino) & LINK_INO_FLAG != 0 {
+            return reply.error(Errno::from_i32(libc::ENODATA));
+        }
         let n = match self.node(ino) {
             Ok(n) => n,
             Err(e) => return reply.error(e),
@@ -1287,6 +1403,9 @@ impl Filesystem for TwakeFs {
     }
 
     fn listxattr(&self, _req: &Request, ino: INodeNo, size: u32, reply: ReplyXattr) {
+        if u64::from(ino) & LINK_INO_FLAG != 0 {
+            return reply_xattr(reply, size, &[]);
+        }
         if let Err(e) = self.node(ino) {
             return reply.error(e);
         }
