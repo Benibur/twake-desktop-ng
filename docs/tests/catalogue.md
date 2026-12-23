@@ -23,6 +23,7 @@ ou les noms de la première colonne). « Verrou » : la suite prend `flock /tmp/
 |---|---|---|---|---|---|
 | `lint` | shellcheck des scripts, syntaxe des aides Python de test, JSON valides | voir `bin/test` | serveur, CI (`lint`) | 5 s | — |
 | `rust-unit` | `cargo test` : 88 tests de `twake-core` au 2026-12-22 (planificateur et règles de conflit `planner.rs` 16, base SQLite `store.rs` 17, file d'opérations `ops.rs` 14, noms `names.rs` 3, drives `drives.rs` 7, rattrapage `recovery.rs` 4, flux `sync.rs` 3, jetons `api.rs` 3 et `secrets.rs` 2, cache, réseau, verrou d'édition…) et des tests Windows (`twake-vfs-windows`, exécutés dans la VM) | `docker run … tdesk-rust:22.04 cargo test` (`core/README.md`) | serveur ; VM Windows pour la partie Windows | 30 s (+1 min de compilation) | aucune (bases temporaires, serveur simulé) |
+| `rust-unit` (index plein texte) | `twake-index` : 24 tests (moteur : racinisation, accents, expression exacte, préfixe, extraits, remplacement et suppression, changement de format ; extraction : encodages, binaire, HTML/XML, docx, pptx dans l'ordre, xlsx, odt, bombe zip, zip abîmé, RTF, courriel sans pièces jointes, PDF abîmé ; indexeur : plan des passages) ; `twake-sync/tests/fulltext.rs` : 2 tests de bout en bout avec le vrai processus fils (indexation à l'arrivée, renommage sans réextraction, modification, corbeille, suppression, éviction gardée, PDF piégé mis de côté, redémarrage sans réextraction ; fils borné en texte et tué au délai) ; mesure `bench_large_tree` (ignorée par défaut, `core/README.md`) | `cargo test -p twake-index -p twake-sync` | serveur, CI (`rust`) | 15 s | bases et fichiers temporaires |
 | `rust-clippy` | lints Rust, avertissements = erreurs (Linux) | `cargo clippy --release -p twake-core -p twake-sync -- -D warnings` | serveur ; CI (Windows, MSVC) | 10 s | — |
 | `app-unit` | typecheck + 83 tests Vitest de l'appli : `apps.test.ts` (19 : hôtes, Mango, réponses hors ligne de Drive, écritures hors ligne), `oauth.test.ts` (16 : PKCE, état du retour, coffre, cycle de vie du service), `office.test.ts` (19 : éditeurs, heuristique D2 bis, journal anti-plantage, verrou d'édition, F.1/F.3), `present.test.ts` (9 : textes du panneau et du menu), `service.test.ts` (9 : client JSON-RPC, socket 600, reconnexion), `windows.test.ts` (11 : tube nommé, clé Run, mises à jour NSIS, associations) | `pnpm --filter twake-desktop-ng-app test` | serveur, CI (`app`) | 10 s | service simulé |
 
@@ -219,6 +220,10 @@ priorité).
 - Manques : 100 000 éléments sous Windows (placeholders) ; mémoire et descripteurs sur une longue durée (fuites) ;
   10 000 fichiers dans un même dossier (listage FUSE, `ls` paginé) ; `git clone` ou `rsync` dans le montage (prévu par
   l'environnement de test § 5.4, pas automatisé).
+
+### Recherche : index plein texte (ADR 028)
+- Couvert : `rust-unit` (ci-dessus) ; `service.test.ts` (contrat `search.query` sur le service simulé) ; `bin/e2e launcher` (section « Dans le contenu », mots surlignés, capture `13-lanceur-2b-contenu.png`) ; mesures `bench_large_tree`.
+- Manques : recherche dans le contenu contre la vraie pile (téléchargement → indexation → `search.query` par le socket) ; fichiers réels (PDF et Office produits par des logiciels, pas seulement fabriqués par les tests) ; noms et textes NFD venus de macOS ; mémoire de l'indexeur sur une longue durée ; fenêtre Drive hors ligne (étape 2) ; Windows (étape 2) ; isolement réseau du processus fils (Q4).
 
 ### Office : un seul envoyeur, bascules
 - Couvert : ADR 016 de bout en bout (`e2e-office` : online, offline, switch, div, lock, crash), `core-editlock`,

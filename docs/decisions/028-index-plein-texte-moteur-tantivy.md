@@ -29,6 +29,7 @@ Corpus synthétique : documents faits de paragraphes consécutifs des documentat
 
 ## Conséquences
 
-- Binaire du service plus gros (à mesurer à l'intégration) et compilation plus longue.
+- Binaire du service plus gros : `twake-sync` en mode release passe de 17,7 à 29,5 Mo (tantivy et l'extraction PDF) ; compilation plus longue.
+- Mesuré une fois intégré, sur l'arborescence du jeu `large` (95 000 fichiers, 440 Mo de texte) : index à 16 % du texte, recherche fusionnée noms + contenu p95 81 ms, indexation complète en 162 s (`core/README.md`, « Index plein texte »).
 - L'index est un dossier de **segments immuables** : c'est ce qui permettra plus tard, dans l'orientation « tout chiffré de bout en bout » (§ 9 de la spécification), de chiffrer l'index (répertoire tantivy chiffré, pour le coffre : P17) et de recopier des segments chiffrés entre appareils sans que le serveur voie le texte.
 - Le format des segments dépend de la version de tantivy : une montée de version peut demander une reconstruction de l'index (prévue : numéro de format enregistré à côté de l'index, reconstruction en tâche de fond s'il change).
