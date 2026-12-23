@@ -11,7 +11,8 @@
 #   vm status                who holds which VM
 #   pr <name>                push the branch and open (or show) its pull request
 #   merge <name>             squash-merge its pull request once the CI is green (decision A, Ben 2026-12-23)
-#   done <name>              after the merge: remove the worktree and the local branch
+#   done <name> [--force]    after the merge: remove the worktree and the local branch (--force: abandon a stream
+#                            with uncommitted work)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WT_BASE="${TDESK_WORKTREES:-$HOME/dev/twake-desktop-wt}"
@@ -74,10 +75,10 @@ case "${1:-help}" in
   done)
     name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
     git -C "$ROOT" fetch -q origin
-    git -C "$ROOT" worktree remove "$wt"
+    if [ "${3:-}" = "--force" ]; then git -C "$ROOT" worktree remove --force "$wt"; else git -C "$ROOT" worktree remove "$wt" || die "uncommitted work in $wt: commit it, or abandon with --force"; fi
     git -C "$ROOT" branch -D "stream/$name" 2>/dev/null || true
     for vm in $VMS; do f="$RES_DIR/vm-$vm"; [ -f "$f" ] && [ "$(cut -d' ' -f1 "$f")" = "$name" ] && rm -f "$f" && echo "$vm released"; done
     echo "stream $name closed"
     ;;
-  *) sed -n '2,16p' "$0" ;;
+  *) sed -n '2,/^set -e/p' "$0" | grep '^#' ;;
 esac
