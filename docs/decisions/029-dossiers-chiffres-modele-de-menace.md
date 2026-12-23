@@ -34,7 +34,7 @@ _Date : 2026-12-23 — Statut : **proposé, à valider par Ben** (relu par un re
   - Une API du trousseau pour ces applications ne viendra qu'avec une vérification de l'intégrité de leur code (paquets signés par Linagora, vérifiés par le poste) : étude séparée.
 - **Post-quantique dès la v1** :
   - **hybride partout où intervient une clé publique** : échange de clés ML-KEM-768 + X25519, signatures composites ML-DSA-65 + Ed25519 (brouillon IETF, les deux moitiés exigées) ;
-  - **symétrique en 256 bits** partout ailleurs (AES-256, HKDF-SHA-256, secrets de 256 bits).
+  - **symétrique en 256 bits** partout ailleurs (AES-256, HKDF-SHA-256, secrets de 256 bits), à une exception près : la clé de fichier d'age fait 128 bits (format d'age), ce qui correspond au niveau post-quantique 1 du NIST et est accepté.
 - **Assumé et affiché (hors de portée)** :
   - métadonnées : arborescence, nombre d'éléments, tailles à quelques octets près, longueur des noms arrondie à 16 octets, dates, auteurs ;
   - suppression, masquage ou retour à un état ancien mais authentique, détecté seulement pour ce qu'un appareil a déjà vu ;

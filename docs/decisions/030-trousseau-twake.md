@@ -1,6 +1,6 @@
 # 030 — Trousseau Twake : une clé racine par utilisateur, déverrouillée par une phrase secrète propre
 
-_Date : 2026-12-23 — Statut : **proposé, à valider par Ben** (relu par un relecteur indépendant en cryptographie offensive, constats intégrés). Il fige des décisions de Ben du 2026-12-23 (Q1, Q3, Q4, Q11, Q14 ; `points/coffre-chiffre.md` § 3). La partie **récupération** dépend des questions Q18 à Q22 (étude `specs/coffre-chiffre-recuperation.md`) et sera complétée par un ADR suivant. Chantier `coffre-chiffre` ; étude `specs/coffre-chiffre-etude.md` (v0.3) § 6. Modèle de menace : ADR 029._
+_Date : 2026-12-23 — Statut : **proposé, à valider par Ben** (relu par un relecteur indépendant en cryptographie offensive, constats intégrés). Il fige des décisions de Ben du 2026-12-23 (Q1, Q3, Q4, Q11, Q14 ; `points/coffre-chiffre.md` § 3). La partie **récupération** : Q19 à Q22 décidées, mécanisme en attente de Q28 (étude `specs/coffre-chiffre-recuperation.md`) et sera complétée par un ADR suivant. Chantier `coffre-chiffre` ; étude `specs/coffre-chiffre-etude.md` (v0.3) § 6. Modèle de menace : ADR 029._
 
 ## Contexte
 
@@ -61,7 +61,7 @@ _Date : 2026-12-23 — Statut : **proposé, à valider par Ben** (relu par un re
   - nouvelle `K_rec` quand un moyen de récupération est retiré ou que la phrase a fuité, enveloppes des moyens restants refaites, sans rien redistribuer ;
   - **une récupération impose toujours une rotation complète** : le serveur peut avoir resservi un état ancien mais authentique.
 
-  Proposé en v1, à confirmer par Q21.
+  En v1 (Ben, Q21).
 - **Pas de séquestre** : ni récupération par le support, ni enveloppe détenue par Linagora. L'enveloppe d'organisation reste réservée et ne sera jamais cachée à l'utilisateur (Q25).
 
 ## Conséquences

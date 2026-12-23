@@ -1,6 +1,6 @@
 # Étude — récupération du trousseau Twake par moyens multiples (secret partagé, variantes)
 
-_Version 0.2 — 2026-12-23 (v0.1 relue par un relecteur indépendant en cryptographie offensive ; constats intégrés, signés « (relecture) », liste au § 10) — Chantier « coffre-chiffre » — Statut : **proposé, à valider par Ben** (questions Q18 à Q22 dans `docs/points/coffre-chiffre.md`). Répond à la réponse de Ben à Q6 (proposition fondée sur le secret partagé de Shamir). Complète `coffre-chiffre-etude.md` (v0.3, § 6.6) et l'ADR 030 (trousseau Twake), qui renvoient ici pour la récupération. Aucun code n'est écrit avant validation._
+_Version 0.3 — 2026-12-23 (v0.3 : § 3.E, Shamir ou paires, en réponse à Ben ; Q19-Q22 décidées) (v0.1 relue par un relecteur indépendant en cryptographie offensive ; constats intégrés, signés « (relecture) », liste au § 10) — Chantier « coffre-chiffre » — Statut : **proposé, à valider par Ben** (questions Q18 à Q22 dans `docs/points/coffre-chiffre.md`). Répond à la réponse de Ben à Q6 (proposition fondée sur le secret partagé de Shamir). Complète `coffre-chiffre-etude.md` (v0.3, § 6.6) et l'ADR 030 (trousseau Twake), qui renvoient ici pour la récupération. Aucun code n'est écrit avant validation._
 
 ## 0. Résumé
 
@@ -127,6 +127,17 @@ _Version 0.2 — 2026-12-23 (v0.1 relue par un relecteur indépendant en cryptog
   - L'opérateur peut attaquer ce mot de passe hors ligne (PBKDF2, voir l'étude § 4.1).
   - C'est le moyen « Twake Pass » ci-dessous. Il demande d'écrire un élément Bitwarden depuis notre client (format Bitwarden, faisable, à chiffrer).
 
+### 3.E — Shamir pour 2 fragments : « qui peut le plus peut le moins » ? (question de Ben sur Q18)
+
+- **Sur ce que l'on peut exprimer, oui** : Shamir fait 2 parmi n aussi bien que 3 parmi 100, et les deux approches donnent le même résultat pour « 2 moyens quelconques ».
+- **Mais pas sur ce qui se passe autour.** Trois contraintes de Shamir pèsent dans notre cas :
+  - **Retirer un moyen oblige à tout redistribuer.** Tous les fragments sont des points du **même** polynôme, qui cache `K_rec`. Pour qu'un fragment retiré (téléphone perdu, ordinateur remplacé, proche fâché) ne serve plus, il faut une nouvelle `K_rec`, donc un nouveau polynôme, donc de **nouveaux fragments pour tout le monde** : réimprimer le kit, redonner une carte à chaque proche, ré-enrôler chaque appareil. Or retirer un moyen arrive souvent (un appareil change tous les 3 ou 4 ans). Avec les moyens à clé publique, on refait seulement les enveloppes, sans rien redistribuer.
+  - **Émettre un fragment plus tard oblige à garder le polynôme.** Pour donner un fragment à un nouvel appareil dans un an, il faut le polynôme, c'est-à-dire l'équivalent de `K_rec`, quelque part : dans le trousseau. Alors quiconque a eu une fois `K_racine` (phrase cassée, appareil compromis) peut calculer **tous** les fragments, y compris le kit et les cartes déjà distribués. C'est le constat critique de la relecture ; avec Shamir, la seule parade est de tout redécouper et redistribuer à chaque fois. Avec les moyens à clé publique, le trousseau n'a que des clés publiques.
+  - **Pas d'authentification ni de politique** : un fragment faux donne une fausse clé sans dire lequel (il faut ajouter des engagements), et on ne peut pas interdire une combinaison.
+- **Le seuil supérieur à 2 n'impose pas Shamir** : les enveloppes par triplet font 3 parmi n (10 moyens → 120 enveloppes, environ 420 Ko : acceptable). Shamir ne devient indispensable que pour **beaucoup** de détenteurs avec un seuil élevé (3 parmi 100 → 161 700 triplets).
+- **Les deux se combinent, et c'est là que Shamir sert** : un moyen de type **« cercle de confiance »**. Sa graine est découpée par Shamir entre plusieurs personnes (ex. 3 parmi 7 amis ou membres de la famille, ou 2 parmi 5 administrateurs d'une organisation) ; reconstituée, elle ouvre la paire de clés du cercle, qui compte comme **un** moyen dans la politique du dessus (« cercle + cet ordinateur », « cercle + kit »). Retirer une personne du cercle ne redécoupe que la graine du cercle et ne redistribue qu'aux personnes du cercle ; le reste (appareils, kit) ne bouge pas. On garde les avantages des deux : Shamir pour distribuer à plusieurs tiers, enveloppes à clé publique pour la politique et les retraits fréquents.
+- **Recommandation** : enveloppes à clé publique par paire au niveau de la politique (v1) ; moyen « cercle de confiance » à Shamir réservé dans le format, implémenté quand le besoin de distribuer à plusieurs tiers se présente (récupération sociale, organisations) ; crate `vsss-rs` après revue, avec engagements (Q28).
+
 ## 4. Moyens proposés et politique par défaut
 
 ### 4.1 Les moyens
@@ -251,11 +262,12 @@ _Version 0.2 — 2026-12-23 (v0.1 relue par un relecteur indépendant en cryptog
 
 ## 9. Questions ouvertes (dans le fichier de points)
 
-- Q18 : variante B, seuil 2, liste des moyens v1, remplacement de la « clé de secours » seule.
-- Q19 : moyen « compte Twake » (évolution de cozy-stack à demander) ; en attendant, pas de moyen serveur.
-- Q20 : Twake Pass comme moyen facultatif.
-- Q21 : rotation de `K_racine` en v1, rappels d'entraînement de la phrase (partie de Q6 non tranchée).
-- Q22 : niveau de protection « Bien protégé » = 3 moyens dont 2 hors des appareils.
+- Q18 : variante B, seuil 2, liste des moyens v1, remplacement de la « clé de secours » seule (abandon de la clé seule décidé ; Shamir ou paires : Q28).
+- Q19 (décidé, ok) : pas de moyen serveur en v1 ; demande à l'équipe cozy-stack rédigée : `specs/demande-cozy-stack-delivrance-conditionnelle.md`.
+- Q20 (décidé, ok) : Twake Pass comme moyen facultatif, après le prototype.
+- Q21 (décidé, ok) : rotation de `K_racine` en v1, rappels d'entraînement de la phrase.
+- Q22 (décidé, oui) : niveau de protection « Bien protégé » = 3 moyens dont 2 hors des appareils.
+- Q28 : paires à clé publique au niveau de la politique, Shamir pour un moyen « cercle de confiance » (§ 3.E).
 
 ## 10. Constats de la relecture de la v0.1 (intégrés en v0.2)
 
