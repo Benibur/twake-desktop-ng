@@ -1450,3 +1450,7 @@ Chantier démarré (`bin/stream new apps-hors-ligne`). Espace de test dédié `a
 - **Piège de la réplication fidèle** (vérifié) : `_bulk_docs new_edits=false` est accepté et crée une branche concurrente, mais la stack ne montre jamais `_conflicts` aux applications et la gagnante est celle de la règle CouchDB : une écriture hors ligne pourrait écraser sans bruit une modification faite en ligne, et supprimer la gagnante fait revenir la perdante. D'où la recommandation (Q2) : réplication fidèle pour tirer, envoi par `PUT` avec `_rev` (409 = conflit détecté chez nous). Pas de `feed=longpoll` sur `_changes` : réveil par `/realtime` ou interrogation.
 - **Dead ends** : Pass non capturé au-delà de l'accueil (activer le coffre impose de changer le mot de passe de l'espace de test) ; Banques et Mes papiers absents du registre public.
 - 9 questions pour Ben dans `docs/points/apps-hors-ligne.md` (les 5 de la spécification + Notes en écriture, Pass, coquilles, métadonnées des photos).
+
+## 2026-12-23 — Chantier « apps-hors-ligne » : étape 1 fusionnée, reprise
+
+PR #7 fusionnée (CI verte). À la demande de Ben, la suite du chantier (réponses aux questions Q1-Q9, puis étape 2 : lecture hors ligne de Contacts) se fait dans une nouvelle session ouverte directement dans le worktree `~/dev/twake-desktop-wt/apps-hors-ligne` ; consignes de reprise dans `docs/points/apps-hors-ligne.md` § 2.
