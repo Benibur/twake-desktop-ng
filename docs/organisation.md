@@ -10,6 +10,8 @@ _Décidé par Ben le 2026-12-23. S'applique aux sessions Claude Code comme aux c
 - **Fusion (décision A)** : la session du chantier fusionne elle-même sa PR quand la CI est verte **et** que les tests de son domaine passent sur le serveur (voir § 4), puis le signale à Ben. **Exception** : sécurité, chiffrement, gestion des jetons ou des clés → la PR attend la relecture de Ben.
 - **Décisions de Ben** : chaque chantier a son propre fichier `docs/points/<nom>.md` ; `docs/point-d-etape.md` n'est plus que l'index de ces fichiers.
 
+**Réglages GitHub appliqués le 2026-12-23** (Ben, oui) : `main` protégée (PR obligatoire sans relecture imposée, tâches de CI requises ci-dessus, administrateurs compris, historique linéaire, conversations résolues, ni force-push ni suppression) ; seule la fusion « squash » est permise ; branche supprimée après fusion ; signalement privé de vulnérabilités ; alertes et correctifs de sécurité Dependabot ; étiquettes `bogue` et `demande`.
+
 ## 2. Démarrer un chantier (nouvelle session)
 
 1. Depuis la copie principale : `cd ~/dev/twake-desktop && git pull --ff-only && bin/stream new <nom>` (nom court en minuscules, ex. `index-plein-texte`). Cela crée le worktree, la branche `stream/<nom>` et le fichier `docs/points/<nom>.md` (copie de `docs/points/_modele.md`).
