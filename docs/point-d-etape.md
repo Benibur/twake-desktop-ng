@@ -4,7 +4,7 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 
 ## Chantiers en cours
 
-_(aucun pour l'instant — chaque nouveau chantier ajoute ici une ligne : nom, lien vers `points/<nom>.md`, nombre de questions ouvertes)_
+- `points/apps-hors-ligne.md` — applications Twake hors ligne (spécification `specs/applications-hors-ligne.md`) : étape 1 (inventaire) faite, 9 questions ouvertes (Q1-Q9).
 
 ## Historique
 

@@ -30,10 +30,11 @@ dans `~/.config/tdesk/` (hors dépôt)._
 | `win` | Tests du VFS Windows |
 | `large` | Mesures, 100 000 éléments |
 | `edge` | Cas particuliers de synchro (`ONLY=edge tests/core/run.sh`), vide, réservée à cette suite |
+| `apps` | Chantier « apps-hors-ligne » : Notes, Contacts, Photos, Pass, Store installés, jeu `small` |
 
 - Adresses et mots de passe : `bin/stack passwords`.
 - État, journaux : `bin/stack ps`, `bin/stack logs [stack|couchdb|onlyoffice|mailpit]`.
-- Remise à zéro : `bin/stack reset [small|sharing|large|ui|win|winui|edge]` (détruit les données de ces instances).
+- Remise à zéro : `bin/stack reset [small|sharing|large|ui|win|winui|edge|apps]` (détruit les données de ces instances).
 
 ## Machines virtuelles
 

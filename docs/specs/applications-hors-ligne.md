@@ -44,7 +44,7 @@ Par application installée sur une instance de test dédiée (`apps` : Notes, Co
 
 ## 7. Étapes proposées
 
-1. Inventaire : applications Twake courantes, leurs doctypes (manifestes) et les requêtes qu'elles font réellement (captures de trafic en ligne) ; doctypes réservés ou routes dédiées par application.
+1. Inventaire : applications Twake courantes, leurs doctypes (manifestes) et les requêtes qu'elles font réellement (captures de trafic en ligne) ; doctypes réservés ou routes dédiées par application. **Fait le 2026-12-23** : `docs/analyses/applications-hors-ligne-inventaire.md` (constats qui modifient les § 4 et § 8 : questions Q1-Q9 de `docs/points/apps-hors-ligne.md`).
 2. Réplique en lecture (pull) + serveur local `/data` en lecture + `_find` ; première application complète en lecture seule (Contacts ou Notes).
 3. Écritures hors ligne (push, révisions, conflits) ; deuxième application.
 4. Généralisation à toutes les applications installées, permissions du manifeste, bornes, Windows.
