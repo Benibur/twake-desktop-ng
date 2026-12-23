@@ -32,7 +32,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -190,6 +190,17 @@ CREATE TABLE IF NOT EXISTS drive_links (
   name       TEXT NOT NULL,                 -- local name of the link in « Drives partagés »
   target_id  TEXT NOT NULL,                 -- row shown for the drive's root
   enclosure  TEXT NOT NULL                  -- drive:<sharing id> | folder:<sharing id>
+);
+-- Former ids of folders whose id changed (schema v9): a folder created locally takes its
+-- server id once created (`adopt_remote`), a folder recreated as new takes a temporary id
+-- (`recreate_as_new`). A file system call that read the parent's id just before the change
+-- (FUSE, Windows provider: another connection) writes with the former id; it is followed here
+-- (`live_id`), or the new item would be orphaned: invisible, its upload deferred forever
+-- (BUG-EDGE-8, EDGE-TR-02). Kept one hour.
+CREATE TABLE IF NOT EXISTS id_aliases (
+  old_id TEXT PRIMARY KEY,
+  new_id TEXT NOT NULL,
+  at     REAL NOT NULL
 );
 -- The useful columns of the sharings (P6 b): who shares what with whom, with which rights.
 CREATE VIEW IF NOT EXISTS sharings AS SELECT
@@ -986,6 +997,11 @@ impl Store {
         if let Some(n) = self.child(parent_id, name)? {
             return Ok(Some(n));
         }
+        // A former id of the folder (read just before it changed): its current id.
+        let live = live_id(&self.conn, parent_id)?;
+        if live != parent_id {
+            return self.lookup_child(&live, name);
+        }
         // ASCII names are NFC and are only produced as substitutes with these markers.
         if name.is_ascii() && name != "_" && !name.contains('~') {
             return Ok(None);
@@ -1037,6 +1053,15 @@ impl Store {
              {extra} AND NOT {} ORDER BY a.{V_NAME}",
             hidden_sql("a")
         );
+        // A folder just created locally may have taken its server id since its row was read
+        // (`readdir` right after the creation reached the server, BUG-EDGE-8).
+        let live;
+        let parent_id = if parent_id.starts_with(TMP_ID_PREFIX) {
+            live = live_id(&self.conn, parent_id)?;
+            live.as_str()
+        } else {
+            parent_id
+        };
         let mut st = self.conn.prepare_cached(&sql)?;
         let rows = st.query_map(params![parent_id, TRASH_DIR_ID], Node::from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1676,11 +1701,16 @@ impl Store {
     }
 
     /// Creates an empty local file (temporary id) in directory `parent_id`.
+    /// `parent_id` may be a former id of the folder (see [`live_id`]).
     pub fn create_local_file(&self, parent_id: &str, name: &str) -> Result<Node> {
         let id = Self::tmp_id();
-        let seq = self.bump_local_seq()?;
-        let feed = self.feed_of(parent_id)?;
-        self.conn.execute(
+        // One write transaction: the parent's id cannot change between its resolution and
+        // the insertion (the engine adopts server ids from another connection).
+        let tx = self.conn.unchecked_transaction()?;
+        let parent_id = live_id(&tx, parent_id)?;
+        let seq = bump_seq(&tx)?;
+        let feed = feed_of(&tx, &parent_id)?;
+        tx.execute(
             "INSERT INTO nodes (id, parent_id, name, kind, size, md5, rev, mtime, local_seq, feed) \
              VALUES (?1, ?2, ?3, 'file', 0, ?4, '', ?5, ?6, ?7)",
             params![
@@ -1693,28 +1723,23 @@ impl Store {
                 feed
             ],
         )?;
+        tx.commit()?;
         self.node_by_id(&id)?
             .ok_or_else(|| crate::Error::Other("insert failed".into()))
     }
 
     /// Feed (personal drive or shared drive) a new child of `parent_id` belongs to.
     pub fn feed_of(&self, parent_id: &str) -> Result<String> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT feed FROM nodes WHERE id = ?1",
-                params![parent_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or_else(|| PERSONAL_FEED.to_owned()))
+        feed_of(&self.conn, parent_id)
     }
 
     /// Creates a local directory (temporary id) in `parent_id` and queues its creation.
+    /// `parent_id` may be a former id of the folder (see [`live_id`]).
     pub fn create_local_dir(&mut self, parent_id: &str, name: &str) -> Result<Node> {
         let id = Self::tmp_id();
-        let feed = self.feed_of(parent_id)?;
         let tx = self.conn.transaction()?;
+        let parent_id = &live_id(&tx, parent_id)?;
+        let feed = feed_of(&tx, parent_id)?;
         let seq = bump_seq(&tx)?;
         tx.execute(
             "INSERT INTO nodes (id, parent_id, name, kind, rev, mtime, local_seq, feed) \
@@ -1733,8 +1758,10 @@ impl Store {
 
     /// Local rename and/or move of node `ino`. Items not yet on the server need no op (their
     /// pending creation uses the current name); otherwise one `move` op per item is kept.
+    /// `new_parent_id` may be a former id of the folder (see [`live_id`]).
     pub fn local_move(&mut self, ino: u64, new_parent_id: &str, new_name: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
+        let new_parent_id = &live_id(&tx, new_parent_id)?;
         let (id, rev): (String, String) = tx.query_row(
             "SELECT id, rev FROM nodes WHERE ino = ?1",
             params![ino as i64],
@@ -2180,6 +2207,7 @@ impl Store {
         )?;
         let was_tmp = old_id.starts_with(TMP_ID_PREFIX);
         if old_id != doc.id {
+            record_alias(&tx, ino, &old_id, &doc.id)?;
             // Children of a directory created locally now point to its server id.
             tx.execute(
                 "UPDATE nodes SET parent_id = ?2 WHERE parent_id = ?1",
@@ -2673,6 +2701,75 @@ impl Store {
         tx.commit()?;
         Ok(v)
     }
+}
+
+/// Current id of the item once known as `id`: `id` itself, or the id a folder took since
+/// (`id_aliases`, followed through successive changes). A file system call reads the
+/// parent's id, then writes with it: the engine may have replaced that id in between (a
+/// folder created locally takes its server id), and an item written under the former id
+/// would be orphaned (BUG-EDGE-8). To be called inside the write transaction.
+pub(crate) fn live_id(conn: &Connection, id: &str) -> Result<String> {
+    let mut cur = id.to_owned();
+    // An id still in use is current (a server id seen again after its folder was recreated
+    // as new keeps its own rows).
+    let exists: bool = conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM nodes WHERE id = ?1)")?
+        .query_row(params![cur], |r| r.get(0))?;
+    if exists {
+        return Ok(cur);
+    }
+    // Bounded: a folder recreated as new and created again changes id twice; no cycle
+    // is expected, never loop on one.
+    for _ in 0..4 {
+        let next: Option<String> = conn
+            .prepare_cached("SELECT new_id FROM id_aliases WHERE old_id = ?1")?
+            .query_row(params![cur], |r| r.get(0))
+            .optional()?;
+        match next {
+            Some(n) if n != cur => cur = n,
+            _ => break,
+        }
+    }
+    Ok(cur)
+}
+
+/// Folder `ino` changes id from `old_id` to `new_id`: the former id is kept for [`live_id`]
+/// (an hour: the file system calls that may still hold it last milliseconds). Files are not
+/// parents: nothing kept for them.
+pub(crate) fn record_alias(conn: &Connection, ino: u64, old_id: &str, new_id: &str) -> Result<()> {
+    let is_dir: bool = conn
+        .query_row(
+            "SELECT kind = 'directory' FROM nodes WHERE ino = ?1",
+            params![ino as i64],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !is_dir || old_id == new_id {
+        return Ok(());
+    }
+    let at = now_f();
+    conn.execute(
+        "DELETE FROM id_aliases WHERE at < ?1 OR old_id = ?2",
+        params![at - 3600.0, new_id],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO id_aliases (old_id, new_id, at) VALUES (?1, ?2, ?3)",
+        params![old_id, new_id, at],
+    )?;
+    Ok(())
+}
+
+/// Feed (personal drive or shared drive) a new child of `parent_id` belongs to.
+fn feed_of(conn: &Connection, parent_id: &str) -> Result<String> {
+    Ok(conn
+        .query_row(
+            "SELECT feed FROM nodes WHERE id = ?1",
+            params![parent_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| PERSONAL_FEED.to_owned()))
 }
 
 /// Increments `meta.local_seq` inside a transaction and returns the new value.
@@ -3521,6 +3618,73 @@ pub(crate) mod tests {
         );
         let (st, _) = s.apply_page("personal", &p).unwrap();
         assert_eq!(st.unchanged, 1);
+    }
+
+    /// Regression test for BUG-EDGE-8 (EDGE-TR-02): the file system reads the parent's id,
+    /// the engine replaces it (folder created on the server: temporary id -> server id) from
+    /// another connection, then the file system writes with the former id. The new item must
+    /// land in the folder (before the fix: orphaned under the former id, invisible in the
+    /// mount, its upload deferred forever, `pending_ops` stuck at 1).
+    #[test]
+    fn creation_with_the_former_id_of_its_folder_lands_in_the_folder() {
+        let dir = std::env::temp_dir().join(format!("twake-store-alias-{}", std::process::id()));
+        let path = dir.join("t.db");
+        let mut fs = Store::open(&path).unwrap();
+        let mut engine = Store::open(&path).unwrap();
+        initial(&mut fs);
+        let d = fs.create_local_dir("d1", "beaucoup").unwrap();
+        let stale = d.id.clone();
+        // The engine: mkdir sent, the folder takes its server id.
+        engine
+            .adopt_remote(
+                d.ino,
+                &doc(r#"{"_id":"srvd","_rev":"1-d","type":"directory","name":"beaucoup","dir_id":"d1"}"#),
+            )
+            .unwrap();
+        // The file system, with the id it read just before.
+        let f = fs.create_local_file(&stale, "f0917.txt").unwrap();
+        assert_eq!(f.parent_id.as_deref(), Some("srvd"), "{f:?}");
+        let sub = fs.create_local_dir(&stale, "sous").unwrap();
+        assert_eq!(sub.parent_id.as_deref(), Some("srvd"));
+        let g = fs.create_local_file("d1", "g.txt").unwrap();
+        fs.local_move(g.ino, &stale, "g.txt").unwrap();
+        let listed = |id: &str| -> Vec<String> {
+            fs.children(id)
+                .unwrap()
+                .into_iter()
+                .map(|n| n.name)
+                .collect()
+        };
+        assert_eq!(listed(&stale), listed("srvd"), "readdir with the former id");
+        let names: Vec<String> = fs
+            .children("srvd")
+            .unwrap()
+            .into_iter()
+            .map(|n| n.name)
+            .collect();
+        assert_eq!(names, ["f0917.txt", "g.txt", "sous"]);
+        assert_eq!(
+            fs.lookup_child(&stale, "f0917.txt").unwrap().map(|n| n.ino),
+            Some(f.ino)
+        );
+        assert_eq!(
+            fs.resolve("/Docs/beaucoup/f0917.txt")
+                .unwrap()
+                .map(|n| n.ino),
+            Some(f.ino)
+        );
+        // Nothing left under the former id.
+        let orphans: i64 = fs
+            .conn
+            .query_row(
+                "SELECT count(*) FROM nodes WHERE parent_id = ?1 OR l_parent_id = ?1",
+                params![stale],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphans, 0);
+        drop((fs, engine));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

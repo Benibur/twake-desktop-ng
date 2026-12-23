@@ -1345,3 +1345,34 @@ Décisions de Ben du point d'étape (§ 3 et § 4 P37, § 5 P41-P43, § 6 P47). 
   « Synchronisation ») ; bouton final de l'assistant « Synchronisation et activité » ; visite cachée de l'Accueil en
   arrière-plan (9 s, 17 Mo, seulement au changement de version) ; nom du lien d'un drive imbriqué (le nom du drive,
   sans suffixe) et choix du `.lnk` pour Windows.
+
+## 2026-12-23 — EDGE-TR-02 : fichier orphelin quand son dossier vient d'être créé sur le serveur (BUG-EDGE-8)
+
+- **Symptôme** : EDGE-TR-02 (1 000 fichiers écrits dans un dossier neuf, puis `rm -r`) échouait en suite complète
+  `ONLY=edge` (envoi « non terminé » après 300 s, `rm -r` non terminé après 120 s), vert relancé seul.
+- **Cause** (journal du service du passage en échec) : 999 fichiers envoyés en 16 s, `pending=1` ensuite pour toujours,
+  y compris après de nombreux réveils du service. Ce n'était donc **pas** un réveil manquant. Le fichier `f0917.txt` a
+  été créé 0,7 ms après la fin du `mkdir` de son dossier : le montage (FUSE) lit l'identifiant du dossier parent,
+  encore temporaire (`tmp-…`), puis écrit le fichier avec ; entre les deux, le moteur (autre connexion SQLite) a
+  remplacé cet identifiant par celui du serveur et rattaché les enfants déjà présents. Le fichier gardait un parent
+  qui n'existe plus : invisible dans le montage, absent du serveur, envoi différé à chaque cycle (« dossier pas encore
+  créé »). La comparaison local == serveur ne le voyait pas (999 fichiers + le dossier des deux côtés) ; le `rm -r`
+  non plus. Un fichier de l'utilisateur perdu de vue : gravité haute. La place de TR-02 dans la suite ne jouait que
+  sur le minutage (course de l'ordre de la milliseconde).
+- **Correction** (`store.rs`, `planner.rs`) : les anciens identifiants de dossiers sont gardés une heure (table
+  `id_aliases`, schéma v9, écrite quand un dossier change d'identifiant : `adopt_remote`, `recreate_as_new`) ;
+  création de fichier (désormais une seule transaction), de dossier, déplacement, recherche d'un enfant et listage d'un
+  identifiant temporaire suivent l'identifiant actuel **dans leur transaction**. Couvre aussi `twake-vfs` (Windows),
+  qui appelle les mêmes fonctions. Choix : correction dans la base plutôt que dans chaque appel du montage (le montage
+  et le moteur Windows passent des identifiants lus plus tôt, partout).
+- **Tests** : `store.rs::creation_with_the_former_id_of_its_folder_lands_in_the_folder` (deux connexions, comme le
+  montage et le moteur) et `ops.rs::file_created_while_its_folder_is_being_created_is_uploaded` (bout à bout avec le
+  faux serveur) ; les deux échouent sans la correction (ligne orpheline ; envoi `deferred` = 1). EDGE-TR-02 compte aussi
+  les fichiers listés dans le montage.
+- **Vérifié** : Rust fmt, clippy `-D warnings` Linux et Windows (`twake-core`, `twake-vfs-windows`), 122 tests
+  `twake-core` ; EDGE-TR-02 seul 5 fois vert (envoi 14,3-16,5 s, `rm -r` 2,5-2,8 s) ; deux suites complètes `ONLY=edge`
+  **51/51** (TR-02 : envoi 17,3 et 17,1 s).
+- **Débit** : 1 000 petits fichiers en 14-17 s, soit 60-70 fichiers/s (4 envois en parallèle, un POST par fichier,
+  ≈ 60 ms chacun sur la stack de test) : loin de la limite de 300 s du test ; pas de lenteur à corriger.
+- Non vérifié : la course elle-même en conditions réelles (fenêtre trop étroite pour la reproduire à la demande dans
+  le montage ; reproduite de façon déterministe par les tests unitaires) ; sous Windows, seulement compilé.

@@ -641,7 +641,8 @@ impl Store {
              WHERE ino = ?1",
             params![ino as i64, id, seq],
         )?;
-        // Children follow the new identity.
+        // Children follow the new identity (and so does a creation that read the former id).
+        crate::store::record_alias(&tx, ino, &n.id, &id)?;
         tx.execute(
             "UPDATE nodes SET parent_id = ?2 WHERE parent_id = ?1",
             params![n.id, id],

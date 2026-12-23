@@ -1084,6 +1084,10 @@ def tr02(t):
     tw = time.time() - t0
     t.check(SVC.settle(300), f"1000 files written in {tw:.1f} s, uploaded in {time.time() - t0:.1f} s")
     t.check(len(API.ls(t.r("beaucoup"))) == 1000, "server: 1000 files")
+    # BUG-EDGE-8: a file orphaned in the database is missing from the mount, the server and the
+    # dump alike (same_tree agrees on 999 + the folder): count what was written.
+    n = len(os.listdir(t.p("beaucoup")))
+    t.check(n == 1000, f"mount: the 1000 files written are listed ({n})")
     t.same_tree()
     bid = xattr(t.p("beaucoup"), "id")
     subprocess.run(["rm", "-r", t.p("beaucoup")], check=True)

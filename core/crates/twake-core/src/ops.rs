@@ -1749,6 +1749,65 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// BUG-EDGE-8 (EDGE-TR-02, 1 000 files written in a new folder): a file created by the
+    /// file system with its folder's temporary id, read just before the engine replaced it
+    /// by the server id, is uploaded into the folder. Before the fix its row kept the former
+    /// id: the upload was deferred forever ("parent not created yet"), `pending_ops` stuck.
+    #[test]
+    fn file_created_while_its_folder_is_being_created_is_uploaded() {
+        let (base, log) = testserver::start(Arc::new(|req| {
+            if req.target.contains("Type=directory") {
+                return (
+                    201,
+                    br#"{"data":{"type":"io.cozy.files","id":"srvd","meta":{"rev":"1-d"},
+                      "attributes":{"type":"directory","name":"beaucoup","dir_id":"io.cozy.files.root-dir"}}}"#
+                        .to_vec(),
+                );
+            }
+            let md5 = req.header("content-md5").unwrap_or("").to_owned();
+            let json = String::from_utf8(file_json("srvf", "1-f", "f0917.txt", 12, &md5))
+                .unwrap()
+                .replace("io.cozy.files.root-dir", "srvd");
+            (201, json.into_bytes())
+        }));
+        let c = Client::new(&Credentials {
+            instance: base,
+            access_token: "t".into(),
+        })
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-alias-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        let mut engine = Store::open(&db).unwrap();
+        let mut fs = Store::open(&db).unwrap();
+        let d = fs.create_local_dir(crate::ROOT_DIR_ID, "beaucoup").unwrap();
+        // The file system reads the folder (temporary id)…
+        let stale = fs.node_by_ino(d.ino).unwrap().unwrap().id;
+        // …the engine creates the folder on the server meanwhile…
+        assert_eq!(
+            run_pending(&c, &mut engine, &Ctx::default()).unwrap().done,
+            1
+        );
+        // …then the file is created and queued with the id read before.
+        let n = fs.create_local_file(&stale, "f0917.txt").unwrap();
+        let p = dir.join("1");
+        std::fs::write(&p, b"fichier 917\n").unwrap();
+        let md5 = md5_base64(b"fichier 917\n");
+        fs.set_local_content(n.ino, 12, &md5).unwrap();
+        fs.enqueue_upload(n.ino, None, p.to_str().unwrap(), &md5, 12)
+            .unwrap();
+        let st = run_pending(&c, &mut engine, &Ctx::default()).unwrap();
+        assert_eq!((st.done, st.deferred), (1, 0), "{st:?}");
+        assert_eq!(engine.pending_ops().unwrap(), 0);
+        let log = log.lock().unwrap();
+        assert!(
+            log[1].starts_with("POST /files/srvd?Type=file&Name=f0917.txt"),
+            "{log:?}"
+        );
+        drop((engine, fs));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn offline_keeps_op_pending() {
         let c = Client::new(&Credentials {
