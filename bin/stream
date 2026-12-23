@@ -69,12 +69,18 @@ case "${1:-help}" in
     ;;
   merge)
     name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
-    (cd "$wt" && gh pr checks --watch --fail-fast && gh pr merge --squash --delete-branch)
-    git -C "$ROOT" pull -q --ff-only origin main 2>/dev/null || echo "note: $ROOT not fast-forwarded (local changes?)"
+    # No --delete-branch: gh would try to switch this worktree to main, which the main checkout holds; GitHub deletes
+    # the remote branch itself (delete_branch_on_merge), `done` removes the local one.
+    # The CI may not have registered its checks yet right after a push: wait for them (10 min at most).
+    for _ in $(seq 1 60); do (cd "$wt" && gh pr checks >/dev/null 2>&1) && break; [ "$(cd "$wt" && gh pr checks 2>&1 | grep -c 'no checks reported')" = 0 ] && break; sleep 10; done
+    (cd "$wt" && gh pr checks --watch --fail-fast && gh pr merge --squash)
+    git -C "$ROOT" pull -q --ff-only origin main || echo "note: $ROOT not fast-forwarded (local changes?)"
     ;;
   done)
     name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
     git -C "$ROOT" fetch -q origin
+    state="$(cd "$wt" && gh pr view --json state -q .state 2>/dev/null || echo NONE)"
+    if [ "$state" != "MERGED" ] && [ "${3:-}" != "--force" ]; then die "pull request of $name is $state, not merged: merge it first (bin/stream merge $name), or abandon with --force"; fi
     if [ "${3:-}" = "--force" ]; then git -C "$ROOT" worktree remove --force "$wt"; else git -C "$ROOT" worktree remove "$wt" || die "uncommitted work in $wt: commit it, or abandon with --force"; fi
     git -C "$ROOT" branch -D "stream/$name" 2>/dev/null || true
     for vm in $VMS; do f="$RES_DIR/vm-$vm"; [ -f "$f" ] && [ "$(cut -d' ' -f1 "$f")" = "$name" ] && rm -f "$f" && echo "$vm released"; done
