@@ -3145,6 +3145,7 @@ dependencies = [
  "tracing",
  "twake-core",
  "unicode-normalization",
+ "windows",
  "zip",
 ]
 
@@ -3161,6 +3162,7 @@ dependencies = [
  "tracing-subscriber",
  "twake-core",
  "twake-index",
+ "zip",
 ]
 
 [[package]]

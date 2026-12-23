@@ -274,19 +274,86 @@ fn the_extractor_child_is_bounded_in_time_and_output() {
     let err = sb
         .extract(&d.join("absent.txt"), twake_index::extract::Format::Text)
         .unwrap_err();
-    assert!(err.contains("open"), "{err}");
-    // Timeout: killed (reading a named pipe nobody writes to blocks forever).
-    let fifo = d.join("fifo.txt");
-    let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
-    // SAFETY: valid NUL-terminated path.
-    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert!(err.to_string().contains("open"), "{err}");
+    // Timeout: killed (a child that never ends).
+    sb.program = PathBuf::from("/bin/sh");
+    sb.args = vec!["-c".into(), "exec sleep 30".into(), "sh".into()];
     sb.timeout = Duration::from_millis(500);
     let t = Instant::now();
     let err = sb
-        .extract(&fifo, twake_index::extract::Format::Text)
+        .extract(&p, twake_index::extract::Format::Text)
         .unwrap_err();
     assert!(t.elapsed() < Duration::from_secs(5));
-    assert!(err.contains("timeout"), "{err}");
+    assert!(err.to_string().contains("timeout"), "{err}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A minimal valid PDF with one page showing `text` (offsets of the cross-reference table
+/// computed).
+fn pdf_with(text: &str) -> Vec<u8> {
+    let stream = format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET");
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_owned(),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
+    for o in offsets {
+        out.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    out.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objs.len() + 1
+        )
+        .bytes(),
+    );
+    out
+}
+
+fn docx_with(text: &str) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let o = zip::write::SimpleFileOptions::default();
+    z.start_file("word/document.xml", o).unwrap();
+    use std::io::Write;
+    z.write_all(
+        format!(
+            r#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    z.finish().unwrap().into_inner()
+}
+
+/// PDF and Office files are read by the real binary, confined (no network, no file on Linux):
+/// the parsers need nothing beyond the content they are handed.
+#[test]
+fn real_formats_are_extracted_inside_the_confinement() {
+    let d = tmp("confined");
+    let mut sb = Sandbox::current_exe().unwrap();
+    sb.program = PathBuf::from(env!("CARGO_BIN_EXE_twake-sync"));
+    let pdf = d.join("rapport.pdf");
+    std::fs::write(&pdf, pdf_with("Rapport trimestriel confidentiel")).unwrap();
+    let e = sb.extract(&pdf, twake_index::extract::Format::Pdf).unwrap();
+    assert!(e.text.contains("trimestriel"), "{e:?}");
+    let docx = d.join("note.docx");
+    std::fs::write(&docx, docx_with("Compte rendu du comité")).unwrap();
+    let e = sb
+        .extract(&docx, twake_index::extract::Format::Docx)
+        .unwrap();
+    assert_eq!(e.text.trim(), "Compte rendu du comité");
+    let conf = twake_index::sandbox::confinement();
+    assert!(conf.network, "{conf:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

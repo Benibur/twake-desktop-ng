@@ -15,7 +15,7 @@
 
 use crate::engine::ContentIndex;
 use crate::extract::{Format, format_of};
-use crate::sandbox::Sandbox;
+use crate::sandbox::{ExtractError, Sandbox};
 use crate::state::{Entry, MAX_ATTEMPTS, Outcome, State};
 use crate::{Paths, Result};
 use std::collections::HashMap;
@@ -384,7 +384,12 @@ impl Worker {
                         entry.text_len = e.text.len() as u64;
                         entry.error = e.truncated.then(|| "truncated".to_owned());
                     }
-                    Err(msg) => {
+                    // Nothing known about the file: the round stops (its batch is rolled
+                    // back, the error shows in `search.status`), retried at the next one.
+                    Err(ExtractError::Sandbox(msg)) => {
+                        return Err(crate::Error::Other(format!("sandbox: {msg}")));
+                    }
+                    Err(ExtractError::File(msg)) => {
                         tracing::info!(id = %lc.id, name = %lc.name, "indexer: extraction failed: {msg}");
                         entry.outcome = Outcome::Failed;
                         entry.attempts = MAX_ATTEMPTS;
@@ -404,9 +409,10 @@ impl Worker {
         &self,
         path: &Path,
         f: Format,
-    ) -> std::result::Result<crate::extract::Extracted, String> {
+    ) -> std::result::Result<crate::extract::Extracted, ExtractError> {
         if f == Format::Text {
-            return crate::extract::extract(path, f, &self.cfg.sandbox.limits);
+            return crate::extract::extract(path, f, &self.cfg.sandbox.limits)
+                .map_err(ExtractError::File);
         }
         self.cfg.sandbox.extract(path, f)
     }

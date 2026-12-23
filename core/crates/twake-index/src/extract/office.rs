@@ -6,7 +6,6 @@
 use super::{Format, Limits, TextOut};
 use quick_xml::events::Event;
 use std::io::Read;
-use std::path::Path;
 
 const MAX_ENTRIES: usize = 20_000;
 
@@ -85,13 +84,9 @@ fn parts(format: Format, names: &[String]) -> Vec<String> {
     }
 }
 
-pub fn extract(path: &Path, format: Format, l: &Limits, out: &mut TextOut) -> Result<(), String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("stat: {e}"))?;
-    if meta.len() > l.max_input {
-        return Err(format!("larger than {} bytes", l.max_input));
-    }
-    let f = std::fs::File::open(path).map_err(|e| format!("open: {e}"))?;
-    let mut zip = zip::ZipArchive::new(f).map_err(|e| format!("zip: {e}"))?;
+pub fn extract(bytes: &[u8], format: Format, l: &Limits, out: &mut TextOut) -> Result<(), String> {
+    let mut zip =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("zip: {e}"))?;
     if zip.len() > MAX_ENTRIES {
         return Err(format!("zip: {} entries", zip.len()));
     }
@@ -197,7 +192,7 @@ pub(crate) mod tests {
     use std::io::Write;
 
     /// Writes a zip with these (name, content) entries.
-    pub(crate) fn zip_file(path: &Path, entries: &[(&str, &str)]) {
+    pub(crate) fn zip_file(path: &std::path::Path, entries: &[(&str, &str)]) {
         let f = std::fs::File::create(path).unwrap();
         let mut z = zip::ZipWriter::new(f);
         for (n, c) in entries {
@@ -217,7 +212,7 @@ pub(crate) mod tests {
         let p = std::env::temp_dir().join(format!("twake-office-{}-{name}", std::process::id()));
         zip_file(&p, entries);
         let mut o = TextOut::new(l.max_text);
-        let r = extract(&p, format, l, &mut o);
+        let r = extract(&std::fs::read(&p).unwrap(), format, l, &mut o);
         let _ = std::fs::remove_file(&p);
         r.map(|_| o.text.trim().to_owned())
     }
@@ -311,10 +306,15 @@ pub(crate) mod tests {
 
     #[test]
     fn not_a_zip_is_an_error() {
-        let p = std::env::temp_dir().join(format!("twake-office-{}-bad.docx", std::process::id()));
-        std::fs::write(&p, b"PK\x03\x04garbage").unwrap();
         let mut o = TextOut::new(100);
-        assert!(extract(&p, Format::Docx, &Limits::default(), &mut o).is_err());
-        let _ = std::fs::remove_file(&p);
+        assert!(
+            extract(
+                b"PK\x03\x04garbage",
+                Format::Docx,
+                &Limits::default(),
+                &mut o
+            )
+            .is_err()
+        );
     }
 }

@@ -224,7 +224,8 @@ priorité).
 ### Recherche : index plein texte (ADR 028)
 - Couvert : `rust-unit` (ci-dessus) ; `service.test.ts` (contrat `search.query` sur le service simulé) ; `bin/e2e launcher` (section « Dans le contenu », mots surlignés, capture `13-lanceur-2b-contenu.png`) ; mesures `bench_large_tree`.
 - Couvert aussi : groupe `core` « read » (alice) : docx, PDF et Markdown lus à la demande, indexés, retrouvés hors ligne par `search.query` avec extrait.
-- Manques : fichiers réels (PDF et Office produits par des logiciels, pas seulement fabriqués par les tests) ; noms et textes NFD venus de macOS ; mémoire de l'indexeur sur une longue durée ; fenêtre Drive hors ligne (étape 2) ; Windows (étape 2) ; isolement réseau du processus fils (Q4).
+- Isolement du processus fils (ADR 032) : `twake-index/tests/sandbox.rs` (sonde : réseau TCP local et Internet, UDP/DNS, socket Unix, fichiers, `/proc/<service>/mem`, `ptrace`, `io_uring`, nouveau processus ; délai et mémoire), Linux (`rust-unit`) et Windows (CI `windows-packages`, essayé dans la VM) ; évaluateur du filtre seccomp (`sandbox::linux::tests`) ; PDF et docx extraits dans le confinement par le vrai binaire (`fulltext.rs`).
+- Manques : fichiers réels (PDF et Office produits par des logiciels, pas seulement fabriqués par les tests) ; noms et textes NFD venus de macOS ; mémoire de l'indexeur sur une longue durée ; fenêtre Drive hors ligne (étape 2) ; Windows (étape 2, intégration dans `twake-vfs`) ; macOS : pas d'isolement, donc pas d'extraction.
 
 ### Office : un seul envoyeur, bascules
 - Couvert : ADR 016 de bout en bout (`e2e-office` : online, offline, switch, div, lock, crash), `core-editlock`,

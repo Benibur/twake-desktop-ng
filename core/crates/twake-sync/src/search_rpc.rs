@@ -106,6 +106,7 @@ pub fn status(shared: &Shared) -> Result<Value, RpcError> {
     let mut v = json!(st);
     v["available"] = json!(true);
     v["counts"] = json!(h.counts()?);
+    v["sandbox"] = json!(twake_index::sandbox::confinement());
     v["failures"] = h
         .failures(20)?
         .into_iter()

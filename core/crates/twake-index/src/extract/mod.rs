@@ -272,27 +272,29 @@ pub fn read_bounded(path: &std::path::Path, max: u64) -> Result<Vec<u8>, String>
     Ok(buf)
 }
 
-/// Text of the file at `path`, in `format`.
+/// Text of the file at `path`, in `format` (in-process: used for plain text only, the other
+/// formats go through [`crate::sandbox`]).
 pub fn extract(path: &std::path::Path, format: Format, l: &Limits) -> Result<Extracted, String> {
+    extract_bytes(&read_bounded(path, l.max_input)?, format, l)
+}
+
+/// Text of the content `bytes`, in `format`. Opens no file: the sandboxed child calls it on
+/// what it read from its standard input.
+pub fn extract_bytes(bytes: &[u8], format: Format, l: &Limits) -> Result<Extracted, String> {
+    if bytes.len() as u64 > l.max_input {
+        return Err(format!("larger than {} bytes", l.max_input));
+    }
     let mut out = TextOut::new(l.max_text);
     match format {
-        Format::Text => text::extract(&read_bounded(path, l.max_input)?, &mut out),
-        Format::Html => html::extract(
-            &text::decode(&read_bounded(path, l.max_input)?),
-            &mut out,
-            true,
-        ),
-        Format::Xml => html::extract(
-            &text::decode(&read_bounded(path, l.max_input)?),
-            &mut out,
-            false,
-        ),
-        Format::Pdf => other::pdf(&read_bounded(path, l.max_input)?, &mut out)?,
+        Format::Text => text::extract(bytes, &mut out),
+        Format::Html => html::extract(&text::decode(bytes), &mut out, true),
+        Format::Xml => html::extract(&text::decode(bytes), &mut out, false),
+        Format::Pdf => other::pdf(bytes, &mut out)?,
         Format::Docx | Format::Xlsx | Format::Pptx | Format::Odf => {
-            office::extract(path, format, l, &mut out)?
+            office::extract(bytes, format, l, &mut out)?
         }
-        Format::Rtf => other::rtf(&read_bounded(path, l.max_input)?, &mut out),
-        Format::Eml => other::eml(&read_bounded(path, l.max_input)?, &mut out)?,
+        Format::Rtf => other::rtf(bytes, &mut out),
+        Format::Eml => other::eml(bytes, &mut out)?,
     }
     Ok(Extracted {
         text: out.text,

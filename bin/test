@@ -82,7 +82,7 @@ run_suite() {
       else echo "note: python3-yaml missing, YAML not checked"; fi
       ;;
     rust-unit) rust cargo test --locked ;;
-    rust-clippy) rust cargo clippy --release --locked -p twake-core -p twake-sync -- -D warnings ;;
+    rust-clippy) rust cargo clippy --release --locked -p twake-core -p twake-index -p twake-sync --tests -- -D warnings ;;
     rust-fmt) rust cargo fmt --all -- --check ;;
     app-unit) deps && pnpm --filter twake-desktop-ng-app typecheck && pnpm --filter twake-desktop-ng-app test ;;
     core) core core ;;

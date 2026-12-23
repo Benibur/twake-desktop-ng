@@ -21,3 +21,15 @@ tracing = "0.1.44"
 twake-core = { path = "../twake-core" }
 unicode-normalization = "0.1"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+# Confinement of the extraction child (sandbox/windows.rs): AppContainer and job object.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
