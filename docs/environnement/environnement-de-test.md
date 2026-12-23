@@ -104,6 +104,10 @@ Le port d'administration de cozy-stack (6060) n'est **jamais** publié : les scr
 - **Même adresse partout** : depuis les tests sur le serveur, les conteneurs, les VM (accès IPv4 au
   nom public vérifié depuis un conteneur), et le PC de Ben. Aucun tunnel ni autorité de certification
   locale à installer : c'est un vrai certificat Let's Encrypt.
+- **Ailleurs que sur ce serveur** (contributeurs, 2026-12-23) : le suffixe se change par `TDESK_STACK_DOMAIN`
+  (défaut `cozy.tdesk.dev.sonadresse.com`) ; le réseau de dev-hub et le montage de `twake-drive-ng` sont dans
+  `infra/stack/compose.dev-hub.yml`, ajouté seulement si le réseau existe ; il faut alors son propre proxy TLS
+  (`infra/stack/compose.local.example.yml`, `CONTRIBUTING.md` § 7).
 
 ### 4.3 Instances et jeux de données
 `bin/stack` (script du dépôt) :

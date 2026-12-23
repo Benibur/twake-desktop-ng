@@ -39,3 +39,8 @@ en parle.
   une discussion dédiée).
 - [ ] **Chiffrement de bout en bout « coffre personnel »** → `specs/chiffrement-e2e-perso.md` (chantier dans une
   discussion dédiée).
+- [ ] **Inventaire automatique des licences** des dépendances npm et cargo livrées dans les paquets (`pnpm licenses`,
+  `cargo about`), avant toute diffusion publique → `THIRD_PARTY_NOTICES.md` (2026-12-23).
+- [ ] **Avertissements shellcheck restants** dans `tests/core/*-in-container.sh` (bigfile, cache, conflicts, drives,
+  names, nm, recovery, revoke, sharing), `tests/demo/vm-flow.sh`, `tests/nautilus/run.sh`, `tests/perf/windows.sh`,
+  `tests/windows/net.sh`, `app/packaging/linux/*.tpl` : à corriger puis ajouter à `bin/test lint` (2026-12-23).

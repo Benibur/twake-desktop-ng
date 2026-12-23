@@ -1,6 +1,7 @@
 # Accès et outils (aide-mémoire)
 
-_Mise à jour : 2026-12-22. Le dépôt est public : **aucun mot de passe ici**, seulement la commande qui
+_Mise à jour : 2026-12-23. Aide-mémoire **du mainteneur** (serveur, VM, sites derrière Authelia) ; pour contribuer
+ailleurs, voir `CONTRIBUTING.md`. Le dépôt est public : **aucun mot de passe ici**, seulement la commande qui
 l'affiche, à lancer sur le serveur dans `~/dev/twake-desktop` (ou à demander à Claude). Les secrets sont
 dans `~/.config/tdesk/` (hors dépôt)._
 
@@ -90,7 +91,7 @@ dans `~/.config/tdesk/` (hors dépôt)._
   suite seule : `pnpm --filter twake-desktop-ng-app test` (interface), `bin/e2e app | app-real | office | temoin`,
   `tests/core/run.sh` (moteur de synchro, `ONLY=<groupe>`, `ONLY=edge` : cas particuliers). Catalogue et matrice des
   risques : `docs/tests/catalogue.md` ; conventions : `docs/tests/conventions.md`.
-- CI : https://github.com/Benibur/twake-desktop-ng/actions (6 tâches).
+- CI : https://github.com/Benibur/twake-desktop-ng/actions (7 tâches, détail dans `CONTRIBUTING.md` § 5).
 
 ## Comptes du hub (Authelia)
 

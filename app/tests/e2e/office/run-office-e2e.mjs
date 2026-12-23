@@ -186,12 +186,15 @@ try {
 const mp = n => path.join(MNT, FOLDER, n);
 const fid = n => setup.files[n].id;
 
+// OnlyOffice server of the test stack (bin/stack domain), passed by bin/e2e.
+const ONLYOFFICE_URL = `https://onlyoffice.${process.env.TDESK_STACK_DOMAIN || 'cozy.tdesk.dev.sonadresse.com'}`;
+
 // ---------------------------------------------------------------- scenarios
 async function scAssets() {
   await launch('assets', {}, true);
   await waitFor(() => office('online'), 15000);
   const t0 = Date.now();
-  const r = await office('prefetch', 'https://onlyoffice.cozy.tdesk.dev.sonadresse.com');
+  const r = await office('prefetch', ONLYOFFICE_URL);
   metrics.prefetchMs = Date.now() - t0;
   check('éditeurs téléchargés depuis le serveur OnlyOffice de la stack, par version', /^10\.0\.0-\d+-[0-9a-f]{8}$/.test(r.build.id),
     `build ${r.build.id} (api.js), ${r.files} fichiers, ${(r.bytes / 1e6).toFixed(0)} Mo dont ${r.fonts} polices, ${r.missing} absents, ${metrics.prefetchMs} ms → ${r.dir}`);
@@ -202,7 +205,7 @@ async function scAssets() {
   const x = await office('x2t');
   const pinned = fs.readFileSync('src/office/x2t.ts', 'utf8').match(/version: '([^']+)'/)[1];
   check('x2t-wasm : ressource versionnée de l\'application', x.version === pinned && fs.existsSync(path.join(x.dir, 'x2t.wasm')), `${x.version}, formats ${x.formats.join(' ')}, ${x.dir}`);
-  const again = Date.now(); await office('prefetch', 'https://onlyoffice.cozy.tdesk.dev.sonadresse.com');
+  const again = Date.now(); await office('prefetch', ONLYOFFICE_URL);
   check('2e passage : rien à retélécharger (cache par version)', Date.now() - again < 3000, `${Date.now() - again} ms`);
   await closeApp();
 }

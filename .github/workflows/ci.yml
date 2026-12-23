@@ -1,4 +1,6 @@
-# Twake Desktop NG — CI skeleton (lot 1). Grows with each lot (Rust core, Electron UI, packages).
+# Twake Desktop NG — CI. What it checks is listed in CONTRIBUTING.md (« Ce que vérifie la CI »); the same checks run
+# locally with `bin/test fast` (lint, rust-*, app-unit). Suites needing the test stack (bin/test core, most of
+# bin/test e2e) only run on the maintainer's server.
 name: CI
 on:
   push:
@@ -12,12 +14,23 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: shellcheck
-        run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/stack bin/e2e bin/vm bin/vm-windows bin/build bin/publish bin/deploy-vms bin/deploy-windows infra/vm/session/setup-rdp.sh infra/datasets/small/load.sh infra/e2e/session.sh tests/packaging/vm-smoke.sh tests/packaging/check-feed.sh infra/fonts/build.sh
-      - name: JSON and YAML are valid
-        run: |
-          python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('**/*.json', recursive=True) if 'node_modules' not in f]"
-          python3 -c "import yaml,glob; [yaml.safe_load(open(f)) for f in glob.glob('infra/**/*.y*ml', recursive=True) + glob.glob('.github/**/*.yml', recursive=True)]"
+      - name: Lint (bin/test lint — shellcheck, Python syntax of the test helpers, JSON, YAML)
+        run: TDESK_TEST_OUT="$RUNNER_TEMP/test" bin/test lint
+      - name: Logs
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP"/test/*.log
+
+  rust:
+    # Rust core (twake-core, twake-sync) on Linux, in the documented build container (tdesk-rust:22.04, infra/rust):
+    # rustfmt, clippy -D warnings, unit tests. Same commands as `bin/test rust-fmt rust-clippy rust-unit`.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: rustfmt, clippy, unit tests
+        run: TDESK_TEST_OUT="$RUNNER_TEMP/test" bin/test rust-fmt rust-clippy rust-unit
+      - name: Logs
+        if: always()
+        run: tail -n 100 "$RUNNER_TEMP"/test/*.log
 
   e2e-temoin:
     # Harness self-test: graphical Linux container (Xvfb, FUSE, tray, network cut) driving the
@@ -30,7 +43,7 @@ jobs:
           package_json_file: tests/e2e/package.json   # packageManager: pnpm@12.4.2
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version-file: .nvmrc
       - name: Build the tdesk-e2e image
         run: bin/e2e build
       - name: Run the témoin self-test
@@ -52,7 +65,7 @@ jobs:
           package_json_file: package.json   # packageManager: pnpm@12.4.2 (workspace root)
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version-file: .nvmrc
       - run: pnpm install --frozen-lockfile
       - name: Type check
         run: pnpm --filter twake-desktop-ng-app typecheck
@@ -73,7 +86,7 @@ jobs:
           package_json_file: package.json
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version-file: .nvmrc
       - name: Build the tdesk-e2e image
         run: bin/e2e build
       - name: Run the UI end-to-end tests (mock service)
@@ -131,7 +144,7 @@ jobs:
           package_json_file: package.json
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version-file: .nvmrc
       - name: Version (aa.MMjj.HHmm UTC, same rule as bin/build)
         shell: bash
         run: echo "TDESK_VERSION=$(bin/build version)" >> "$GITHUB_ENV"

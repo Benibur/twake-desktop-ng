@@ -1,0 +1,24 @@
+# Example for a contributor's own machine (not used on the maintainer's server): publish the stack on loopback so
+# that YOUR reverse proxy (Caddy, nginx, Traefik…) can terminate TLS in front of it. Copy it outside the repository
+# or keep it as is, then:
+#   export TDESK_STACK_DOMAIN=cozy.example.org          # *.cozy.example.org must resolve to your machine
+#   export TDESK_STACK_COMPOSE=infra/stack/compose.local.example.yml
+#   TDESK_STACK_DEVHUB=0 bin/stack init && bin/stack up && bin/stack reset small
+# Your proxy must serve, with a certificate trusted by ordinary clients (the test containers use the system CA
+# store: a public wildcard certificate, e.g. Let's Encrypt with a DNS challenge, is the simple way):
+#   https://*.cozy.example.org          -> http://127.0.0.1:8080   (Host header kept: flat subdomains,
+#                                                                    alice.…, alice-drive.…)
+#   https://onlyoffice.cozy.example.org -> http://127.0.0.1:8081   (WebSocket upgrade allowed)
+# cozy-stack and OnlyOffice call each other through these public names: the names must also resolve, and the
+# certificate be valid, from inside the containers. Never publish 6060 (cozy-stack admin) nor these ports on a
+# public interface. Details: CONTRIBUTING.md, « Stack de test sur votre machine ».
+services:
+  stack:
+    ports:
+      - "127.0.0.1:${TDESK_STACK_HTTP_PORT:-8080}:8080"
+  onlyoffice:
+    ports:
+      - "127.0.0.1:${TDESK_ONLYOFFICE_HTTP_PORT:-8081}:80"
+  mailpit:
+    ports:
+      - "127.0.0.1:${TDESK_MAILPIT_HTTP_PORT:-8025}:8025"   # Mailpit web UI (e-mails sent by the stack)

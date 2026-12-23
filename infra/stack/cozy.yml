@@ -22,7 +22,8 @@ mail:
   skip_certificate_validation: true
 office:
   default:
-    onlyoffice_url: https://onlyoffice.cozy.tdesk.dev.sonadresse.com/
+    # TDESK_STACK_DOMAIN: set by bin/stack (default cozy.tdesk.dev.sonadresse.com, the maintainer's server).
+    onlyoffice_url: "https://onlyoffice.{{.Env.TDESK_STACK_DOMAIN}}/"
     # Same JWT secret both ways (OnlyOffice JWT_SECRET), from ~/.config/tdesk/stack.env.
     onlyoffice_inbox_secret: "{{.Env.ONLYOFFICE_JWT_SECRET}}"
     onlyoffice_outbox_secret: "{{.Env.ONLYOFFICE_JWT_SECRET}}"

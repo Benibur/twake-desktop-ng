@@ -6,7 +6,7 @@ const require = createRequire(os.homedir() + '/.local/share/mk-shot/');
 const { chromium } = require('playwright-core');
 const [FID, OUT] = process.argv.slice(2);
 const env = Object.fromEntries(fs.readFileSync(os.homedir() + '/.config/tdesk/stack.env', 'utf8').trim().split('\n').map(l => l.split(/=(.*)/s).slice(0, 2)));
-const S = 'cozy.tdesk.dev.sonadresse.com';
+const S = process.env.TDESK_STACK_DOMAIN || 'cozy.tdesk.dev.sonadresse.com';   // bin/stack domain
 fs.mkdirSync(OUT, { recursive: true });
 const b = await chromium.launch();
 const p = await b.newPage({ viewport: { width: 1400, height: 900 }, locale: 'fr-FR' });

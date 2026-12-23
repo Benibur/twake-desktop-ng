@@ -10,7 +10,7 @@ marquer et lancer un test ; le catalogue dit ce qui est couvert et ce qui manque
 
 | Commande | Contenu | Durée indicative | Prérequis |
 |---|---|---|---|
-| `bin/test fast` | lint (shellcheck, syntaxe Python des aides de test, JSON), `cargo test`, `cargo clippy -D warnings`, typecheck + Vitest de l'appli | 3-5 min (première fois : compilation + `pnpm install`) | Docker (image `tdesk-rust:22.04`) |
+| `bin/test fast` | lint (shellcheck, syntaxe Python des aides de test, JSON, YAML), `cargo test`, `cargo clippy -D warnings`, `cargo fmt --check`, typecheck + Vitest de l'appli | 3-5 min (première fois : compilation + `pnpm install`) | Docker (image `tdesk-rust:22.04`) |
 | `bin/test core` | moteur de synchro contre la stack : `tests/core/run.sh` (groupes par défaut) + `names`, `recovery`, `editlock`, `nm`, `inval`, `drives`, `edge` | 15-20 min | stack lancée (`bin/stack up`), jeux `sharing` (`bin/stack reset sharing`) et instance `edge` (`bin/stack reset edge`) |
 | `bin/test e2e` | `bin/e2e app`, `app-real`, `office`, `apps` | 15-20 min | image `tdesk-e2e:22.04`, instances `ui`, `claire`, `alice` |
 | `bin/test all` | fast + core + e2e | 35-45 min | tout ce qui précède |
@@ -29,6 +29,10 @@ marquer et lancer un test ; le catalogue dit ce qui est couvert et ce qui manque
 - Pas dans `bin/test` : les suites des **VM** (`bin/deploy-vms`, `bin/deploy-windows --checks`,
   `tests/windows/run_tests.py`, `tests/demo/*`) et Nautilus (`tests/nautilus/run.sh`) : elles changent l'état des VM
   ou demandent qu'elles tournent ; voir le catalogue.
+
+Hors du serveur du mainteneur : `bin/test fast` marche partout (Docker, Node, pnpm) ; les groupes `core` et `e2e`
+demandent une stack de test à soi (`TDESK_STACK_DOMAIN`, voir `CONTRIBUTING.md` § 7). La CI lance `lint`, `rust-*`
+et l'équivalent d'`app-unit`, plus l'e2e de l'interface contre le service simulé.
 
 Une suite seule, à la main (sans `bin/test`) : voir la colonne « Lancer » du catalogue. Pour le moteur :
 `ONLY=<groupe> flock /tmp/tdesk-e2e.lock tests/core/run.sh /tmp/mon-dossier` (toujours un dossier de sortie à soi :

@@ -1,0 +1,31 @@
+# Maintainer's server only (added by bin/stack when the Docker network dev-hub_default exists): the stack joins
+# dev-hub's network, whose Caddy serves it behind the host nginx (ADR 009, ~/dev/dev-hub), OUTSIDE the SSO:
+#   https://<instance>.cozy.tdesk.dev.sonadresse.com      (instances, flat app subdomains)
+#   https://onlyoffice.cozy.tdesk.dev.sonadresse.com      (OnlyOffice, protected by JWT)
+# Mailpit UI is behind the SSO: https://mail.tdesk.dev.sonadresse.com
+services:
+  stack:
+    volumes:
+      # Twake Drive NG (~/dev/twake-drive-ng): its app folder, read-only, so its build can be installed with
+      # `cozy-stack apps install drive-ng file:///apps/twake-drive-ng/build` (mount the stable repository folder,
+      # not build/, which each build recreates). Added 2026-12-21 with Ben's agreement.
+      - ../../../twake-drive-ng:/apps/twake-drive-ng:ro
+    networks:
+      default:
+      dev-hub:
+        aliases: [tdesk-stack]
+  onlyoffice:
+    networks:
+      default:
+      dev-hub:
+        aliases: [tdesk-onlyoffice]
+  mailpit:
+    networks:
+      default:
+      dev-hub:
+        aliases: [tdesk-mailpit]
+
+networks:
+  dev-hub:
+    name: dev-hub_default
+    external: true

@@ -3,7 +3,7 @@
 # Called by `bin/stack reset small` after the instances are recreated. Arg 1: repo root.
 set -euo pipefail
 cd "$1"
-S="cozy.tdesk.dev.sonadresse.com"
+S="${TDESK_STACK_DOMAIN:-cozy.tdesk.dev.sonadresse.com}"   # exported by bin/stack
 cli() { docker compose -f infra/stack/compose.yml --env-file "$HOME/.config/tdesk/stack.env" exec -T stack cozy-stack "$@"; }
 cli files import --domain "alice.$S" --from /datasets/small/tree --to /
 for u in bob claire; do

@@ -34,7 +34,7 @@ import urllib.parse
 import urllib.request
 
 TOK_DIR = os.environ["TOK_DIR"]
-SUFFIX = os.environ.get("SUFFIX", "cozy.tdesk.dev.sonadresse.com")
+SUFFIX = os.environ.get("SUFFIX") or os.environ.get("TDESK_STACK_DOMAIN") or "cozy.tdesk.dev.sonadresse.com"
 MAILPIT = os.environ.get("MAILPIT_CONTAINER", "tdesk-stack-stack-1")
 FOLDER = "Projet partagé"
 DRIVE = "Drive Équipe"

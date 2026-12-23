@@ -23,20 +23,36 @@
 #   account <instance> [scope…]  same + client secret and refresh token, in the schema of the secret
 #                           store (what the app's wizard stores; for `twake-sync account save`)
 #   cli <args…>             run `cozy-stack <args…>` inside the stack container
-# Instances: alice, bob, claire -> https://<name>.cozy.tdesk.dev.sonadresse.com (outside the SSO).
+#   domain                  print the instances' domain suffix (TDESK_STACK_DOMAIN)
+# Instances: alice, bob, claire -> https://<name>.<suffix> (outside the SSO), suffix = $TDESK_STACK_DOMAIN, else
+# TDESK_STACK_DOMAIN in ~/.config/tdesk/stack.env, else cozy.tdesk.dev.sonadresse.com (the maintainer's server).
 # Extra instances: large (performance tests, dataset "large"), win (Windows VM, dataset "small"),
 # ui (UI e2e tests, dataset "small"), winui (Windows app in the VM, dataset "small"), edge and edge2 (sync edge
 # cases, empty), created by `reset <name>` only.
+# Compose files: infra/stack/compose.yml, plus compose.dev-hub.yml when the Docker network dev-hub_default exists
+# (maintainer's server: public names through dev-hub's Caddy; TDESK_STACK_DEVHUB=0|1 forces it), plus the files of
+# TDESK_STACK_COMPOSE (colon-separated, e.g. your own reverse proxy). Contributors: CONTRIBUTING.md, « Stack de test ».
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
 CONF_DIR="$HOME/.config/tdesk"
 ENV_FILE="$CONF_DIR/stack.env"
-DOMAIN_SUFFIX="cozy.tdesk.dev.sonadresse.com"
+DOMAIN_FROM_ENV="${TDESK_STACK_DOMAIN:-}"
+DOMAIN_SUFFIX="${DOMAIN_FROM_ENV:-$( [ ! -f "$ENV_FILE" ] || sed -n 's/^TDESK_STACK_DOMAIN=//p' "$ENV_FILE")}"
+DOMAIN_SUFFIX="${DOMAIN_SUFFIX:-cozy.tdesk.dev.sonadresse.com}"
+# Seen by docker compose (cozy.yml: OnlyOffice URL) and by the dataset loaders.
+export TDESK_STACK_DOMAIN="$DOMAIN_SUFFIX"
+COMPOSE=(-f infra/stack/compose.yml)
+case "${TDESK_STACK_DEVHUB:-auto}" in
+  1) COMPOSE+=(-f infra/stack/compose.dev-hub.yml) ;;
+  auto) if docker network inspect dev-hub_default >/dev/null 2>&1; then COMPOSE+=(-f infra/stack/compose.dev-hub.yml); fi ;;
+esac
+IFS=: read -r -a _extra <<<"${TDESK_STACK_COMPOSE:-}"
+for f in "${_extra[@]}"; do [ -z "$f" ] || COMPOSE+=(-f "$f"); done
 INSTANCES=(alice bob claire)
 EXTRA_INSTANCES=(large win ui winui edge edge2)  # created on demand by `reset <name>`, never by a plain `reset`
-dc() { docker compose -f infra/stack/compose.yml --env-file "$ENV_FILE" "$@"; }
+dc() { docker compose "${COMPOSE[@]}" --env-file "$ENV_FILE" "$@"; }
 rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
 need_env() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/stack init' first." >&2; exit 1; }; }
 envval() { sed -n "s/^$1=//p" "$ENV_FILE"; }
@@ -64,6 +80,8 @@ case "$cmd" in
       echo "COZY_ADMIN_PASSPHRASE=$(rand 24)"
       echo "ONLYOFFICE_JWT_SECRET=$(rand 32)"
       for i in "${INSTANCES[@]}"; do echo "PASSWORD_${i}=$(rand 18)"; done
+      # Kept for the next commands when chosen at init (TDESK_STACK_DOMAIN=… bin/stack init).
+      [ -z "$DOMAIN_FROM_ENV" ] || echo "TDESK_STACK_DOMAIN=$DOMAIN_FROM_ENV"
     } > "$ENV_FILE"
     echo "Secrets written to $ENV_FILE (chmod 600)"
     ;;
@@ -72,6 +90,7 @@ case "$cmd" in
   ps) need_env; dc ps ;;
   logs) need_env; dc logs -f --tail=100 "$@" ;;
   cli) need_env; cli "$@" ;;
+  domain) echo "$DOMAIN_SUFFIX" ;;
   instances) need_env; cli instances ls ;;
   passwords)
     need_env
@@ -155,5 +174,5 @@ print(json.dumps({"version": 1, "instance": sys.argv[1], "client_id": c["client_
   "registration_access_token": c.get("registration_access_token", ""), "access_token": sys.argv[3], "refresh_token": sys.argv[4],
   "scope": sys.argv[5], "updated_at": time.time()}))' "https://$d" "$client" "$tok" "$ref" "$*"
     ;;
-  *) sed -n '2,30p' "$0" ;;
+  *) sed -n '2,36p' "$0" ;;
 esac

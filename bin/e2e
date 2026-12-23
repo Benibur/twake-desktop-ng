@@ -38,6 +38,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
 IMG=tdesk-e2e:22.04
+# Domain suffix of the test stack's instances (bin/stack domain: TDESK_STACK_DOMAIN, default = the maintainer's server),
+# passed to the test scripts in the container.
+TDESK_STACK_DOMAIN="$(bin/stack domain)"; export TDESK_STACK_DOMAIN
 ensure_deps() {
   [ -d node_modules/.pnpm ] && [ -d tests/e2e/node_modules ] && [ -d app/node_modules ] || pnpm install --frozen-lockfile
   [ -x tests/e2e/node_modules/electron/dist/electron ] || node tests/e2e/node_modules/electron/install.js
@@ -52,7 +55,7 @@ build_sync() {
 run() {
   docker run --rm --init --ulimit core=0 --device /dev/fuse --cap-add SYS_ADMIN --cap-add NET_ADMIN \
     --security-opt apparmor=unconfined --shm-size 1g \
-    -v "$PWD:/repo" -v "$OUT:/out" -e OUT=/out "$@"
+    -v "$PWD:/repo" -v "$OUT:/out" -e OUT=/out -e TDESK_STACK_DOMAIN "$@"
 }
 case "${1:-help}" in
   build) docker build -t "$IMG" infra/e2e ;;
@@ -62,8 +65,8 @@ case "${1:-help}" in
     build_sync
     ( cd app && pnpm build )
     # Password of the test instance (default: the dedicated instance "ui", bin/stack reset ui), passed to the wizard
-    # test only. TDESK_E2E_INSTANCE=alice.cozy.tdesk.dev.sonadresse.com uses PASSWORD_alice.
-    INST="${TDESK_E2E_INSTANCE:-ui.cozy.tdesk.dev.sonadresse.com}"
+    # test only. TDESK_E2E_INSTANCE=alice.<domain> uses PASSWORD_alice.
+    INST="${TDESK_E2E_INSTANCE:-ui.$TDESK_STACK_DOMAIN}"
     UI_PASSWORD="$(sed -n "s/^PASSWORD_${INST%%.*}=//p" "$HOME/.config/tdesk/stack.env" 2>/dev/null || true)"
     rc=0
     # Passed by name (-e VAR): the value stays out of the docker command line.
@@ -75,7 +78,7 @@ case "${1:-help}" in
     HELPER=$!
     trap 'touch "$OUT/rpc/stop"; wait $HELPER 2>/dev/null || true; rm -f "$OUT/narrow.json"' EXIT
     if [ -z "${ONLY:-}" ] || [[ ",$ONLY," == *,reauth,* ]]; then ( umask 077; bin/stack account "${INST%%.*}" > "$OUT/narrow.json" ) || true; fi
-    run -w /repo/app -e ONLY="${ONLY:-}" -e TDESK_UI_PASSWORD -e TDESK_E2E_INSTANCE="${TDESK_E2E_INSTANCE:-ui.cozy.tdesk.dev.sonadresse.com}" \
+    run -w /repo/app -e ONLY="${ONLY:-}" -e TDESK_UI_PASSWORD -e TDESK_E2E_INSTANCE="$INST" \
       -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" node tests/e2e/run-e2e.mjs || rc=$?
     mkdir -p app/screenshots && cp "$OUT"/screenshots/*.png app/screenshots/ 2>/dev/null || true
     echo "report: $OUT/report.md"
@@ -128,7 +131,7 @@ case "${1:-help}" in
     export TDESK_APPS_PASSWORD
     # ADR 025: full-scope account of alice, authorized like the wizard (e-mail code read in Mailpit, on the host).
     if [ -z "${ONLY:-}" ] || [[ ",$ONLY," =~ ,(autologin|home|logout), ]]; then
-      ( umask 077; node app/tests/e2e/full-account.mjs https://alice.cozy.tdesk.dev.sonadresse.com "$TDESK_APPS_PASSWORD" > "$OUT/token-full.json" ) \
+      ( umask 077; node app/tests/e2e/full-account.mjs "https://alice.$TDESK_STACK_DOMAIN" "$TDESK_APPS_PASSWORD" > "$OUT/token-full.json" ) \
         || { echo "full-scope account of alice: failed" >&2; rm -f "$OUT/token-full.json"; }
     fi
     # P47: the account's web sessions (GET /settings/sessions), to check that signing out ends the partition's one.
@@ -151,8 +154,9 @@ case "${1:-help}" in
     OUT="${2:-/tmp/tdesk-e2e-launcher}"; rm -rf "$OUT"; mkdir -p "$OUT"; chmod 700 "$OUT"; ensure_deps   # holds a token
     build_sync
     ( cd app && pnpm build )
-    # Full account of the instance ui (part "real": the real twake-sync mounts its Drive).
-    ( umask 077; bin/stack account ui > "$OUT/token.json" )
+    # Full account of the instance ui (part "real": the real twake-sync mounts its Drive). Without ONLY=…real…
+    # (ONLY=mock,portal,gnome), no test stack is needed.
+    if [ -z "${ONLY:-}" ] || [[ ",$ONLY," == *,real,* ]]; then ( umask 077; bin/stack account ui > "$OUT/token.json" ); fi
     rc=0
     run -w /repo/app -e ONLY="${ONLY:-}" -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" \
       node tests/e2e/launcher/run-launcher-e2e.mjs || rc=$?
