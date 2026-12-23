@@ -17,6 +17,9 @@
 #                           (Electron UI e2e tests, lot 6: OAuth wizard) or "winui" (Windows product: installed
 #                           app, OAuth wizard in the Windows VM) and load the full "small" tree into
 #                           it (like alice); other instances are left untouched
+#   reset apps              only (re)create the dedicated instance "apps" (offline Twake apps stream,
+#                           docs/specs/applications-hors-ligne.md) with Notes, Contacts, Photos, Pass… installed
+#                           and the "small" tree loaded; other instances are left untouched
 #   instances               list instances
 #   passwords               print the instances' URLs and passwords
 #   token <instance> [scope]  create an OAuth client + access token for automated tests (JSON)
@@ -27,7 +30,7 @@
 # Instances: alice, bob, claire -> https://<name>.<suffix> (outside the SSO), suffix = $TDESK_STACK_DOMAIN, else
 # TDESK_STACK_DOMAIN in ~/.config/tdesk/stack.env, else cozy.tdesk.dev.sonadresse.com (the maintainer's server).
 # Extra instances: large (performance tests, dataset "large"), win (Windows VM, dataset "small"),
-# ui (UI e2e tests, dataset "small"), winui (Windows app in the VM, dataset "small"), edge and edge2 (sync edge
+# ui (UI e2e tests, dataset "small"), apps (offline Twake apps, dataset "small" + apps), winui (Windows app in the VM, dataset "small"), edge and edge2 (sync edge
 # cases, empty), created by `reset <name>` only.
 # Compose files: infra/stack/compose.yml, plus compose.dev-hub.yml when the Docker network dev-hub_default exists
 # (maintainer's server: public names through dev-hub's Caddy; TDESK_STACK_DEVHUB=0|1 forces it), plus the files of
@@ -51,7 +54,7 @@ esac
 IFS=: read -r -a _extra <<<"${TDESK_STACK_COMPOSE:-}"
 for f in "${_extra[@]}"; do [ -z "$f" ] || COMPOSE+=(-f "$f"); done
 INSTANCES=(alice bob claire)
-EXTRA_INSTANCES=(large win ui winui edge edge2)  # created on demand by `reset <name>`, never by a plain `reset`
+EXTRA_INSTANCES=(large win ui winui edge edge2 apps)  # created on demand by `reset <name>`, never by a plain `reset`
 dc() { docker compose "${COMPOSE[@]}" --env-file "$ENV_FILE" "$@"; }
 rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
 need_env() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/stack init' first." >&2; exit 1; }; }
@@ -102,7 +105,7 @@ case "$cmd" in
   reset)
     need_env
     dataset="${1:-small}"
-    case "$dataset" in win|ui|winui|edge|edge2) dedicated=1;; *) dedicated=0;; esac
+    case "$dataset" in win|ui|winui|edge|edge2|apps) dedicated=1;; *) dedicated=0;; esac
     if [ "$dedicated" = 1 ]; then
       # Dedicated instance for the Windows VM (lot 4) or the UI tests (lot 6): only this one is
       # destroyed and recreated (edge: edge and edge2, the owner of the drives shared with edge).
@@ -113,7 +116,9 @@ case "$cmd" in
         d="$n.$DOMAIN_SUFFIX"
         name="$(python3 -c "import sys; print(sys.argv[1].capitalize())" "$n")"
         cli instances destroy --force "$d" >/dev/null 2>&1 || true
-        cli instances add "$d" --apps drive,settings,home --locale fr \
+        apps=drive,settings,home
+        [ "$n" != apps ] || apps=drive,settings,home,store,notes,contacts,photos,passwords
+        cli instances add "$d" --apps "$apps" --locale fr \
           --email "$n@example.invalid" --public-name "$name" --passphrase "$(envval "PASSWORD_$n")" >/dev/null
         cli features flags --domain "$d" '{"drive.office.enabled": true, "drive.office.write": true}' >/dev/null
         echo "instance $d recreated"
