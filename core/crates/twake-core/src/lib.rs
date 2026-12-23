@@ -28,6 +28,7 @@ pub mod cache;
 pub mod drives;
 pub mod editlock;
 pub mod error;
+pub mod fulltext;
 pub mod mirror;
 pub mod model;
 pub mod names;

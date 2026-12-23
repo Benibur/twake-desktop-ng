@@ -56,6 +56,8 @@ pub struct Shared {
     pub edit_locks: EditLocks,
     /// Mount point (absolute), for `item.info {local_path}`.
     pub mountpoint: Mutex<Option<PathBuf>>,
+    /// Full-text indexer (`search.query`, `search.status`, `search.reindex`), once started.
+    pub index: std::sync::OnceLock<twake_index::indexer::Handle>,
     tx: Mutex<Option<Sender<Wake>>>,
 }
 
@@ -84,6 +86,7 @@ impl Shared {
             prefetch_suspended: AtomicBool::new(false),
             edit_locks: EditLocks::default(),
             mountpoint: Mutex::new(None),
+            index: Default::default(),
             tx: Mutex::new(None),
         }
     }

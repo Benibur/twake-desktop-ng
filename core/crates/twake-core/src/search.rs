@@ -381,6 +381,11 @@ impl Store {
         scope: &SearchScope,
         limit: usize,
     ) -> Result<SearchResult> {
+        self.with_name_index(|idx, rebuilt| search_in(idx, rebuilt, query, scope, limit))?
+    }
+
+    /// Runs `f` on the shared name index, refreshed first (`rebuilt`: built for this call).
+    fn with_name_index<R>(&self, f: impl FnOnce(&NameIndex, bool) -> R) -> Result<R> {
         // Two statements: `max` alone is answered from the `local_seq` index.
         let max_seq: i64 = self
             .conn
@@ -426,6 +431,40 @@ impl Store {
                 &mut local
             }
         };
+        Ok(f(idx, rebuilt))
+    }
+
+    /// For each of `inos`: `None` when the item is not shown in the mount (trashed, in the
+    /// trash, hidden, or under such a folder, or unknown), else its visible ancestors, nearest
+    /// first, root excluded. Used to filter the hits of the content index (`twake-index`),
+    /// which knows nothing of the tree.
+    pub fn visible_ancestors(&self, inos: &[u64]) -> Result<Vec<Option<Vec<u64>>>> {
+        self.with_name_index(|idx, _| {
+            inos.iter()
+                .map(|ino| {
+                    let i = *idx.by_ino.get(ino)?;
+                    idx.visible(i)?;
+                    let mut out = Vec::new();
+                    let mut p = idx.entries[i as usize].parent;
+                    while p != NONE && !idx.entries[p as usize].root && out.len() < 4096 {
+                        out.push(idx.entries[p as usize].ino);
+                        p = idx.entries[p as usize].parent;
+                    }
+                    Some(out)
+                })
+                .collect()
+        })
+    }
+}
+
+fn search_in(
+    idx: &NameIndex,
+    rebuilt: bool,
+    query: &str,
+    scope: &SearchScope,
+    limit: usize,
+) -> Result<SearchResult> {
+    {
         let q = Query::new(query);
         let mut memo = HashMap::new();
         let dir = match scope.dir_ino {
