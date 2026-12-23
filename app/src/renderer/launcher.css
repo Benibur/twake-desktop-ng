@@ -37,9 +37,7 @@ html.launcher-page, html.launcher-page body, html.launcher-page #root { backgrou
 .launcher[data-os="darwin"] .it.sel .sub, .launcher[data-os="darwin"] .it.sel .stl { color: #dbe8ff; }
 .launcher .it.dim { opacity: .45; }
 .launcher .it .ic { width: 28px; height: 30px; display: grid; place-items: center; flex: none; border-radius: 8px; }
-.launcher .it .ic .fi { width: 22px; height: 26px; font-size: 8px; }
-.launcher .ic.fo, .launcher .prev .fo { color: #4aa3f5; display: inline-flex; }
-.launcher[data-os="win32"] .ic.fo, .launcher[data-os="win32"] .prev .fo { color: #f2b928; }
+.launcher .prev h3 .fi { width: 34px; }
 .launcher .ic.cmd { background: #eceef2; color: #3a4150; height: 28px; }
 .launcher .ic.cmd.big { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; }
 .launcher .l-appic { border-radius: 7px; object-fit: contain; }

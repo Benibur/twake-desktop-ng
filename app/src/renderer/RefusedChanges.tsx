@@ -12,7 +12,8 @@ import ConfirmDialog from 'cozy-ui/transpiled/react/CozyDialogs/ConfirmDialog';
 import type { UiState } from '../shared/ipc';
 import { describeDriveRefused, describeRefused } from '../shared/present';
 import type { DriveRefusedView, RefusedChange } from '../shared/present';
-import { FileBadge } from './components';
+import { EntryIcon } from './components';
+import { FileIcon } from './fileIcon';
 import { twake, useNow, useRpc } from './hooks';
 
 export function RefusedChanges({ state }: { state: UiState }) {
@@ -66,7 +67,7 @@ export function RefusedChanges({ state }: { state: UiState }) {
       {message && <div className={`small refused-msg ${message.tone}`} data-testid="refused-message">{message.text}</div>}
       {byDrive.map(d => (
         <div className="act refused-item refused-drive" key={d.sharingId} data-testid="refused-drive" data-sharing-id={d.sharingId}>
-          <FileBadge kind="folder" />
+          <FileIcon name={d.title} sharedDrive />
           <div className="txt">
             <div className="nm">{d.title}</div>
             <div className="meta">{d.items.join(', ')}{d.more ? ` et ${d.more} autre${d.more > 1 ? 's' : ''}` : ''}</div>
@@ -80,7 +81,7 @@ export function RefusedChanges({ state }: { state: UiState }) {
       ))}
       {items.map(c => (
         <div className="act refused-item" key={c.id} data-testid="refused-item" data-id={c.id}>
-          <FileBadge kind={c.kind} />
+          <EntryIcon kind={c.kind} name={c.name} />
           <div className="txt">
             <div className="nm">{c.name}</div>
             <div className="meta">{c.action} · {c.where}</div>

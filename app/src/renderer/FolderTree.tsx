@@ -2,7 +2,8 @@
 // `live`: each toggle calls pin / unpin right away (Preferences); otherwise the parent keeps the
 // selection (wizard, applied on "Terminer").
 import React, { useEffect, useState } from 'react';
-import { Icon, Folder, Sync, CheckCircle } from '@linagora/twake-icons';
+import { Icon, Sync, CheckCircle } from '@linagora/twake-icons';
+import { FileIcon } from './fileIcon';
 import Checkbox from 'cozy-ui/transpiled/react/Checkbox';
 import type { TreeNode } from '../service/contract';
 import { formatBytes } from '../shared/present';
@@ -73,7 +74,7 @@ function TreeRow({ node, depth, ...p }: Props & { node: TreeNode; depth: number 
         <div className="tr" style={{ paddingLeft: 12 + depth * 26 }} data-testid="tree-row" data-path={node.path}>
           <button className="chev" onClick={() => setOpen(!open)} disabled={!node.has_children} aria-label={open ? 'Replier' : 'Déplier'}>{node.has_children ? (open ? '▾' : '▸') : ''}</button>
           <Checkbox checked={checked} mixed={partial} onChange={(e: React.ChangeEvent<HTMLInputElement>) => void toggle(e.target.checked)} inputProps={{ 'aria-label': node.name, 'data-testid': `pin-${node.path}` }} />
-          <span className="fi folder"><Icon icon={Folder} size={18} /></span>
+          <FileIcon name={node.name} folder size={20} />
           <span className="grow">{node.name}</span>
           {p.showState && <span className="tstate">{stateCell}</span>}
           <span className="sz">{formatBytes(node.size)}</span>

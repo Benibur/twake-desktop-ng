@@ -8,7 +8,8 @@ import Button from 'cozy-ui/transpiled/react/Buttons';
 import type { UiState } from '../../shared/ipc';
 import type { Banner } from '../../shared/present';
 import { describeActivity, describeOp, quotaLine, statusView, formatBytes } from '../../shared/present';
-import { BannerBox, Empty, FileBadge, PauseGlyph, PlayGlyph, RowItem, StatusHeader, Wordmark } from '../components';
+import { BannerBox, Empty, PauseGlyph, PlayGlyph, RowItem, StatusHeader, Wordmark } from '../components';
+import { FileIcon } from '../fileIcon';
 import { AppsLauncher } from '../AppsLauncher';
 import { RefusedChanges } from '../RefusedChanges';
 import { LABELS } from '../../shared/trayMenu';
@@ -98,7 +99,7 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
         {connected && tab === 'pending' && (pending.length === 0 ? <Empty text="Aucune modification en attente d'envoi" /> : pending.map((r, i) => <RowItem key={i} row={r} />))}
         {connected && tab === 'conflicts' && (conflicts.length === 0 ? <Empty text="Aucun conflit" /> : conflicts.map(c => (
           <div className="act" key={c.id}>
-            <FileBadge kind={describeActivity({ id: 0, at: 0, kind: 'conflict', data: { path: c.orig_path ?? c.orig_name } }).kind} />
+            <FileIcon name={c.orig_name} />
             <div className="txt"><div className="nm">{c.orig_name}</div><div className="meta">{c.kind === 'deleted_remote' ? 'Modifié ici, supprimé sur le serveur' : 'Modifié ici et sur le serveur'}</div></div>
             <Button size="small" label="Résoudre…" onClick={() => void twake().action({ type: 'open-conflicts', id: c.id })} />
           </div>
