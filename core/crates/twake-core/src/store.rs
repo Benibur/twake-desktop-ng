@@ -32,7 +32,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -182,6 +182,14 @@ CREATE TABLE IF NOT EXISTS mirror_state (
   synced_at REAL,                           -- last successful refresh
   status    TEXT NOT NULL,                  -- ok | forbidden | error
   error     TEXT
+);
+-- Shared drives shown inside another drive or a folder shared with us (schema v8, P50, `nested.rs`):
+-- one representation, there; a local link in « Drives partagés » (never a row of `nodes`, never sent).
+CREATE TABLE IF NOT EXISTS drive_links (
+  sharing_id TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,                 -- local name of the link in « Drives partagés »
+  target_id  TEXT NOT NULL,                 -- row shown for the drive's root
+  enclosure  TEXT NOT NULL                  -- drive:<sharing id> | folder:<sharing id>
 );
 -- The useful columns of the sharings (P6 b): who shares what with whom, with which rights.
 CREATE VIEW IF NOT EXISTS sharings AS SELECT
@@ -745,7 +753,12 @@ impl Store {
         let rows: Vec<(String, String, String)> = {
             let mut st = self
                 .conn
-                .prepare_cached("SELECT id, feed, seq FROM deferred_deletes ORDER BY rowid")?;
+                // Roots of nested drives first: handed over before their sub-folders' own
+                // deletions could drop the rows (P50).
+                .prepare_cached(
+                    "SELECT id, feed, seq FROM deferred_deletes ORDER BY \
+                     (id IN (SELECT root_id FROM shares WHERE kind = 'drive')) DESC, rowid",
+                )?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
@@ -1528,8 +1541,12 @@ impl Store {
 
     /// Root folder of a shared drive, under "Drives partagés" (the drive's changes feed only
     /// reports its content, not the root itself).
+    /// A drive shown inside another drive or a shared folder (P50) keeps its place there.
     pub fn ensure_drive_root(&self, sharing_id: &str, root_id: &str, name: &str) -> Result<()> {
         self.ensure_shared_drives_dir()?;
+        if self.drive_enclosure(sharing_id)?.is_some() {
+            return Ok(());
+        }
         let seq = self.bump_local_seq()?;
         self.conn.execute(
             "INSERT INTO nodes (id, parent_id, name, kind, rev, local_seq, feed) \
@@ -1553,47 +1570,7 @@ impl Store {
     /// « Nom (3) »… The first one recorded keeps the plain name, and a drive keeps its local
     /// name from one discovery to the next (M1).
     pub fn drive_local_name(&self, root_id: &str, desired: &str) -> Result<String> {
-        let mut st = self.conn.prepare_cached(
-            "SELECT id, name FROM nodes WHERE parent_id = ?1 AND kind = 'directory'",
-        )?;
-        let rows: Vec<(String, String)> = st
-            .query_map(params![crate::SHARED_DRIVES_DIR_ID], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut current = None;
-        let mut taken = std::collections::HashSet::new();
-        for (id, name) in rows {
-            if id == root_id {
-                current = Some(name);
-            } else {
-                taken.insert(crate::names::fold_key(&name));
-            }
-        }
-        let derived = |c: &str| {
-            c == desired
-                || c.strip_prefix(desired)
-                    .and_then(|r| r.strip_prefix(" ("))
-                    .and_then(|r| r.strip_suffix(')'))
-                    .is_some_and(|n| n.parse::<u32>().is_ok())
-        };
-        if let Some(c) = current
-            && derived(&c)
-            && !taken.contains(&crate::names::fold_key(&c))
-        {
-            return Ok(c);
-        }
-        if !taken.contains(&crate::names::fold_key(desired)) {
-            return Ok(desired.to_owned());
-        }
-        let mut i = 2;
-        loop {
-            let c = format!("{desired} ({i})");
-            if !taken.contains(&crate::names::fold_key(&c)) {
-                return Ok(c);
-            }
-            i += 1;
-        }
+        crate::nested::drive_local_name_in(&self.conn, root_id, desired)
     }
 
     /// True when the account may not change `node` or its content: inside a folder shared
@@ -1612,7 +1589,30 @@ impl Store {
                     |r| r.get(0),
                 )
                 .optional()?;
-            return Ok(ro.unwrap_or(false));
+            if !ro.unwrap_or(false) {
+                return Ok(false);
+            }
+            // P50: inside a writable drive nested in this one, the server grants the rights of
+            // every drive on the path (effective access).
+            let writable: Vec<String> = {
+                let mut st = self.conn.prepare_cached(
+                    "SELECT l.target_id FROM drive_links l JOIN shares s ON s.sharing_id = l.sharing_id \
+                     WHERE s.read_only = 0 AND l.enclosure = ?1",
+                )?;
+                st.query_map(params![node.feed], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            if writable.is_empty() {
+                return Ok(true);
+            }
+            if writable.contains(&node.id) {
+                return Ok(false);
+            }
+            let inside = self
+                .ancestors(node)?
+                .iter()
+                .any(|a| writable.contains(&a.id));
+            return Ok(!inside);
         }
         let any_ro: bool = self.conn.query_row(
             "SELECT count(*) FROM shares WHERE read_only = 1 AND kind = 'folder'",
@@ -1635,15 +1635,21 @@ impl Store {
         Ok(false)
     }
 
-    /// Feeds to pull: the personal drive, then each shared drive.
+    /// Feeds to pull: the personal drive, then each shared drive (not the drives shown inside
+    /// another drive or a shared folder, whose content comes with it, P50).
     pub fn feeds_to_pull(&self) -> Result<Vec<String>> {
         let mut v = vec![PERSONAL_FEED.to_owned()];
-        let mut st = self
-            .conn
-            .prepare("SELECT sharing_id FROM shares WHERE kind = 'drive' ORDER BY sharing_id")?;
-        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
-        for r in rows {
-            v.push(crate::drive_feed(&r?));
+        let sids: Vec<String> = {
+            let mut st = self.conn.prepare(
+                "SELECT sharing_id FROM shares WHERE kind = 'drive' ORDER BY sharing_id",
+            )?;
+            st.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for sid in sids {
+            if self.drive_enclosure(&sid)?.is_none() {
+                v.push(crate::drive_feed(&sid));
+            }
         }
         Ok(v)
     }
@@ -2870,6 +2876,13 @@ fn apply_changes(
                 }
                 if defer {
                     defer_st.execute(params![change.id, feed, change.seq])?;
+                    continue;
+                }
+                // The root of a drive nested in this one left it (moved out by its owner):
+                // the drive takes its subtree back (P50).
+                if let Some(sid) = crate::nested::nested_root_of(tx, &change.id, feed)? {
+                    seq += 1;
+                    crate::nested::hand_over(tx, &sid, feed, seq)?;
                     continue;
                 }
                 let dropped: Vec<i64> = delete

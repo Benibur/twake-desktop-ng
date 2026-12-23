@@ -1,7 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderers.
 import type { Conflict, MethodName, ParamsOf, ResultOf, ServiceEvent, SyncStatus } from '../service/contract';
 
-// 'main': the main window ("Ouvrir Twake Desktop": state, shortcuts, Twake apps, activity), always reopenable.
+// 'main': the main window ("Synchronisation et activité": state, shortcuts, Twake apps, activity), always reopenable.
 // 'launcher': the launcher of the global shortcut (frameless, created hidden at start, src/main/launcher.ts).
 export type ViewName = 'main' | 'wizard' | 'panel' | 'activity' | 'preferences' | 'conflict' | 'launcher';
 export type PrefsTab = 'offline' | 'cache' | 'net' | 'account' | 'launcher' | 'adv';
@@ -72,7 +72,8 @@ export type UiAction =
   | { type: 'open-prefs'; tab?: PrefsTab } | { type: 'open-conflicts'; id?: number } | { type: 'open-activity' }
   | { type: 'close' } | { type: 'restart-service' } | { type: 'open-logs' } | { type: 'diagnostic' }
   | { type: 'open-path'; path: string } | { type: 'open-url'; url: string } | { type: 'logout' } | { type: 'quit' }
-  | { type: 'open-main' } | { type: 'open-app'; slug: string } | { type: 'open-launcher' } | { type: 'reauthorize' };
+  | { type: 'open-main' } | { type: 'open-home' } | { type: 'open-app'; slug: string }
+  | { type: 'open-launcher'; source?: 'main' | 'panel' } | { type: 'reauthorize' };
 
 /** What the launcher asks the main process to open (src/main/launcher.ts). */
 export type LauncherRun =

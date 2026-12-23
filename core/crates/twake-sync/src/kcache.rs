@@ -32,6 +32,8 @@ pub struct KernelCache {
     pub disabled: AtomicBool,
     /// Notifications sent (status figure, tests).
     pub sent: AtomicU64,
+    /// Links of « Drives partagés » (name, target) at the last pass (P50).
+    links: Mutex<Vec<(String, String)>>,
 }
 
 impl KernelCache {
@@ -150,6 +152,21 @@ impl KernelCache {
                     names.remove(&node.ino);
                 }
             }
+        }
+        // Links of « Drives partagés » (P50): not rows, compared with what was there.
+        if let Ok(links) = store.drive_links() {
+            let now: Vec<(String, String)> =
+                links.into_iter().map(|l| (l.name, l.target_id)).collect();
+            let mut was = self.links.lock().unwrap();
+            if *was != now
+                && let Ok(Some(dir)) = store.node_by_id(twake_core::SHARED_DRIVES_DIR_ID)
+            {
+                for (name, _) in was.iter().chain(now.iter()) {
+                    entries.push((dir.ino, name.clone()));
+                }
+                inodes.push(dir.ino);
+            }
+            *was = now;
         }
         let mut sent = 0u64;
         for (p, n) in entries.iter().chain(fresh.iter()) {

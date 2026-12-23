@@ -47,6 +47,8 @@ const SEND_WAIT_MS = 60_000;
 /** Applications kept read-only for offline use (P37: the Home application, « Accueil » of Twake Desktop NG): last
  *  answers seen online, served again offline, writes refused (app-offline.ts). */
 export const KEPT_APPS = ['home'];
+/** Applications prefetched in the background so that their first offline opening works (Drive, lot 8; Home, P56). */
+export const PREFETCHED_APPS = ['drive', ...KEPT_APPS];
 const ACTION_DONE: Record<WriteAction, string> = { mkdir: 'créé', upload: 'ajouté', update: 'remplacé', rename: 'renommé', move: 'déplacé', trash: 'mis à la corbeille' };
 
 export interface AppWindowsDeps {
@@ -458,75 +460,97 @@ export class AppWindows {
     this.draining = false;
   }
 
-  // ------------------------------------------------------------ prefetch: Drive usable offline without a first visit
-  private prefetching: Promise<PrefetchResult> | null = null;
+  // ------------------------------------------------------------ prefetch: Drive and Home usable offline without a first visit
+  private prefetching = new Map<string, Promise<PrefetchResult>>();
+  private prefetchingAll: Promise<Record<string, PrefetchResult>> | null = null;
+
+  /** Background prefetch of every application usable offline: Drive, then the Home application (« Accueil », P56),
+   *  one after the other (never two hidden visits at once). At start, after the login, at network return, every 6 h. */
+  prefetchApps(reason: string): Promise<Record<string, PrefetchResult>> {
+    this.prefetchingAll ??= (async () => {
+      const out: Record<string, PrefetchResult> = {};
+      for (const slug of PREFETCHED_APPS) out[slug] = await this.prefetchApp(slug, reason);
+      return out;
+    })().finally(() => { this.prefetchingAll = null; });
+    return this.prefetchingAll;
+  }
 
   /** Prepares the Drive window for offline use in the background, while online (at start, after the login, at
    *  network return): the files of the current version of Drive (its package, bounded), then, if the page is not
    *  kept yet or the version changed, a hidden visit of Drive with the web session (the page rendered by the
    *  platform and the first answers it needs: settings, applications, sharings, recent files, favourites…). Nothing
    *  is done when the kept version is the current one. */
-  prefetchDrive(reason: string): Promise<PrefetchResult> {
-    this.prefetching ??= this.doPrefetch(reason)
-      .catch(e => { this.d.log('apps-prefetch-failed', { reason, error: String(e) }); return { done: false, error: String(e) }; })
-      .finally(() => { this.prefetching = null; });
-    return this.prefetching;
+  prefetchDrive(reason: string): Promise<PrefetchResult> { return this.prefetchApp('drive', reason); }
+
+  /** Same for one application of PREFETCHED_APPS: Drive (its offline answers, drive-offline.ts) or an application
+   *  kept read-only (KEPT_APPS: the Home application, P56); same package, same marker, same hidden visit. */
+  prefetchApp(slug: string, reason: string): Promise<PrefetchResult> {
+    let p = this.prefetching.get(slug);
+    if (!p) {
+      p = this.doPrefetch(slug, reason)
+        .catch(e => { this.d.log('apps-prefetch-failed', { slug, reason, error: String(e) }); return { done: false, error: String(e) }; })
+        .finally(() => { this.prefetching.delete(slug); });
+      this.prefetching.set(slug, p);
+    }
+    return p;
   }
 
-  private async doPrefetch(reason: string): Promise<PrefetchResult> {
+  private async doPrefetch(slug: string, reason: string): Promise<PrefetchResult> {
     const s = this.space();
     if (!s || this.offline || !this.d.apiFetch) return { done: false, error: !s ? 'no account' : this.offline ? 'offline' : 'no API access' };
     const t0 = Date.now();
-    const drive = this.driveOffline(s);
-    const origin = appUrl(s, 'drive').replace(/\/$/, '');
-    const markerFile = path.join(drive.cache.dir, 'prefetch.json');
+    // Where the copies go: Drive's offline cache, or the kept copies of the application (same ResponseCache).
+    const target: { cache: ResponseCache; hasShell: () => boolean } = slug === 'drive' ? this.driveOffline(s) : this.keptApp(s, slug);
+    const origin = appUrl(s, slug).replace(/\/$/, '');
+    const markerFile = path.join(target.cache.dir, 'prefetch.json');
     let marker: { version?: string; files?: number; bytes?: number; at?: number } = {};
     try { marker = JSON.parse(fs.readFileSync(markerFile, 'utf8')); } catch { /* first time */ }
-    const r = await this.d.apiFetch('/apps/drive');
-    if (!r.ok) throw new Error(`GET /apps/drive: HTTP ${r.status}`);
+    const r = await this.d.apiFetch(`/apps/${slug}`);
+    if (!r.ok) throw new Error(`GET /apps/${slug}: HTTP ${r.status}`);
     const version = String(((await r.json()) as { data?: { attributes?: { version?: string } } }).data?.attributes?.version ?? '');
-    if (!version) throw new Error('no version for Drive');
+    if (!version) throw new Error(`no version for ${slug}`);
     const newVersion = marker.version !== version;
     let files = marker.files ?? 0, bytes = marker.bytes ?? 0, skipped = 0;
     const kept = new Set<string>();
     if (newVersion) {
       // The package: a redirect to the registry (public address, no token sent there), or the archive itself.
-      let res = await this.d.apiFetch(`/apps/drive/download/${encodeURIComponent(version)}`, { redirect: 'manual' });
+      let res = await this.d.apiFetch(`/apps/${slug}/download/${encodeURIComponent(version)}`, { redirect: 'manual' });
       const loc = res.headers.get('location');
       if (res.status >= 300 && res.status < 400 && loc) res = await fetch(new URL(loc, s.origin), { signal: AbortSignal.timeout(300_000) });
-      if (!res.ok) throw new Error(`Drive package: HTTP ${res.status}`);
+      if (!res.ok) throw new Error(`${slug} package: HTTP ${res.status}`);
       const announced = Number(res.headers.get('content-length') ?? 0);
-      if (announced > APP_PACKAGE_MAX_BYTES) throw new Error(`Drive package too large (${announced} bytes)`);
+      if (announced > APP_PACKAGE_MAX_BYTES) throw new Error(`${slug} package too large (${announced} bytes)`);
       const pkg = Buffer.from(await res.arrayBuffer());
-      if (pkg.length > APP_PACKAGE_MAX_BYTES) throw new Error(`Drive package too large (${pkg.length} bytes)`);
+      if (pkg.length > APP_PACKAGE_MAX_BYTES) throw new Error(`${slug} package too large (${pkg.length} bytes)`);
       const r2 = appFilesOf(pkg);
       for (const f of r2.files) {
         const url = `${origin}/${f.path}`;
-        drive.cache.put('GET', url, '', { status: 200, headers: { 'content-type': contentTypeOf(f.path) } }, f.data);
+        target.cache.put('GET', url, '', { status: 200, headers: { 'content-type': contentTypeOf(f.path) } }, f.data);
         kept.add(url);
       }
       ({ bytes, skipped } = r2);
       files = r2.files.length;
     }
-    // The page and the first answers: by a hidden visit, unless the Drive window is open (it keeps them itself).
+    // The page and the first answers: by a hidden visit, unless the application's window is open (it keeps them itself).
     let visited: string | null = null;
-    if ((newVersion || !drive.hasShell()) && !this.wins.get('drive')) visited = await this.visitDrive(s);
+    if ((newVersion || !target.hasShell()) && !this.wins.get(slug)) visited = await this.visitApp(s, slug);
     // Files of an older version: removed once the new page is kept (until then, the old page still needs them).
     let pruned = 0;
-    if (newVersion && (visited === 'ok' || this.wins.get('drive'))) {
-      pruned = drive.cache.prune(u => u.startsWith(`${origin}/`) && /^\/(static|assets|favicons)\//.test(new URL(u).pathname) && !kept.has(u.split('?')[0]));
+    if (newVersion && (visited === 'ok' || this.wins.get(slug))) {
+      pruned = target.cache.prune(u => u.startsWith(`${origin}/`) && /^\/(static|assets|favicons)\//.test(new URL(u).pathname) && !kept.has(u.split('?')[0]));
     }
-    const done = drive.hasShell();
+    const done = target.hasShell();
     if (done || newVersion) fs.writeFileSync(markerFile, JSON.stringify({ version, files, bytes, at: Date.now(), shell: done }), { mode: 0o600 });
     const result: PrefetchResult = { done, version, newVersion, files, bytes, skipped, pruned, visited, ms: Date.now() - t0 };
-    this.d.log('apps-prefetch', { reason, ...result });
+    this.d.log('apps-prefetch', { slug, reason, ...result });
     return result;
   }
 
-  /** Hidden visit of Drive (same partition, so the same web session, interception and copies as the window): the
-   *  page, then its main views, so that their answers are kept. 'ok', or why it could not be done. */
-  private async visitDrive(s: SpaceHosts): Promise<string> {
-    const home = appUrl(s, 'drive');
+  /** Hidden visit of an application (same partition, so the same web session, interception and copies as the
+   *  window): the page, then, for Drive, its main views, so that their answers are kept. 'ok', or why it could not
+   *  be done. Home (P56): its page and what it reads at start (applications, settings, wallpaper…). */
+  private async visitApp(s: SpaceHosts, slug: string): Promise<string> {
+    const home = appUrl(s, slug);
     const w = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: {
       partition: APPS_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
       preload: path.join(this.d.distMain, 'apps-preload.cjs') } });
@@ -536,7 +560,8 @@ export class AppWindows {
     try {
       await wc.loadURL(await this.entryUrl(s, home)).catch(() => { /* checked below */ });
       if (!wc.getURL().startsWith(home)) return wc.getURL().includes('/auth/login') ? 'no web session' : 'not loaded';
-      await new Promise(r => setTimeout(r, 5000));
+      await new Promise(r => setTimeout(r, slug === 'drive' ? 5000 : 8000));
+      if (slug !== 'drive') return this.offline || w.isDestroyed() ? 'interrupted' : 'ok';
       for (const v of ['recent', 'sharings', 'favorites', 'folder']) {
         if (this.offline || w.isDestroyed()) return 'interrupted';
         await wc.executeJavaScript(`location.hash = '#/${v}'; true`).catch(() => {});
@@ -651,7 +676,7 @@ export class AppWindows {
       this.stopProbe();
       for (const w of this.wins.values()) this.networkBack(w);
       // A new version of Drive may have been installed meanwhile (one light request when it was not).
-      if (!this.d.test) setTimeout(() => { if (!this.offline) void this.prefetchDrive('network-back'); }, 30_000).unref?.();
+      if (!this.d.test) setTimeout(() => { if (!this.offline) void this.prefetchApps('network-back'); }, 30_000).unref?.();
     }
   }
 
@@ -939,7 +964,8 @@ export class AppWindows {
         return true;
       },
       band: (slug: string) => this.wins.get(slug)?.bandState ?? null,
-      prefetch: (reason = 'test') => this.prefetchDrive(reason),
+      prefetch: (reason = 'test', slug = 'drive') => this.prefetchApp(slug, reason),
+      prefetchAll: (reason = 'test') => this.prefetchApps(reason),
       /** Files of this computer given to a file field of the page, as a file picker does (DevTools protocol). */
       setFiles: async (slug: string, selector: string, files: string[]) => {
         const wc = this.wins.get(slug)?.wc;

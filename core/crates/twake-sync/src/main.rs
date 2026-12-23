@@ -298,6 +298,7 @@ fn main() -> Result<()> {
             }
             // Deletions reported by the drives' feeds, once every feed was read.
             store.apply_deferred_deletes(&Default::default())?;
+            engine::refresh_links(&mut store)?;
             let tree = store.tree_stats()?;
             let st = stats.remove(0);
             println!(

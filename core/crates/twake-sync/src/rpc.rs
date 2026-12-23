@@ -663,6 +663,21 @@ fn dispatch(
             shared.wake(Wake::Api);
             json!({"cancelled": changes, "recovered": recovered})
         }
+        // Shared drives shown inside another drive or a shared folder (P50): the local links
+        // of « Drives partagés » (read-only; what a file system without symbolic links, e.g.
+        // Windows, turns into shortcuts). `target_path`: null while the target is not visible.
+        "drives.links" => {
+            let mut out = Vec::new();
+            for l in store.drive_links()? {
+                let target = store.link_target_path(&l)?;
+                out.push(json!({
+                    "sharing_id": l.sharing_id, "name": l.name,
+                    "path": format!("/{}/{}", twake_core::SHARED_DRIVES_DIR_NAME, l.name),
+                    "target_id": l.target_id, "target_path": target, "enclosure": l.enclosure,
+                }));
+            }
+            json!(out)
+        }
         // Sharings kept locally (P6 b): Drive's « Partagés avec moi / par moi » offline.
         "sharings.list" => {
             let filter: twake_core::sharings::Filter = params["filter"]

@@ -335,7 +335,7 @@ function present(w: BrowserWindow) {
   }
 }
 
-/** Main window ("Ouvrir Twake Desktop": sync state, activity, preferences); the wizard while not connected. */
+/** Main window ("Synchronisation et activité": sync state, activity, preferences); the wizard while not connected. */
 function openMain(): BrowserWindow {
   return openView(config.get().account ? 'main' : 'wizard');
 }
@@ -458,9 +458,11 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
     case 'open-conflicts': return void openView('conflict', a.id !== undefined ? { id: String(a.id) } : {});
     case 'open-activity': return void openView('activity');
     case 'open-main': return void openMain();
+    // « Accueil » of the Windows/macOS panel (P54): same as « Ouvrir Twake » of the tray menu.
+    case 'open-home': return void openHome();
     // Twake applications in their own windows (lot 8, src/apps).
     case 'open-app': return void openApp(a.slug);
-    case 'open-launcher': return void launcher?.show('main');
+    case 'open-launcher': return void launcher?.show(a.source ?? 'main');
     case 'reauthorize': return void openView('wizard', { mode: 'reauth' });
     case 'close': return BrowserWindow.fromWebContents(sender!)?.close();
     case 'restart-service': return restartService();
@@ -641,8 +643,8 @@ async function finishAuth(res: { code: string } | { error: string }) {
     log('oauth-done', { url: flow.url, client_id: flow.client.client_id, scope: tokens.scope, keyring: secrets.backend() });
     await autoLogin.refresh();
     sendWizard({ type: 'auth-done', account });
-    // The web session of the wizard's login page opens Drive: prefetched for offline use right away.
-    if (!TEST) setTimeout(() => void appWindows?.prefetchDrive('login'), 5000).unref();
+    // The web session of the wizard's login page opens Drive and Home: prefetched for offline use right away (P56).
+    if (!TEST) setTimeout(() => void appWindows?.prefetchApps('login'), 5000).unref();
     updateTray();
   } catch (e) {
     log('oauth-error', { error: String(e) });
@@ -880,11 +882,12 @@ app.whenReady().then(async () => {
   // The interception is in place before any page of the partition loads (wizard login page included).
   appWindows.install();
   void listApps(); // window titles and the launcher, kept for offline use
-  // Drive usable offline even if its window was never opened online here: prefetched in the background (lot 8),
-  // a while after the start, then every 6 hours (one light request when the version did not change).
+  // Drive and the Home application (« Accueil », P56) usable offline even if never opened online here: prefetched in
+  // the background (lot 8), a while after the start, then every 6 hours (one light request per application when its
+  // version did not change).
   if (!TEST) {
-    setTimeout(() => void appWindows?.prefetchDrive('start'), 20_000).unref();
-    setInterval(() => void appWindows?.prefetchDrive('periodic'), 6 * 3600_000).unref();
+    setTimeout(() => void appWindows?.prefetchApps('start'), 20_000).unref();
+    setInterval(() => void appWindows?.prefetchApps('periodic'), 6 * 3600_000).unref();
   }
   const openedFiles = filesToOpen(argv);
   openedFiles.forEach(openOffice);

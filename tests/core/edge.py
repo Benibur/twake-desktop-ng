@@ -1585,6 +1585,127 @@ def sd11(t):
         API.destroy(m["id"])
 
 
+def cache_rows(fid):
+    """Cached contents of server id `fid` in the service's database (one per download kept)."""
+    db = sqlite3.connect(f"file:{DATA}/twake.db?mode=ro", uri=True)
+    try:
+        return db.execute("SELECT count(*) FROM cache WHERE id = ?", (fid,)).fetchone()[0]
+    finally:
+        db.close()
+
+
+def ids_below(path):
+    """Server ids (xattr) of everything below `path`, symbolic links not followed."""
+    out = []
+    for d, dirs, files in os.walk(path):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            if not os.path.islink(p):
+                out.append(xattr(p, "id"))
+    return out
+
+
+@scenario("EDGE-SD-12", "drives", "drive nested in another drive: shown once inside it, link in « Drives partagés », one download, edits and moves through the enclosing drive, kept when the enclosing drive is left (P50)")
+@needs_drives
+def sd12(t):
+    n, e = DRIVES.get("N"), DRIVES.get("E")
+    if not n or not e:
+        t.check(False, "nested drive N missing (tests/core/edge_drives.py setup)")
+        return
+    SVC.kick(); SVC.settle(60)
+    inner = dlocal("E", n["folder"])
+    link = os.path.join(MNT, SD_DIR, n["name"])
+    t.check(wait_for(lambda: os.path.isfile(os.path.join(inner, "budget.txt")), 60),
+            f"inside the enclosing drive: {SD_DIR}/{e['name']}/{n['folder']}/budget.txt")
+    t.check(os.path.islink(link), f"« {SD_DIR}/{n['name']} » is a link (not a second copy)")
+    target = os.readlink(link) if os.path.islink(link) else ""
+    t.check(target == f"{e['name']}/{n['folder']}", f"relative target ({target!r})")
+    t.check(os.path.realpath(link) == os.path.realpath(inner), "the link leads to the folder inside the enclosing drive")
+    t.check(sorted(os.listdir(link)) == sorted(os.listdir(inner)) == ["2026", "budget.txt"],
+            f"same content through the link ({sorted(os.listdir(link)) if os.path.isdir(link) else None})")
+    ids = ids_below(os.path.join(MNT, SD_DIR))
+    t.check(len(ids) == len(set(ids)), f"every item once in « {SD_DIR} » ({len(ids)} items)")
+    fid = xattr(os.path.join(inner, "budget.txt"), "id")
+    # One download: read through the link and through the folder.
+    t.check(rf(os.path.join(link, "budget.txt")) == "budget 2027", "read through the link")
+    t.check(rf(os.path.join(inner, "budget.txt")) == "budget 2027", "read inside the enclosing drive")
+    t.check(os.stat(os.path.join(link, "budget.txt")).st_ino == os.stat(os.path.join(inner, "budget.txt")).st_ino,
+            "same inode both ways")
+    t.check(cache_rows(fid) == 1, f"one cached content ({cache_rows(fid)})")
+    # Edit through the link: sent (through the enclosing drive's routes).
+    wf(os.path.join(link, "budget.txt"), "budget 2027 revu"); SVC.settle()
+    t.check(OWNER.content(fid) == "budget 2027 revu".encode(), "server: edit made through the link")
+    # Local move out of the nested drive into the enclosing one: same id, no refusal.
+    os.rename(os.path.join(inner, "2026", "bilan.txt"), dlocal("E", "bilan.txt")); SVC.settle()
+    moved = OWNER.info(xattr(dlocal("E", "bilan.txt"), "id"))
+    t.check(moved and moved["dir_id"] == e["root_id"] and moved["name"] == "bilan.txt",
+            f"server: bilan.txt moved to the enclosing drive's root ({moved})")
+    t.check(not [o for o in SVC.ops() if o.get("state") in ("failed", "refused")], "no refused or failed change")
+    # A change by the owner inside the nested drive: seen once, through both paths.
+    OWNER.create(n["root_id"], "nouveau.txt", "du propriétaire"); SVC.kick(); SVC.settle()
+    t.check(wait_for(lambda: os.path.exists(os.path.join(inner, "nouveau.txt")), 30)
+            and os.path.exists(os.path.join(link, "nouveau.txt")), "owner's new file: seen, also through the link")
+    # The link is local: not on the server, not removable, not renamable.
+    t.check(API.meta(f"/{SD_DIR}") is None, f"server: no « {SD_DIR} » folder")
+    t.check(n["name"] not in [c["attributes"]["name"] for c in OWNER.children(e["root_id"])],
+            "server: no link in the enclosing drive")
+    for what, op in (("removed", lambda: os.unlink(link)),
+                     ("renamed", lambda: os.rename(link, os.path.join(MNT, SD_DIR, "autre")))):
+        try:
+            op()
+            t.check(False, f"the link cannot be {what}")
+        except OSError as x:
+            t.check(x.errno == errno.EACCES, f"the link cannot be {what} (EACCES: {x.errno})")
+    # Pinned file, then edge leaves the enclosing drive: the nested drive takes its content back.
+    p = os.path.join(inner, "budget.txt")
+    SVC.rpc("pin", {"local_path": p}); SVC.settle()
+    ino = os.stat(p).st_ino
+    OWNER.call("DELETE", f"/sharings/{e['sharing_id']}/recipients/{owner_member_index('E')}")
+    SVC.kick()
+    t.check(wait_for(lambda: not os.path.exists(dlocal("E")), 90), "enclosing drive gone from the mount")
+    SVC.kick(); SVC.settle(60)
+    real = os.path.join(MNT, SD_DIR, n["name"])
+    t.check(os.path.isdir(real) and not os.path.islink(real), f"« {SD_DIR}/{n['name']} » is now the drive itself")
+    q = os.path.join(real, "budget.txt")
+    t.check(os.path.exists(q) and os.stat(q).st_ino == ino, "same inode (rows handed over, not downloaded again)")
+    if os.path.exists(q):
+        info = SVC.rpc("item.info", {"local_path": q})
+        t.check(info.get("pinned") and info.get("available"), f"still pinned and available offline ({info.get('pinned')}, {info.get('available')})")
+        t.check(cache_rows(fid) == 1, "still one cached content")
+    same_drive_tree(t, n["root_id"], real, "nested drive on its own: local == server")
+    wf(q, "budget 2027 après"); SVC.settle()
+    t.check(OWNER.content(fid) == "budget 2027 après".encode(), "server: edit sent through the nested drive itself")
+
+
+@scenario("EDGE-SD-13", "drives", "drive inside a folder shared with us: shown once, in the folder, link in « Drives partagés » (P50)")
+@needs_drives
+def sd13(t):
+    d = DRIVES.get("FD")
+    if not d:
+        t.check(False, "drive inside a shared folder missing (tests/core/edge_drives.py setup, see its log)")
+        return
+    fs = d["folder_sharing"]
+    SVC.kick(); SVC.settle(60)
+    folder = os.path.join(MNT, fs["name"], d["folder"])
+    link = os.path.join(MNT, SD_DIR, d["name"])
+    t.check(wait_for(lambda: os.path.isfile(os.path.join(folder, "note.txt")), 90),
+            f"in the shared folder: {fs['name']}/{d['folder']}/note.txt")
+    SVC.kick(); SVC.settle(60)
+    t.check(wait_for(lambda: os.path.islink(link), 30), f"« {SD_DIR}/{d['name']} » is a link")
+    target = os.readlink(link) if os.path.islink(link) else ""
+    t.check(target == f"../{fs['name']}/{d['folder']}", f"relative target ({target!r})")
+    t.check(os.path.isdir(link) and sorted(os.listdir(link)) == ["note.txt"], "content through the link")
+    t.check(xattr(folder, "id") == fs.get("replica_id"), "the link leads to the replica of the shared folder")
+    links = SVC.rpc("drives.links")
+    t.check(any(x["sharing_id"] == d["sharing_id"] and x["enclosure"] == f"folder:{fs['sharing_id']}" for x in links),
+            f"RPC drives.links ({links})")
+    wf(os.path.join(link, "note.txt"), "note modifiée"); SVC.settle()
+    fid = d["root_id"]
+    t.check(wait_for(lambda: "note modifiée".encode() in b"".join(
+        OWNER.content(c["id"]) for c in OWNER.children(fid) if c["attributes"]["name"] == "note.txt"), 90),
+        "owner: the edit reached the drive's file (through the folder sharing)")
+
+
 # -------------------------------------------------------------------------------------------- main
 def main():
     global API, SVC, RUN, DEFAULT_ROUTE, PROXY, OWNER, DRIVES

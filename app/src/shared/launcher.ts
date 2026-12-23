@@ -232,7 +232,7 @@ export function commands(c: CommandContext): Command[] {
     { id: 'activity', name: 'Afficher l\'activité', sub: 'Derniers envois et changements', keywords: ['activite', 'historique', 'journal'] },
     { id: 'prefs', name: 'Ouvrir les préférences', sub: 'Hors ligne, cache, réseau, compte', keywords: ['preferences', 'reglages', 'parametres', 'options'] },
     { id: 'launcher-prefs', name: 'Régler le raccourci du lanceur', sub: 'Préférences › Lanceur', keywords: ['raccourci', 'clavier', 'lanceur', 'shortcut'] },
-    { id: 'main', name: 'Ouvrir Twake Desktop', sub: 'Fenêtre principale', keywords: ['twake desktop', 'fenetre', 'accueil', 'etat'] },
+    { id: 'main', name: 'Synchronisation et activité', sub: 'Twake Desktop NG · état, activité, préférences', keywords: ['twake desktop', 'synchronisation', 'activite', 'fenetre', 'etat'] },
     { id: 'twake-web', name: 'Ouvrir Twake dans le navigateur', sub: 'Votre espace Twake', keywords: ['navigateur', 'web', 'twake'] },
   ];
   if (c.conflicts > 0) list.push({ id: 'conflicts', name: `Résoudre ${c.conflicts > 1 ? `les ${c.conflicts} conflits` : 'le conflit'}`, sub: 'Vos deux versions sont conservées', keywords: ['conflit', 'resoudre'] });

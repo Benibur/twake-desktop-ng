@@ -34,6 +34,11 @@
   .p-foot span { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 4px; font-size: 11.5px; color: #333; }
   .p-foot span:hover { background: #e9ecf0; }
   .p-foot svg { width: 18px; height: 18px; }
+  .p-foot2 { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }
+  .p-foot2 span { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 4px; font-size: 12.5px; font-weight: 500; color: #333; }
+  .p-foot2 span + span { border-left: 1px solid var(--line); }
+  .p-foot2 span:hover { background: #e9ecf0; }
+  .p-foot2 svg { width: 16px; height: 16px; }
   .p-quota { padding: 8px 16px 10px; font-size: 11.5px; color: var(--muted); }
   .p-quota .progress { height: 4px; margin-bottom: 4px; }
 
@@ -88,6 +93,10 @@
           <div class="p-tabs"><span class="on">Activité récente</span><span>En attente <b id="pend-n">2</b></span><span>Conflits <b id="conf-n">0</b></span></div>
           <div class="p-list" id="acts"></div>
           <div class="p-quota"><div class="progress"><i style="width:48%"></i></div>48,2 Go utilisés sur 100 Go · 6,1 Go conservés sur cet appareil</div>
+          <div class="p-foot2">
+            <span><svg class="ico"><use href="#i-home"/></svg>Accueil</span>
+            <span><svg class="ico"><use href="#i-search"/></svg>Rechercher…</span>
+          </div>
           <div class="p-foot">
             <span><svg class="ico"><use href="#i-open"/></svg>Ouvrir le dossier</span>
             <a href="applications.html" style="text-decoration:none"><span><svg class="ico"><use href="#i-apps"/></svg>Applications</span></a>
@@ -136,6 +145,7 @@
       <li><span class="tag">Windows</span><span class="tag">macOS</span> fenêtre Electron sans cadre, ancrée à l'icône, qui se ferme quand elle perd le focus (comme OneDrive ou Dropbox).</li>
       <li><span class="tag">Linux</span> sous GNOME, l'extension AppIndicator n'affiche qu'un <b>menu natif</b> (texte seulement, aucun contenu riche) et un clic gauche ouvre aussi ce menu. On met donc l'essentiel dans le menu, et le panneau devient une petite fenêtre « Activité ». KDE et XFCE se comportent pareil (StatusNotifierItem).</li>
       <li>Onglets : activité récente (50 dernières opérations), file d'attente d'envoi, conflits. Cliquer sur une ligne ouvre le fichier ; le menu ⋯ propose « Afficher dans le dossier ».</li>
+      <li>En bas, « Accueil » (l'application Accueil de Twake, aussi hors ligne) et « Rechercher… » (le lanceur), comme dans le menu de l'icône (P54, 2026-12-22).</li>
       <li>Le bouton « Pause » suspend les envois et téléchargements, pas l'ouverture des fichiers déjà présents.</li>
     </ul>
     <h3>Notifications système</h3>

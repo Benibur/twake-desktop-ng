@@ -30,17 +30,18 @@ Twake de cozy-ui (forcé en clair) et palette `@linagora/twake-css` ; fond déco
 (`--twake-hero`, repris de l'assistant redessiné de cozy-desktop). Aucun logo Cozy.
 
 **Menu de la barre système** (même ordre dans le menu du clic droit et le pied du panneau Windows/macOS) : état
-(et quota), **Ouvrir Twake** (fenêtre « Accueil » : l'application `home` de l'espace, P37), **Ouvrir Twake Desktop**
-(fenêtre principale : état de la synchro, activité, préférences), **Rechercher…** (le lanceur, P41), **Préférences**,
+(et quota), **Ouvrir Twake** (fenêtre « Accueil » : l'application `home` de l'espace, P37), **Synchronisation et activité**
+(ancien « Ouvrir Twake Desktop », renommé le 2026-12-22, P53 ; fenêtre principale : état de la synchro, activité, préférences), **Rechercher…** (le lanceur, P41), **Préférences**,
 **Répertoires synchronisés** (le point de montage dans le gestionnaire de fichiers) ; puis « Activité récente ▸ »
 (avec « Afficher toute l'activité… »), conflits ; puis pause / reprise, **Ouvrir Twake web** (l'espace Twake dans le
 navigateur), Quitter. « Ouvrir Twake » et « Rechercher… » ont été ajoutés le 2026-12-22 sans changer l'ordre décidé
-par Ben (le pied du panneau Windows/macOS n'a pas encore ces deux entrées : elles sont dans son menu du clic droit).
+par Ben. Le **panneau Windows/macOS** les a aussi en bas (P54) : une ligne « Accueil » | « Rechercher… » au-dessus
+des boutons Synchronisation (fenêtre principale), Préférences, Répertoires synchronisés, pause, Twake web.
 **Activer l'application** ouvre l'**Accueil** (fenêtre `home`, ouverte connectée par un code de session, ADR 025) :
 relancer l'application (liste des applications, autre `twake-desktop-ng` sans argument : verrou d'instance unique),
 clic sur l'icône du Dock (macOS, événement `activate`, ignoré les 3 premières secondes), démarrage sans `--hidden`
 (donc pas par l'entrée de démarrage de session). Sans compte : l'assistant. GNOME sans icône de barre système : la
-fenêtre principale, comme avant. La fenêtre principale reste accessible par « Ouvrir Twake Desktop » et par le menu
+fenêtre principale, comme avant. La fenêtre principale reste accessible par « Synchronisation et activité » et par le menu
 Fenêtre › Twake Desktop NG des fenêtres d'applications.
 
 **GNOME sous Wayland** : Mutter refuse le focus à une fenêtre ouverte depuis le menu de l'icône (pas de jeton
@@ -186,7 +187,7 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   **en flux** dans le dossier Twake Drive (plus de copie en mémoire, plus de limite de taille, H.2). Vignettes :
   celles du serveur gardées en ligne, sinon faites sur l'appareil pour une image PNG/JPEG disponible hors ligne
   (`nativeImage`). En ligne, les contenus de fichiers ne sont plus copiés en mémoire par l'interception.
-- **Préchargement** (`prefetch.ts`, `AppWindows.prefetchDrive`) : en arrière-plan quand l'appareil est en ligne
+- **Préchargement** (`prefetch.ts`, `AppWindows.prefetchApps` : Drive puis l'Accueil, P56) : en arrière-plan quand l'appareil est en ligne
   (20 s après le démarrage, 5 s après la connexion de l'assistant, au retour du réseau, toutes les 6 h), les fichiers
   de la version installée de Drive (paquet `GET /apps/drive/download/<version>` avec le jeton de l'appareil, borné à
   64 Mo) puis, si la page n'est pas gardée ou si la version a changé, une **visite cachée** de Drive avec la session
@@ -201,9 +202,11 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   (installer une application, lancer un connecteur, changer un réglage) reçoit un 503 « Hors ligne : action disponible
   au retour du réseau. » et le bandeau « cette action sera disponible au retour du réseau » ; bandeau permanent
   « Accueil affiche les dernières informations vues en ligne, en lecture seule » ; retour du réseau : rechargement
-  automatique avec le bandeau habituel. Jamais ouvert en ligne sur l'ordinateur : page « a besoin du réseau ».
-  `navigator.onLine` forcé à vrai comme pour Drive. Pas de préchargement (l'Accueil est vu en ligne à chaque
-  ouverture). Mesuré : 34 à 44 réponses, 8 Mo (alice).
+  automatique avec le bandeau habituel. `navigator.onLine` forcé à vrai comme pour Drive. Mesuré : 34 à 44
+  réponses, 8 Mo (alice). **Préchargé comme Drive** (P56, `prefetchApp('home')`, après Drive dans `prefetchApps`) :
+  paquet de la version de home et visite cachée, seulement quand la version change ; l'Accueil s'ouvre donc hors ligne
+  même s'il n'a jamais été ouvert en ligne sur l'ordinateur (home 1.96.0 : 27 fichiers, 9 Mo, 8,7 s). Sans
+  préchargement réussi (jamais en ligne depuis l'installation) : page « a besoin du réseau ».
 - **Retour du réseau** : bandeau « Connexion rétablie : Twake Drive se met à jour… » (ou « envoi des modifications
   faites hors ligne… » : la page attend alors que la file du service soit vide, au plus 60 s), rechargement
   automatique, puis « … est à jour ». Autres applications hors ligne : page « a besoin du réseau », rechargée au retour.
@@ -226,7 +229,7 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
   de la barre des tâches, **créée cachée** 3 s après le démarrage (tout de suite avec `--launcher`) : l'afficher ne
   coûte qu'un `show()`. Centrée en haut de l'écran sous le pointeur. Fermée par Échap, à la perte du focus, ou après
   une action. Ouverte par le raccourci global, `--launcher`, **« Rechercher… » du menu de la barre système** (P41,
-  juste après « Ouvrir Twake Desktop » : utile sous Wayland tant que le raccourci n'existe pas), le champ
+  juste après « Synchronisation et activité » ; aussi en bas du panneau Windows/macOS, P54 : utile sous Wayland tant que le raccourci n'existe pas), le champ
   « Rechercher… » de la fenêtre principale, la
   commande « Ouvrir le lanceur » des Préférences. Coût : un moteur de rendu de plus gardé en mémoire.
 - **Un seul champ**, résultats au fil de la frappe :
@@ -448,7 +451,7 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
   Récents / Favoris / Partages hors ligne, cas limites et fichiers de 200 Mo dans `/E2E-vues-<horodatage>`, un
   fichier supprimé sur le serveur pendant la coupure par un assistant côté hôte, `tests/e2e/apps/helper.mjs` ;
   `cold` : premier démarrage hors ligne après le préchargement ; `home` : Accueil, menu de la barre système, activation,
-  hors ligne en lecture seule ; `logout` : fin de la session web sur le serveur, P47). Voir
+  hors ligne en lecture seule, puis profil vide : préchargement de l'Accueil et démarrage à froid hors ligne, P56 ; `logout` : fin de la session web sur le serveur, P47). Voir
   `tests/e2e/apps/run-apps-e2e.mjs` et le rapport `report-apps.md` ; captures `screenshots/12-apps-*`. La suite
   `wizard` de `bin/e2e app` vérifie aussi que Drive s'ouvre sans seconde connexion après l'assistant
   (`TDESK_E2E_INSTANCE=alice.cozy.tdesk.dev.sonadresse.com` pour la lancer sur `alice`).

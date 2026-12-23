@@ -80,7 +80,7 @@ Drives partagés (EDGE-SD-*, 2026-12-22) : l'instance **`edge2`** (créée avec 
 possède des drives partagés avec `edge` en écriture, créés neufs avant chaque exécution par
 `tests/core/edge_drives.py` (invitation lue dans Mailpit, acceptée par `edge`) et supprimés après : « Drive A » et
 « Drive B » (même propriétaire), « Drive Retiré » et « Drive Retiré 2 » (`edge` en est retiré), « Drive Lecture »
-(passé en lecture seule), deux « Projet ». EDGE-SD-09 relance le service avec le temps réel et un compte qui peut
+(passé en lecture seule), deux « Projet », « Drive Englobant » avec « Drive Compta » à l'intérieur (P50), et un dossier partagé avec `edge` (partage synchronisé) dont un sous-dossier est le drive « Drive Interne ». EDGE-SD-09 relance le service avec le temps réel et un compte qui peut
 suivre `io.cozy.sharings` (`token-edge-full.json` : la portée `*` des nouvelles installations demande le code e-mail,
 impossible par la CLI ; `io.cozy.sharings:GET` donne le même abonnement) ; EDGE-SD-10 avec le compte de portée réduite. Chaque scénario travaille dans son dossier `<exécution>-<id>` du drive, créé par le
 propriétaire ; la comparaison porte sur ce dossier (serveur vu par `edge2` == montage). Sans `edge2`, ces
@@ -143,6 +143,8 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-SD-09 | drives | partages gardés en local, temps réel : `sharings.list` (drive, membres, droits), `mirror.status` ; drive passé en lecture seule **vu en 0,2 s** sans écriture ni scrutation, nouveau fichier refusé (`EACCES`), `drive_read_only` ; modification faite en pause puis lecture seule : retenue `refused` **sans requête** (« read-only: … », serveur inchangé) ; droits revenus → envoyée, `drive_writable` (P6 b, P35) | ✅ (2026-12-22) |
 | EDGE-SD-10 | drives | compte de portée réduite (installation antérieure à l'ADR 025) avec temps réel : abonnement `io.cozy.sharings` refusé et abandonné, une seule connexion, fichiers toujours signalés (0,2 s), partages quand même gardés (P6 b) | ✅ (2026-12-22) |
 | EDGE-SD-11 | drives | dossier créé (avec un fichier) et renommage faits hors ligne dans un drive, puis membre retiré : activité `drive_changes_dropped` nommant le dossier et « a.txt → b.txt », fichier dans « Récupérés/Drive Retiré 2 » (P51) | ✅ (2026-12-22) |
+| EDGE-SD-12 | drives | drive dans un drive (P50, ADR 027) : montré une seule fois dans le drive englobant, lien symbolique relatif dans « Drives partagés » (même inode par les deux chemins, un seul contenu en cache), modification par le lien et déplacement vers le drive englobant envoyés, ajout du propriétaire vu, lien absent du serveur et non supprimable / renommable (`EACCES`) ; puis `edge` quitte le drive englobant : le drive intérieur prend sa place sous « Drives partagés » avec les mêmes lignes (inode, épinglage, cache), local == serveur, modification envoyée par ses propres routes | ✅ (2026-12-23) |
+| EDGE-SD-13 | drives | drive dans un dossier partagé avec nous (P50) : montré une seule fois, dans le dossier (copie reconnue par `XorID`), lien `../Dossier partagé …/Sous-drive` dans « Drives partagés », RPC `drives.links`, modification par le lien arrivée chez le propriétaire (par le partage du dossier) | ✅ (2026-12-23) |
 
 ## 3. Matrice des risques
 
@@ -208,8 +210,8 @@ priorité).
   seule avec des modifications en attente ; partages gardés en local et droits vus par le temps réel, compte de
   portée réduite, changements hors ligne emportés par un drive retiré).
 - Manques : ⚠ **dossier partagé** (pas drive) retiré avec des modifications en attente ; propriétaire qui supprime
-  le drive (et non retire le membre) ; conflit dans un drive entre deux membres (bob et alice) ; drives imbriqués
-  (M3) ; drive dont la racine est un fichier (B1) ; coût des flux de drives d'organisation (M4).
+  le drive (et non retire le membre) ; conflit dans un drive entre deux membres (bob et alice) ;
+  drive dont la racine est un fichier (B1) ; coût des flux de drives d'organisation (M4).
 
 ### Gros arbres, performances
 - Couvert : mesures 100 000 éléments (`bench_large.py`), envoi de 2 Gio (`core-bigfile`), EDGE-TR-01/02, cache du

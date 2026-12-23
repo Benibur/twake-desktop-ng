@@ -1,8 +1,8 @@
 // Status panel (Windows/macOS, frameless window anchored to the tray icon), "Activité" window and main
-// window ("Ouvrir Twake Desktop"). Same state and lists; the panel adds the quota line and the quick-access
+// window ("Synchronisation et activité"). Same state and lists; the panel adds the quota line and the quick-access
 // footer, the main window the shortcuts (same order as the tray menu) and the Twake apps launcher.
 import React, { useEffect, useState } from 'react';
-import { Icon, FolderOpen, Gear, Globe, Laptop, Magnifier } from '@linagora/twake-icons';
+import { Icon, FolderOpen, Gear, Globe, Home, Laptop, Magnifier } from '@linagora/twake-icons';
 import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import Button from 'cozy-ui/transpiled/react/Buttons';
 import type { UiState } from '../../shared/ipc';
@@ -112,9 +112,15 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
               {quota}{status ? ` · ${formatBytes((status.pinned_bytes ?? 0) + status.cache_bytes)} conservés sur cet appareil` : ''}
             </div>
           )}
-          {/* Same order as the tray menu: main window, preferences, synchronised folders, then pause, Twake web. */}
+          {/* « Accueil » and « Rechercher… » at the bottom of the panel too (P54, Ben 2026-12-22), first as in the
+              tray menu; then, same order as the tray menu: main window, preferences, synchronised folders, pause,
+              Twake web. */}
+          <div className="p-foot2" data-testid="panel-foot-home">
+            <button onClick={() => void twake().action({ type: 'open-home' })} data-testid="panel-home"><Icon icon={Home} size={16} />Accueil</button>
+            <button onClick={() => void twake().action({ type: 'open-launcher', source: 'panel' })} data-testid="panel-search"><Icon icon={Magnifier} size={16} />{LABELS.search}</button>
+          </div>
           <div className="p-foot" data-testid="panel-foot">
-            <button onClick={() => void twake().action({ type: 'open-main' })}><Icon icon={Laptop} size={18} />Twake Desktop</button>
+            <button onClick={() => void twake().action({ type: 'open-main' })} title={LABELS.main}><Icon icon={Laptop} size={18} />Synchronisation</button>
             <button onClick={() => void twake().action({ type: 'open-prefs' })}><Icon icon={Gear} size={18} />{LABELS.prefs}</button>
             <button onClick={() => void twake().action({ type: 'open-drive' })}><Icon icon={FolderOpen} size={18} />{LABELS.folders}</button>
             {pauseButton}

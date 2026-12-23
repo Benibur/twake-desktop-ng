@@ -19,6 +19,7 @@
 //!   doctypes), used as a signal.
 //! - [`mirror`]: generic local mirror of a server doctype (first: `io.cozy.sharings`, P6 b).
 //! - [`sharings`]: the sharings mirror read for the sync (rights, P35) and the Drive window.
+//! - [`nested`]: shared drives inside another drive or a shared folder (one representation, P50).
 //!
 //! Identity of an item is always its server id, never its path (ADR 003).
 
@@ -30,6 +31,7 @@ pub mod error;
 pub mod mirror;
 pub mod model;
 pub mod names;
+pub mod nested;
 pub mod netwatch;
 pub mod ops;
 pub mod planner;

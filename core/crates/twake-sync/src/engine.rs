@@ -271,6 +271,10 @@ impl Engine {
                         st.pulled += p.changes;
                         if let Some(sid) = &sid {
                             self.drive_up(store, sid);
+                        } else {
+                            // A drive inside a folder shared with us is known before its own
+                            // feed would be read (P50).
+                            refresh_links(store)?;
                         }
                     }
                     // A drive we lost access to (revoked, deleted): check the sharings now
@@ -313,6 +317,7 @@ impl Engine {
             for p in obsolete {
                 let _ = std::fs::remove_file(p);
             }
+            refresh_links(store)?;
             let (plan, obsolete) = store.plan(&who)?;
             for p in obsolete {
                 if !store.path_referenced(&p)? {
@@ -1067,6 +1072,17 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> twake_core::Result
         tracing::info!("sharings: new shared drive(s), first pull follows");
     }
     Ok(n)
+}
+
+/// Recomputes the nested shared drives and their links in « Drives partagés » (P50); the rows
+/// it drops (a drive found inside a shared folder) go to the kernel invalidation.
+pub fn refresh_links(store: &mut Store) -> twake_core::Result<()> {
+    let r = store.refresh_drive_links()?;
+    store.extend_gone(&r.gone);
+    for p in r.obsolete {
+        let _ = std::fs::remove_file(p);
+    }
+    Ok(())
 }
 
 /// The recorded sharing `sid`, if any.

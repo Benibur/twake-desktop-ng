@@ -246,6 +246,11 @@ pub fn retire_share(store: &mut Store, share: &Share) -> Result<(Vec<u64>, Vec<S
                 "DELETE FROM shares WHERE sharing_id = ?1",
                 params![share.sharing_id],
             )?;
+            // Drives shown inside this folder (P50): back under « Drives partagés ».
+            tx.execute(
+                "DELETE FROM drive_links WHERE enclosure = ?1",
+                params![format!("folder:{}", share.sharing_id)],
+            )?;
             Ok(())
         })?;
         store.log_activity(
@@ -255,6 +260,27 @@ pub fn retire_share(store: &mut Store, share: &Share) -> Result<(Vec<u64>, Vec<S
         return Ok((Vec::new(), Vec::new(), 0));
     }
     let feed = drive_feed(&share.sharing_id);
+    // P50: drives shown inside this one (we are still members) take their subtree back, before
+    // anything of this drive goes; a link to this drive (nested in another one) goes.
+    store.transaction(|tx| {
+        let nested: Vec<String> = {
+            let mut st = tx.prepare(
+                "SELECT s.sharing_id FROM shares s JOIN nodes n ON n.id = s.root_id \
+                 WHERE s.kind = 'drive' AND s.sharing_id != ?1 AND n.feed = ?2",
+            )?;
+            st.query_map(params![share.sharing_id, feed], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for sid in nested {
+            let seq = crate::store::bump_seq(tx)?;
+            crate::nested::hand_over(tx, &sid, &feed, seq)?;
+        }
+        tx.execute(
+            "DELETE FROM drive_links WHERE sharing_id = ?1",
+            params![share.sharing_id],
+        )?;
+        Ok(())
+    })?;
     // H3: what was moved out of the drive locally (move not sent yet) stays at its
     // destination, as a new item; what was moved into it goes back to its server place.
     let (kept, unavailable, mut obsolete) = keep_moved_out(store, &feed)?;

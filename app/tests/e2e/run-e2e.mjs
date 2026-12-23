@@ -305,13 +305,13 @@ async function testTrayMenu() {
     const l = labels(layout).map(s => s.replace(/ /g, ' '));
     fs.writeFileSync(path.join(OUT, 'tray-menu-conflict.json'), JSON.stringify(layout, null, 2));
     check('Menu : ligne d\'état', l[0] === '2 conflits à résoudre', l[0]);
-    for (const want of ['Ouvrir Twake', 'Ouvrir Twake Desktop', 'Rechercher…', 'Préférences', 'Répertoires synchronisés', 'Activité récente', 'Résoudre 2 conflits…', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', 'Quitter (la synchronisation continue)'])
+    for (const want of ['Ouvrir Twake', 'Synchronisation et activité', 'Rechercher…', 'Préférences', 'Répertoires synchronisés', 'Activité récente', 'Résoudre 2 conflits…', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', 'Quitter (la synchronisation continue)'])
       check(`Menu : « ${want} »`, l.includes(want));
     // Priority actions right after the state lines, "Ouvrir Twake web" low in the menu (Ben, 15 December); « Ouvrir
     // Twake » (Accueil, P37) before the main window and « Rechercher… » (P41) right after it (2026-12-22).
     const firstAction = l.indexOf('Ouvrir Twake');
-    check('Menu : ordre (Twake, Twake Desktop, Rechercher, Préférences, Répertoires synchronisés en haut ; Twake web en bas)',
-      l.slice(firstAction, firstAction + 5).join('|') === 'Ouvrir Twake|Ouvrir Twake Desktop|Rechercher…|Préférences|Répertoires synchronisés' && l.indexOf('Ouvrir Twake web') > l.indexOf('Mettre en pause la synchronisation'), l.join(' | '));
+    check('Menu : ordre (Twake, Synchronisation et activité, Rechercher, Préférences, Répertoires synchronisés en haut ; Twake web en bas)',
+      l.slice(firstAction, firstAction + 5).join('|') === 'Ouvrir Twake|Synchronisation et activité|Rechercher…|Préférences|Répertoires synchronisés' && l.indexOf('Ouvrir Twake web') > l.indexOf('Mettre en pause la synchronisation'), l.join(' | '));
     const sub = layout.find(n => n.label === 'Activité récente')?.children ?? [];
     check('Sous-menu « Activité récente »', sub.length >= 3 && labels(sub).includes('Afficher toute l\'activité…'), labels(sub).slice(0, 3).join(' | '));
     let r = await renderMenu(app, layout, true);
@@ -365,16 +365,16 @@ async function testTrayMenu() {
     await dbusmenu('click', 'Préférences');
     await page(app, 'preferences');
     check('Clic D-Bus « Préférences » → fenêtre Préférences', true);
-    // "Ouvrir Twake Desktop" opens the main window; closed, it opens again (always reopenable).
-    await dbusmenu('click', 'Ouvrir Twake Desktop');
+    // "Synchronisation et activité" opens the main window; closed, it opens again (always reopenable).
+    await dbusmenu('click', 'Synchronisation et activité');
     let main = await page(app, 'main');
     await main.getByTestId('status-title').waitFor();
-    check('Clic D-Bus « Ouvrir Twake Desktop » → fenêtre principale (état, raccourcis, applications)',
+    check('Clic D-Bus « Synchronisation et activité » → fenêtre principale (état, raccourcis, applications)',
       await main.getByTestId('main-actions').isVisible() && await main.getByTestId('apps-launcher').isVisible() && await main.getByTestId('twake-wordmark').isVisible());
     await shot(app, 'main', '10-fenetre-principale.png');
     await main.close();
     await sleep(500);
-    await dbusmenu('click', 'Ouvrir Twake Desktop');
+    await dbusmenu('click', 'Synchronisation et activité');
     main = await page(app, 'main');
     check('Fenêtre principale fermée puis rouverte depuis le menu', await main.getByTestId('status-title').isVisible());
     // P41: « Rechercher… » opens the launcher.
@@ -422,6 +422,20 @@ async function testPanel() {
     await hook(app, 'mock', ['mock.scenario', { name: 'conflict' }]);
     await sleep(800);
     await shot(app, 'panel', '04-panneau-onglet-conflits.png');
+    // P54: « Accueil » and « Rechercher… » at the bottom of the panel too.
+    const foot = (await p.getByTestId('panel-foot-home').innerText()).replace(/\s+/g, ' ').trim();
+    check('Panneau : « Accueil » et « Rechercher… » en bas (P54)', foot === 'Accueil Rechercher…', foot);
+    await shot(app, 'panel', '04-panneau-accueil-rechercher.png');
+    await p.getByTestId('panel-search').click();
+    let shown = false;
+    for (let i = 0; i < 20 && !shown; i++) { await sleep(150); shown = await app.evaluate(() => globalThis.__tdesk.launcher.visible()); }
+    check('Panneau : « Rechercher… » ouvre le lanceur', shown);
+    await app.evaluate(() => globalThis.__tdesk.launcher.hide());
+    await hook(app, 'openView', ['panel']);
+    await p.getByTestId('panel-home').click();
+    let homeWin = null;
+    for (let i = 0; i < 20 && !homeWin; i++) { await sleep(150); homeWin = await app.evaluate(() => globalThis.__tdesk.apps?.state().windows.find(w => w.slug === 'home')?.url ?? null); }
+    check('Panneau : « Accueil » ouvre la fenêtre de l\'application home', !!homeWin, String(homeWin));
     const menu = await hook(app, 'trayMenu');
     check('Panneau : menu du clic droit (même ordre que le menu Linux)', JSON.stringify(menu.map(i => i.action).filter(Boolean)) === '["home","main","search","prefs","open-drive","pause","apps","quit"]', JSON.stringify(menu.map(i => i.action).filter(Boolean)));
   } catch (e) {

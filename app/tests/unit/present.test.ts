@@ -83,7 +83,7 @@ describe('tray menu', () => {
     const d = buildScenario('conflict', NOW);
     const m = buildLinuxMenu({ status: d.status, connected: true, activity: d.activity.map((a, i) => ({ ...a, id: i + 1 })), now: NOW });
     expect(labels(m).map(l => nb(l ?? ''))).toEqual([
-      '2 conflits à résoudre', '48,2 Go utilisés sur 100 Go', '---', 'Ouvrir Twake', 'Ouvrir Twake Desktop', 'Rechercher…', 'Préférences', 'Répertoires synchronisés', '---',
+      '2 conflits à résoudre', '48,2 Go utilisés sur 100 Go', '---', 'Ouvrir Twake', 'Synchronisation et activité', 'Rechercher…', 'Préférences', 'Répertoires synchronisés', '---',
       'Activité récente', 'Résoudre 2 conflits…', '---', 'Mettre en pause la synchronisation', 'Ouvrir Twake web', '---', 'Quitter (la synchronisation continue)',
     ]);
     expect(m.filter(i => i.action).map(i => i.action)).toEqual(['home', 'main', 'search', 'prefs', 'open-drive', 'conflicts', 'pause', 'apps', 'quit']);

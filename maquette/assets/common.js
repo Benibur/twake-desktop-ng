@@ -50,6 +50,7 @@
  <symbol id="i-play" viewBox="0 0 16 16"><path d="M4.5 2.8v10.4L13 8Z" fill="currentColor"/></symbol>
  <symbol id="i-open" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M1.7 4a1 1 0 0 1 1-1h3.6l1.5 1.6h5.5a1 1 0 0 1 1 1v6.8a1 1 0 0 1-1 1H2.7a1 1 0 0 1-1-1Z"/></symbol>
  <symbol id="i-globe" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6.3"/><path d="M1.7 8h12.6M8 1.7c-2.2 2.4-2.2 10.2 0 12.6M8 1.7c2.2 2.4 2.2 10.2 0 12.6"/></g></symbol>
+ <symbol id="i-home" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" d="M2 7.2 8 2.2l6 5M3.6 6v7.3h3.2V9.6h2.4v3.7h3.2V6"/></symbol>
  <symbol id="i-search" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.6"/><path d="m10.4 10.4 3.8 3.8" stroke-linecap="round"/></g></symbol>
  <symbol id="i-wifi" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 6a9.5 9.5 0 0 1 13 0M3.8 8.6a6.2 6.2 0 0 1 8.4 0M6 11.1a3 3 0 0 1 4 0"/></g><circle cx="8" cy="13.2" r="1" fill="currentColor"/></symbol>
  <symbol id="i-wifi-off" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 6a9.5 9.5 0 0 1 13 0M3.8 8.6a6.2 6.2 0 0 1 8.4 0M6 11.1a3 3 0 0 1 4 0" opacity=".35"/><path d="m2 2 12 12"/></g><circle cx="8" cy="13.2" r="1" fill="currentColor" opacity=".35"/></symbol>
