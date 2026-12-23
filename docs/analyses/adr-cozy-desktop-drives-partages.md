@@ -333,7 +333,7 @@ partage un drive avec `edge2`), soit lancer ces scénarios sur le jeu `sharing` 
 
 ## 6. Suite donnée (2026-12-22)
 
-Décisions de Ben du 2026-12-22 (`point-d-etape.md` § 2.6) : P33 (chantier lancé), P34 (un drive injoignable :
+Décisions de Ben du 2026-12-22 (`points/session-principale-2026-12.md` § 2.6) : P33 (chantier lancé), P34 (un drive injoignable :
 continuer les autres zones, ne différer que les suppressions), P35 (drive passé en lecture seule : pas de copie de
 conflit dans le drive, notre version dans « Récupérés », nouvel essai toutes les 10 min, une alerte par drive
 « Envoyer maintenant / Annuler »).

@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Twake Desktop NG — work streams: one Claude Code session (or one contributor) per stream, each in its own git
+# worktree and branch, merged into main through a pull request. Shared resources of the maintainer's server (VMs)
+# are reserved per stream. Procedure: docs/organisation.md.
+# Usage: bin/stream <command> [args]
+#   new <name> [base]        create the worktree ~/dev/twake-desktop-wt/<name> on branch stream/<name> (from
+#                            origin/main or <base>) and its decision file docs/points/<name>.md (from the template)
+#   list                     worktrees, their branch, pull request and the VM reservations
+#   vm reserve <vm> <name>   reserve a VM (ubuntu, fedora, windows) for a stream; refuses if another stream holds it
+#   vm release <vm> <name>   release it (--force to release another stream's reservation)
+#   vm status                who holds which VM
+#   pr <name>                push the branch and open (or show) its pull request
+#   merge <name>             squash-merge its pull request once the CI is green (decision A, Ben 2026-12-23)
+#   done <name>              after the merge: remove the worktree and the local branch
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WT_BASE="${TDESK_WORKTREES:-$HOME/dev/twake-desktop-wt}"
+RES_DIR="${TDESK_RESERVATIONS:-$HOME/.config/tdesk/reservations}"
+VMS="ubuntu fedora windows"
+
+die() { echo "$*" >&2; exit 1; }
+valid_name() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{1,40}$ ]] || die "invalid stream name '$1' (a-z, 0-9, -)"; }
+valid_vm() { [[ " $VMS " == *" $1 "* ]] || die "unknown vm '$1' ($VMS)"; }
+
+case "${1:-help}" in
+  new)
+    name="${2:?name}"; base="${3:-origin/main}"; valid_name "$name"
+    wt="$WT_BASE/$name"; branch="stream/$name"
+    [ ! -e "$wt" ] || die "$wt already exists"
+    git -C "$ROOT" fetch -q origin
+    mkdir -p "$WT_BASE"
+    git -C "$ROOT" worktree add -q -b "$branch" "$wt" "$base"
+    points="$wt/docs/points/$name.md"
+    if [ ! -f "$points" ]; then
+      sed -e "s/{{STREAM}}/$name/g" -e "s/{{DATE}}/$(date +%F)/g" "$wt/docs/points/_modele.md" > "$points"
+    fi
+    echo "worktree : $wt (branch $branch, from $base)"
+    echo "decisions: docs/points/$name.md (add it to docs/point-d-etape.md and docs/index.html in your first commit)"
+    echo "next     : cd $wt && pnpm install --frozen-lockfile"
+    ;;
+  list)
+    git -C "$ROOT" worktree list
+    echo; command -v gh >/dev/null && gh pr list -R "$(git -C "$ROOT" remote get-url origin | sed -E 's#.*github.com[:/](.*)\.git#\1#')" 2>/dev/null || true
+    echo; "$0" vm status
+    ;;
+  vm)
+    sub="${2:?reserve|release|status}"; mkdir -p "$RES_DIR"; chmod 700 "$RES_DIR"
+    case "$sub" in
+      status)
+        for vm in $VMS; do
+          f="$RES_DIR/vm-$vm"; if [ -f "$f" ]; then echo "$vm: $(cat "$f")"; else echo "$vm: free"; fi
+        done ;;
+      reserve)
+        vm="${3:?vm}"; name="${4:?stream}"; valid_vm "$vm"; valid_name "$name"; f="$RES_DIR/vm-$vm"
+        if [ -f "$f" ] && [ "$(cut -d' ' -f1 "$f")" != "$name" ]; then die "$vm is reserved: $(cat "$f")"; fi
+        echo "$name since $(date '+%F %H:%M')" > "$f"; echo "$vm reserved by $name" ;;
+      release)
+        vm="${3:?vm}"; name="${4:?stream}"; valid_vm "$vm"; f="$RES_DIR/vm-$vm"
+        [ -f "$f" ] || { echo "$vm: already free"; exit 0; }
+        if [ "$(cut -d' ' -f1 "$f")" != "$name" ] && [ "${5:-}" != "--force" ]; then die "$vm is reserved by another stream: $(cat "$f") (add --force)"; fi
+        rm -f "$f"; echo "$vm released" ;;
+      *) die "vm reserve|release|status" ;;
+    esac ;;
+  pr)
+    name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
+    git -C "$wt" push -q -u origin "stream/$name"
+    (cd "$wt" && (gh pr view --json url -q .url 2>/dev/null || gh pr create --fill --base main))
+    ;;
+  merge)
+    name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
+    (cd "$wt" && gh pr checks --watch --fail-fast && gh pr merge --squash --delete-branch)
+    git -C "$ROOT" pull -q --ff-only origin main 2>/dev/null || echo "note: $ROOT not fast-forwarded (local changes?)"
+    ;;
+  done)
+    name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
+    git -C "$ROOT" fetch -q origin
+    git -C "$ROOT" worktree remove "$wt"
+    git -C "$ROOT" branch -D "stream/$name" 2>/dev/null || true
+    for vm in $VMS; do f="$RES_DIR/vm-$vm"; [ -f "$f" ] && [ "$(cut -d' ' -f1 "$f")" = "$name" ] && rm -f "$f" && echo "$vm released"; done
+    echo "stream $name closed"
+    ;;
+  *) sed -n '2,16p' "$0" ;;
+esac

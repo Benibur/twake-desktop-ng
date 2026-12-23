@@ -1,7 +1,7 @@
 # Questions et points à valider (liste tenue à jour)
 
 > **Ce fichier n'est plus qu'un historique (2026-12-22).** Toutes les questions encore ouvertes, y compris les
-> pistes d'UX K.1-K.4 « UX », sont reprises dans **`point-d-etape.md`** (P1 à P40) : c'est le seul endroit où répondre.
+> pistes d'UX K.1-K.4 « UX », sont reprises dans **`points/session-principale-2026-12.md`** (P1 à P62) : c'est le seul endroit où répondre.
 
 
 _Mise à jour : 2026-12-15, après les retours de Ben. Pour chaque point : ma recommandation entre

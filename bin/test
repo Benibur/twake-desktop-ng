@@ -64,7 +64,7 @@ run_suite() {
       # drives,names,nm,recovery,revoke,sharing}-in-container.sh, tests/demo/vm-flow.sh, tests/nautilus/run.sh,
       # tests/perf/windows.sh, tests/windows/net.sh, app/packaging/linux/*.tpl, prototypes/ (old warnings to clean).
       docker run --rm -v "$ROOT:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/build bin/deploy-vms \
-        bin/deploy-windows bin/e2e bin/publish bin/stack bin/test bin/vm bin/vm-windows infra/datasets/large/load.sh \
+        bin/deploy-windows bin/e2e bin/publish bin/stack bin/stream bin/test bin/vm bin/vm-windows infra/datasets/large/load.sh \
         infra/datasets/sharing/load.sh infra/datasets/small/load.sh infra/e2e/session.sh infra/fonts/build.sh \
         infra/vm/session/setup-rdp.sh infra/x2t-wasm/build.sh tests/core/edge-in-container.sh \
         tests/core/editlock-in-container.sh tests/core/in-container.sh tests/core/inval-in-container.sh \

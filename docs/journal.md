@@ -1433,3 +1433,7 @@ Demande de Ben : « mettre le dépôt dans un état où un tiers peut contribuer
   GitHub (rendu après publication).
 - **Pour Ben** (réglages GitHub, non faits) : activer le signalement privé de vulnérabilités (désactivé aujourd'hui),
   protéger `main`, activer Dependabot ; détail dans le rapport de la session.
+
+## 2026-12-23 — Organisation en chantiers, `main` protégée
+
+Décision de Ben : un chantier = une session = une branche `stream/<nom>` = un worktree (`~/dev/twake-desktop-wt/<nom>`), fusion par pull request quand la CI est verte, par la session elle-même (décision A ; sécurité et chiffrement relus par Ben). Outil `bin/stream` (new, list, vm reserve/release/status, pr, merge, done) ; procédure `docs/organisation.md` ; un fichier de décisions par chantier (`docs/points/<nom>.md`, modèle `_modele.md`), `point-d-etape.md` devient l'index ; l'ancien fichier part en historique (`points/session-principale-2026-12.md`). `CLAUDE.md` mis à jour (statut, règles). Réglages GitHub (Ben, oui) : protection de `main`, signalement privé de vulnérabilités, Dependabot, suppression des branches fusionnées, étiquettes `bogue` et `demande`.

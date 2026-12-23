@@ -12,25 +12,34 @@ macOS 13+, Ubuntu 22.04/24.04/26.04, Debian 12/13, Fedora; FUSE required on Linu
 espace Twake", instances like `ben.twake.app`). "Cozy" is only the name of the underlying technology
 (cozy-stack, cozy-drive, Cozy stack) and may appear in technical docs/notes only.
 
-## Status
-Specification phase, deliverables validated one by one by Ben (no app code until the plan is validated):
-1. Mockup (`maquette/`) — in review by Ben.
-2. Architecture (`docs/architecture/architecture.md`, `onlyoffice.md`) — proposed; Rust core + SQLite
-   accepted (ADR 001/003); PWA part written 2026-12-15 (`applications-pwa.md`, ADR 018 proposed, awaiting Ben's review).
-3. Test/build/deploy environment (`docs/environnement/environnement-de-test.md`, ADR 008-012) — proposed.
-4. Delivery plan (`docs/plan/plan-de-realisation.md`) — proposed.
-Implementation: lot 1 (test env) done 2026-12-14, awaiting Ben's validation (`docs/arbitrages.md`);
-prototypes lot 2 (`core/`, Rust + FUSE) and lot 3 (`prototypes/onlyoffice-local/`) first slices done.
-While a background agent writes in the repo, commit explicit paths only (no `git add -A`).
+## Status (2026-12-23)
+Specification phase over: lots 1-9 implemented on Linux and Windows (sync engine `core/`, Electron app `app/`, Office
+editor, Twake apps/PWA, packages and updates), macOS postponed (ADR 011). 27 ADRs in `docs/decisions/`; tests
+catalogue `docs/tests/catalogue.md`; `bin/test fast|core|e2e|all`; CI on GitHub (7 jobs). Next streams: local
+full-text index (`docs/specs/index-plein-texte.md`), personal E2E vault (`docs/specs/chiffrement-e2e-perso.md`).
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
-See `docs/journal.md`.
+See `docs/journal.md` (history) and `README.md` / `CONTRIBUTING.md`.
+
+## How we work (MUST read `docs/organisation.md` before starting)
+- **One stream = one session = one branch `stream/<name>` = one worktree** `~/dev/twake-desktop-wt/<name>/`, created
+  with `bin/stream new <name>`. Never work in the main checkout `~/dev/twake-desktop`: it stays clean on `main`
+  (the docs site and mockup are served from it); only `git pull --ff-only` there.
+- **`main` is protected**: pull request + green CI, squash merge. Decision A (Ben, 2026-12-23): the stream session
+  merges its own PR when CI is green and its domain tests pass on the server (`bin/stream merge <name>`), then tells
+  Ben; **security / encryption / tokens / keys PRs wait for Ben's review**. Then `bin/stream done <name>`.
+- **Ben's decisions**: each stream has `docs/points/<name>.md` (from `docs/points/_modele.md`), indexed in
+  `docs/point-d-etape.md`. Format: bullet lists, no tables, no hard line breaks inside paragraphs/bullets.
+- **Shared resources**: heavy tests under `flock /tmp/tdesk-e2e.lock` (bin/test does it); VMs reserved with
+  `bin/stream vm reserve|release <vm> <name>` (one stream at a time; never `bin/vm start`, use `resume`); each stream
+  uses its own test instances, no `bin/stack reset` of others' datasets.
+- Commit explicit paths only (no `git add -A`); commit messages in English with the Co-Authored-By trailer.
 
 The "Twake Drive NG" UX exploration (new Drive web interface) moved to its own repo `~/dev/twake-drive-ng`; its
 history here is kept in branch `archive/drive-web-maquette` (not on `main`).
 
 ## Repository
-- GitHub: https://github.com/Benibur/twake-desktop-ng (public, AGPLv3). Remote `origin`, branch `main`.
-- Commit locally freely; **push only after Ben validates a step** (first push 2026-12-13, design docs).
+- GitHub: https://github.com/Benibur/twake-desktop-ng (public, AGPLv3). Remote `origin`, protected branch `main`.
+- Work branches `stream/<name>` pushed freely; merge into `main` only through a PR (see "How we work").
 
 ## Reference code (cloned next to this repo, read-only references)
 - `~/dev/cozy-stack` (linagora/cozy-stack): server API + docs (`docs/files.md`, `docs/realtime.md`,
@@ -56,7 +65,7 @@ history here is kept in branch `archive/drive-web-maquette` (not on `main`).
 8240 androidbf, 8270 Paseo, 8280 Docs4Twake proxy — all taken.
 8210 = mockup static server (`python3 -m http.server 8210 --bind 127.0.0.1` in `maquette/`).
 Public (behind Authelia, see `~/dev/dev-hub`): `https://maquette.tdesk.dev.sonadresse.com` (served
-by dev-hub's Caddy from `maquette/` directly). Cozy test stack later under `*.cozy.tdesk.dev.sonadresse.com`.
+by dev-hub's Caddy from `maquette/` directly). Cozy test stack under `*.cozy.tdesk.dev.sonadresse.com` (`bin/stack`, see `docs/acces-et-outils.md`).
 
 ## Screenshots
 Headless Chromium via playwright-core in `~/.local/share/mk-shot` (`shot.mjs`, outside the repo):
