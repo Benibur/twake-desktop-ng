@@ -9,6 +9,11 @@ _Version 0.2 — 2026-12-23 — Statut : **en cours** (chantier `index-plein-tex
 - texte gardé dans l'index pour les extraits (question Q1 du chantier) : 16 % du texte sur le jeu `large` ;
 - les résultats « dans le contenu » s'affichent dans le **lanceur** (question Q2), pas dans un champ de la fenêtre principale.
 
+**Étape 2, en cours** (2026-12-23) :
+- **fenêtre Drive hors ligne** : `POST /files/search` est servi par l'index de l'ordinateur au format de la plateforme ; la page de Drive servie hors ligne active le drapeau `cozy.search.stack.enabled` pour que Drive (1.114) passe par cette route au lieu de lire tous les documents ; Drive n'affiche pas encore les extraits (`meta.highlights`), seulement les fichiers trouvés (question Q7) ;
+- fusion avec la recherche du serveur (F6) : dans le lanceur, en ligne (question Q6) ;
+- Windows : après la PR de coupure réseau du processus d'extraction (ADR 032).
+
 ## 1. But
 
 Retrouver un fichier par son **contenu** (et son nom), **instantanément et hors ligne**, parmi tous les fichiers dont

@@ -1470,3 +1470,14 @@ PR #5 fusionnée (commit 3124183, CI 7/7, toutes les suites `bin/test core` vert
 
 - **Suite** (session reprise depuis le worktree) : attendre les réponses de Ben à Q1-Q5 (`points/index-plein-texte.md`, sur `main`) et les appliquer ; puis PR « coupure réseau du processus d'extraction » (Linux : espace de noms réseau vide ou filtre seccomp refusant `socket` ; Windows : job object), **non fusionnée sans relecture de Ben** ; puis étape 2 (fenêtre Drive hors ligne avec réponses locales à `/files/search`, fusion avec la recherche du serveur, intégration Windows `twake-vfs`).
 - **Pas encore vérifié** : vrais gros PDF et documents Office ; le lanceur branché sur le vrai service ; Windows.
+
+## 2026-12-23 — Index plein texte, étape 2 : recherche hors ligne dans la fenêtre Drive
+
+Session reprise (branche `stream/index-plein-texte`). Réponses de Ben à Q1-Q5 toujours absentes : rien à appliquer, le code suit les recommandations. La PR de coupure réseau (#9) attend sa relecture.
+
+- **Comment Drive cherche** (Drive 1.114, lu dans le paquet installé sur la pile de test, `static/js/main.*.js`) : si le drapeau `cozy.search.stack.enabled` est actif, `POST /files/search` (`FileCollection.search`) ; sinon, ou si la réponse est vide d'index (404 : désactivé pour la session ; 503 : null), il lit **tous** les documents (`GET /data/io.cozy.files/_all_docs?include_docs=true`) et cherche lui-même dans les noms. Hors ligne, cette lecture n'avait que la dernière copie vue en ligne.
+- **Choix** : servir `POST /files/search` hors ligne depuis l'index de l'ordinateur (`search.query`), au format exact de cozy-stack (`docs/files.md`), et activer le drapeau dans la page servie hors ligne (attribut `data-cozy`, JSON échappé par le gabarit Go). En ligne, rien ne change. Drive 1.114 n'affiche pas `meta.highlights` : on voit le fichier, pas la phrase (Q7).
+- **Impasse évitée** : `POST /files/search` était classé comme une écriture (refusée hors ligne avec le bandeau « disponible au retour du réseau ») ; ajouté aux POST de lecture. Les dossiers locaux du service (« Drives partagés ») sont retirés des résultats ; la page demande quelques résultats de plus au service pour que `links.next` reste juste.
+- **Vérifié** : tests unitaires ; `bin/e2e apps` (online + offline, 29 vérifications) : coupure réelle du réseau, rechargement à froid de Drive, « presents claire » tapé dans le champ de Drive → « Compte rendu réunion 08-12.docx » en 0,4 s (capture `12-apps-21-recherche-hors-ligne.png`).
+- **Suite** : fusion avec la recherche du serveur dans le lanceur (Q6 : pas d'OpenSearch sur la pile de test) ; Windows après la PR #9.
+
