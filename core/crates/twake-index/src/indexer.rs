@@ -314,10 +314,11 @@ impl Worker {
                 st.current = None;
             }
             if pending >= COMMIT_DOCS || last_commit.elapsed() > COMMIT_EVERY {
+                // Index committed and visible to the searches before the outcomes say so.
                 w.commit()?;
+                index.reload()?;
                 self.state.commit()?;
                 self.state.begin()?;
-                index.reload()?;
                 size = ContentIndex::size_on_disk(&self.cfg.paths.tantivy());
                 pending = 0;
                 last_commit = Instant::now();
@@ -325,8 +326,8 @@ impl Worker {
             }
         }
         w.commit()?;
-        self.state.commit()?;
         index.reload()?;
+        self.state.commit()?;
         let mut st = self.h.status.lock().unwrap();
         st.documents = index.num_docs();
         st.size_bytes = ContentIndex::size_on_disk(&self.cfg.paths.tantivy());
