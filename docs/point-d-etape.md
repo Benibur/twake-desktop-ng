@@ -530,3 +530,28 @@ mécanisme est générique (« miroir de doctypes ») et resservira pour d'autre
 - **Lancé ce jour** : drives imbriqués en une seule représentation (P50), renommage « Synchronisation et activité »
   (P53), Accueil et « Rechercher… » dans le panneau Windows/macOS (P54), préchargement de l'Accueil (P56) ; « Annuler
   la modification » sous Windows (P46) confié au chantier de refonte du moteur Windows en cours.
+
+## 13. Drives imbriqués, menu, panneau, Accueil préchargé : livrés (2026-12-23), quatre questions
+
+_Fait : un drive placé dans un autre (ou dans un dossier partagé avec toi) n'apparaît qu'**une fois**, dans le
+dossier qui le contient, avec un **lien** dans « Drives partagés » (un seul téléchargement, ADR 027) ; l'entrée du
+menu s'appelle « Synchronisation et activité » ; « Accueil » et « Rechercher… » en bas du panneau Windows/macOS ;
+l'Accueil est préchargé et s'ouvre hors ligne même jamais ouvert en ligne. Toutes les questions précédentes sont
+réglées._
+
+- **P59** — Panneau Windows/macOS : une ligne « Accueil | Rechercher… » au-dessus de la rangée d'icônes, où le premier
+  bouton devient « **Synchronisation** » (raccourci de « Synchronisation et activité »). Ça te va ? (vu seulement en
+  simulation sous Linux)
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> :
+- **P60** — Le dernier bouton de l'assistant devient lui aussi « Synchronisation et activité ».
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> :
+- **P61** — Préchargement de l'Accueil : une visite cachée d'environ 9 s et 17 Mo gardés, seulement quand l'Accueil
+  change de version.
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> :
+- **P62** — Le lien vers un drive imbriqué porte le **nom du drive**, sans suffixe ; sous Windows ce sera un
+  raccourci `.lnk` (un lien symbolique demanderait des droits d'administrateur).
+  - *Recommandation* : oui
+  - <u>**Réponse**</u> :
