@@ -54,6 +54,7 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 | `e2e-app-real` | client TypeScript et interface sur le vrai `twake-sync` : API, pause, épinglage, arbre, cache (33) | `bin/e2e app-real` | 2-3 min | `ui` |
 | `e2e-office` | éditeur intégré : éditeurs et polices du serveur, coédition, hors ligne, bascule en ligne → local, divergence → copie de conflit, verrou, journal anti-plantage (45) | `bin/e2e office` (`ONLY=assets,online,offline,switch,div,lock,crash`) | 5-8 min | `claire` |
 | `e2e-apps` | applications Twake en fenêtres, session web partagée, Drive hors ligne par interception, écritures hors ligne depuis Drive, retour du réseau (68) | `bin/e2e apps` (`ONLY=launcher,online,offline,writes,back`) | 5-8 min | `alice` |
+| `e2e-apps-offline` | applications Twake hors ligne (ADR 033, étape 2) : Contacts dans sa fenêtre, réplique des doctypes lus en ligne par le vrai `twake-sync`, coupure réelle, liste et fiche depuis la réplique, 403 hors manifeste, démarrage à froid hors ligne, retour du réseau (contacts de test créés puis supprimés) | `bin/e2e apps-offline` (`ONLY=online,offline,cold,back`) | 3-5 min | **`apps`** (`bin/stack reset apps`) |
 | `e2e-temoin` (hors `all`) | auto-test du banc (Xvfb, barre système, FUSE, coupure) | `bin/e2e temoin` | 1 min | — (CI aussi) |
 
 ### 1.4 VM, paquets, Windows (hors `bin/test`)
@@ -228,8 +229,9 @@ priorité).
 
 ### Applications Twake (interception PWA)
 - Couvert : `apps.test.ts` (19), `e2e-apps` (68), Windows (`vm-windows.mjs` apps).
+- Applications hors ligne (ADR 033) : `data-offline.test.ts` (serveur `/data` local : `_find` des trois requêtes de Contacts, pagination, `_all_docs`, `_normal_docs`, 403 hors manifeste, 404 « base absente » et « document absent » avec les corps exacts de la stack, repli sur les copies), `replica.rs` (doctypes suivis, refus de `io.cozy.files`, état `missing`), `e2e-apps-offline`.
 - Manques : changement de version de Drive (forme des requêtes) — à détecter par un test de contrat sur les réponses
-  enregistrées ; autres applications que Drive hors ligne ; session web expirée pendant le hors ligne.
+  enregistrées ; écritures hors ligne des applications autres que Drive (étape 3) ; session web expirée pendant le hors ligne.
 
 ### Sécurité : jetons, secrets, sockets
 - Couvert : socket de l'API en mode 600 (`conflicts-in-container.sh`, `service.test.ts`, `e2e-app-real`), jetons dans

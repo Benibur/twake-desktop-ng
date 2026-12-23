@@ -41,6 +41,7 @@ e2e-app|e2e|1|bin/e2e app: wizard (instance ui), tray, panel, prefs, conflicts, 
 e2e-app-real|e2e|1|bin/e2e app-real: UI + client on the real twake-sync (instance ui)
 e2e-office|e2e|1|bin/e2e office: embedded editor online/offline/switch (claire)
 e2e-apps|e2e|1|bin/e2e apps: Twake apps in windows, Drive offline (alice)
+e2e-apps-offline|e2e|1|bin/e2e apps-offline: Contacts offline from the service's replicas, ADR 033 (instance apps)
 core-keyring|extra|1|ONLY=keyring: account in the Secret Service + refresh (instance ui)
 core-bigfile|extra|1|ONLY=bigfile: streamed 2 GiB upload (SIZE_MB to change; disk-backed output)
 core-revoke|extra|1|ONLY=revoke: DESTRUCTIVE for dataset sharing (bin/stack reset sharing after)
@@ -92,6 +93,7 @@ run_suite() {
     e2e-app-real) bin/e2e app-real "$OUTDIR/$1.out" ;;
     e2e-office) bin/e2e office "$OUTDIR/$1.out" ;;
     e2e-apps) bin/e2e apps "$OUTDIR/$1.out" ;;
+    e2e-apps-offline) bin/e2e apps-offline "$OUTDIR/$1.out" ;;
     e2e-temoin) bin/e2e temoin "$OUTDIR/$1.out" ;;
     *) echo "unknown suite: $1" >&2; return 2 ;;
   esac
