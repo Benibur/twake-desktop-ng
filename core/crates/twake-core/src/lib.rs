@@ -18,6 +18,8 @@
 //! - [`realtime`]: WebSocket `/realtime/` subscription to `io.cozy.files` (and the mirrored
 //!   doctypes), used as a signal.
 //! - [`mirror`]: generic local mirror of a server doctype (first: `io.cozy.sharings`, P6 b).
+//! - [`replica`]: replicas of the doctypes read by the Twake applications, served offline
+//!   to their windows (ADR 033).
 //! - [`sharings`]: the sharings mirror read for the sync (rights, P35) and the Drive window.
 //! - [`nested`]: shared drives inside another drive or a shared folder (one representation, P50).
 //!
@@ -37,6 +39,7 @@ pub mod ops;
 pub mod planner;
 pub mod realtime;
 pub mod recovery;
+pub mod replica;
 pub mod revert;
 pub mod search;
 pub mod secrets;

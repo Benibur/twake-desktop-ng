@@ -227,7 +227,19 @@ export interface ServiceMethods {
   // rules, rights). filter: all (default), by_me, with_me, drives (active shared drives, as GET /sharings/drives).
   'sharings.list': [{ filter?: 'all' | 'by_me' | 'with_me' | 'drives' } | undefined, SharingsList];
   'sharings.get': [{ id: string }, { sharing: SharingDoc }];
+  // Replicas of the doctypes read by the Twake applications, served offline to their windows (ADR 033, twake-sync
+  // since 2026-12-23; twake-vfs: -32601). `replica.track`: the window of `app` read these doctypes online (never
+  // io.cozy.files nor io.cozy.sharings: -32602).
+  'replica.track': [{ app: string; doctypes: string[] }, { added: string[] }];
+  'replica.docs': [{ doctype: string }, ReplicaDocs];
+  'replica.list': [Record<string, never> | undefined, ReplicaInfo[]];
 }
+
+/** `replica.docs`. status: ok, missing (no database on the server: it answers 404), never (tracked, not read yet),
+ *  untracked, forbidden, error, too_large. `docs` (CouchDB documents, winning revision with `_rev`) only when the
+ *  replica can be served: ok, or error after a successful read (`synced_at` set). */
+export interface ReplicaDocs { doctype: string; status: string; seq: string; synced_at: number | null; docs: Record<string, unknown>[] }
+export interface ReplicaInfo { doctype: string; apps: string[]; status: string; docs: number; synced_at: number | null; error: string | null }
 
 /** A sharing as the platform lists it (JSON:API object of io.cozy.sharings, without credentials). */
 export interface SharingDoc {

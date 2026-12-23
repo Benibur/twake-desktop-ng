@@ -25,6 +25,9 @@ export interface KeptAppDeps {
   cache: ResponseCache;
   notice: (n: { kind: 'write-refused'; method: string; path: string }) => void;
   log: (event: string, data?: Record<string, unknown>) => void;
+  /** Writes this application sends by itself, not on a user's action (Contacts launches its index service at each
+   *  opening): refused offline without a notice. In Home, the same route runs a connector on a click: not quiet. */
+  quietWrites?: RegExp;
 }
 
 /** Whether an answer of the space to this application is worth a copy (GET or read-only POST, 200). */
@@ -87,7 +90,7 @@ export class KeptApp {
     }
     if (isWrite(method, u.pathname)) {
       this.stats.refused++;
-      this.d.notice({ kind: 'write-refused', method, path: u.pathname });
+      if (!this.d.quietWrites?.test(u.pathname)) this.d.notice({ kind: 'write-refused', method, path: u.pathname });
       this.d.log('app-offline-write-refused', { origin: this.d.appOrigin, method, path: u.pathname });
       return { status: 503, headers: { ...cors, 'content-type': JSONAPI }, body: JSON.stringify({ errors: [{ status: '503', title: WRITE_REFUSED, detail: WRITE_REFUSED }] }) };
     }

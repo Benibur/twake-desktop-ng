@@ -10,6 +10,8 @@
 //    create / upload / rename / move / trash done in the Twake Drive folder (the mount), sent later by the service
 //    (other writes refused). Home window (« Accueil », P37, KEPT_APPS): online, copies of its files and of its reads of
 //    the space; offline, those copies, read-only (app-offline.ts). WebSockets are not intercepted.
+//  - Contacts (REPLICA_APPS, ADR 033): kept like Home, and its `/data` reads are answered offline from the replicas the
+//    sync service keeps of the doctypes it reads online (data-offline.ts), within its manifest's permissions.
 //  - An information band of Twake Desktop NG (separate view above the page, never injected in it) says when the
 //    window is offline, when an action waits for the network, and when the network is back (Drive reloads itself,
 //    after the service has sent the changes made offline).
@@ -28,6 +30,9 @@ import path from 'node:path';
 import { DocsIndex, ResponseCache } from './cache';
 import { DriveOffline, fileSource, isWrite, mountFiles, worthKeeping } from './drive-offline';
 import { KeptApp, keptPath } from './app-offline';
+import { DataOffline } from './data-offline';
+import type { ManifestPermission } from './data-offline';
+import type { ReplicaDocs } from '../service/contract';
 import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, SharingResource, WriteAction } from './drive-offline';
 import { APP_PACKAGE_MAX_BYTES, appFilesOf, contentTypeOf } from './prefetch';
 import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, slugOfUrl, spaceHosts } from './hosts';
@@ -46,7 +51,15 @@ div[class*="banners-"]:not(:has(> div:not(:has([role="alert"] a[href*="download"
 const SEND_WAIT_MS = 60_000;
 /** Applications kept read-only for offline use (P37: the Home application, « Accueil » of Twake Desktop NG): last
  *  answers seen online, served again offline, writes refused (app-offline.ts). */
-export const KEPT_APPS = ['home'];
+export const KEPT_APPS = ['home', 'contacts'];
+/** Applications whose `/data` reads are answered offline from the sync service's replicas (ADR 033), with the doctypes
+ *  replicated as soon as the application is installed (Q4: Contacts is a priority); the other doctypes are replicated
+ *  once the application reads them online. Their other reads are kept copies (KEPT_APPS). */
+export const REPLICA_APPS: Record<string, string[]> = {
+  contacts: ['io.cozy.contacts', 'io.cozy.contacts.groups', 'io.cozy.contacts.accounts'],
+};
+/** Doctypes never replicated (the sync service refuses them): files come from the mount, sharings have their own mirror. */
+const NOT_REPLICATED = new Set(['io.cozy.files', 'io.cozy.sharings']);
 /** Applications prefetched in the background so that their first offline opening works (Drive, lot 8; Home, P56). */
 export const PREFETCHED_APPS = ['drive', ...KEPT_APPS];
 const ACTION_DONE: Record<WriteAction, string> = { mkdir: 'créé', upload: 'ajouté', update: 'remplacé', rename: 'renommé', move: 'déplacé', trash: 'mis à la corbeille' };
@@ -56,7 +69,7 @@ export interface AppWindowsDeps {
   userData: string;
   distMain: string;
   /** Sync service: JSON-RPC call (tree.list, item.info, status) and whether it answers. */
-  rpc: (method: 'tree.list' | 'item.info' | 'status' | 'files.query' | 'sharings.list' | 'sharings.get', params: Record<string, unknown>) => Promise<unknown>;
+  rpc: (method: 'tree.list' | 'item.info' | 'status' | 'files.query' | 'sharings.list' | 'sharings.get' | 'replica.track' | 'replica.docs', params: Record<string, unknown>) => Promise<unknown>;
   /** Request to the space with the device's OAuth token (ADR 015), e.g. `/apps/drive`; never given to a page. */
   apiFetch?: (path: string, init?: RequestInit) => Promise<Response>;
   serviceConnected: () => boolean;
@@ -226,6 +239,10 @@ export class AppWindows {
   private driveKey = '';
   /** Applications kept read-only offline (KEPT_APPS), per slug, with the space they belong to. */
   private keptApps = new Map<string, { key: string; app: KeptApp }>();
+  /** Local data servers of the REPLICA_APPS (per slug, with the space they belong to), and their manifest permissions. */
+  private dataApps = new Map<string, { key: string; data: DataOffline; perms: ManifestPermission[] | null }>();
+  /** Doctypes already declared to the service per application (`replica.track`), this run. */
+  private tracked = new Map<string, Set<string>>();
   /** Network state: the service's `status.offline`, or a failed request to the space (no service answer). */
   private svcOffline = false;
   private netDown = false;
@@ -286,10 +303,65 @@ export class AppWindows {
     fs.writeFileSync(marker, s.origin, { mode: 0o600 });
     const app = new KeptApp({
       space: s, appOrigin: appUrl(s, slug).replace(/\/$/, ''), cache: new ResponseCache(dir), log: this.d.log,
+      ...(slug === 'contacts' ? { quietWrites: /^\/jobs\/triggers\/[^/]+\/launch$/ } : {}),
       notice: () => this.wins.get(slug)?.setBand({ kind: 'notice', text: 'Hors ligne : cette action sera disponible au retour du réseau.' }, 8000),
     });
     this.keptApps.set(slug, { key: s.origin, app });
     return app;
+  }
+
+  /** Local data server of an application of REPLICA_APPS; its manifest permissions are read from the copy kept with the
+   *  application (`permissions.json`, written online by `keepManifest`). */
+  dataApp(s: SpaceHosts, slug: string): { data: DataOffline; perms: ManifestPermission[] | null } {
+    const hit = this.dataApps.get(slug);
+    if (hit && hit.key === s.origin) return hit;
+    const file = path.join(this.keptApp(s, slug).cache.dir, 'permissions.json');
+    let perms: ManifestPermission[] | null = null;
+    try { perms = JSON.parse(fs.readFileSync(file, 'utf8')) as ManifestPermission[]; } catch { /* never kept */ }
+    const d = this.d;
+    const entry: { key: string; data: DataOffline; perms: ManifestPermission[] | null } = {
+      key: s.origin, perms,
+      data: new DataOffline({
+        log: d.log,
+        permissions: (): ManifestPermission[] | null => entry.perms,
+        replica: { docs: async doctype => {
+          if (!d.serviceConnected()) return null;
+          // A service without replicas (twake-vfs: -32601): the kept copies answer.
+          try { return await d.rpc('replica.docs', { doctype }) as ReplicaDocs; } catch { return null; }
+        } },
+      }),
+    };
+    this.dataApps.set(slug, entry);
+    return entry;
+  }
+
+  /** Online: keeps the manifest permissions of an application of REPLICA_APPS (from `GET /apps/:slug`, device token)
+   *  and declares its priority doctypes to the service (ADR 033 Q4). */
+  private async keepManifest(s: SpaceHosts, slug: string, manifest?: { data?: { attributes?: { permissions?: Record<string, ManifestPermission> } } }) {
+    if (!REPLICA_APPS[slug]) return;
+    if (!manifest) {
+      if (!this.d.apiFetch || this.offline) return;
+      const r = await this.d.apiFetch(`/apps/${slug}`);
+      if (!r.ok) return;
+      manifest = await r.json() as typeof manifest;
+    }
+    const perms = Object.values(manifest?.data?.attributes?.permissions ?? {});
+    const entry = this.dataApp(s, slug);
+    entry.perms = perms;
+    fs.writeFileSync(path.join(this.keptApp(s, slug).cache.dir, 'permissions.json'), JSON.stringify(perms), { mode: 0o600 });
+    this.trackDoctypes(slug, REPLICA_APPS[slug]);
+  }
+
+  /** Tells the service that `slug` reads these doctypes (once per run each); it replicates them from then on. */
+  private trackDoctypes(slug: string, doctypes: string[]) {
+    let done = this.tracked.get(slug);
+    if (!done) this.tracked.set(slug, done = new Set());
+    const fresh = doctypes.filter(t => !done.has(t) && !NOT_REPLICATED.has(t));
+    if (!fresh.length || !this.d.serviceConnected()) return;
+    for (const t of fresh) done.add(t);
+    this.d.rpc('replica.track', { app: slug, doctypes: fresh })
+      .then(r => this.d.log('replica-track', { slug, doctypes: fresh, added: (r as { added?: string[] }).added }))
+      .catch(e => { for (const t of fresh) done.delete(t); this.d.log('replica-track-failed', { slug, error: String(e) }); });
   }
 
   private offlineService(): OfflineService {
@@ -363,6 +435,12 @@ export class AppWindows {
           this.stats.recorded++;
           if (slug === 'drive' && /javascript/.test(res.headers.get('content-type') ?? '')) this.prefetchReferenced(u.origin, Buffer.from(buf).toString('utf8'));
         }).catch(() => {});
+      }
+      // Applications with replicas: the doctypes they really read online are replicated (ADR 033 Q4); a 404 (never
+      // written on the server) too, so that it is answered 404 offline as well.
+      const dataRead = /^\/data\/([^/]+)\//.exec(u.pathname);
+      if (owner && REPLICA_APPS[owner] && slug === '' && dataRead && !isWrite(req.method, u.pathname) && (res.status === 200 || res.status === 404)) {
+        try { this.trackDoctypes(owner, [decodeURIComponent(dataRead[1])]); } catch { /* malformed: ignored */ }
       }
       // Applications kept offline: their files and their reads of the space (never file contents nor credentials).
       if (kept && res.status === 200 && (slug !== '' || keptPath(req.method, u.pathname))) {
@@ -507,7 +585,9 @@ export class AppWindows {
     try { marker = JSON.parse(fs.readFileSync(markerFile, 'utf8')); } catch { /* first time */ }
     const r = await this.d.apiFetch(`/apps/${slug}`);
     if (!r.ok) throw new Error(`GET /apps/${slug}: HTTP ${r.status}`);
-    const version = String(((await r.json()) as { data?: { attributes?: { version?: string } } }).data?.attributes?.version ?? '');
+    const manifest = await r.json() as { data?: { attributes?: { version?: string; permissions?: Record<string, ManifestPermission> } } };
+    const version = String(manifest.data?.attributes?.version ?? '');
+    await this.keepManifest(s, slug, manifest);
     if (!version) throw new Error(`no version for ${slug}`);
     const newVersion = marker.version !== version;
     let files = marker.files ?? 0, bytes = marker.bytes ?? 0, skipped = 0;
@@ -614,7 +694,13 @@ export class AppWindows {
     const headers: Record<string, string> = {};
     req.headers.forEach((v, k) => { headers[k] = v; });
     const text = body ?? (req.method === 'POST' ? await req.text().catch(() => '') : '');
-    const r = kept.respond({ method: req.method, url: req.url, headers, body: text });
+    const plain = { method: req.method, url: req.url, headers, body: text };
+    // Applications with replicas: their data reads from the service's replicas (ADR 033), the rest from the copies.
+    const s = this.space();
+    const data = s && REPLICA_APPS[slug] && u.origin === s.origin ? await this.dataApp(s, slug).data.respond(plain) : null;
+    const r = data
+      ? { ...data, headers: { ...data.headers, 'access-control-allow-origin': headers.origin || kept.origin, 'access-control-allow-credentials': 'true', vary: 'Origin' } }
+      : kept.respond(plain);
     this.stats.local++;
     this.d.log('app-offline-answer', { slug, method: req.method, host: u.host, path: u.pathname, status: r.status });
     if (w && !w.servedOffline) { w.servedOffline = true; if (w.bandState.kind === 'hidden') w.setBand(this.restingBand(w)); }
@@ -757,6 +843,7 @@ export class AppWindows {
     w.base.show();
     w.setBand(this.restingBand(w));
     this.d.log('app-window-open', { slug });
+    if (REPLICA_APPS[slug] && !this.offline) void this.keepManifest(s, slug).catch(e => this.d.log('replica-manifest-failed', { slug, error: String(e) }));
     if (this.offline && slug !== 'drive' && !(KEPT_APPS.includes(slug) && this.keptApp(s, slug).hasShell())) w.showNeedsNetwork(false);
     else void this.entryUrl(s, target).then(u => w.wc.loadURL(u)).catch(() => { /* did-fail-load handles it */ });
     return w.base;
@@ -872,6 +959,8 @@ export class AppWindows {
     fs.rmSync(path.join(this.d.userData, 'apps-cache'), { recursive: true, force: true });
     this.drive = null; this.driveKey = '';
     this.keptApps.clear();
+    this.dataApps.clear();
+    this.tracked.clear();
     return ended;
   }
 
@@ -920,6 +1009,7 @@ export class AppWindows {
           servedOffline: w.servedOffline, wroteOffline: w.wroteOffline, needsNetwork: w.showsNeedsNetwork, bounds: w.base.getBounds() })),
         cache: this.drive ? this.drive.cache.usage() : null, docs: this.drive ? this.drive.docs.size : 0,
         kept: Object.fromEntries([...this.keptApps].map(([slug, k]) => [slug, { ...k.app.cache.usage(), shell: k.app.hasShell(), stats: { ...k.app.stats } }])),
+        data: Object.fromEntries([...this.dataApps].map(([slug, a]) => [slug, { perms: a.perms?.length ?? null, stats: { ...a.data.stats } }])),
       }),
       keptDir: (slug: string) => path.join(this.d.userData, 'apps-cache', slug),
       exec: (slug: string, js: string) => this.wins.get(slug)?.wc.executeJavaScript(js, true),

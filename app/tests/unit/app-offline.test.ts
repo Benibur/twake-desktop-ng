@@ -78,6 +78,15 @@ describe('kept application (Home, P37)', () => {
     expect(notices).toHaveLength(4);
     expect(app.stats.refused).toBe(4);
   });
+
+  it('Contacts (ADR 033): its index service launched at each opening is refused without a notice', () => {
+    const contacts = new KeptApp({ space: S, appOrigin: 'https://alice-contacts.twake.app', cache: new ResponseCache(dir),
+      notice: n => notices.push(n), log: () => {}, quietWrites: /^\/jobs\/triggers\/[^/]+\/launch$/ });
+    expect(contacts.respond(req('POST', `${S.origin}/jobs/triggers/abc/launch`, '{}')).status).toBe(503);
+    expect(notices).toEqual([]);
+    expect(contacts.respond(req('PUT', `${S.origin}/data/io.cozy.contacts/c1`, '{}')).status).toBe(503);
+    expect(notices).toHaveLength(1);
+  });
 });
 
 describe('Home prefetch (P56): package files and page in the kept copies', () => {

@@ -734,6 +734,7 @@ fn mount(
             push: !o.read_only,
             parallel: o.parallel,
             drives_down: Default::default(),
+            replicas_at: Default::default(),
         };
         std::thread::spawn(move || engine.run(rx));
     }
