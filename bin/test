@@ -75,7 +75,7 @@ run_suite() {
         tests/windows/deploy.sh tests/windows/insession.sh tests/windows/shot.sh tests/windows/winps || return 1
       # Syntax only (compile() writes no __pycache__ into the tree).
       python3 -c 'import glob; [compile(open(f, encoding="utf-8").read(), f, "exec") for f in glob.glob("tests/**/*.py", recursive=True) + glob.glob("app/tests/**/*.py", recursive=True)]' || return 1
-      python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('**/*.json', recursive=True) if 'node_modules' not in f and '/target/' not in f]" || return 1
+      git ls-files -z '*.json' | python3 -c "import json,sys; [json.load(open(f)) for f in sys.stdin.read().split('\\0') if f]" || return 1
       # YAML: compose files, CI (python3-yaml; skipped with a note when missing).
       if python3 -c 'import yaml' 2>/dev/null; then
         python3 -c "import yaml,glob; [yaml.safe_load(open(f)) for f in glob.glob('infra/**/*.y*ml', recursive=True) + glob.glob('.github/**/*.y*ml', recursive=True)]"
