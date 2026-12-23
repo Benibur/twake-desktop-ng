@@ -91,11 +91,34 @@ head -c 200 "$MNT$MD"; echo
 grep "downloaded on demand" /out/mount.log | sed 's/^/  log: /'
 t=$(now); cat "$MNT$DOCX" > /dev/null; echo "second read of the docx (cache): $(elapsed $t) s"
 
+step "full-text index (ADR 028): the files read are indexed in the background"
+# Rounds every 15 s: wait until the three contents read above are indexed.
+for _ in $(seq 1 90); do
+  twake-sync $D rpc search.status > /out/index-status.json 2>/dev/null || true
+  python3 -c 'import json,sys; s=json.load(open("/out/index-status.json")).get("result",{}); sys.exit(not (s.get("counts",{}).get("indexed",0) >= 3 and s.get("queued",1) == 0))' 2>/dev/null && break
+  sleep 1
+done
+cat /out/index-status.json; echo
+python3 -c 'import json,sys; s=json.load(open("/out/index-status.json"))["result"]; sys.exit(s["counts"]["indexed"] < 3)' \
+  && pass "docx, pdf and md indexed" || fail "full-text index: contents not indexed"
+
 step "offline (ip link set eth0 down)"
 DEF4=$(ip route show default); DEF6=$(ip -6 route show default 2>/dev/null)
 echo "saved routes: v4='$DEF4' v6='$DEF6'"
 ip link set eth0 down
 curl -s -m 5 -o /dev/null "$INSTANCE_URL/" && fail "network still up" || pass "server unreachable"
+# Offline: found by words of their text (docx paragraph, md list item, pdf text layer), with a snippet.
+for q in "presents claire|$DOCX" "prioriser|$MD" "annuel|$PDF"; do
+  words=${q%%|*}; want=${q#*|}
+  twake-sync $D rpc search.query "{\"q\": \"$words\", \"type\": \"file\"}" > /out/index-q.json
+  python3 - "$want" <<'PY' && pass "offline content search finds $want" || fail "offline content search: $want not found by its text"
+import json, sys
+r = json.load(open("/out/index-q.json"))["result"]
+hit = [i for i in r["items"] if i["path"] == sys.argv[1]]
+print("  took %.1f ms; %s" % (r["took_ms"], [(i["name"], i["match"], "".join(p["text"] for p in i.get("snippet", []))[:80]) for i in r["items"]]))
+assert hit and hit[0]["match"] in ("content", "both") and any(p["hl"] for p in hit[0]["snippet"]), hit
+PY
+done
 t=$(now)
 n=$(find $MNT -mindepth 1 | wc -l)
 [ "$n" -eq "$(wc -l < /out/find.txt)" ] && pass "offline listing: $n entries in $(elapsed $t)s" || fail "offline listing: $n entries"

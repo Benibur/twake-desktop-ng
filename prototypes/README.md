@@ -7,5 +7,6 @@ dossier pour les relancer). Ne pas s'en servir comme point de départ : le code 
 | Dossier | Ce que c'était | Ce qu'il est devenu |
 |---|---|---|
 | [`onlyoffice-local/`](onlyoffice-local/NOTES.md) | Lot 3 (2026-12-13) : éditeurs ONLYOFFICE hors ligne dans Electron, sans Document Server (x2t natif puis WebAssembly, faux serveur), bascule en ligne / hors ligne | Repris et refait dans l'application : `app/src/office/` ([README-office](../app/README-office.md)), ADR 007, 016 et 026. Ses notes (§ 5 : licences, conditions d'ONLYOFFICE) restent la référence de l'étude |
+| [`index-engines/`](index-engines/src/main.rs) | Chantier index plein texte (2026-12-23) : comparatif tantivy / SQLite FTS5 (taille, vitesse, qualité en français ; `cargo run --release -- <sortie> <n> <dossiers du corpus>` dans `tdesk-rust:22.04`) | Choix de tantivy : ADR 028 ; code vivant dans `core/crates/twake-index` |
 
 Le cœur Rust (`core/`) est né comme prototype du lot 2 ; il est devenu le service `twake-sync` et n'a pas de copie ici.

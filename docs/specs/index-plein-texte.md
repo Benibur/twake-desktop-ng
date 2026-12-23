@@ -1,7 +1,13 @@
 # Spécification — Index local plein texte des fichiers présents sur le poste
 
-_Version 0.1 — 2026-12-17 — Statut : proposé (à valider par Ben avant le lancement du chantier). Chantier prévu dans
-une discussion dédiée._
+_Version 0.2 — 2026-12-23 — Statut : **en cours** (chantier `index-plein-texte`, décisions dans `points/index-plein-texte.md`). v0.1 du 2026-12-17 validée par Ben (P14-P18 « ok »)._
+
+**Changements de la v0.2** (mise en œuvre de l'étape 1, détails dans `core/README.md`, « Index plein texte ») :
+- moteur **tantivy** confirmé par le comparatif (ADR 028) ;
+- pas de file `index_queue` dans la base du service : l'indexeur **compare** à chaque passage les contenus présents (cache, envois en attente) à son propre état (`<data-dir>/index/state.db`, clé = md5), ce qui couvre F1-F3 sans crochet dans le moteur de synchro et reprend après un redémarrage ;
+- l'extracteur est le binaire du service lui-même (`twake-sync extract`), pas un binaire à part ; le texte brut est lu dans l'indexeur (simple décodage), les autres formats dans le processus fils ;
+- texte gardé dans l'index pour les extraits (question Q1 du chantier) : 16 % du texte sur le jeu `large` ;
+- les résultats « dans le contenu » s'affichent dans le **lanceur** (question Q2), pas dans un champ de la fenêtre principale.
 
 ## 1. But
 

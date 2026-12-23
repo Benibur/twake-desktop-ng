@@ -3,10 +3,12 @@
 // applications (installed list, apps.json), commands of Twake Desktop NG. Prefixes: `/` browse folders (Tab enters,
 // ⌫ goes up), `>` applications and commands; `#` `@` `?` are announced for later. Best result + grey completion
 // (Tab), preview on the right with the actions and their shortcuts. Logic in src/shared/launcher.ts.
+// Content (ADR 028): search.query in parallel; files found by their text only go to « Dans le contenu », with the
+// highlighted snippet (also shown for a name match whose text matches).
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon, Folder, FolderOpen, Gear, Magnifier, Offline, Drive, LinkOut, Openapp, FileNew, History, Laptop, Globe, WarningCircle, Sync } from '@linagora/twake-icons';
 import type { AppsList, LauncherRun, TwakeApp, UiState } from '../../shared/ipc';
-import type { SearchHit } from '../../service/contract';
+import type { SearchHit, SnippetPart } from '../../service/contract';
 import {
   browseQuery, commands, completion, emptyHistory, highlight, newDocumentName, parseQuery, rank, recentEntries, relevance,
   stateView, unreachable,
@@ -44,6 +46,11 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   return <>{out}</>;
 }
 
+/** Fragment of a file's text, matched words highlighted (`search.query`). */
+function Snippet({ parts }: { parts: SnippetPart[] }) {
+  return <span className="snip" data-testid="launcher-snippet">{parts.map((p, i) => p.hl ? <b className="m" key={i}>{p.text}</b> : <React.Fragment key={i}>{p.text}</React.Fragment>)}</span>;
+}
+
 const Kbd = ({ k }: { k: string }) => <span className="kbd">{k}</span>;
 const Keys = ({ keys }: { keys: string[] }) => <span className="keys">{keys.map((k, i) => <Kbd key={i} k={k} />)}</span>;
 
@@ -70,6 +77,7 @@ export function Launcher({ state }: { state: UiState }) {
   const [raw, setRaw] = useState('');
   const [sel, setSel] = useState(0);
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [contentHits, setContentHits] = useState<SearchHit[]>([]);
   const [total, setTotal] = useState(0);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [history, setHistory] = useState<UsageHistory>(emptyHistory());
@@ -118,11 +126,17 @@ export function Launcher({ state }: { state: UiState }) {
   useEffect(() => {
     const id = ++seq.current;
     setSearchError(null);
-    if (!state.connected) { setHits([]); setTotal(0); return; }
+    if (!state.connected) { setHits([]); setTotal(0); setContentHits([]); return; }
     let params: { q: string; limit: number; dir?: string } | null = null;
     if (q.mode === 'browse') params = { q: q.text, dir: q.dir, limit: 300 };
     else if (q.mode === 'all' && q.text.trim()) params = { q: q.text, limit: 40 };
-    if (!params) { setHits([]); setTotal(0); return; }
+    if (!params) { setHits([]); setTotal(0); setContentHits([]); return; }
+    // Content: from two characters on, files only; a service without the index (-32601) just gives none.
+    if (q.mode === 'all' && q.text.trim().length >= 2) {
+      twake().rpc('search.query', { q: q.text, limit: 20, type: 'file' }).then(r => {
+        if (id === seq.current) setContentHits(r.items.filter(i => i.match && i.match !== 'name'));
+      }, () => { if (id === seq.current) setContentHits([]); });
+    } else setContentHits([]);
     const t0 = performance.now();
     twake().rpc('search.names', params).then(r => {
       if (id !== seq.current) return;
@@ -184,7 +198,10 @@ export function Launcher({ state }: { state: UiState }) {
       const as = rank(appItems(''), history, '').filter(i => !recentKeys.has(i.key)).slice(0, 4);
       if (as.length) groups.push({ title: 'Applications', items: as });
     } else {
-      const ranked = rank<Exclude<Item, CreateItem>>([...hits.map(toEntry), ...appItems(q.text), ...cmdItems(q.text)], history, q.text);
+      // A name match whose text matches too shows its snippet.
+      const snippets = new Map(contentHits.map(h => [h.id, h.snippet]));
+      const named = hits.map(h => (snippets.get(h.id) ? { ...h, snippet: snippets.get(h.id) } : h));
+      const ranked = rank<Exclude<Item, CreateItem>>([...named.map(toEntry), ...appItems(q.text), ...cmdItems(q.text)], history, q.text);
       if (ranked.length) {
         groups.push({ title: 'Meilleur résultat', items: [ranked[0]] });
         const rest = ranked.slice(1);
@@ -195,9 +212,12 @@ export function Launcher({ state }: { state: UiState }) {
           if (its.length) groups.push({ title: KIND_GROUP[k], count, items: its });
         }
       }
+      const byName = new Set(hits.map(h => h.id));
+      const inText = contentHits.filter(h => h.match === 'content' && !byName.has(h.id)).slice(0, 8).map(toEntry);
+      if (inText.length) groups.push({ title: 'Dans le contenu', items: inText });
     }
     return { groups, flat: groups.flatMap(g => g.items) };
-  }, [q.mode, q.text, q.segments.join('/'), hits, total, history, apps, cmdList, recentFiles, pendingCreate, appItems, cmdItems, raw]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q.mode, q.text, q.segments.join('/'), hits, contentHits, total, history, apps, cmdList, recentFiles, pendingCreate, appItems, cmdItems, raw]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const selIndex = Math.min(sel, Math.max(0, flat.length - 1));
   const current: Item | undefined = flat[selIndex];
@@ -397,7 +417,8 @@ function Row({ it, sel, query, offline, browse, onHover, onClick }: { it: Item; 
   return (
     <div className={`it${sel ? ' sel' : ''}${dim ? ' dim' : ''}`} onMouseMove={onHover} onClick={onClick} data-testid="launcher-item" data-key={it.key} data-kind={it.kind}>
       <ItemIcon it={it} />
-      <div className="t"><div className="nm"><Highlighted text={title} query={it.kind === 'create' ? '' : query} /></div><div className="sub">{sub}</div></div>
+      <div className="t"><div className="nm"><Highlighted text={title} query={it.kind === 'create' ? '' : query} /></div><div className="sub">{sub}</div>
+        {(it.kind === 'file' && !browse && it.hit.snippet?.length) ? <div className="sub snipline"><Snippet parts={it.hit.snippet} /></div> : null}</div>
       {right && <span className="r">{right}</span>}
     </div>
   );
@@ -432,6 +453,7 @@ function Preview({ it, offline, fm, createDir, q, actions }: { it: Item; offline
             : known && <><span>Taille</span><span className="v">{formatBytes(h.size)}</span></>}
           {h.mtime ? <><span>Modifié</span><span className="v">{formatRelative(h.mtime)}</span></> : null}
         </div>
+        {h.snippet?.length ? <div className="card3 small snipcard"><span className="muted">Dans le texte</span><Snippet parts={h.snippet} /></div> : null}
         {known && (
           <button className="card3 pinrow" onMouseDown={e => e.preventDefault()} onClick={actions.pin} data-testid="launcher-pin">
             <span className="grow"><b>Toujours disponible hors ligne</b><span className="small muted">{h.pinned ? 'Gardé sur cet ordinateur' : it.kind === 'folder' ? 'Télécharger tout le dossier' : 'Télécharger et garder ce fichier'}</span></span>

@@ -98,3 +98,8 @@ html.launcher-page, html.launcher-page body, html.launcher-page #root { backgrou
 .sc-keys { display: inline-flex; gap: 4px; }
 .sc-keys .kbd { font-size: 12.5px; padding: 3px 8px; border-radius: 6px; background: #eef1f5; color: #3a4150; font-weight: 600; border: 1px solid #dde2ea; }
 .sc-capture { min-width: 180px; padding: 6px 10px; border: 2px dashed var(--brand); border-radius: 8px; color: var(--brand); text-align: center; outline: none; }
+
+/* Content matches (search.query, ADR 028): highlighted fragment of the text. */
+.launcher .it .snipline { display: block; color: var(--muted); }
+.launcher .snip .m, .launcher .snipcard .m { color: var(--text); font-weight: 600; background: var(--hl-bg, rgba(255, 214, 0, .28)); border-radius: 2px; }
+.launcher .snipcard { display: flex; flex-direction: column; gap: 4px; line-height: 1.45; }

@@ -127,6 +127,14 @@ async function mockPart() {
     await type(lp, 'ETE');
     its = await items(lp);
     check('Accents et casse ignorés : « ETE » trouve « Été 2026 — notes.md »', its[0]?.text === 'Été 2026 — notes.md', its.map(i => i.text).join(' | '));
+    // Full-text index (ADR 028): files found by their text, with the highlighted snippet.
+    await type(lp, 'comite pilotage');
+    its = await items(lp);
+    const groupsTxt = await lp.$$eval('.launcher .grp, .launcher [data-testid=launcher-group]', els => els.map(e => e.textContent));
+    const inText = its.find(i => i.text === 'Plan de lancement.docx');
+    const hl = await lp.$$eval('[data-testid=launcher-snippet] .m', els => els.map(e => e.textContent));
+    check('Recherche dans le contenu : « comite pilotage » trouve « Plan de lancement.docx » par son texte, mots surlignés', !!inText && hl.includes('comité') && hl.includes('pilotage'), `${its.map(i => i.text).join(' | ')} — surlignés : ${hl.join(', ')} — groupes : ${groupsTxt.join(' | ')}`);
+    await shot(lp, '13-lanceur-2b-contenu.png');
     await type(lp, 'bud');
     await lp.keyboard.press('Tab');
     await sleep(250);
