@@ -14,6 +14,10 @@ _Fichier de décisions entre Ben et la session du chantier « coffre-chiffre » 
 - 2026-12-23 : étude d'architecture et de sécurité v0.2, `docs/specs/coffre-chiffre-etude.md`. Sources : code du service et de l'application, code et documentation de cozy-stack (Bitwarden, drives partagés, fichiers, versions, corbeille), publications 2022-2026 sur les attaques des stockages chiffrés et des gestionnaires de mots de passe, modèles de Bitwarden, Proton, Cryptomator, 1Password, Tresorit, Apple. La v0.1 a été relue par deux relecteurs indépendants (cryptographie offensive, ergonomie de la sécurité) ; leurs constats sont intégrés.
 - Aucun code. Non vérifié : comportements de cozy-stack déduits du code mais pas essayés (vignettes laissées après un écrasement, restauration depuis la corbeille), prise en charge du post-quantique par la crate Rust `age`, déverrouillage Windows Hello depuis notre service.
 
+- Notes de recherche détaillées (références fichier:ligne dans notre code et dans cozy-stack, sources externes, constats des deux relectures) : `docs/analyses/coffre-chiffre-notes-de-recherche.md`.
+- PR brouillon : https://github.com/Benibur/twake-desktop-ng/pull/6 (chiffrement : attend la relecture de Ben, jamais fusionnée par la session).
+- **Reprise (prochaine session)** : lire `CLAUDE.md`, `docs/organisation.md`, ce fichier, l'étude, les notes de recherche ; intégrer les réponses de Ben (Q1 à Q17) dans l'étude (v0.3) ; écrire les ADR correspondants (numéro suivant après `main` et les PR ouvertes : 028 et suivants, voir `gh pr list`) : modèle de menace, trousseau Twake, format du dossier chiffré ; ensuite seulement, étape 2 de l'étude (crate `twake-e2e`, vecteurs de test). Lancer d'abord `pnpm install --frozen-lockfile` dans le worktree (pas encore fait : rien que de la documentation jusqu'ici).
+
 ## 3. Questions pour Ben
 
 _Chaque question renvoie à la section de l'étude qui l'explique. « ok » valide la recommandation._
