@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Icon, Folder, FolderOpen, Gear, Magnifier, Offline, Drive, LinkOut, Openapp, FileNew, History, Laptop, Globe, WarningCircle, Sync } from '@linagora/twake-icons';
 import type { AppsList, LauncherRun, TwakeApp, UiState } from '../../shared/ipc';
 import type { SearchHit, SnippetPart } from '../../service/contract';
+import { mergeContentHits } from '../../shared/remote-search';
 import {
   browseQuery, commands, completion, emptyHistory, highlight, newDocumentName, parseQuery, rank, recentEntries, relevance,
   stateView, unreachable,
@@ -78,6 +79,8 @@ export function Launcher({ state }: { state: UiState }) {
   const [sel, setSel] = useState(0);
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [contentHits, setContentHits] = useState<SearchHit[]>([]);
+  /** Files the platform finds by their text (online, ADR 028 F6), added after the local ones. */
+  const [remoteHits, setRemoteHits] = useState<SearchHit[]>([]);
   const [total, setTotal] = useState(0);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [history, setHistory] = useState<UsageHistory>(emptyHistory());
@@ -137,6 +140,21 @@ export function Launcher({ state }: { state: UiState }) {
         if (id === seq.current) setContentHits(r.items.filter(i => i.match && i.match !== 'name'));
       }, () => { if (id === seq.current) setContentHits([]); });
     } else setContentHits([]);
+    // The platform's search, online only, once the typing pauses (one request per pause, not per key).
+    setRemoteHits([]);
+    let remoteTimer: ReturnType<typeof setTimeout> | undefined;
+    if (q.mode === 'all' && q.text.trim().length >= 3 && !offline) {
+      const text = q.text;
+      remoteTimer = setTimeout(() => {
+        void twake().launcher.remoteSearch(text).then(async r => {
+          if (id !== seq.current || !r) return;
+          // An item the service knows keeps its local view (state, path); the platform adds the snippet.
+          const hs = await Promise.all(r.filter(h => h.match === 'content').map(h => twake().rpc('item.info', { id: h.id }).then(
+            it => ({ ...h, path: it.path, state: it.state ?? h.state, pinned: it.state === 'pinned', available: !!it.state && it.state !== 'online', size: it.size }), () => h)));
+          if (id === seq.current) setRemoteHits(hs);
+        }, () => {});
+      }, 350);
+    }
     const t0 = performance.now();
     twake().rpc('search.names', params).then(r => {
       if (id !== seq.current) return;
@@ -147,6 +165,7 @@ export function Launcher({ state }: { state: UiState }) {
       setSearchError(e.code === -32601 ? 'Recherche indisponible : service de synchronisation à mettre à jour.'
         : e.code === -32004 && q.mode === 'browse' ? `Dossier introuvable : ${q.dir}` : `Recherche impossible : ${e.message}`);
     });
+    return () => clearTimeout(remoteTimer);
   }, [raw, state.connected]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Opening state: recently modified files when the history is empty.
@@ -213,11 +232,11 @@ export function Launcher({ state }: { state: UiState }) {
         }
       }
       const byName = new Set(hits.map(h => h.id));
-      const inText = contentHits.filter(h => h.match === 'content' && !byName.has(h.id)).slice(0, 8).map(toEntry);
+      const inText = mergeContentHits(contentHits.filter(h => h.match === 'content' && !byName.has(h.id)), remoteHits, byName, 8).map(toEntry);
       if (inText.length) groups.push({ title: 'Dans le contenu', items: inText });
     }
     return { groups, flat: groups.flatMap(g => g.items) };
-  }, [q.mode, q.text, q.segments.join('/'), hits, contentHits, total, history, apps, cmdList, recentFiles, pendingCreate, appItems, cmdItems, raw]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [q.mode, q.text, q.segments.join('/'), hits, contentHits, remoteHits, total, history, apps, cmdList, recentFiles, pendingCreate, appItems, cmdItems, raw]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const selIndex = Math.min(sel, Math.max(0, flat.length - 1));
   const current: Item | undefined = flat[selIndex];
@@ -453,7 +472,7 @@ function Preview({ it, offline, fm, createDir, q, actions }: { it: Item; offline
             : known && <><span>Taille</span><span className="v">{formatBytes(h.size)}</span></>}
           {h.mtime ? <><span>Modifié</span><span className="v">{formatRelative(h.mtime)}</span></> : null}
         </div>
-        {h.snippet?.length ? <div className="card3 small snipcard"><span className="muted">Dans le texte</span><Snippet parts={h.snippet} /></div> : null}
+        {h.snippet?.length ? <div className="card3 small snipcard"><span className="muted">{h.remote ? 'Dans le texte (recherche de votre espace Twake)' : 'Dans le texte'}</span><Snippet parts={h.snippet} /></div> : null}
         {known && (
           <button className="card3 pinrow" onMouseDown={e => e.preventDefault()} onClick={actions.pin} data-testid="launcher-pin">
             <span className="grow"><b>Toujours disponible hors ligne</b><span className="small muted">{h.pinned ? 'Gardé sur cet ordinateur' : it.kind === 'folder' ? 'Télécharger tout le dossier' : 'Télécharger et garder ce fichier'}</span></span>

@@ -7,9 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DocsIndex, ResponseCache, scrubAppToken } from '../../src/apps/cache';
 import { Readable } from 'node:stream';
 import zlib from 'node:zlib';
-import { bufferSource, DriveOffline, fileSource, isWrite, mountFiles, parseRange, resourceOf, ROOT_ID, statusOfFsError, validName, viewOfQuery,
-  WRITE_REFUSED } from '../../src/apps/drive-offline';
-import type { Notice, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, SharingResource } from '../../src/apps/drive-offline';
+import { bufferSource, DriveOffline, fileSource, highlightOf, isWrite, mountFiles, parseRange, resourceOf, ROOT_ID, searchCursorOffset, statusOfFsError, validName,
+  viewOfQuery, withFlags, WRITE_REFUSED } from '../../src/apps/drive-offline';
+import type { Notice, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, ServiceSearchHit, SharingResource } from '../../src/apps/drive-offline';
 import { appFilesOf, contentTypeOf, isAppAsset, readTar } from '../../src/apps/prefetch';
 import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, spaceHosts } from '../../src/apps/hosts';
 import { matchSelector, runQuery, selectorDirId, UnsupportedQuery } from '../../src/apps/mango';
@@ -105,8 +105,18 @@ describe('Drive offline answers', () => {
   const sh = (id: string, attrs: Record<string, unknown>): SharingResource => ({ type: 'io.cozy.sharings', id, meta: { rev: '1-' + id },
     links: { self: `/sharings/${id}` }, attributes: { description: `Partage ${id}`, active: true, rules: [{ doctype: 'io.cozy.files', values: [`dir-${id}`] }], ...attrs } });
   let kept: SharingResource[] | null;
+  // What search.query gives (best first); null: no index (twake-vfs for now).
+  let found: ServiceSearchHit[] | null;
+  let searches: { q: string; limit: number }[];
 
   beforeEach(() => {
+    searches = [];
+    found = [
+      { ...items[2], match: 'content', snippet: [{ text: '… le rapport annuel des ', hl: false }, { text: 'ventes', hl: true }, { text: ' 日本 et des ', hl: false }, { text: 'achats', hl: true }] },
+      { ...items[1], match: 'name' },
+      { ...items[4], match: 'name' },
+      { ...items[5], match: 'name' },
+    ];
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apps-test-'));
     queries = []; thumbs = [];
     kept = [sh('0123456789abcdef01', { owner: true }), sh('0123456789abcdef02', { owner: false, members: [{ status: 'owner', public_name: 'Alice' }, { status: 'ready', read_only: true }] }),
@@ -122,12 +132,62 @@ describe('Drive offline answers', () => {
         query: async q => { queries.push(q); return views[q.view].filter(i => !q.ref_type || i.referenced_by?.some(r => r.type === q.ref_type)).slice(q.offset ?? 0, (q.offset ?? 0) + (q.limit ?? 50)); },
         sharings: async f => kept && kept.filter(x => f === 'all' || (x.attributes.drive && x.attributes.active)),
         sharing: async id => kept?.find(x => x.id === id) ?? null,
+        search: async (q, limit) => { searches.push({ q, limit }); return found && found.slice(0, limit); },
       },
       thumbnail: async (p, width) => { thumbs.push(`${p}@${width}`); return Buffer.from('JPEG'); },
       notice: n => notices.push(n), log: () => {},
     });
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('answers /files/search from the index of this device, in the platform\'s shape, page by page', async () => {
+    expect(isWrite('POST', '/files/search')).toBe(false);
+    const r = await drive.respond(req('POST', '/files/search?page%5Blimit%5D=2', JSON.stringify({ q: 'ventes' })));
+    expect(r.status).toBe(200);
+    const b = json(r.body);
+    // Local-only folders are left out; a match in the text has its snippet, ranges in UTF-16 code units.
+    expect(b.data.map((d: { id: string }) => d.id)).toEqual(['f1', 'd1']);
+    expect(b.data[0].attributes).toMatchObject({ name: 'Rapport.pdf', path: '/Documents/Rapport.pdf', dir_id: 'd1', mime: 'application/pdf' });
+    const h = b.data[0].meta.highlights[0];
+    expect(h.field).toBe('content');
+    expect(h.ranges.map(([a, n]: [number, number]) => h.text.slice(a, a + n))).toEqual(['ventes', 'achats']);
+    expect(b.data[1].meta.highlights).toBeUndefined();
+    expect(b.meta.count).toBe(2);
+    expect(searches[0]).toEqual({ q: 'ventes', limit: 11 });
+    // Next page through links.next (same q).
+    const next = new URL(b.links.next, 'https://alice.twake.app');
+    expect(next.pathname).toBe('/files/search');
+    const b2 = json((await drive.respond(req('POST', next.pathname + next.search, JSON.stringify({ q: 'ventes' })))).body);
+    expect(b2.data.map((d: { id: string }) => d.id)).toEqual(['p1']);
+    expect(b2.links.next).toBeUndefined();
+  });
+
+  it('refuses a bad /files/search, and answers 503 without an index (Drive then searches its own way)', async () => {
+    expect((await drive.respond(req('POST', '/files/search', JSON.stringify({ q: '' })))).status).toBe(400);
+    expect((await drive.respond(req('POST', '/files/search', JSON.stringify({ q: 'x'.repeat(257) })))).status).toBe(400);
+    expect((await drive.respond(req('POST', '/files/search?page%5Blimit%5D=0', JSON.stringify({ q: 'a' })))).status).toBe(400);
+    expect((await drive.respond(req('POST', '/files/search?page%5Bcursor%5D=zz', JSON.stringify({ q: 'a' })))).status).toBe(400);
+    expect(searchCursorOffset('zz')).toBeNull();
+    found = null;
+    expect((await drive.respond(req('POST', '/files/search', JSON.stringify({ q: 'ventes' })))).status).toBe(503);
+  });
+
+  it('sets the search flag in the Drive page served offline', async () => {
+    const data = { token: 'offline', domain: 'alice.twake.app', flags: { 'drive.office.enabled': true }, app: { slug: 'drive' } };
+    const attr = JSON.stringify(data).replace(/"/g, '&#34;').replace(/\+/g, '&#43;');
+    const page = `<html><body><div role="application" data-cozy="${attr}"></div></body></html>`;
+    cache.put('GET', 'https://alice-drive.twake.app/', '', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }, Buffer.from(page));
+    const r = await drive.respond(req('GET', '/folder/d1', '', 'alice-drive.twake.app'));
+    const html = String(await bodyOf(r));
+    const m = /data-cozy="([^"]*)"/.exec(html)!;
+    const d = JSON.parse(m[1].replace(/&#(\d+);/g, (_x, n) => String.fromCharCode(Number(n))));
+    expect(d.flags).toEqual({ 'drive.office.enabled': true, 'cozy.search.stack.enabled': true });
+    expect(d.domain).toBe('alice.twake.app');
+    // Other pages, and a page without the attribute, are left as they are.
+    expect(withFlags('<html></html>', { a: true })).toBe('<html></html>');
+    expect(withFlags('<div data-cozy="{{.CozyData}}">', { a: true })).toBe('<div data-cozy="{{.CozyData}}">');
+    expect(highlightOf([{ text: 'é', hl: false }, { text: '日本', hl: true }])).toEqual({ field: 'content', text: 'é日本', ranges: [[1, 2]] });
+  });
 
   it('lists a folder from the service through /files/_find (Mango), without local-only folders', async () => {
     const body = JSON.stringify({ selector: { dir_id: ROOT_ID, type: 'directory', name: { $gt: null }, _id: { $nin: ['io.cozy.files.trash-dir'] } }, sort: [{ name: 'asc' }], limit: 100 });

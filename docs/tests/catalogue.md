@@ -224,7 +224,9 @@ priorité).
 ### Recherche : index plein texte (ADR 028)
 - Couvert : `rust-unit` (ci-dessus) ; `service.test.ts` (contrat `search.query` sur le service simulé) ; `bin/e2e launcher` (section « Dans le contenu », mots surlignés, capture `13-lanceur-2b-contenu.png`) ; mesures `bench_large_tree`.
 - Couvert aussi : groupe `core` « read » (alice) : docx, PDF et Markdown lus à la demande, indexés, retrouvés hors ligne par `search.query` avec extrait.
-- Manques : fichiers réels (PDF et Office produits par des logiciels, pas seulement fabriqués par les tests) ; noms et textes NFD venus de macOS ; mémoire de l'indexeur sur une longue durée ; fenêtre Drive hors ligne (étape 2) ; Windows (étape 2) ; isolement réseau du processus fils (Q4).
+- Fusion avec la recherche du serveur dans le lanceur (F6) : `remote-search.test.ts` (lecture de la réponse de `POST /files/search`, plages UTF-16, fusion sans doublon) ; `bin/e2e launcher` (mock) : réponse du serveur lue dans un fichier (`TDESK_TEST_REMOTE_SEARCH`), le fichier trouvé par le serveur s'ajoute après ceux de l'ordinateur (capture `13-lanceur-2b-contenu.png`) ; service réel : la pile répond 503, rien n'est ajouté.
+- Fenêtre Drive hors ligne (étape 2) : `apps.test.ts` (`POST /files/search` au format de la plateforme, pages, plages UTF-16, refus, 503 sans index, drapeau ajouté à la page) ; `bin/e2e apps` scénario `offline` : recherche tapée dans le champ de Drive, mots du texte d'un docx, résultat affiché en 0,4 s (capture `12-apps-21-recherche-hors-ligne.png`).
+- Manques : fichiers réels (PDF et Office produits par des logiciels, pas seulement fabriqués par les tests) ; noms et textes NFD venus de macOS ; mémoire de l'indexeur sur une longue durée ; fusion avec une **vraie** recherche du serveur (pas d'OpenSearch sur la pile de test, Q6 ; essayée avec une réponse enregistrée) ; Windows (étape 2) ; isolement réseau du processus fils (Q4).
 
 ### Office : un seul envoyeur, bascules
 - Couvert : ADR 016 de bout en bout (`e2e-office` : online, offline, switch, div, lock, crash), `core-editlock`,
