@@ -46,11 +46,11 @@ _Fichier de décisions entre Ben et la session du chantier « index-plein-texte 
 
 - **Q6** — Fusion avec la recherche du serveur (exigence F6 : en ligne, ajouter les fichiers trouvés par le serveur dans leur texte alors que leur contenu n'est pas sur l'ordinateur). C'est codé dans le lanceur et essayé avec une réponse du serveur enregistrée (capture `app/screenshots/13-lanceur-2b-contenu.png` : le second résultat vient du serveur, « En ligne seulement »). La recherche du serveur (OpenSearch) n'est pas installée sur la pile de test, je ne peux donc pas l'essayer pour de vrai.
   - *Recommandation* : la fusion se fait dans le **lanceur** (l'application interroge la recherche du serveur quand elle est en ligne et ajoute à « Dans le contenu » les fichiers qu'il ne connaît que par le serveur, marqués « sur le serveur ») ; la fenêtre Drive en ligne reste telle quelle (elle interroge déjà le serveur elle-même). Pour tester : ajouter un conteneur OpenSearch à la pile de test et activer la recherche sur les espaces de test de ce chantier ; cela demande de **redémarrer cozy-stack** (quelques dizaines de secondes de coupure pour les autres chantiers), je le ferais à un moment où aucun test lourd ne tourne (verrou `/tmp/tdesk-e2e.lock` libre). « non » : on en reste à l'essai avec une réponse enregistrée.
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 - **Q7** — Pour information, et à valider : hors ligne, Twake Desktop NG modifie la page de Drive pour activer sa recherche par le serveur (drapeau `cozy.search.stack.enabled`), sans quoi Drive ne demande jamais la recherche que l'index de l'ordinateur sait servir. En ligne, rien n'est modifié. Limite : Drive 1.114 n'affiche pas les extraits du texte (le format du serveur les prévoit, Drive les ignore), on voit donc le fichier trouvé sans la phrase qui correspond ; le lanceur, lui, les montre.
   - *Recommandation* : ok tel quel ; signaler à l'équipe Drive que les extraits (`meta.highlights`) ne sont pas affichés.
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok, peut on leur faire une PR pour corriger ça ?
 
 - **Q8** — Windows : une modification faite sur l'ordinateur n'est indexée qu'une fois envoyée au serveur (le service Windows ne connaît l'empreinte du nouveau contenu qu'à ce moment). En ligne, c'est quelques secondes ; hors ligne, la nouvelle version n'est cherchable qu'au retour du réseau (l'ancienne reste trouvable). Sous Linux, la version en attente d'envoi est indexée tout de suite.
   - *Recommandation* : accepter pour cette étape ; à refaire si tu juges le cas hors ligne important (le service calculerait l'empreinte du fichier modifié lui-même, ce qui demande de relire le fichier à chaque modification).
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
