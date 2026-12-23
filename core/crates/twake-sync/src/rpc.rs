@@ -67,8 +67,8 @@ pub fn serve(path: &Path, shared: Arc<Shared>) -> std::io::Result<()> {
 }
 
 pub(crate) struct RpcError {
-    code: i64,
-    message: String,
+    pub(crate) code: i64,
+    pub(crate) message: String,
 }
 
 pub(crate) fn err(code: i64, message: impl Into<String>) -> RpcError {

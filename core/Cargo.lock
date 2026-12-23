@@ -3176,6 +3176,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "twake-core",
+ "twake-index",
  "windows",
  "windows-collections",
  "windows-core",

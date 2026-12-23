@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use twake_core::model::ChangesPage;
 use twake_core::store::{CacheEntry, Store};
-use twake_index::indexer::{Config, Handle};
+use twake_index::indexer::{Config, Contents, Handle};
 use twake_index::sandbox::Sandbox;
 use twake_index::search::{Filters, search};
 
@@ -51,12 +51,20 @@ fn put(store: &Store, cache: &Path, id: &str, md5: &str, content: &[u8]) {
 }
 
 fn spawn(data: &Path) -> Handle {
+    spawn_with(
+        data,
+        std::sync::Arc::new(twake_index::indexer::CacheContents),
+    )
+}
+
+fn spawn_with(data: &Path, contents: std::sync::Arc<dyn Contents>) -> Handle {
     let mut sandbox = Sandbox::current_exe().unwrap();
     sandbox.program = PathBuf::from(env!("CARGO_BIN_EXE_twake-sync"));
     twake_index::indexer::spawn(Config {
         db_path: data.join("twake.db"),
         paths: twake_index::Paths::of(data),
         sandbox,
+        contents,
         round: Duration::from_millis(100),
         reindex_delay: 0.0,
     })
@@ -489,4 +497,82 @@ fn bench_large_tree() {
     );
     h.stop();
     let _ = std::fs::remove_dir_all(&data);
+}
+
+/// The cache's contents, readable only when `here` says so (a Windows placeholder not
+/// downloaded yet).
+struct Placeholders {
+    here: std::sync::atomic::AtomicBool,
+    checks: std::sync::atomic::AtomicUsize,
+}
+
+impl Contents for Placeholders {
+    fn candidates(
+        &self,
+        store: &Store,
+    ) -> twake_index::Result<Vec<twake_core::fulltext::LocalContent>> {
+        Ok(store.local_contents()?)
+    }
+    fn present(&self, _lc: &twake_core::fulltext::LocalContent) -> bool {
+        self.checks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.here.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn a_content_not_downloaded_is_skipped_then_indexed_once_it_is() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let data = tmp("absent");
+    let cache = data.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let mut store = Store::open(&data.join("twake.db")).unwrap();
+    apply(
+        &mut store,
+        &[
+            format!(
+                r#"{{"id":"{ROOT}","seq":"1-a","doc":{{"_id":"{ROOT}","_rev":"1-r","type":"directory","path":"/"}}}}"#
+            ),
+            file("a1", "1-a", ROOT, "fantome.txt", 2, "m-a1", false),
+        ],
+    );
+    put(
+        &store,
+        &cache,
+        "a1",
+        "m-a1",
+        b"Le contenu du fichier fantome.",
+    );
+    let ph = std::sync::Arc::new(Placeholders {
+        here: false.into(),
+        checks: 0.into(),
+    });
+    let h = spawn_with(&data, ph.clone());
+    settle(&h, "first rounds", |h| {
+        h.status.lock().unwrap().last_round_at.is_some()
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    // Absent: nothing indexed, nothing recorded, checked once (not at every round).
+    assert!(found(&store, &h, "contenu").is_empty());
+    let c = h.counts().unwrap();
+    assert_eq!(
+        c.indexed + c.empty + c.too_big + c.failed,
+        0,
+        "nothing recorded"
+    );
+    assert_eq!(ph.checks.load(SeqCst), 1, "checked again before the delay");
+    // Downloaded: indexed after `recheck_absent` (a hydration), not before.
+    ph.here.store(true, SeqCst);
+    h.wake();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(found(&store, &h, "contenu").is_empty());
+    h.recheck_absent();
+    settle(&h, "indexed once downloaded", |h| {
+        h.status.lock().unwrap().documents == 1
+    });
+    assert_eq!(
+        found(&store, &h, "contenu"),
+        vec![("fantome.txt".into(), true)]
+    );
+    h.stop();
 }

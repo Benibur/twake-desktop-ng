@@ -261,7 +261,10 @@ pub struct Extracted {
 /// Reads at most `max` bytes of `path` (`Err` if the file is larger).
 pub fn read_bounded(path: &std::path::Path, max: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let f = std::fs::File::open(path).map_err(|e| format!("open: {e}"))?;
+    let f = open_read(path).map_err(|e| format!("open: {e}"))?;
+    if !f.metadata().map_err(|e| format!("stat: {e}"))?.is_file() {
+        return Err("not a regular file".into());
+    }
     let mut buf = Vec::new();
     f.take(max + 1)
         .read_to_end(&mut buf)
@@ -270,6 +273,26 @@ pub fn read_bounded(path: &std::path::Path, max: u64) -> Result<Vec<u8>, String>
         return Err(format!("larger than {max} bytes"));
     }
     Ok(buf)
+}
+
+/// Opens a file to read its content. Never blocks (Unix: a named pipe or a terminal is opened
+/// non-blocking, refused by the callers since it is not a regular file) and never downloads
+/// (Windows: a placeholder of a sync root is not hydrated, its read fails instead).
+pub(crate) fn open_read(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_NO_RECALL: u32 = 0x0010_0000;
+        o.custom_flags(FILE_FLAG_OPEN_NO_RECALL);
+    }
+    o.open(path)
 }
 
 /// Text of the file at `path`, in `format` (in-process: used for plain text only, the other
