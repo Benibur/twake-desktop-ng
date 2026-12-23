@@ -1,9 +1,10 @@
-// Shared UI pieces (status header, banners, activity rows, file badges), built on cozy-ui.
+// Shared UI pieces (status header, banners, activity rows), built on cozy-ui.
 import React, { useId } from 'react';
-import { Icon, Check, CheckCircle, Cloud, CloudSync, Download, Offline, Online, Warning, WarningCircle, Clock, Info, Pin, Uncloud, Sync, Folder } from '@linagora/twake-icons';
+import { Icon, Check, CheckCircle, Cloud, CloudSync, Download, Offline, Online, Warning, WarningCircle, Clock, Info, Pin, Uncloud, Sync } from '@linagora/twake-icons';
 import Button from 'cozy-ui/transpiled/react/Buttons';
 import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import type { Banner, FileKind, Row, RowIcon, StatusView, ViewKind } from '../shared/present';
+import { FileIcon } from './fileIcon';
 import { BADGE_COLORS, MARK_GRADIENTS, MARK_SHAPES, MARK_SQUARE, MARK_VIEWBOX } from '../shared/twakeMark';
 
 const PauseGlyph = (p: React.SVGProps<SVGSVGElement>) => <svg viewBox="0 0 16 16" {...p}><rect x="3" y="2" width="3.5" height="12" rx="1" fill="currentColor" /><rect x="9.5" y="2" width="3.5" height="12" rx="1" fill="currentColor" /></svg>;
@@ -54,11 +55,10 @@ export function StateIcon({ icon }: { icon: RowIcon }) {
   return <span className={`st ${d.cls}`}><Icon icon={d.icon} size={16} /></span>;
 }
 
-const FILE_LABEL: Record<FileKind, string> = { docx: 'W', xlsx: 'X', pptx: 'P', pdf: 'PDF', img: 'IMG', md: 'MD', file: '', folder: '', event: '' };
-export function FileBadge({ kind }: { kind: FileKind }) {
-  if (kind === 'folder') return <span className="fi folder"><Icon icon={Folder} size={18} /></span>;
+/** Icon of a list row: the Twake Drive file-type icon (fileIcon.tsx), or the Twake mark for app events (pause…). */
+export function EntryIcon({ kind, name, mime }: { kind: FileKind; name: string; mime?: string | null }) {
   if (kind === 'event') return <span className="fi event"><Logo size={22} /></span>;
-  return <span className={`fi ${kind}`}>{FILE_LABEL[kind]}</span>;
+  return <FileIcon name={name} folder={kind === 'folder'} mime={mime} />;
 }
 
 export function StatusHeader({ view, right }: { view: StatusView; right?: React.ReactNode }) {
@@ -91,7 +91,7 @@ export function BannerBox({ banner, onAction }: { banner?: Banner; onAction: (id
 export function RowItem({ row, onClick }: { row: Row; onClick?: () => void }) {
   return (
     <div className={`act${onClick ? ' clickable' : ''}`} onClick={onClick} data-testid="row">
-      <FileBadge kind={row.kind} />
+      <EntryIcon kind={row.kind} name={row.name} />
       <div className="txt">
         <div className="nm">{row.name}</div>
         <div className="meta">{row.meta}</div>

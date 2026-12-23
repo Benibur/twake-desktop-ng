@@ -1376,3 +1376,27 @@ Décisions de Ben du point d'étape (§ 3 et § 4 P37, § 5 P41-P43, § 6 P47). 
   ≈ 60 ms chacun sur la stack de test) : loin de la limite de 300 s du test ; pas de lenteur à corriger.
 - Non vérifié : la course elle-même en conditions réelles (fenêtre trop étroite pour la reproduire à la demande dans
   le montage ; reproduite de façon déterministe par les tests unitaires) ; sous Windows, seulement compilé.
+
+## 2026-12-23 — Icônes de fichiers de Twake Drive NG dans l'interface
+
+Demande de Ben : les mêmes icônes de fichiers que Twake Drive NG.
+- **Source** : `@linagora/twake-icons` passé de ^3.4.0 à ^3.5.0 (version de Twake Drive NG ; `pnpm install`,
+  verrou mis à jour, cozy-ui suit la même version). Comme Drive NG : `getFileTypeIcon(nom, mime)` pour un fichier
+  (type MIME d'abord, sinon l'extension : texte, tableur, présentation, PDF, image, vidéo, audio, archive, code,
+  fichier générique), `FileTypeFolder` pour un dossier, rendus par `Icon`.
+- **Une seule aide** : `app/src/renderer/fileIcon.tsx` (`fileTypeIcon`, `FileIcon` dans une case `.fi` de largeur
+  fixe). Elle remplace les pastilles colorées « W / X / P / PDF / IMG » (`FileBadge`) et les dossiers `Folder`
+  teintés selon l'OS (bleu, jaune sous Windows dans le lanceur).
+- **Endroits** : lignes d'activité, en attente et conflits (fenêtre principale, fenêtre Activité, panneau
+  Windows/macOS), liste et écran des conflits (aperçus des deux versions en 48 px), modifications refusées (un drive
+  partagé refusé prend `FileTypeSharedDrive`), Préférences › Cache (plus gros fichiers), arborescence hors ligne
+  (Préférences et assistant), résultats et aperçu du lanceur (fichiers, dossiers, « Nouveau document »). Les événements
+  de l'application (pause, reprise…) gardent le logo Twake ; les icônes d'action (Ouvrir, Afficher dans…) ne changent pas.
+- **Tailles** : 22 px dans les listes (Drive NG : 18-22), 20 px dans l'arborescence, 32 px en tête de l'aperçu du
+  lanceur, 48 px dans les aperçus de conflit.
+- **Hors périmètre, à noter** : icônes du système (emblèmes de Nautilus, Explorateur Windows) inchangées. Sous Linux,
+  les icônes des types MIME viennent du thème d'icônes du bureau, partagé par toutes les applications : y mettre
+  celles de Twake serait intrusif, à ne pas faire. Sous Windows, nos associations `.docx/.xlsx/.pptx` (NSIS, sans
+  `icon`) montrent l'icône de l'application quand Twake Desktop NG est l'application par défaut : leur donner les
+  icônes Texte / Tableur / Présentation de ce jeu (converties en `.ico`) aurait du sens, comme plus tard les
+  `CFBundleDocumentTypes` sous macOS.

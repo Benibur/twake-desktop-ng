@@ -10,8 +10,7 @@ import type { DiskInfo, NetCheck, PrefsTab, UiConfig, UiState } from '../../shar
 import { LauncherTab } from './LauncherPrefs';
 import { deviceName, formatBytes, formatRelative, statusView } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
-import { FileBadge } from '../components';
-import { fileKind } from '../../shared/present';
+import { FileIcon } from '../fileIcon';
 import { twake, useNow, useRpc } from '../hooks';
 
 const GB = 1024 ** 3;
@@ -133,7 +132,7 @@ function CacheTab({ state, set }: TabProps) {
               const name = f.path.split('/').pop()!;
               return (
                 <div className="srow" key={f.id}>
-                  <FileBadge kind={fileKind(name)} />
+                  <FileIcon name={name} />
                   <div className="lbl">{name}<small>{f.path.split('/').slice(1, -1).join('/')}{f.pinned ? ' · préchargé' : f.last_open_at ? ` · ouvert ${formatRelative(f.last_open_at)}` : ''}</small></div>
                   <span className="muted small">{formatBytes(f.size)}</span>
                   <Button size="small" variant="secondary" label={f.pinned ? 'Préchargé' : 'Libérer'} disabled={f.pinned} onClick={() => void evict({ path: f.path })} />

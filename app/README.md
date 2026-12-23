@@ -29,6 +29,11 @@ cozy-stack) pour l'icône de l'application, de la barre système (avec une pasti
 Twake de cozy-ui (forcé en clair) et palette `@linagora/twake-css` ; fond décoratif de l'accueil Twake
 (`--twake-hero`, repris de l'assistant redessiné de cozy-desktop). Aucun logo Cozy.
 
+**Icônes de fichiers** : les mêmes que Twake Drive NG (`@linagora/twake-icons` 3.5 : `getFileTypeIcon(nom, mime)`
+pour un fichier, `FileTypeFolder` pour un dossier, `FileTypeSharedDrive` pour un drive partagé), par une seule aide,
+`src/renderer/fileIcon.tsx` (`FileIcon`) : activité, en attente, conflits, modifications refusées, fichiers en cache
+des Préférences, arborescence hors ligne, résultats et aperçu du lanceur.
+
 **Menu de la barre système** (même ordre dans le menu du clic droit et le pied du panneau Windows/macOS) : état
 (et quota), **Ouvrir Twake** (fenêtre « Accueil » : l'application `home` de l'espace, P37), **Synchronisation et activité**
 (ancien « Ouvrir Twake Desktop », renommé le 2026-12-22, P53 ; fenêtre principale : état de la synchro, activité, préférences), **Rechercher…** (le lanceur, P41), **Préférences**,

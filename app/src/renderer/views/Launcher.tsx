@@ -12,8 +12,9 @@ import {
   stateView, unreachable,
 } from '../../shared/launcher';
 import type { Command, ItemKind, UsageHistory } from '../../shared/launcher';
-import { fileKind, formatBytes, formatRelative } from '../../shared/present';
-import { FileBadge, Logo, PauseGlyph, PlayGlyph } from '../components';
+import { formatBytes, formatRelative } from '../../shared/present';
+import { Logo, PauseGlyph, PlayGlyph } from '../components';
+import { FileIcon } from '../fileIcon';
 import { twake } from '../hooks';
 
 // ---------------------------------------------------------------- items
@@ -56,10 +57,9 @@ const CMD_ICONS: Record<string, React.ComponentType<React.SVGAttributes<SVGSVGEl
 };
 
 function ItemIcon({ it }: { it: Item }) {
-  if (it.kind === 'folder') return <span className="ic fo"><Icon icon={Folder} size={22} /></span>;
-  if (it.kind === 'file') return <span className="ic"><FileBadge kind={fileKind(it.name)} /></span>;
+  if (it.kind === 'folder' || it.kind === 'file') return <span className="ic"><FileIcon name={it.name} folder={it.kind === 'folder'} mime={it.hit.mime} /></span>;
   if (it.kind === 'app') return <span className="ic"><AppIcon app={it.app} /></span>;
-  if (it.kind === 'create' || it.cmd.ext) { const ext = it.cmd.ext!; return <span className="ic"><FileBadge kind={ext} /></span>; }
+  if (it.kind === 'create' || it.cmd.ext) return <span className="ic"><FileIcon name={`document.${it.cmd.ext}`} /></span>;
   return <span className="ic cmd"><Icon icon={CMD_ICONS[it.cmd.id] ?? Openapp} size={16} /></span>;
 }
 
@@ -424,7 +424,7 @@ function Preview({ it, offline, fm, createDir, q, actions }: { it: Item; offline
     const why = known ? unreachable(h, offline) : null;
     return (
       <>
-        <h3>{it.kind === 'folder' ? <span className="fo"><Icon icon={Folder} size={24} /></span> : <FileBadge kind={fileKind(h.name)} />}<span className="nm">{h.name}</span></h3>
+        <h3><FileIcon name={h.name} folder={it.kind === 'folder'} mime={h.mime} size={32} /><span className="nm">{h.name}</span></h3>
         <div className="meta">
           <span>Emplacement</span><span className="v">{where(h.path)}</span>
           {known && <><span>{it.kind === 'folder' ? 'Hors ligne' : 'État'}</span><span className={`v stl ${sv.tone}`} data-testid="launcher-state">{sv.label}{why ? ` · ${why}` : ''}</span></>}
@@ -472,7 +472,7 @@ function Preview({ it, offline, fm, createDir, q, actions }: { it: Item; offline
     const dir = it.kind === 'create' ? null : createDir;
     return (
       <>
-        <h3><FileBadge kind={cmd.ext} /><span className="nm">{it.kind === 'create' ? 'Nouveau document' : cmd.name}</span></h3>
+        <h3><FileIcon name={`document.${cmd.ext}`} size={32} /><span className="nm">{it.kind === 'create' ? 'Nouveau document' : cmd.name}</span></h3>
         <div className="meta">
           {dir !== null && <><span>Dans</span><span className="v">{dir === '/' ? 'Twake Drive' : dir.split('/').filter(Boolean).join(' › ')}</span></>}
           <span>Nom</span><span className="v"><span className="fv">{(name || 'Sans titre').replace(new RegExp(`\\.${cmd.ext}$`), '')}.{cmd.ext}</span></span>

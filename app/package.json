@@ -22,7 +22,7 @@
   },
   "devDependencies": {
     "@linagora/twake-css": "^1.4.0",
-    "@linagora/twake-icons": "^3.4.0",
+    "@linagora/twake-icons": "^3.5.0",
     "@playwright/test": "^1.66.0",
     "@types/node": "^24.19.5",
     "@types/react": "^18.3.32",

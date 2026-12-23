@@ -5,8 +5,8 @@ import { Icon, WarningCircle, Check, Trash, Compare } from '@linagora/twake-icon
 import Button from 'cozy-ui/transpiled/react/Buttons';
 import type { Conflict, ConflictChoice } from '../../service/contract';
 import type { UiState } from '../../shared/ipc';
-import { clock, fileKind, formatBytes, formatRelative } from '../../shared/present';
-import { FileBadge } from '../components';
+import { clock, formatBytes, formatRelative } from '../../shared/present';
+import { FileIcon } from '../fileIcon';
 import { twake } from '../hooks';
 
 const when = (at?: number) => {
@@ -30,7 +30,7 @@ export function ConflictView({ state }: { state: UiState }) {
         <div className="card" style={{ padding: 0 }}>
           {open.map(x => (
             <div className="crow" key={x.id} data-testid="conflict-row">
-              <FileBadge kind={fileKind(x.orig_name)} />
+              <FileIcon name={x.orig_name} />
               <div className="grow"><b>{x.orig_name}</b><div className="small muted">{describe(x)} · {(x.orig_path ?? '').split('/').slice(1, -1).join('/')}</div></div>
               <span className={`pill ${x.kind === 'content' ? 'err' : 'warn'}`}>{x.kind === 'content' ? '2 versions' : x.kind === 'deleted_remote' ? 'Supprimé sur le serveur' : 'Nom en double'}</span>
               <Button size="small" label="Résoudre…" onClick={() => setCurrent(x.id)} />
@@ -83,7 +83,7 @@ function ConflictDetail({ conflict: c, onResolved, onLater }: { conflict: Confli
       <div className="vers">
         <div className="ver">
           <div className="ver-h"><span className="avatar-sm" style={{ background: 'var(--brand)' }}>V</span><div className="grow"><b>{deleted ? 'Votre version modifiée' : 'Votre version'}</b><span className="small muted">Sur cet ordinateur{c.local?.modified_at ? ` · modifiée ${when(c.local.modified_at)}` : ''}</span></div></div>
-          <div className="ver-prev"><FileBadge kind={fileKind(c.orig_name)} /></div>
+          <div className="ver-prev"><FileIcon name={c.orig_name} size={48} /></div>
           <div className="ver-f"><span>{formatBytes(c.local?.size)}</span></div>
         </div>
         {deleted ? (
@@ -93,7 +93,7 @@ function ConflictDetail({ conflict: c, onResolved, onLater }: { conflict: Confli
         ) : (
           <div className="ver">
             <div className="ver-h"><span className="avatar-sm" style={{ background: '#8f5fd6' }}>{(by ?? 'S').charAt(0)}</span><div className="grow"><b>Version du serveur</b><span className="small muted">{by ? `Modifiée par ${by}` : 'Modifiée sur le serveur'}{c.remote?.modified_at ? ` ${when(c.remote.modified_at)}` : ''}</span></div></div>
-            <div className="ver-prev"><FileBadge kind={fileKind(c.orig_name)} /></div>
+            <div className="ver-prev"><FileIcon name={c.orig_name} size={48} /></div>
             <div className="ver-f"><span>{formatBytes(c.remote?.size)}</span></div>
           </div>
         )}
