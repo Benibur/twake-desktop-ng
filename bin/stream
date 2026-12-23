@@ -69,8 +69,10 @@ case "${1:-help}" in
     ;;
   merge)
     name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
-    (cd "$wt" && gh pr checks --watch --fail-fast && gh pr merge --squash --delete-branch)
-    git -C "$ROOT" pull -q --ff-only origin main 2>/dev/null || echo "note: $ROOT not fast-forwarded (local changes?)"
+    # No --delete-branch: gh would try to switch this worktree to main, which the main checkout holds; GitHub deletes
+    # the remote branch itself (delete_branch_on_merge), `done` removes the local one.
+    (cd "$wt" && gh pr checks --watch --fail-fast && gh pr merge --squash)
+    git -C "$ROOT" pull -q --ff-only origin main || echo "note: $ROOT not fast-forwarded (local changes?)"
     ;;
   done)
     name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
