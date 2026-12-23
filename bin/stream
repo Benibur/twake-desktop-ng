@@ -14,7 +14,8 @@
 #   done <name> [--force]    after the merge: remove the worktree and the local branch (--force: abandon a stream
 #                            with uncommitted work)
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# The main checkout (the one holding the shared .git), also when this script runs from a stream's worktree.
+ROOT="$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")"
 WT_BASE="${TDESK_WORKTREES:-$HOME/dev/twake-desktop-wt}"
 RES_DIR="${TDESK_RESERVATIONS:-$HOME/.config/tdesk/reservations}"
 VMS="ubuntu fedora windows"
