@@ -1,7 +1,18 @@
 # Spécification — Index local plein texte des fichiers présents sur le poste
 
-_Version 0.1 — 2026-12-17 — Statut : proposé (à valider par Ben avant le lancement du chantier). Chantier prévu dans
-une discussion dédiée._
+_Version 0.2 — 2026-12-23 — Statut : **en cours** (chantier `index-plein-texte`, décisions dans `points/index-plein-texte.md`). v0.1 du 2026-12-17 validée par Ben (P14-P18 « ok »)._
+
+**Changements de la v0.2** (mise en œuvre de l'étape 1, détails dans `core/README.md`, « Index plein texte ») :
+- moteur **tantivy** confirmé par le comparatif (ADR 028) ;
+- pas de file `index_queue` dans la base du service : l'indexeur **compare** à chaque passage les contenus présents (cache, envois en attente) à son propre état (`<data-dir>/index/state.db`, clé = md5), ce qui couvre F1-F3 sans crochet dans le moteur de synchro et reprend après un redémarrage ;
+- l'extracteur est le binaire du service lui-même (`twake-sync extract`), pas un binaire à part ; le texte brut est lu dans l'indexeur (simple décodage), les autres formats dans le processus fils ;
+- texte gardé dans l'index pour les extraits (question Q1 du chantier) : 16 % du texte sur le jeu `large` ;
+- les résultats « dans le contenu » s'affichent dans le **lanceur** (question Q2), pas dans un champ de la fenêtre principale.
+
+**Étape 2, en cours** (2026-12-23) :
+- **fenêtre Drive hors ligne** : `POST /files/search` est servi par l'index de l'ordinateur au format de la plateforme ; la page de Drive servie hors ligne active le drapeau `cozy.search.stack.enabled` pour que Drive (1.114) passe par cette route au lieu de lire tous les documents ; Drive n'affiche pas encore les extraits (`meta.highlights`), seulement les fichiers trouvés (question Q7) ;
+- fusion avec la recherche du serveur (F6) : dans le **lanceur**, en ligne : le processus principal de l'application interroge `POST /files/search` avec le jeton de l'appareil (pas le service, qui traite les requêtes d'une connexion une à une : un serveur lent y bloquerait la recherche locale), 350 ms après la dernière frappe, 4 s au plus ; les fichiers que le serveur trouve par leur texte et que l'ordinateur ne connaît pas par son index s'ajoutent à « Dans le contenu », après les résultats locaux ; 503, 404, 403 ou hors ligne : rien n'est ajouté (question Q6 pour l'essai réel) ;
+- Windows : après la PR de coupure réseau du processus d'extraction (ADR 032).
 
 ## 1. But
 

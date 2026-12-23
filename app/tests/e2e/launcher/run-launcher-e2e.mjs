@@ -91,7 +91,15 @@ async function mockPart() {
   console.log('\n# Lanceur avec le service simulé');
   fs.rmSync(MNT, { recursive: true, force: true });
   fs.mkdirSync(path.join(MNT, 'Projets', 'Lancement 2027'), { recursive: true });
-  const app = await launch('mock', { TDESK_SERVICE: 'mock:up_to_date', TDESK_LAUNCHER_KEEP: '0' });
+  // The platform's search (ADR 028 F6), as cozy-stack answers POST /files/search: a file found by its text whose
+  // content is not on this device (the test stack has no OpenSearch).
+  const remoteFile = path.join(OUT, 'remote-search.json');
+  fs.writeFileSync(remoteFile, JSON.stringify({ data: [
+    { type: 'io.cozy.files', id: 'remote-cr-copil', attributes: { name: 'CR comité de pilotage 2026-11.odt', type: 'file', mime: 'application/vnd.oasis.opendocument.text',
+      updated_at: '2026-11-28T16:00:00Z', path: '/Archives/Comités/CR comité de pilotage 2026-11.odt' },
+      meta: { highlights: [{ field: 'content', text: 'Relevé de décisions du comité de pilotage : la recette est avancée d\'une semaine.', ranges: [[23, 6], [33, 8]] }] } },
+  ], meta: { count: 1 } }));
+  const app = await launch('mock', { TDESK_SERVICE: 'mock:up_to_date', TDESK_LAUNCHER_KEEP: '0', TDESK_TEST_REMOTE_SEARCH: remoteFile });
   try {
     const lp = await page(app, 'launcher');
     await lp.getByTestId('view-launcher').waitFor();
@@ -127,6 +135,19 @@ async function mockPart() {
     await type(lp, 'ETE');
     its = await items(lp);
     check('Accents et casse ignorés : « ETE » trouve « Été 2026 — notes.md »', its[0]?.text === 'Été 2026 — notes.md', its.map(i => i.text).join(' | '));
+    // Full-text index (ADR 028): files found by their text, with the highlighted snippet.
+    await type(lp, 'comite pilotage');
+    its = await items(lp);
+    const groupsTxt = await lp.$$eval('.launcher .grp, .launcher [data-testid=launcher-group]', els => els.map(e => e.textContent));
+    const inText = its.find(i => i.text === 'Plan de lancement.docx');
+    const hl = await lp.$$eval('[data-testid=launcher-snippet] .m', els => els.map(e => e.textContent));
+    check('Recherche dans le contenu : « comite pilotage » trouve « Plan de lancement.docx » par son texte, mots surlignés', !!inText && hl.includes('comité') && hl.includes('pilotage'), `${its.map(i => i.text).join(' | ')} — surlignés : ${hl.join(', ')} — groupes : ${groupsTxt.join(' | ')}`);
+    // Online, the platform's search adds the files it finds by their text and that are not on this device.
+    const remote = await waitFor(async () => (await items(lp)).some(i => i.text === 'CR comité de pilotage 2026-11.odt'), 3000, 100);
+    its = await items(lp);
+    check('En ligne : un fichier trouvé par la recherche de l\'espace Twake (contenu absent de l\'ordinateur) s\'ajoute à « Dans le contenu », après ceux de l\'ordinateur',
+      !!remote && its.findIndex(i => i.text === 'CR comité de pilotage 2026-11.odt') > its.findIndex(i => i.text === 'Plan de lancement.docx'), its.map(i => i.text).join(' | '));
+    await shot(lp, '13-lanceur-2b-contenu.png');
     await type(lp, 'bud');
     await lp.keyboard.press('Tab');
     await sleep(250);

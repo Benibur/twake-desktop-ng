@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/twake-core", "crates/twake-sync", "crates/twake-vfs-windows"]
+members = ["crates/twake-core", "crates/twake-index", "crates/twake-sync", "crates/twake-vfs-windows"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,17 @@
+[package]
+name = "index-engines"
+description = "Throw-away benchmark: tantivy vs SQLite FTS5 for the local full-text index (stream index-plein-texte)"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+tantivy = { version = "0.27", features = ["zstd-compression"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+rust-stemmers = "1.2"
+unicode-normalization = "0.1"
+zstd = "0.13"
+
+[profile.release]
+debug = false

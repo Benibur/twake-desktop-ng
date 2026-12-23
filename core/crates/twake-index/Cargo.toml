@@ -1,0 +1,23 @@
+[package]
+name = "twake-index"
+description = "Twake Desktop NG local full-text index: tantivy engine, sandboxed text extraction, indexer (ADR 028)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+encoding_rs = "0.8.44"
+libc = "0.2"
+mailparse = "0.19.0"
+pdf-extract = "0.12.1"
+quick-xml = "0.43.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tantivy = { version = "0.27", features = ["zstd-compression"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+twake-core = { path = "../twake-core" }
+unicode-normalization = "0.1"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

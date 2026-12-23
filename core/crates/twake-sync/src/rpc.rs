@@ -15,7 +15,8 @@
 //! server versions of a recently edited document are downloaded into the cache at once).
 //!
 //! For the launcher: `search.names {q, limit?, dir?, type?}` (names of the whole tree, offline
-//! included; `twake_core::search`).
+//! included; `twake_core::search`); `search.query`, `search.status`, `search.reindex` (local
+//! full-text index, ADR 028: `search_rpc.rs`).
 
 use crate::engine::{Shared, Wake};
 use serde_json::{Value, json};
@@ -65,12 +66,12 @@ pub fn serve(path: &Path, shared: Arc<Shared>) -> std::io::Result<()> {
     Ok(())
 }
 
-struct RpcError {
+pub(crate) struct RpcError {
     code: i64,
     message: String,
 }
 
-fn err(code: i64, message: impl Into<String>) -> RpcError {
+pub(crate) fn err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError {
         code,
         message: message.into(),
@@ -550,32 +551,38 @@ fn search_names(store: &Store, shared: &Shared, params: &Value) -> Result<Value,
     };
     let scope = twake_core::search::SearchScope { dir_ino: dir, dirs };
     let r = store.search_names(q, &scope, limit)?;
-    let mp = shared.mountpoint.lock().unwrap().clone();
     let mut items = Vec::with_capacity(r.hits.len());
     for h in &r.hits {
         let Some(n) = store.node_by_ino(h.ino)? else {
             continue;
         };
-        let path = store.path_of(&n)?;
-        let local_path = mp.as_ref().map(|mp| {
-            let mut p = mp.clone();
-            for part in path.split('/').filter(|p| !p.is_empty()) {
-                p.push(twake_core::names::local_name(part).as_ref());
-            }
-            p
-        });
-        let mut v = json!({"id": n.id, "path": path, "local_path": local_path, "name": n.name,
-            "type": if n.is_dir() { "directory" } else { "file" }, "size": n.size, "mime": n.mime,
-            "mtime": n.mtime, "dir_id": n.parent_id, "state": crate::fs::item_state(store, shared, &n)?,
-            "pinned": store.is_pinned(&n)?, "available": !n.is_dir() && store.is_available(&n)?,
-            "score": h.score});
-        add_meta(store, &n, &mut v)?;
+        let mut v = item_json(store, shared, &n)?;
+        v["score"] = json!(h.score);
         items.push(v);
     }
     Ok(
         json!({"items": items, "total": r.total, "indexed": r.indexed,
         "took_ms": t0.elapsed().as_secs_f64() * 1000.0}),
     )
+}
+
+/// An item of the tree as the launcher shows it (`search.names`, `search.query`).
+pub(crate) fn item_json(store: &Store, shared: &Shared, n: &Node) -> Result<Value, RpcError> {
+    let mp = shared.mountpoint.lock().unwrap().clone();
+    let path = store.path_of(n)?;
+    let local_path = mp.as_ref().map(|mp| {
+        let mut p = mp.clone();
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            p.push(twake_core::names::local_name(part).as_ref());
+        }
+        p
+    });
+    let mut v = json!({"id": n.id, "path": path, "local_path": local_path, "name": n.name,
+        "type": if n.is_dir() { "directory" } else { "file" }, "size": n.size, "mime": n.mime,
+        "mtime": n.mtime, "dir_id": n.parent_id, "state": crate::fs::item_state(store, shared, n)?,
+        "pinned": store.is_pinned(n)?, "available": !n.is_dir() && store.is_available(n)?});
+    add_meta(store, n, &mut v)?;
+    Ok(v)
 }
 
 fn dispatch(
@@ -789,6 +796,9 @@ fn dispatch(
         "files.query" => files_query(store, params)?,
         "item.info" => item_info(store, shared, params)?,
         "search.names" => search_names(store, shared, params)?,
+        "search.query" => crate::search_rpc::query(store, shared, params)?,
+        "search.status" => crate::search_rpc::status(shared)?,
+        "search.reindex" => crate::search_rpc::reindex(shared, params)?,
         "edit.begin" => {
             let n = target_any(store, shared, params)?;
             if n.is_dir() {
@@ -853,6 +863,9 @@ fn dispatch(
             s.apply_limits();
             let (files, bytes) = shared.cache.evict_policy(store, &s)?;
             shared.wake(Wake::Api);
+            if let Some(ix) = shared.index.get() {
+                ix.wake(); // index_enabled, index_limit_bytes
+            }
             let mut v = json!(s);
             v["evicted_files"] = json!(files);
             v["evicted_bytes"] = json!(bytes);

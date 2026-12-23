@@ -142,6 +142,9 @@ export interface ServiceSettings {
   evict_after_days?: number | null;
   upload_limit_bps?: number | null;
   download_limit_bps?: number | null;
+  /** Local full-text index (twake-sync since 2026-12-23): on, and its size limit (default 2 GB). */
+  index_enabled?: boolean;
+  index_limit_bytes?: number;
 }
 
 /** `tree.list {path, files?}`: folder children with their offline state, for the pinning tree. */
@@ -217,6 +220,13 @@ export interface ServiceMethods {
   // accent-, case- and normalization-insensitive; best matches first (relevance only: the UI adds its usage
   // history). `dir`: only the children of that folder (browsing, folders first then by name when q is empty).
   'search.names': [{ q: string; limit?: number; dir?: string; type?: 'file' | 'directory' }, SearchNamesResult];
+  // Local full-text index (ADR 028, twake-sync since 2026-12-23; twake-vfs: -32601 for now): names of the whole tree
+  // and texts of the files on the device, merged (words with French/English stemming, accent- and case-insensitive,
+  // "exact phrase", prefix of the last word while typing). Content matches carry a highlighted `snippet`; a file found
+  // in the text kept after it left the cache has `available: false` (network needed to open it, P14).
+  'search.query': [SearchQueryParams, SearchQueryResult];
+  'search.status': [Record<string, never> | undefined, SearchIndexStatus];
+  'search.reindex': [{ id?: string; all?: boolean }, { started: boolean }];
   // Writes refused by a shared drive (P35, twake-sync): one entry per drive; « Envoyer maintenant » / « Annuler »
   // (contents kept in « Récupérés/<drive> », items back to the server version).
   'drives.refused': [Record<string, never> | undefined, DriveRefused[]];
@@ -260,8 +270,33 @@ export interface SearchHit {
   mime?: string | null; mtime?: number; dir_id?: string | null; state: string; pinned: boolean; available: boolean;
   /** Relevance, 0 to 1000 (exact name 1000, prefix 900, word start 750, substring 600, all words 400+). */
   score: number; favorite?: boolean;
+  /** `search.query` only: what matched, and the highlighted fragment of the text (`hl`: a matched word). */
+  match?: 'name' | 'content' | 'both';
+  snippet?: SnippetPart[];
+  /** Found by the platform's search (`POST /files/search`, launcher online), its content not on this device. */
+  remote?: boolean;
 }
 export interface SearchNamesResult { items: SearchHit[]; total: number; indexed: number; took_ms: number }
+
+export interface SnippetPart { text: string; hl: boolean }
+/** `search.query`: `dir` = only under that folder (any depth); `classes`: pdf, text, spreadsheet, slides, mail, image,
+ *  video, audio, other; `after` / `before`: modification time (Unix s); `drive`: feed (`personal`, `drive:<id>`). */
+export interface SearchQueryParams {
+  q: string; limit?: number; type?: 'file' | 'directory'; dir?: string; classes?: string[]; after?: number;
+  before?: number; drive?: string; snippet_chars?: number;
+}
+export interface SearchQueryResult {
+  items: SearchHit[]; name_total: number; content_hits: number; took_ms: number;
+  /** null when the index is not running. */
+  index: { documents: number; queued: number; paused: string | null } | null;
+}
+/** `search.status`: `paused`: battery | disabled | limit. */
+export interface SearchIndexStatus {
+  available: boolean; documents?: number; queued?: number; current?: string | null; paused?: string | null;
+  size_bytes?: number; limit_bytes?: number; last_round_at?: number | null; last_error?: string | null;
+  counts?: { indexed: number; empty: number; too_big: number; failed: number; text_bytes: number };
+  failures?: { id: string; error: string }[];
+}
 
 /** Entry of `files.query`. */
 export interface FilesQueryEntry {
@@ -299,7 +334,7 @@ export type ResultOf<M extends MethodName> = ServiceMethods[M][1];
 export const METHODS: MethodName[] = [
   'status', 'activity', 'ops.list', 'ops.retry', 'ops.revert', 'conflicts.list', 'conflicts.resolve', 'pin', 'unpin', 'pause',
   'resume', 'settings.get', 'settings.set', 'tree.list', 'cache.list', 'cache.evict', 'resync', 'item.info',
-  'search.names', 'files.query', 'drives.refused', 'drives.refused.send', 'drives.refused.cancel',
+  'search.names', 'search.query', 'search.status', 'search.reindex', 'files.query', 'drives.refused', 'drives.refused.send', 'drives.refused.cancel',
 ];
 
 /** JSON-RPC error codes used by twake-sync. */

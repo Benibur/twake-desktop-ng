@@ -8,6 +8,7 @@ mod engine;
 mod fs;
 mod kcache;
 mod rpc;
+mod search_rpc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -256,6 +257,12 @@ fn close_inherited_fds() {
 fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     close_inherited_fds();
+    // Text extraction child of the full-text indexer (`twake_index::sandbox`): hidden, before
+    // any setup (no logging, no data directory).
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("extract") {
+        std::process::exit(twake_index::sandbox::child_main(&argv[2..]));
+    }
     let cli = Cli::parse();
     let level = match cli.verbose {
         0 => tracing::Level::INFO,
@@ -711,6 +718,23 @@ fn mount(
     // For `item.info {local_path}` (office editor): a plain directory until mounted.
     *shared.mountpoint.lock().unwrap() =
         Some(std::fs::canonicalize(mountpoint).unwrap_or_else(|_| mountpoint.to_owned()));
+    // Local full-text index (ADR 028): background indexer of the contents on the device.
+    match twake_index::sandbox::Sandbox::current_exe()
+        .map_err(twake_index::Error::from)
+        .and_then(|sandbox| {
+            twake_index::indexer::spawn(twake_index::indexer::Config {
+                db_path: db_path.clone(),
+                paths: twake_index::Paths::of(data_dir),
+                sandbox,
+                round: Duration::from_secs(15),
+                reindex_delay: twake_index::indexer::REINDEX_DELAY,
+            })
+        }) {
+        Ok(h) => {
+            let _ = shared.index.set(h);
+        }
+        Err(e) => tracing::error!("full-text index not available: {e}"),
+    }
     rpc::serve(&rpc::socket_path(data_dir), shared.clone()).context("JSON-RPC socket")?;
 
     // Sync engine: its own SQLite connection (WAL: FUSE readers are not blocked).

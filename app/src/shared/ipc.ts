@@ -144,6 +144,9 @@ export interface TwakeBridge {
     shortcut(): Promise<LauncherShortcut>;
     setShortcut(accelerator: string): Promise<LauncherShortcut>;
     gnome(install: boolean): Promise<LauncherShortcut>;
+    /** Files the platform finds by their text (`POST /files/search`, ADR 028 F6); null: offline, or no search on
+     *  the platform. */
+    remoteSearch(q: string): Promise<import('../service/contract').SearchHit[] | null>;
     onShortcut(cb: (s: LauncherShortcut) => void): () => void;
   };
   wizard: {
@@ -190,5 +193,6 @@ export const IPC = {
   launcherShortcut: 'tdesk:launcher-shortcut',
   launcherSetShortcut: 'tdesk:launcher-set-shortcut',
   launcherGnome: 'tdesk:launcher-gnome',
+  launcherRemoteSearch: 'tdesk:launcher-remote-search',
   launcherShortcutChanged: 'tdesk:launcher-shortcut-changed',
 } as const;

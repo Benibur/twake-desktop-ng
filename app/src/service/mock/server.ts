@@ -10,7 +10,7 @@ import { RPC_ERRORS } from '../contract';
 import type { ActivityEntry, CachedFile, Conflict, DriveRefused, PendingOp, ServiceEvent, ServiceSettings, SyncStatus, TreeNode } from '../contract';
 import { SCENARIOS, TREE, buildScenario } from './scenarios';
 import type { FolderSeed, ScenarioName } from './scenarios';
-import { relevance } from '../../shared/launcher';
+import { fold, relevance } from '../../shared/launcher';
 import type { SearchHit } from '../contract';
 
 class Fail extends Error { constructor(readonly code: number, msg: string) { super(msg); } }
@@ -264,6 +264,11 @@ export class MockService {
         return n.children.filter(c => c.type === 'directory').map(c => toTreeNode(c));
       }
       case 'search.names': return this.searchNames(p);
+      case 'search.query': return this.searchQuery(p);
+      case 'search.status': return { available: true, documents: Object.keys(MOCK_TEXTS).length, queued: 0, current: null, paused: null,
+        size_bytes: 48 * 1024, limit_bytes: 2 * 1024 ** 3, last_round_at: now(), last_error: null,
+        counts: { indexed: Object.keys(MOCK_TEXTS).length, empty: 0, too_big: 0, failed: 0, text_bytes: 2048 }, failures: [] };
+      case 'search.reindex': return { started: true };
       case 'cache.list': return [...this.cache].sort((a, b) => b.size - a.size).slice(0, Number(p.limit ?? 20));
       case 'cache.evict': {
         const victims = this.cache.filter(c => !c.pinned && (p.all || c.path === p.path));
@@ -324,7 +329,50 @@ export class MockService {
     return { items, total: scored.length, indexed: pool.length, took_ms: Date.now() - t0 };
   }
 
+  /** `search.query` (ADR 028): names (as search.names) merged with the texts of MOCK_TEXTS. Content matching here is a
+   *  crude stand-in for the service's index: every query word (folded, 5 first letters for long words) must occur. */
+  private searchQuery(p: Record<string, unknown>) {
+    const t0 = Date.now();
+    const q = String(p.q ?? ''), limit = Math.min(200, Number(p.limit ?? 50));
+    const names = this.searchNames({ q, limit: 200, ...(p.type ? { type: p.type } : {}) }).items;
+    const words = fold(q).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(w => (w.length > 5 ? w.slice(0, 5) : w));
+    const byId = new Map<string, SearchHit>(names.map(h => [h.id, { ...h, match: 'name' }]));
+    const all = this.searchNames({ q: '', limit: 500 }).items;
+    for (const [path, text] of Object.entries(MOCK_TEXTS)) {
+      const ft = fold(text);
+      if (!words.length || !words.every(w => ft.includes(w))) continue;
+      const hit = all.find(h => h.path === path) ?? names.find(h => h.path === path);
+      if (!hit) continue;
+      const snippet = mockSnippet(text, words);
+      const prev = byId.get(hit.id);
+      byId.set(hit.id, prev ? { ...prev, match: 'both', snippet, score: prev.score + 50 } : { ...hit, match: 'content', score: 300, snippet });
+    }
+    const items = [...byId.values()].filter(h => !p.type || h.type === p.type).sort((a, b) => b.score - a.score).slice(0, limit);
+    return { items, name_total: names.length, content_hits: items.filter(i => i.snippet).length, took_ms: Date.now() - t0,
+      index: { documents: Object.keys(MOCK_TEXTS).length, queued: 0, paused: null } };
+  }
+
   dispose() { this.timers.forEach(clearTimeout); this.subscribers.clear(); }
+}
+
+/** Texts of a few mock files, for search.query. */
+const MOCK_TEXTS: Record<string, string> = {
+  '/Documents/Rapport annuel 2025.pdf': 'Rapport annuel 2025. Le chiffre d\'affaires progresse de 12 % ; les investissements portent sur la synchronisation hors ligne et le chiffrement des données.',
+  '/Projets/Lancement 2027/Plan de lancement.docx': 'Calendrier du lancement : comité de pilotage le 14 janvier, recette en février, ouverture aux clients en mars.',
+  '/Projets/Lancement 2027/Consignes.md': 'Consignes : déposer les comptes rendus du comité dans le dossier Réunions, au format Markdown.',
+};
+
+/** Fragment of `text` around the first query word, the words highlighted. */
+function mockSnippet(text: string, words: string[]): { text: string; hl: boolean }[] {
+  const tokens = text.split(/([\p{L}\p{N}]+)/u);
+  const parts: { text: string; hl: boolean }[] = [];
+  for (const t of tokens) {
+    if (!t) continue;
+    const hl = /[\p{L}\p{N}]/u.test(t) && words.some(w => fold(t).startsWith(w));
+    const last = parts[parts.length - 1];
+    if (last && !last.hl && !hl) last.text += t; else parts.push({ text: t, hl });
+  }
+  return parts;
 }
 
 function buildTree(): Node {

@@ -110,7 +110,20 @@ describe('mock service + client', () => {
     await expect(client.call('settings.set', { cache_limit_bytes: -1 })).rejects.toMatchObject({ code: -32602 });
   });
 
-  it('fails fast when the service is not running', async () => {
+  it('search.query merges names and contents, with highlighted snippets (ADR 028)', async () => {
+    client.start();
+    // Found by its text only (accents and case ignored), not available offline: the snippet highlights the words.
+    const r = await client.call('search.query', { q: 'COMITE pilotage', type: 'file' });
+    const plan = r.items.find(i => i.name === 'Plan de lancement.docx');
+    expect(plan?.match).toBe('content');
+    expect(plan?.snippet?.filter(p => p.hl).map(p => p.text)).toEqual(['comité', 'pilotage']);
+    // Name and text: « both ».
+    const both = await client.call('search.query', { q: 'rapport' });
+    expect(both.items.find(i => i.name === 'Rapport annuel 2025.pdf')?.match).toBe('both');
+    expect((await client.call('search.status')).available).toBe(true);
+  });
+
+    it('fails fast when the service is not running', async () => {
     const c = new ServiceClient(new SocketTransport(path.join(dir, 'absent.sock')));
     await expect(c.call('status')).rejects.toThrow();
   });

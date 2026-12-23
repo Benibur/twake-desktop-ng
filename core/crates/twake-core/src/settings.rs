@@ -20,7 +20,14 @@ pub struct Settings {
     pub download_limit_bps: u64,
     /// Download pinned contents in the background on a metered connection too.
     pub prefetch_on_metered: bool,
+    /// Local full-text index of the contents on the device (`twake-index`): on, and its size
+    /// limit (over it, the contents no longer on the device are dropped first; P14).
+    pub index_enabled: bool,
+    pub index_limit_bytes: u64,
 }
+
+/// Default size limit of the full-text index: 2 GB.
+pub const DEFAULT_INDEX_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -31,6 +38,8 @@ impl Default for Settings {
             upload_limit_bps: 0,
             download_limit_bps: 0,
             prefetch_on_metered: false,
+            index_enabled: true,
+            index_limit_bytes: DEFAULT_INDEX_LIMIT,
         }
     }
 }
@@ -42,7 +51,12 @@ const KEYS: &[&str] = &[
     "upload_limit_bps",
     "download_limit_bps",
     "prefetch_on_metered",
+    "index_enabled",
+    "index_limit_bytes",
 ];
+
+/// Settings holding a boolean (the others are non-negative integers).
+const BOOL_KEYS: &[&str] = &["prefetch_on_metered", "index_enabled"];
 
 impl Settings {
     pub fn load(store: &Store) -> Result<Self> {
@@ -53,16 +67,18 @@ impl Settings {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(def))
         };
+        let flag = |k: &str, def: bool| -> Result<bool> {
+            Ok(store.setting(k)?.map(|v| v == "true").unwrap_or(def))
+        };
         Ok(Self {
             cache_limit_bytes: num("cache_limit_bytes", d.cache_limit_bytes)?,
             min_free_bytes: num("min_free_bytes", d.min_free_bytes)?,
             evict_after_days: num("evict_after_days", d.evict_after_days)?,
             upload_limit_bps: num("upload_limit_bps", d.upload_limit_bps)?,
             download_limit_bps: num("download_limit_bps", d.download_limit_bps)?,
-            prefetch_on_metered: store
-                .setting("prefetch_on_metered")?
-                .map(|v| v == "true")
-                .unwrap_or(d.prefetch_on_metered),
+            prefetch_on_metered: flag("prefetch_on_metered", d.prefetch_on_metered)?,
+            index_enabled: flag("index_enabled", d.index_enabled)?,
+            index_limit_bytes: num("index_limit_bytes", d.index_limit_bytes)?,
         })
     }
 
@@ -80,7 +96,7 @@ impl Settings {
                     KEYS.join(", ")
                 )));
             };
-            let value = if *key == "prefetch_on_metered" {
+            let value = if BOOL_KEYS.contains(key) {
                 v.as_bool()
                     .ok_or_else(|| Error::Other(format!("{k}: boolean expected")))?
                     .to_string()
@@ -137,6 +153,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!((n.upload_limit_bps, n.prefetch_on_metered), (500000, true));
+        let n = Settings::update(
+            &s,
+            &serde_json::json!({"index_enabled": false, "index_limit_bytes": 1000}),
+        )
+        .unwrap();
+        assert_eq!((n.index_enabled, n.index_limit_bytes), (false, 1000));
+        assert!(Settings::update(&s, &serde_json::json!({"index_enabled": 1})).is_err());
         assert!(Settings::update(&s, &serde_json::json!({"nope": 1})).is_err());
         assert!(Settings::update(&s, &serde_json::json!({"min_free_bytes": -1})).is_err());
         assert!(Settings::update(&s, &serde_json::json!({"evict_after_days": 3, "x": 1})).is_err());

@@ -33,7 +33,7 @@ import { KeptApp, keptPath } from './app-offline';
 import { DataOffline } from './data-offline';
 import type { ManifestPermission } from './data-offline';
 import type { ReplicaDocs } from '../service/contract';
-import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, SharingResource, WriteAction } from './drive-offline';
+import type { Notice, OfflineService, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, ServiceSearchHit, SharingResource, WriteAction } from './drive-offline';
 import { APP_PACKAGE_MAX_BYTES, appFilesOf, contentTypeOf } from './prefetch';
 import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, slugOfUrl, spaceHosts } from './hosts';
 import { loginRedirectTarget, stripSessionCode } from '../main/oauth';
@@ -69,7 +69,7 @@ export interface AppWindowsDeps {
   userData: string;
   distMain: string;
   /** Sync service: JSON-RPC call (tree.list, item.info, status) and whether it answers. */
-  rpc: (method: 'tree.list' | 'item.info' | 'status' | 'files.query' | 'sharings.list' | 'sharings.get' | 'replica.track' | 'replica.docs', params: Record<string, unknown>) => Promise<unknown>;
+  rpc: (method: 'tree.list' | 'item.info' | 'status' | 'files.query' | 'sharings.list' | 'sharings.get' | 'search.query' | 'replica.track' | 'replica.docs', params: Record<string, unknown>) => Promise<unknown>;
   /** Request to the space with the device's OAuth token (ADR 015), e.g. `/apps/drive`; never given to a page. */
   apiFetch?: (path: string, init?: RequestInit) => Promise<Response>;
   serviceConnected: () => boolean;
@@ -397,6 +397,12 @@ export class AppWindows {
       sharing: async id => {
         if (!d.serviceConnected()) return null;
         try { return (await d.rpc('sharings.get', { id }) as { sharing: SharingResource }).sharing; } catch { return null; }
+      },
+      // The local full-text index (ADR 028); a service without it (twake-vfs for now: -32601): Drive falls back on
+      // its own search over the documents.
+      search: async (q, limit) => {
+        if (!d.serviceConnected()) return null;
+        try { return (await d.rpc('search.query', { q, limit, snippet_chars: 150 }) as { items: ServiceSearchHit[] }).items; } catch { return null; }
       },
     };
   }

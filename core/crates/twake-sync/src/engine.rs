@@ -56,6 +56,8 @@ pub struct Shared {
     pub edit_locks: EditLocks,
     /// Mount point (absolute), for `item.info {local_path}`.
     pub mountpoint: Mutex<Option<PathBuf>>,
+    /// Full-text indexer (`search.query`, `search.status`, `search.reindex`), once started.
+    pub index: std::sync::OnceLock<twake_index::indexer::Handle>,
     /// A doctype was just tracked (`replica.track`): read the replicas at the next cycle.
     pub replicas_dirty: AtomicBool,
     tx: Mutex<Option<Sender<Wake>>>,
@@ -86,6 +88,7 @@ impl Shared {
             prefetch_suspended: AtomicBool::new(false),
             edit_locks: EditLocks::default(),
             mountpoint: Mutex::new(None),
+            index: Default::default(),
             replicas_dirty: AtomicBool::new(false),
             tx: Mutex::new(None),
         }
