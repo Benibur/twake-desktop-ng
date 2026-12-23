@@ -4,7 +4,7 @@ _Version 0.1 — 2026-12-23 — Statut : proposé (à valider par Ben au début 
 
 ## 1. But
 
-Toutes les applications Twake de la stack Cozy (Notes, Contacts, Photos, Paramètres, Banques, Pass…) doivent rester **utilisables hors ligne** dans leurs fenêtres de Twake Desktop NG, **sans modifier ces applications** : lecture complète de leurs données, et **écritures** gardées en local puis envoyées au retour du réseau, avec une gestion des conflits. Aujourd'hui, seules Drive (lecture et écritures, par le service de synchro) et l'Accueil (lecture seule, copies gardées) le sont ; les autres affichent « a besoin du réseau ».
+Les applications Twake de la stack Cozy qui passent par `/data` (Contacts, Paramètres, puis les autres) doivent rester **utilisables hors ligne** dans leurs fenêtres de Twake Desktop NG, **sans modifier ces applications** : lecture complète de leurs données, et **écritures** gardées en local puis envoyées au retour du réseau, avec une gestion des conflits. Aujourd'hui, seules Drive (lecture et écritures, par le service de synchro) et l'Accueil (lecture seule, copies gardées) le sont ; les autres affichent « a besoin du réseau ».
 
 ## 2. Ce qui existe déjà
 
@@ -45,11 +45,13 @@ Par application installée sur une instance de test dédiée (`apps` : Notes, Co
 ## 7. Étapes proposées
 
 1. Inventaire : applications Twake courantes, leurs doctypes (manifestes) et les requêtes qu'elles font réellement (captures de trafic en ligne) ; doctypes réservés ou routes dédiées par application. **Fait le 2026-12-23** : `docs/analyses/applications-hors-ligne-inventaire.md` (constats qui modifient les § 4 et § 8 : questions Q1-Q9 de `docs/points/apps-hors-ligne.md`).
-2. Réplique en lecture (pull) + serveur local `/data` en lecture + `_find` ; première application complète en lecture seule (Contacts ou Notes).
-3. Écritures hors ligne (push, révisions, conflits) ; deuxième application.
+2. Réplique en lecture (pull) + serveur local `/data` en lecture + `_find` ; première application complète en lecture seule : Contacts.
+3. Écritures hors ligne (envoi par les routes normales, révisions, conflits) pour Contacts ; puis Paramètres.
 4. Généralisation à toutes les applications installées, permissions du manifeste, bornes, Windows.
 
 ## 8. Questions pour Ben (à reprendre dans `docs/points/apps-hors-ligne.md`)
+
+**Tranchées le 2026-12-23** (ADR 033) : Contacts puis Paramètres ; Notes et Photos (bientôt dépréciées), Pass (refonte en cours) et les coquilles de services externes hors périmètre ; réplique fidèle en lecture, envoi par les routes normales (`PUT`/`DELETE` avec `_rev`, jamais `_bulk_docs new_edits=false`) ; conflits par fusion à trois puis conflit visible ; bornes par doctype larges. Q5 reste ouverte. Le § 4 (envoi en `_bulk_docs new_edits=false`) est remplacé par l'ADR 033.
 
 - **Q1** Applications prioritaires ? (proposé : Contacts, Notes, Paramètres, Photos)
 - **Q2** Réplication **fidèle CouchDB** (révisions et conflits gardés, comme PouchDB) plutôt qu'une simple copie du dernier état ? (oui)
