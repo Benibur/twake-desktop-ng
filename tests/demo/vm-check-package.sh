@@ -53,11 +53,11 @@ layout=$(menu layout)
 echo "$layout" > "$OUT/tray-menu.json"
 labels=$(python3 -I -c 'import json,sys; print(" | ".join(n["label"] or "---" for n in json.loads(sys.argv[1])))' "$layout")
 echo "  menu: $labels"
-check "menu : priorités en haut, Twake web en bas" "python3 -I -c 'import json,sys; l=[n[\"label\"] for n in json.load(open(sys.argv[1]))]; i=l.index(\"Ouvrir Twake Desktop\"); assert l[i:i+3]==[\"Ouvrir Twake Desktop\",\"Préférences\",\"Répertoires synchronisés\"]; assert l.index(\"Ouvrir Twake web\")>l.index(\"Activité récente\")' \"$OUT/tray-menu.json\""
+check "menu : priorités en haut, Twake web en bas" "python3 -I -c 'import json,sys; l=[n[\"label\"] for n in json.load(open(sys.argv[1]))]; i=l.index(\"Synchronisation et activité\") if \"Synchronisation et activité\" in l else l.index(\"Ouvrir Twake Desktop\"); assert [x for x in l[i+1:i+4] if x!=\"Rechercher…\"][:2]==[\"Préférences\",\"Répertoires synchronisés\"]; assert l.index(\"Ouvrir Twake web\")>l.index(\"Activité récente\")' \"$OUT/tray-menu.json\""
 check "menu : ligne d'état « à jour »" "grep -q '✓ Votre Drive est à jour' <<<'$labels'"
 
 echo "== windows (each one must come to the front)"
-click "Ouvrir Twake Desktop"; shot 01-fenetre-principale 3
+click "Synchronisation et activité" || click "Ouvrir Twake Desktop"; shot 01-fenetre-principale 3
 click "Afficher toute l'activité…"; shot 02-activite
 click "Préférences"; shot 03-preferences
 click "Répertoires synchronisés"; shot 04-fichiers-twake-drive 4
@@ -65,7 +65,7 @@ click "Répertoires synchronisés"; shot 04-fichiers-twake-drive 4
 vm "$SESSION_ENV"'; while IFS= read -r kv; do case "$kv" in DISPLAY=*|XAUTHORITY=*) export "$kv";; esac; done < <(systemctl --user show-environment)
   GDK_BACKEND=x11 gtk-launch org.gnome.Nautilus "file://$HOME/Twake%20Drive/Projets/Lancement%202027"' >/dev/null 2>&1 || true
 shot 05-fichiers-emblemes 4
-click "Ouvrir Twake Desktop"; shot 06-fenetre-principale-au-premier-plan
+click "Synchronisation et activité" || click "Ouvrir Twake Desktop"; shot 06-fenetre-principale-au-premier-plan
 click "Ouvrir Twake web"; shot 07-twake-web 8
 echo "pass=$pass fail=$fail (screenshots in $OUT)"
 [ "$fail" = 0 ]
