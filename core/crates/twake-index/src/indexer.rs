@@ -214,6 +214,7 @@ impl Worker {
                 None => Err(crate::Error::Other("store not available".into())),
             };
             if let Err(e) = res {
+                self.state.rollback();
                 tracing::warn!("indexer: {e}");
                 self.h.status.lock().unwrap().last_error = Some(e.to_string());
                 store = None;
@@ -289,6 +290,9 @@ impl Worker {
         let mut pending = 0usize;
         let mut last_commit = Instant::now();
         let total = p.index.len();
+        let mut size = size;
+        // The outcomes are written with the index commits (one transaction per batch).
+        self.state.begin()?;
         for (k, lc) in p.index.into_iter().enumerate() {
             if self.h.stop.load(Ordering::Relaxed) || self.pause_reason().is_some() {
                 break;
@@ -297,7 +301,7 @@ impl Worker {
             if let Ok(m) = rx.try_recv() {
                 self.handle(m);
             }
-            if ContentIndex::size_on_disk(&self.cfg.paths.tantivy()) > limit {
+            if size > limit {
                 self.h.status.lock().unwrap().paused = Some("limit".into());
                 break;
             }
@@ -311,13 +315,17 @@ impl Worker {
             }
             if pending >= COMMIT_DOCS || last_commit.elapsed() > COMMIT_EVERY {
                 w.commit()?;
+                self.state.commit()?;
+                self.state.begin()?;
                 index.reload()?;
+                size = ContentIndex::size_on_disk(&self.cfg.paths.tantivy());
                 pending = 0;
                 last_commit = Instant::now();
                 self.h.status.lock().unwrap().documents = index.num_docs();
             }
         }
         w.commit()?;
+        self.state.commit()?;
         index.reload()?;
         let mut st = self.h.status.lock().unwrap();
         st.documents = index.num_docs();
@@ -359,8 +367,9 @@ impl Worker {
                 index.delete(w, &lc.id);
             }
             Some(f) => {
-                // Written before the extraction: a crash of the service during it is seen at
-                // the next start (attempts counted).
+                // Written before the extraction (in the batch): a crash of the service during
+                // it is seen at the next start (attempts counted) once the batch was committed;
+                // the extraction runs in a child process anyway, which a bad file only kills.
                 self.state.set(&lc.id, &entry)?;
                 match self.extract(Path::new(&lc.path), f) {
                     Ok(e) if e.text.trim().is_empty() => {
@@ -388,11 +397,16 @@ impl Worker {
         self.state.set(&lc.id, &entry)
     }
 
+    /// Plain text is only decoded (bounded read, no parser): read here, which avoids a process
+    /// per file for the most common small files; every other format goes through the sandbox.
     fn extract(
         &self,
         path: &Path,
         f: Format,
     ) -> std::result::Result<crate::extract::Extracted, String> {
+        if f == Format::Text {
+            return crate::extract::extract(path, f, &self.cfg.sandbox.limits);
+        }
         self.cfg.sandbox.extract(path, f)
     }
 

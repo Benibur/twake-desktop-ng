@@ -15,7 +15,7 @@ use std::path::Path;
 use tantivy::collector::TopDocs;
 use tantivy::query::{BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
 use tantivy::schema::{
-    Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions, Value,
+    FAST, Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions, Value,
 };
 use tantivy::snippet::SnippetGenerator;
 use tantivy::tokenizer::{
@@ -25,7 +25,7 @@ use tantivy::tokenizer::{
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term, doc};
 
 /// Version of the index format: bump it when the schema or the analysis changes.
-pub const FORMAT: &str = "1 tantivy-0.27 fr,en fold-then-stem";
+pub const FORMAT: &str = "2 tantivy-0.27 fr,en fold-then-stem id-fast";
 
 /// Longest word indexed (bytes): longer ones are noise (base64, hashes).
 const MAX_WORD: usize = 40;
@@ -112,7 +112,7 @@ impl ContentIndex {
             std::fs::create_dir_all(dir)?;
         }
         let mut sb = Schema::builder();
-        let id = sb.add_text_field("id", STRING | STORED);
+        let id = sb.add_text_field("id", STRING | STORED | FAST);
         let opts = |tok: &str| {
             TextOptions::default()
                 .set_indexing_options(
@@ -295,35 +295,92 @@ impl ContentIndex {
         Ok(Some(Box::new(BooleanQuery::new(must))))
     }
 
-    /// Best `limit` documents for `q`, with their snippet (`snippet_chars` long at most).
-    pub fn search(&self, q: &str, limit: usize, snippet_chars: usize) -> Result<Vec<ContentHit>> {
+    /// Best `limit` documents for `q`: (server id, score), best first, without snippets (the
+    /// ids are read from a fast field: no stored text decompressed).
+    pub fn hits(&self, q: &str, limit: usize) -> Result<Vec<(String, f32)>> {
         let Some(query) = self.parse(q)? else {
             return Ok(Vec::new());
         };
         let searcher = self.reader.searcher();
         let top = searcher.search(&*query, &TopDocs::with_limit(limit.max(1)).order_by_score())?;
+        let mut cols = std::collections::HashMap::new();
+        let mut out = Vec::with_capacity(top.len());
+        let mut buf = String::new();
+        for (score, addr) in top {
+            let col = match cols.entry(addr.segment_ord) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(
+                    searcher
+                        .segment_reader(addr.segment_ord)
+                        .fast_fields()
+                        .str("id")?,
+                ),
+            };
+            let Some(col) = col else { continue };
+            let Some(ord) = col.term_ords(addr.doc_id).next() else {
+                continue;
+            };
+            buf.clear();
+            if col.ord_to_str(ord, &mut buf)? {
+                out.push((buf.clone(), score));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Snippets of `q` in the documents of `ids` (`snippet_chars` long at most).
+    pub fn snippets(
+        &self,
+        q: &str,
+        ids: &[String],
+        snippet_chars: usize,
+    ) -> Result<std::collections::HashMap<String, Vec<(String, bool)>>> {
+        let mut out = std::collections::HashMap::new();
+        let Some(query) = self.parse(q)? else {
+            return Ok(out);
+        };
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let searcher = self.reader.searcher();
         let mut gen_fr = SnippetGenerator::create(&searcher, &*query, self.fr)?;
         let mut gen_en = SnippetGenerator::create(&searcher, &*query, self.en)?;
         gen_fr.set_max_num_chars(snippet_chars);
         gen_en.set_max_num_chars(snippet_chars);
-        let mut out = Vec::with_capacity(top.len());
-        for (score, addr) in top {
-            let d: TantivyDocument = searcher.doc(addr)?;
-            let Some(id) = d.get_first(self.id).and_then(|v| v.as_str()) else {
+        for id in ids {
+            let by_id =
+                TermQuery::new(Term::from_field_text(self.id, id), IndexRecordOption::Basic);
+            let Some((_, addr)) = searcher
+                .search(&by_id, &TopDocs::with_limit(1).order_by_score())?
+                .into_iter()
+                .next()
+            else {
                 continue;
             };
+            let d: TantivyDocument = searcher.doc(addr)?;
             let s = if d.get_first(self.fr).is_some() {
                 gen_fr.snippet_from_doc(&d)
             } else {
                 gen_en.snippet_from_doc(&d)
             };
-            out.push(ContentHit {
-                id: id.to_owned(),
-                score,
-                snippet: segments(s.fragment(), s.highlighted()),
-            });
+            out.insert(id.clone(), segments(s.fragment(), s.highlighted()));
         }
         Ok(out)
+    }
+
+    /// Best `limit` documents for `q`, with their snippet (`snippet_chars` long at most).
+    pub fn search(&self, q: &str, limit: usize, snippet_chars: usize) -> Result<Vec<ContentHit>> {
+        let hits = self.hits(q, limit)?;
+        let ids: Vec<String> = hits.iter().map(|h| h.0.clone()).collect();
+        let mut snippets = self.snippets(q, &ids, snippet_chars)?;
+        Ok(hits
+            .into_iter()
+            .map(|(id, score)| ContentHit {
+                snippet: snippets.remove(&id).unwrap_or_default(),
+                id,
+                score,
+            })
+            .collect())
     }
 
     /// Server ids of every indexed document.

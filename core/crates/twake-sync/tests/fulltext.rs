@@ -289,3 +289,137 @@ fn the_extractor_child_is_bounded_in_time_and_output() {
     assert!(err.contains("timeout"), "{err}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Measure on the `large` data set (95 000 files, 5 000 folders), read from its local tree:
+/// `TDESK_LARGE_TREE=/path/to/infra/datasets/large/tree cargo test --release -p twake-sync
+/// --test fulltext bench_large -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_large_tree() {
+    let Ok(tree) = std::env::var("TDESK_LARGE_TREE") else {
+        eprintln!("TDESK_LARGE_TREE not set");
+        return;
+    };
+    let data = tmp("bench");
+    let mut store = Store::open(&data.join("twake.db")).unwrap();
+    let mut rows = vec![
+        format!(
+            r#"{{"id":"{ROOT}","seq":"1-a","doc":{{"_id":"{ROOT}","_rev":"1-r","type":"directory","path":"/"}}}}"#
+        ),
+        format!(
+            r#"{{"id":"{TRASH}","seq":"2-a","doc":{{"_id":"{TRASH}","_rev":"1-t","type":"directory","name":".cozy_trash","dir_id":"{ROOT}","path":"/.cozy_trash"}}}}"#
+        ),
+    ];
+    let mut cache = Vec::new();
+    let mut n = 0u32;
+    // Breadth first: parents before children.
+    let mut queue = vec![(PathBuf::from(&tree), ROOT.to_owned(), String::new())];
+    while let Some((dir, id, path)) = queue.pop() {
+        let mut entries: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            n += 1;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let esc = serde_json::to_string(&name).unwrap();
+            let p = format!("{path}/{name}");
+            let pesc = serde_json::to_string(&p).unwrap();
+            if e.file_type().unwrap().is_dir() {
+                let cid = format!("d{n}");
+                rows.push(format!(
+                    r#"{{"id":"{cid}","seq":"{n}-a","doc":{{"_id":"{cid}","_rev":"1-a","type":"directory","name":{esc},"dir_id":"{id}","path":{pesc}}}}}"#
+                ));
+                queue.insert(0, (e.path(), cid, p));
+            } else {
+                let fid = format!("f{n}");
+                let size = e.metadata().unwrap().len();
+                rows.push(format!(
+                    r#"{{"id":"{fid}","seq":"{n}-a","doc":{{"_id":"{fid}","_rev":"1-a","type":"file","name":{esc},"dir_id":"{id}","size":"{size}","md5sum":"m{n}","trashed":false}}}}"#
+                ));
+                cache.push((fid, format!("m{n}"), e.path(), size));
+            }
+        }
+    }
+    for chunk in rows.chunks(5000) {
+        apply(&mut store, chunk);
+    }
+    for (id, md5, path, size) in &cache {
+        store
+            .cache_put(&CacheEntry {
+                id: id.clone(),
+                rev: "1".into(),
+                md5: md5.clone(),
+                size: *size,
+                path: path.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+    }
+    eprintln!("store: {} rows, {} cached files", rows.len(), cache.len());
+    let t = Instant::now();
+    let h = spawn(&data);
+    let t_wait = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let st = h.status.lock().unwrap().clone();
+        if st.queued == 0 && st.current.is_none() && st.documents > 0 {
+            break;
+        }
+        assert!(t_wait.elapsed() < Duration::from_secs(3600));
+    }
+    let secs = t.elapsed().as_secs_f64();
+    let c = h.counts().unwrap();
+    let size = twake_index::engine::ContentIndex::size_on_disk(&data.join("index/tantivy"));
+    eprintln!(
+        "indexed {} (empty {}, failed {}) in {secs:.1} s = {:.0} files/s, {:.1} MB/s of text; text {:.1} MB, index {:.1} MB = {:.0} %",
+        c.indexed,
+        c.empty,
+        c.failed,
+        c.indexed as f64 / secs,
+        c.text_bytes as f64 / 1e6 / secs,
+        c.text_bytes as f64 / 1e6,
+        size as f64 / 1e6,
+        size as f64 * 100.0 / c.text_bytes.max(1) as f64
+    );
+    let queries = [
+        "budget",
+        "réunion",
+        "comite pilotage",
+        "\"ordre du jour\"",
+        "besancon",
+        "facture 2026",
+        "crème brûlée",
+        "rétroplanning",
+        "fourn",
+        "Ελληνικά",
+        "日本語",
+        "zzzz",
+        "projet v6",
+        "échéances trimestre",
+        "cafe",
+    ];
+    let (mut merged, mut content) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        for q in queries {
+            let t = Instant::now();
+            let r = search(&store, Some(&h.index), q, &Filters::default(), 50, 160).unwrap();
+            merged.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(r);
+            let t = Instant::now();
+            let r = h.index.search(q, 50, 160).unwrap();
+            content.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::hint::black_box(r);
+        }
+    }
+    let pct = |v: &mut Vec<f64>, p: f64| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[((v.len() - 1) as f64 * p) as usize]
+    };
+    eprintln!(
+        "queries (50 results, snippets): merged names+content p50 {:.1} ms p95 {:.1} ms; content only p50 {:.1} ms p95 {:.1} ms",
+        pct(&mut merged, 0.5),
+        pct(&mut merged, 0.95),
+        pct(&mut content, 0.5),
+        pct(&mut content, 0.95)
+    );
+    h.stop();
+    let _ = std::fs::remove_dir_all(&data);
+}

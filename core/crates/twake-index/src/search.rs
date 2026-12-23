@@ -98,6 +98,8 @@ pub struct Item {
     pub ino: u64,
     pub score: u32,
     pub name_match: bool,
+    /// Server id of a content match.
+    pub content_id: Option<String>,
     /// Snippet of a content match.
     pub snippet: Option<Vec<(String, bool)>>,
 }
@@ -144,6 +146,7 @@ pub fn search(
                 ino: h.ino,
                 score: h.score,
                 name_match: true,
+                content_id: None,
                 snippet: None,
             },
         );
@@ -152,21 +155,17 @@ pub fn search(
     if filters.dirs != Some(true)
         && let Some(ix) = index
     {
-        let hits = ix.search(q, CONTENT_POOL, snippet_chars)?;
-        let best = hits
-            .first()
-            .map(|h| h.score)
-            .unwrap_or(1.0)
-            .max(f32::EPSILON);
-        for h in hits {
-            let Some(ino) = store.ino_of(&h.id)? else {
+        let hits = ix.hits(q, CONTENT_POOL)?;
+        let best = hits.first().map(|h| h.1).unwrap_or(1.0).max(f32::EPSILON);
+        for (id, score) in hits {
+            let Some(ino) = store.ino_of(&id)? else {
                 continue; // gone since: the indexer drops it soon
             };
-            let content_score = 100 + (400.0 * (h.score / best).clamp(0.0, 1.0)) as u32;
+            let content_score = 100 + (400.0 * (score / best).clamp(0.0, 1.0)) as u32;
             match by_ino.get_mut(&ino) {
                 Some(it) => {
                     it.score = (it.score + 50).min(1050);
-                    it.snippet = Some(h.snippet);
+                    it.content_id = Some(id);
                 }
                 None => {
                     by_ino.insert(
@@ -175,7 +174,8 @@ pub fn search(
                             ino,
                             score: content_score,
                             name_match: false,
-                            snippet: Some(h.snippet),
+                            content_id: Some(id),
+                            snippet: None,
                         },
                     );
                 }
@@ -218,11 +218,21 @@ pub fn search(
             }
         }
         let it = by_ino.remove(&ino).expect("collected above");
-        out.content_hits += it.snippet.is_some() as usize;
+        out.content_hits += it.content_id.is_some() as usize;
         items.push(it);
     }
     items.sort_by(|a, b| b.score.cmp(&a.score).then(a.ino.cmp(&b.ino)));
     items.truncate(limit);
+    // Snippets for the items shown only (the costly part: stored text decompressed).
+    if let Some(ix) = index {
+        let ids: Vec<String> = items.iter().filter_map(|i| i.content_id.clone()).collect();
+        let mut snippets = ix.snippets(q, &ids, snippet_chars)?;
+        for it in &mut items {
+            if let Some(id) = &it.content_id {
+                it.snippet = Some(snippets.remove(id).unwrap_or_default());
+            }
+        }
+    }
     out.items = items;
     Ok(out)
 }

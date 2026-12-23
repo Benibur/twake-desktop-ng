@@ -150,6 +150,28 @@ impl State {
         Ok(())
     }
 
+    /// Starts a batch of writes (made durable by [`State::commit`], with the index commit).
+    pub fn begin(&self) -> Result<()> {
+        if self.conn.is_autocommit() {
+            self.conn.execute_batch("BEGIN")?;
+        }
+        Ok(())
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        if !self.conn.is_autocommit() {
+            self.conn.execute_batch("COMMIT")?;
+        }
+        Ok(())
+    }
+
+    /// Drops the writes of the batch (its index changes were not committed either).
+    pub fn rollback(&self) {
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+    }
+
     pub fn remove(&self, id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM docs WHERE id = ?1", params![id])?;

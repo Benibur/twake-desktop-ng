@@ -7,6 +7,9 @@
 //! I/O priority, killed with the service. A wall-clock timeout kills it too; its output is read
 //! up to the text limit only.
 //!
+//! Plain text (`Format::Text`) is not sent here: it is only decoded, with a bounded read, in
+//! the indexer itself (a process per small text file would cost more than the reading).
+//!
 //! Protocol: the child writes one byte (`C` complete, `T` truncated) then the UTF-8 text on its
 //! stdout and exits 0; on an error it writes the message on stderr and exits 3.
 //!
@@ -90,6 +93,8 @@ impl Sandbox {
             buf
         });
         let started = Instant::now();
+        // Most children end within a few milliseconds: poll often at first, then less.
+        let mut nap = Duration::from_micros(200);
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break Some(s),
@@ -98,7 +103,10 @@ impl Sandbox {
                     let _ = child.wait();
                     break None;
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+                Ok(None) => {
+                    std::thread::sleep(nap);
+                    nap = (nap * 2).min(Duration::from_millis(20));
+                }
                 Err(e) => return Err(format!("extractor: {e}")),
             }
         };
