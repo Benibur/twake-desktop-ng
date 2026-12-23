@@ -14,6 +14,7 @@ import { IPC } from '../shared/ipc';
 import type { LauncherRun, LauncherShortcut, UiConfig, UiAction, ViewName } from '../shared/ipc';
 import { emptyHistory, gnomeBinding, isWayland, newDocumentFile, recordUse, shortcutCandidates, shortcutKeys, shortcutMethods } from '../shared/launcher';
 import type { SessionInfo, ShortcutMethod, UsageEntry, UsageHistory } from '../shared/launcher';
+import type { SearchHit } from '../service/contract';
 import PORTAL_PY from './launcher-portal.py';
 
 export interface LauncherDeps {
@@ -33,6 +34,8 @@ export interface LauncherDeps {
   openView: (v: ViewName, args?: Record<string, string>) => void;
   uiAction: (a: UiAction) => Promise<unknown>;
   appUrl: (slug: string) => string | undefined;
+  /** The platform's search by text (`POST /files/search`), null when it cannot answer. */
+  remoteSearch?: (q: string) => Promise<SearchHit[] | null>;
   /** Command line that starts this app (the GNOME custom shortcut appends `--launcher`). */
   launchCommand: () => string[];
   /** Folder of the blank office documents (new-docx…). */
@@ -152,6 +155,10 @@ export class Launcher {
       return this.applyShortcut();
     });
     ipcMain.handle(IPC.launcherGnome, (_e, install: boolean) => (install ? this.installGnome() : this.removeGnome()));
+    ipcMain.handle(IPC.launcherRemoteSearch, async (_e, q: string) => {
+      if (typeof q !== 'string' || !q.trim() || q.length > 256 || !this.d.remoteSearch) return null;
+      return this.d.remoteSearch(q).catch(() => null);
+    });
   }
 
   /** Opens what the launcher chose. Returns an error message for the window, or null. */

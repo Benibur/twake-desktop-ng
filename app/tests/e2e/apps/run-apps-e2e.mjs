@@ -7,7 +7,8 @@
 //   offline    real network cut (ip link set eth0 down): band, cold reload of Drive answered by the REAL twake-sync
 //              (tree.list / item.info) and the copies kept online, folder contents == service, PDF preview from
 //              the cache, unsupported write refused (favourite: « disponible au retour du réseau »), other app →
-//              "needs network"; Drive's « Installez Twake Drive pour ordinateur » banner hidden (G.5)
+//              "needs network"; Drive's « Installez Twake Drive pour ordinateur » banner hidden (G.5); search from
+//              Drive's own search field by words of a docx's text → /files/search answered by the local full-text index
 //   writes     offline, from Drive's own interface: new folder, upload, rename, move, trash of a file and of a folder
 //              → done in the mount (temporary ids, queue of the service), visible after a cold reload offline
 //   back       network back: band « Connexion rétablie », the service sends the offline changes, then automatic
@@ -357,6 +358,37 @@ async function scOnline() {
   // Leave the app running for the offline scenario.
 }
 
+/** Offline search from Drive's own field (ADR 028, step 2): words only found in the text of the docx of /Documents (the
+ *  page served offline turns on `cozy.search.stack.enabled`, `/files/search` is answered by the local index). */
+async function searchOffline() {
+  const docx = DOCS().find(n => /\.docx$/.test(n));
+  if (!docx) { check('Hors ligne : recherche dans le contenu depuis Drive', false, 'pas de docx dans /Documents'); return; }
+  const words = 'presents claire';
+  const typed = await exec('drive', `(() => {
+    const vis = e => e && e.offsetParent !== null;
+    let el = [...document.querySelectorAll('input[type="search"], input[placeholder*="echerch" i], input[aria-label*="echerch" i]')].find(vis);
+    if (!el) { const b = [...document.querySelectorAll('button, [role="button"]')].find(b => vis(b) && /echerch/i.test((b.getAttribute('aria-label') || '') + b.textContent)); if (b) b.click(); return 'opened'; }
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    el.focus(); set.call(el, ${JSON.stringify(words)}); el.dispatchEvent(new Event('input', { bubbles: true })); return 'typed';
+  })()`).catch(e => String(e));
+  if (typed === 'opened') {
+    await sleep(800);
+    await exec('drive', `(() => { const el = [...document.querySelectorAll('input')].find(e => e.offsetParent !== null && /echerch/i.test((e.placeholder || '') + (e.getAttribute('aria-label') || '')));
+      if (!el) return 'no field'; const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      el.focus(); set.call(el, ${JSON.stringify(words)}); el.dispatchEvent(new Event('input', { bubbles: true })); return 'typed'; })()`).catch(() => {});
+  }
+  const t0 = Date.now();
+  const served = await waitFor(() => appLog().some(e => e.event === 'drive-offline-search' && e.count > 0), 15000, 200);
+  const shown = await waitFor(async () => (await text('drive')).includes(docx), 15000, 200);
+  metrics.offlineSearchMs = Date.now() - t0;
+  check('Hors ligne : recherche dans le contenu depuis le champ de Drive (index local, /files/search)', !!served && !!shown,
+    `« ${words} » → ${docx} en ${metrics.offlineSearchMs} ms ; ${JSON.stringify(appLog().filter(e => e.event === 'drive-offline-search').slice(-1)[0] ?? {})}`);
+  await sleep(800);
+  await shot('drive', '12-apps-21-recherche-hors-ligne.png');
+  await apps('key', 'drive', 'Escape');
+  await sleep(500);
+}
+
 async function scOffline() {
   if (!app) { await launch('offline'); await hook('openApp', 'drive'); await waitFor(async () => (await text('drive')).includes('Documents'), 30000); }
   else app.label = 'offline';
@@ -394,6 +426,7 @@ async function scOffline() {
     await sleep(800);
   }
   check('Hors ligne : bannière « Installez Twake Drive pour ordinateur » masquée (G.5)', await bannerHidden(), await bannerState());
+  await searchOffline();
   // Write action not supported offline (favourite), from Drive's own interface: refused, « disponible au retour du réseau ».
   const refusedBefore = (await apps('state')).stats.drive?.refused ?? 0;
   const target = docs.find(n => /\.pdf$/.test(n)) ?? docs[0];

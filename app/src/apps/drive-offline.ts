@@ -82,6 +82,15 @@ export interface OfflineService {
   sharings?(filter: 'all' | 'drives'): Promise<SharingResource[] | null>;
   /** One sharing kept by the service (`sharings.get`), null when unknown. */
   sharing?(id: string): Promise<SharingResource | null>;
+  /** Names of the whole tree and texts indexed on this device (`search.query`, ADR 028), best first; null when the
+   *  service cannot answer (not connected, or a service without the index). */
+  search?(q: string, limit: number): Promise<ServiceSearchHit[] | null>;
+}
+
+/** A result of the service's search: the item, and for a match in its text, the fragment (`hl`: a matched word). */
+export interface ServiceSearchHit extends ServiceItem {
+  match?: 'name' | 'content' | 'both';
+  snippet?: { text: string; hl: boolean }[];
 }
 
 /** A sharing as the platform lists it (JSON:API object of io.cozy.sharings). */
@@ -177,8 +186,52 @@ export interface DriveOfflineDeps {
 /** Message shown by Drive for a refused write (its alert shows the error's detail or title when it can). */
 export const WRITE_REFUSED = 'Hors ligne : action disponible au retour du réseau.';
 
+/** Flags set in the Drive page served offline: `cozy.search.stack.enabled` makes Drive search with `/files/search`
+ *  (answered from the index of this device) instead of reading every document (Drive 1.114). */
+export const OFFLINE_FLAGS: Record<string, unknown> = { 'cozy.search.stack.enabled': true };
+
+/** Results the service's search gives at most (`search.query` limit). */
+const SEARCH_MAX = 200;
+
+/** Opaque cursor of the offline search: the offset of the next page. */
+export const searchCursor = (offset: number) => Buffer.from(JSON.stringify(['offline', offset])).toString('base64url');
+export function searchCursorOffset(c: string): number | null {
+  try {
+    const v = JSON.parse(Buffer.from(c, 'base64url').toString('utf8'));
+    return Array.isArray(v) && v[0] === 'offline' && Number.isInteger(v[1]) && v[1] >= 0 ? v[1] : null;
+  } catch { return null; }
+}
+
+/** `meta.highlights` entry of the platform from the service's fragment: the plain text, and each matched word as
+ *  `[start, length]` in UTF-16 code units (JavaScript string lengths). */
+export function highlightOf(snippet: { text: string; hl: boolean }[]): { field: 'content'; text: string; ranges: [number, number][] } {
+  let text = '';
+  const ranges: [number, number][] = [];
+  for (const part of snippet) {
+    if (part.hl && part.text.length) ranges.push([text.length, part.text.length]);
+    text += part.text;
+  }
+  return { field: 'content', text, ranges };
+}
+
+/** The application page with `flags` added to the flags of its `data-cozy` attribute (HTML-escaped JSON made by
+ *  cozy-stack; cozy-flags reads it at start). Unchanged when the page has no such attribute. */
+export function withFlags(html: string, flags: Record<string, unknown>): string {
+  return html.replace(/data-cozy="([^"]*)"/, (whole, attr: string) => {
+    const unescaped = attr.replace(/&(#(\d+)|#x([0-9a-f]+)|quot|amp|lt|gt|apos);/gi, (_e, _x, dec, hex, name) =>
+      dec ? String.fromCharCode(Number(dec)) : hex ? String.fromCharCode(parseInt(hex, 16))
+        : ({ quot: '"', amp: '&', lt: '<', gt: '>', apos: "'" } as Record<string, string>)[String(name).toLowerCase()]);
+    let data: { flags?: Record<string, unknown> };
+    try { data = JSON.parse(unescaped); } catch { return whole; }
+    if (!data || typeof data !== 'object') return whole;
+    data.flags = { ...(data.flags ?? {}), ...flags };
+    const escaped = JSON.stringify(data).replace(/[&<>"'+]/g, c => `&#${c.charCodeAt(0)};`);
+    return `data-cozy="${escaped}"`;
+  });
+}
+
 /** `/files/<segment>` routes that are not items (or not writable as items). */
-const RESERVED = new Set(['', 'trash', 'metadata', 'downloads', 'download', 'archive', 'upload', '_find', '_changes', '_all_docs',
+const RESERVED = new Set(['', 'trash', 'metadata', 'downloads', 'download', 'archive', 'upload', 'search', '_find', '_changes', '_all_docs',
   'fsck', 'shared-drives', ROOT_ID, TRASH_ID]);
 
 /** Attributes of a PATCH done offline (name, dir_id), or that a PATCH does not change: the platform ignores them, and
@@ -213,7 +266,7 @@ const fsError = (code: string, message: string) => Object.assign(new Error(messa
 const JSONAPI = 'application/vnd.api+json';
 
 /** POST requests that only read. */
-const READ_POSTS = [/^\/files\/_find$/, /^\/files\/downloads$/, /^\/files\/_all_docs$/, /^\/data\/[^/]+\/_find$/, /^\/data\/[^/]+\/_index$/,
+const READ_POSTS = [/^\/files\/_find$/, /^\/files\/search$/, /^\/files\/downloads$/, /^\/files\/_all_docs$/, /^\/data\/[^/]+\/_find$/, /^\/data\/[^/]+\/_index$/,
   /^\/data\/[^/]+\/_all_docs$/, /^\/sharings\/drives\/[^/]+\/_find$/, /^\/sharings\/drives\/[^/]+\/downloads$/];
 
 export function isWrite(method: string, pathname: string): boolean {
@@ -426,7 +479,13 @@ export class DriveOffline {
       if (u.origin === this.d.driveOrigin) {
         // Files of the application prefetched from its package have no query string (`?<build hash>` on styles).
         const kept = this.d.cache.get('GET', this.shellKey(u)) ?? (u.search ? this.d.cache.get('GET', u.origin + u.pathname) : null);
-        if (method === 'GET' && kept) { this.stats.kept++; return { status: kept.status, headers: kept.headers, body: kept.body }; }
+        if (method === 'GET' && kept) {
+          this.stats.kept++;
+          // The application page: its search goes to `/files/search`, answered here from the index of this device.
+          const body = (kept.headers['content-type'] ?? '').startsWith('text/html')
+            ? Buffer.from(withFlags(kept.body.toString('utf8'), OFFLINE_FLAGS)) : kept.body;
+          return { status: kept.status, headers: kept.headers, body };
+        }
         this.stats.missing++;
         return { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: 'Twake Drive hors ligne : ressource non disponible.' };
       }
@@ -493,6 +552,7 @@ export class DriveOffline {
     }
     // ---- files
     if (method === 'POST' && p === '/files/_find') return this.find(u, req);
+    if (method === 'POST' && p === '/files/search') return this.search(u, req);
     if (method === 'GET' && p === '/files/metadata') {
       const it = await this.d.service.item({ path: u.searchParams.get('Path') ?? '/' });
       if (!it) return this.notFound();
@@ -632,6 +692,43 @@ export class DriveOffline {
     const k = this.d.cache.get('POST', u.href, req.body);
     if (k) { this.stats.kept++; return { status: k.status, headers: k.headers, body: k.body }; }
     return this.json({ data: [], links: {}, meta: { count: 0 } });
+  }
+
+  /** `POST /files/search` (cozy-stack `docs/files.md`): names of the whole tree and texts indexed on this device,
+   *  answered by the service's index; same shape as the platform's answer (JSON:API, `meta.highlights` of a match in
+   *  the text with `[start, length]` ranges in UTF-16 code units, `links.next` with an opaque cursor). */
+  private async search(u: URL, req: PlainRequest): Promise<PlainResponse> {
+    const bad = (detail: string) => ({ status: 400, headers: { 'content-type': JSONAPI }, body: this.error(400, 'Bad Request', detail) });
+    let q: unknown;
+    try { q = JSON.parse(req.body || '{}').q; } catch { q = null; }
+    if (typeof q !== 'string' || q.length < 1 || q.length > 256) return bad('q: 1 to 256 characters');
+    const lim = u.searchParams.get('page[limit]');
+    const limit = lim === null ? 20 : Number(lim);
+    if (!Number.isInteger(limit) || limit < 1) return bad('page[limit]: a positive integer');
+    const pageLimit = Math.min(limit, 100);
+    const cursor = u.searchParams.get('page[cursor]');
+    const offset = cursor === null ? 0 : searchCursorOffset(cursor);
+    if (offset === null) return bad('page[cursor]: invalid');
+    // One more than the page tells whether there is a next one, plus a few for the local-only folders left out; the
+    // service gives at most 200 results.
+    const want = Math.min(offset + pageLimit + 1 + 8, SEARCH_MAX);
+    const hits = this.d.service.search && offset < SEARCH_MAX ? await this.d.service.search(q, want) : null;
+    if (!hits) {
+      this.d.log('drive-offline-search', { q: q.length, error: 'no index' });
+      return { status: 503, headers: { 'content-type': JSONAPI }, body: this.error(503, 'Service Unavailable', 'Recherche indisponible hors ligne.') };
+    }
+    const usable = hits.filter(h => !h.id.startsWith('local.'));
+    const page = usable.slice(offset, offset + pageLimit);
+    const data = page.map(h => {
+      const { snippet, match: _m, ...item } = h;
+      const r = this.res(item);
+      const highlights = snippet?.length ? [highlightOf(snippet)] : null;
+      return { ...r, meta: { ...(r.meta ?? {}), ...(highlights ? { highlights } : {}) } };
+    });
+    const more = usable.length > offset + pageLimit && offset + pageLimit < SEARCH_MAX;
+    const next = more ? `/files/search?${new URLSearchParams({ 'page[cursor]': searchCursor(offset + pageLimit), 'page[limit]': String(pageLimit) })}` : null;
+    this.d.log('drive-offline-search', { q: q.length, offset, count: data.length, more });
+    return this.json({ data, links: next ? { next } : {}, meta: { count: data.length } });
   }
 
   private async allDocs(u: URL, body: string): Promise<PlainResponse> {

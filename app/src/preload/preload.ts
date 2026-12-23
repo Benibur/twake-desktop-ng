@@ -37,6 +37,7 @@ const bridge: TwakeBridge = {
     shortcut: () => ipcRenderer.invoke(IPC.launcherShortcut),
     setShortcut: a => ipcRenderer.invoke(IPC.launcherSetShortcut, a),
     gnome: install => ipcRenderer.invoke(IPC.launcherGnome, install),
+    remoteSearch: q => ipcRenderer.invoke(IPC.launcherRemoteSearch, q),
     onShortcut: cb => listen(IPC.launcherShortcutChanged, cb),
   },
   wizard: {
