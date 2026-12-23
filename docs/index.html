@@ -95,7 +95,7 @@
       ['decisions/027-drives-imbriques-une-seule-representation.md', '027 — Drives imbriqués : une seule représentation'],
     ]],
     ['Analyses', [['analyses/adr-cozy-desktop-drives-partages.md', 'ADR cozy-desktop « drives partagés » comparé au nôtre']]],
-    ['Projet', [['point-d-etape.md', 'Point d\'étape (à remplir par Ben)'], ['acces-et-outils.md', 'Accès et outils (aide-mémoire)'], ['questions-en-attente.md', 'Questions et points à valider'], ['arbitrages.md', 'Arbitrages (historique)'], ['journal.md', 'Journal'], ['todo.md', 'À faire plus tard']]],
+    ['Projet', [['point-d-etape.md', 'Point d\'étape (à remplir par Ben)'], ['captures/questions-section-13.md', 'Captures pour P59-P62'], ['acces-et-outils.md', 'Accès et outils (aide-mémoire)'], ['questions-en-attente.md', 'Questions et points à valider'], ['arbitrages.md', 'Arbitrages (historique)'], ['journal.md', 'Journal'], ['todo.md', 'À faire plus tard']]],
   ];
   const cur = new URLSearchParams(location.search).get('f') || DOCS[0][1][0][0];
   document.getElementById('nav').innerHTML = DOCS.map(([g, items]) =>
@@ -115,6 +115,11 @@
         c.parentElement.replaceWith(div);
       });
       await mermaid.run({ nodes: main.querySelectorAll('.mermaid') });
+      // Relative images are relative to the document's folder, not to this page.
+      main.querySelectorAll('img').forEach(img => {
+        const src = img.getAttribute('src');
+        if (src && !/^(https?:|data:|\/)/.test(src)) img.src = new URL(src, new URL(cur, location.href)).href;
+      });
       main.querySelectorAll('a[href^="http"]').forEach(a => { a.target = '_blank'; a.rel = 'noopener'; });
       document.title = (main.querySelector('h1')?.textContent || 'Documentation') + ' — Twake Desktop NG';
     }
