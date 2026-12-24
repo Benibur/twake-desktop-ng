@@ -27,6 +27,7 @@ dans `~/.config/tdesk/` (hors dépôt)._
 | `alice`, `bob`, `claire` | Synchro, partages et drives partagés (jeux `small`, `sharing`) ; `claire` : tests Office |
 | `ui` | Application dans la VM Ubuntu (parcours utilisateurs) et tests de l'interface |
 | `winui` | Application installée dans la VM Windows |
+| `perso`, `pro` | Chantier multi-compte : deux comptes sur un même poste (`bin/stack reset multi`) |
 | `win` | Tests du VFS Windows |
 | `large` | Mesures, 100 000 éléments |
 | `edge` | Cas particuliers de synchro (`ONLY=edge tests/core/run.sh`), vide, réservée à cette suite |
@@ -34,7 +35,7 @@ dans `~/.config/tdesk/` (hors dépôt)._
 
 - Adresses et mots de passe : `bin/stack passwords`.
 - État, journaux : `bin/stack ps`, `bin/stack logs [stack|couchdb|onlyoffice|mailpit]`.
-- Remise à zéro : `bin/stack reset [small|sharing|large|ui|win|winui|edge|apps]` (détruit les données de ces instances).
+- Remise à zéro : `bin/stack reset [small|sharing|large|ui|win|winui|edge|apps|search|multi]` (détruit les données de ces instances).
 
 ## Machines virtuelles
 
