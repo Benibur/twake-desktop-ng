@@ -29,7 +29,7 @@ pub fn fixed(n: &Node) -> bool {
 /// - `uploaded`: false while the server does not have this content (the system must keep it); `uploading`: being sent;
 /// - `read_only`, `fixed` (see [`fixed`]), `pinned` (« Toujours disponible hors ligne »);
 /// - `used`, `extra`: what this computer alone knows, given back as it came;
-/// - `state`: `conflict`, `refused`, `pending` or null, for the badges.
+/// - `state`: `conflict`, `pending` or null, for the badges.
 pub fn json(store: &Store, shared: &Shared, n: &Node, place: Place) -> Result<Value> {
     let attrs = store.replica_attrs(n)?;
     let local = n.is_tmp() || n.local_content;

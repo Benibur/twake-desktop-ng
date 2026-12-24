@@ -7,13 +7,16 @@
 //! | `fp.anchor` | | `anchor` |
 //! | `fp.changes` | `anchor`, `limit` | `items`, then `deleted`, `anchor`, `more` |
 //! | `fp.fetch` | `id` | `item`, `path` (a file of the exchange folder, given away); events `{done, total}` |
-//! | `fp.create` | `template`, `parent`, `name`, `dir`, `path`, attributes, `may_exist` | `item`, or null (nothing to match) |
-//! | `fp.modify` | `id`, `fields`, `parent`, `name`, `path`, `base`, attributes | `item` as it is now |
+//! | `fp.create` | `template`, `parent`, `name`, `dir`, `path`, attributes, `may_exist` | `item`, or null (nothing to match); `fetch` |
+//! | `fp.modify` | `id`, `fields`, `parent`, `name`, `path`, `base`, attributes | `item` as it is now; `fetch` |
 //! | `fp.delete` | `id`, `recursive` | |
 //! | `fp.evictable` | `items` (`id`, `size`, `used`) | `evict`: the items to free, oldest first |
 //! | `fp.watch` | | events `{anchor, online}` until the caller leaves |
 //!
 //! Attributes: `mtime`, `used` (last opening), `exec`, `extra` (JSON object kept as is).
+//!
+//! `base`: version of the content on disk, empty when the service never gave it. `fetch`: the content on disk is not the
+//! one of the answer, to be read again.
 //!
 //! The rule for a change that cannot be made (read-only item, structure of the account): the answer is the item as it is,
 //! and the system puts it back. A content is never lost that way: an edit is always taken, and the engine decides.
@@ -144,6 +147,15 @@ fn answer(store: &Store, shared: &Shared, ino: u64) -> Result<Value, RpcError> {
         .map_err(fault)?
         .ok_or_else(|| no_such(ino))?;
     item::json(store, shared, &n, place).map_err(fault)
+}
+
+/// Adds `fetch` to the answer: the Mac has another content on disk (`on_disk`: its version, when known) than the one of
+/// the item answered, and must read it again. Otherwise the system takes the bytes it has for that version.
+fn with_fetch(mut answer: Value, on_disk: Option<&str>) -> Value {
+    let item = &answer["item"];
+    let stale = item["dir"] == false && on_disk.is_some_and(|v| item["content"] != v);
+    answer["fetch"] = json!(stale);
+    answer
 }
 
 /// Content received from the extension: a file of the exchange folder, now ours.
@@ -318,7 +330,7 @@ impl MacFs {
         if let Some(c) = &content {
             let _ = std::fs::remove_file(&c.path); // not taken: nothing new in it
         }
-        done
+        done.map(|v| with_fetch(v, content.as_ref().map(|c| &*c.md5)))
     }
 
     fn create_with(
@@ -412,7 +424,10 @@ impl MacFs {
         if let Some(c) = &content {
             let _ = std::fs::remove_file(&c.path);
         }
-        done
+        let on_disk = content
+            .as_ref()
+            .map_or(p["base"].as_str(), |c| Some(&c.md5));
+        done.map(|v| with_fetch(v, on_disk))
     }
 
     fn modify_with(

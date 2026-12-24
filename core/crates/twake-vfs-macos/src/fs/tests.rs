@@ -380,6 +380,37 @@ fn an_edit_made_on_an_older_version_keeps_both() {
     assert_eq!(content_version(&n), twake_core::util::md5_base64(b"server"));
 }
 
+/// Without it, the system takes the bytes on disk for the version of the answer, and the next edit silently erases the
+/// server's one.
+#[test]
+fn tells_when_the_content_on_disk_is_not_the_one_of_the_answer() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let one = twake_core::util::md5_base64(b"one");
+    let new = json!({"parent": d1, "name": "new.txt", "path": m.gives("new")});
+    assert_eq!(m.ok("fp.create", new)["fetch"], false);
+    let folder = json!({"parent": d1, "name": "Sub", "dir": true});
+    assert_eq!(m.ok("fp.create", folder)["fetch"], false);
+    let dates = |base: &str| json!({"id": f1, "fields": ["attrs"], "parent": d1, "name": "a.txt", "used": 5.0, "base": base});
+    assert_eq!(m.ok("fp.modify", dates(&one))["fetch"], false);
+    // Changed on the server, and the system does not know yet: only the date came from the Mac.
+    m.server(&[file_doc("f1", "2-b", "d1", "a.txt", "server", false)]);
+    let v = m.ok("fp.modify", dates(&one));
+    assert_eq!(
+        v["item"]["content"],
+        twake_core::util::md5_base64(b"server")
+    );
+    assert_eq!(v["fetch"], true);
+    // A version the service never gave (`beforeFirstSyncComponent`).
+    assert_eq!(m.ok("fp.modify", dates(""))["fetch"], true);
+    let edit = json!({"id": f1, "fields": ["content"], "parent": d1, "name": "a.txt",
+        "path": m.gives("mine"), "base": twake_core::util::md5_base64(b"server")});
+    assert_eq!(m.ok("fp.modify", edit)["fetch"], false);
+    let rename =
+        json!({"id": d1, "fields": ["name"], "parent": 1, "name": "Papiers", "base": "dir"});
+    assert_eq!(m.ok("fp.modify", rename)["fetch"], false);
+}
+
 #[test]
 fn an_edit_wins_over_a_deletion_made_elsewhere() {
     let mut m = Mac::new();
@@ -455,7 +486,7 @@ fn a_read_only_drive_stays_as_it_is() {
         json!({"id": r1, "fields": ["parent"], "parent": "trash", "name": "Équipe"}),
     ] {
         let before = m.ok("fp.item", json!({"id": p["id"]}));
-        assert_eq!(m.ok("fp.modify", p), before, "put back");
+        assert_eq!(m.ok("fp.modify", p)["item"], before["item"], "put back");
     }
     let p = json!({"parent": r2, "name": "x.txt", "path": m.gives("x")});
     assert_eq!(m.code("fp.create", p), code::CANNOT_SYNCHRONIZE);
