@@ -25,6 +25,7 @@
 
 pub mod api;
 pub mod cache;
+pub mod discover;
 pub mod drives;
 pub mod editlock;
 pub mod error;
