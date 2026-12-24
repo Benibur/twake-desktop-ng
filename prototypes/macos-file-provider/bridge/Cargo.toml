@@ -1,0 +1,26 @@
+[package]
+name = "twake-fpcore"
+description = "Throw-away bridge: twake-core behind UniFFI for the macOS File Provider trial (stream macos)"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "twake_fpcore"
+crate-type = ["staticlib", "cdylib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bindgen.rs"
+
+[dependencies]
+twake-core = { path = "../../../core/crates/twake-core" }
+thiserror = "2"
+uniffi = { version = "0.33.0", features = ["cli"] }
+
+[profile.release]
+debug = false
+strip = "none" # rustc 1.97.1 cannot strip a library that targets macOS 13
+
+[workspace]
