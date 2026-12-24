@@ -1517,3 +1517,7 @@ Troisième bogue des tests aléatoires (`points/robustesse.md`) : un fichier ren
 ## 2026-12-24 — Robustesse : BUG-EDGE-9 (téléchargement à la demande et erreur serveur)
 
 Manque du catalogue comblé par le chantier « robustesse » (`points/robustesse.md`) : erreur serveur pendant un téléchargement à la demande. Nouveau scénario EDGE-ER-04 (503 injecté, puis réponse coupée à mi-chemin par le mandataire de pannes, règle `cut`). Il a montré que la lecture échouait (EIO) dès la première erreur, et qu'une réponse coupée faisait passer le montage « hors ligne » une dizaine de secondes. Correction dans `cache.rs` (deux nouveaux essais sur 5xx, 429 et réponse coupée, pas sur serveur injoignable) et `api.rs` / `error.rs` (`Error::Interrupted`). Vérifié : tests unitaires (3 nouveaux), EDGE-ER-* sur l'instance `robust` ; EDGE-ER-04 échoue sans la correction.
+
+## 2026-12-24 — Robustesse : BUG-EDGE-10 (téléchargement interrompu par un arrêt brutal)
+
+Chantier « robustesse » (`points/robustesse.md`) : nouveau scénario EDGE-CR-04, service tué pendant un téléchargement à la demande (débit entrant limité par `tc` police, la mise en forme « root » ne ralentit que les envois). Le lecteur ne reçoit jamais de contenu partiel, mais le fichier partiel restait dans `cache/tmp` pour toujours. Correction dans `cache.rs` : au démarrage, suppression des téléchargements dont le processus est mort (pid dans le nom). Vérifié : test unitaire, EDGE-CR-* sur l'instance `robust` ; EDGE-CR-04 échoue sans la correction.
