@@ -26,14 +26,15 @@ export interface LauncherDeps {
   test: boolean;
   config: () => UiConfig;
   setConfig: (patch: Partial<UiConfig>) => void;
-  mountPoint: () => string;
+  /** Twake Drive folder of an account (default: the primary one). */
+  mountPoint: (account?: string) => string;
   openFolder: (p: string) => Promise<unknown>;
   openOffice: (p: string) => void;
-  openApp: (slug: string, url?: string) => void;
+  openApp: (slug: string, url?: string, account?: string) => void;
   openUrl: (u: string) => void;
   openView: (v: ViewName, args?: Record<string, string>) => void;
   uiAction: (a: UiAction) => Promise<unknown>;
-  appUrl: (slug: string) => string | undefined;
+  appUrl: (slug: string, account?: string) => string | undefined;
   /** The platform's search by text (`POST /files/search`), null when it cannot answer. */
   remoteSearch?: (q: string) => Promise<SearchHit[] | null>;
   /** Command line that starts this app (the GNOME custom shortcut appends `--launcher`). */
@@ -165,7 +166,7 @@ export class Launcher {
   async run(r: LauncherRun, _sender?: WebContents): Promise<string | null> {
     this.opened.push(r);
     this.d.log('launcher-run', { type: r.type, ...(r.type === 'command' ? { id: r.id } : {}), ...(r.type === 'app' ? { slug: r.slug } : {}) });
-    const local = (p: string, lp?: string | null) => lp || path.join(this.d.mountPoint(), ...p.split('/').filter(Boolean));
+    const local = (p: string, lp?: string | null) => lp || path.join(this.d.mountPoint(r.account), ...p.split('/').filter(Boolean));
     try {
       switch (r.type) {
         case 'open': {
@@ -184,15 +185,15 @@ export class Launcher {
           return null;
         }
         case 'drive-web': {
-          const base = this.d.appUrl('drive');
+          const base = this.d.appUrl('drive', r.account);
           if (!base) return 'Aucun compte Twake connecté.';
           this.hide('run');
-          this.d.openApp('drive', r.dirId ? `${base}#/folder/${r.dirId}` : undefined);
+          this.d.openApp('drive', r.dirId ? `${base}#/folder/${r.dirId}` : undefined, r.account);
           return null;
         }
         case 'app': {
           this.hide('run');
-          if (r.browser) { const u = this.d.appUrl(r.slug); if (u) this.d.openUrl(u); } else this.d.openApp(r.slug);
+          if (r.browser) { const u = this.d.appUrl(r.slug, r.account); if (u) this.d.openUrl(u); } else this.d.openApp(r.slug, undefined, r.account);
           return null;
         }
         case 'command': {
@@ -220,7 +221,7 @@ export class Launcher {
   /** Creates a blank office document in a folder of the Twake Drive folder (the service sends it like any new file),
    *  then opens it in the office editor. */
   private async newDocument(r: Extract<LauncherRun, { type: 'new-document' }>): Promise<string | null> {
-    const dir = path.join(this.d.mountPoint(), ...r.dir.split('/').filter(Boolean));
+    const dir = path.join(this.d.mountPoint(r.account), ...r.dir.split('/').filter(Boolean));
     if (!fs.existsSync(dir)) return `Dossier introuvable : ${r.dir} (le dossier Twake Drive est-il monté ?)`;
     const name = newDocumentFile(r.name, r.ext, n => fs.existsSync(path.join(dir, n)));
     const file = path.join(dir, name);

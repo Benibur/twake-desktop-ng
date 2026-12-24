@@ -256,6 +256,8 @@ export interface SharingsList { sharings: SharingDoc[]; synced_at: number | null
 
 /** Match of `search.names`. `state`: as in item.info (online | cached | pinned | pending | syncing | conflict). */
 export interface SearchHit {
+  /** Several accounts (ADR 034): set by the app on merged results, never by the service. */
+  account?: string;
   id: string; path: string; local_path?: string | null; name: string; type: 'directory' | 'file'; size?: number;
   mime?: string | null; mtime?: number; dir_id?: string | null; state: string; pinned: boolean; available: boolean;
   /** Relevance, 0 to 1000 (exact name 1000, prefix 900, word start 750, substring 600, all words 400+). */

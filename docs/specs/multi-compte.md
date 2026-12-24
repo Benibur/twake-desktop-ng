@@ -1,6 +1,8 @@
 # Spécification — Plusieurs comptes Twake sur un même poste
 
-_Version 0.2 — 2026-12-24 — Statut : **validée par Ben (Q1 à Q12)**, maquette à valider (`maquette/multi-compte.html`, Q13 à Q17 de `points/multi-compte.md`) avant l'implémentation. Décision structurante : ADR 034 (accepté)._
+_Version 0.3 — 2026-12-24 — Statut : **validée par Ben (Q1 à Q17, maquette comprise)**, en cours d'implémentation (Linux et application). Décision structurante : ADR 034 (accepté)._
+
+**Changements de la v0.3** (implémentation) : règle de l'**emplacement historique** (§ 4 : le compte qui tient les chemins d'avant, repris par un compte ajouté quand il est libre) ; règle du libellé proposé (§ 4).
 
 **Changements de la v0.2** : une **couleur** par compte en plus du libellé (proposée par la maquette, Q14) ; barre des fenêtres d'applications en deux variantes (Q13, § 7.5) ; une application présente dans plusieurs comptes = une ligne du lanceur avec une puce par compte (Q15) ; « Attendre l'envoi » retire le compte tout seul après les envois (Q16) ; pas de relecture de Ben pour la PR du coffre (Q12).
 
@@ -30,8 +32,8 @@ _Version 0.2 — 2026-12-24 — Statut : **validée par Ben (Q1 à Q12)**, maque
 
 - **Identifiant du compte** = l'hôte de l'espace en minuscules (`ben.twake.app`, port éventuel en `_8443`) : lisible dans les noms d'unité, de dossier et dans le coffre ; unique, car un même espace ne peut être ajouté deux fois sur le poste (l'assistant le refuse : « Ce compte est déjà connecté »).
 - **Données** : `~/.local/share/twake-desktop/accounts/<id>/` (base, `pending/`, index, socket `twake-sync.sock`) ; **cache** : `~/.cache/twake-desktop/accounts/<id>/` ; **copies des applications** : `<userData>/accounts/<id>/apps-cache/`.
-- **Compte existant** (installation antérieure) : il garde ses chemins actuels (`~/.local/share/twake-desktop/`, `~/.cache/twake-desktop/`, `<userData>/apps-cache/`, partition `persist:twake-apps`), notés explicitement dans la liste des comptes. Aucune donnée n'est déplacée : un déplacement de la base ou du cache pendant une mise à jour est un risque de perte sans bénéfice pour l'utilisateur.
-- **Libellé** : nom court du compte montré partout où il faut distinguer les comptes (« Perso », « Linagora »). Proposé par l'assistant (hôte de l'espace sans le suffixe commun, ex. `ben.twake.app` → « ben.twake.app », modifiable), modifiable ensuite dans Préférences › Comptes.
+- **Emplacement historique** : les chemins d'une installation antérieure (`~/.local/share/twake-desktop/`, `~/.cache/twake-desktop/`, `<userData>/apps-cache/`, partition `persist:twake-apps`, journal `twake-sync.log`) sont tenus par un seul compte, marqué dans la liste des comptes (`legacy`). Le compte d'une installation antérieure le garde : aucune donnée n'est déplacée, un déplacement de la base ou du cache pendant une mise à jour est un risque de perte sans bénéfice pour l'utilisateur. Un compte ajouté le prend quand aucun autre ne le tient (premier compte d'une nouvelle installation, ou après le retrait de celui qui le tenait) : avec un seul compte, tout reste exactement comme avant ; les autres comptes ont leurs chemins `accounts/<id>/`. Précision apportée à l'implémentation (2026-12-24).
+- **Libellé** : nom court du compte montré partout où il faut distinguer les comptes (« Perso », « Linagora »). Proposé par l'assistant, modifiable à l'étape « Libellé et dossier » puis dans Préférences › Comptes : la partie « organisation » d'une adresse d'hébergeur à quatre niveaux ou plus (`bandre.linagora.twake.app` → « Linagora »), sinon le premier niveau (`ben.twake.app` → « Ben », `perso.example.org` → « Perso ») ; rendu unique parmi les comptes du poste.
 - **Dossier Twake Drive** : le premier compte garde `~/Twake Drive` ; les suivants reçoivent `~/Twake Drive - <libellé>` (comme « OneDrive - Linagora »), modifiable à l'étape « Dossier » de l'assistant. Renommer le libellé ne renomme pas le dossier (changement de dossier = le réglage existant). Deux comptes ne peuvent pas partager un dossier, ni avoir l'un dans l'autre.
 - Tant qu'il n'y a qu'un compte, **rien ne change à l'écran** : pas de libellé affiché, mêmes menus.
 

@@ -1,14 +1,19 @@
-// Lifecycle of the sync service (twake-sync) on Linux: found next to the app (or configured),
-// installed as a systemd --user unit (twake-sync.service: `twake-sync mount "<point de montage>"`,
-// tokens read from the secret store) and started after the wizard; "Relancer le service" restarts
-// it. Without a systemd user manager (containers, some distros), the app starts it itself as a
-// detached process (pid file in <userData>/run). Windows: service-windows.ts (Run key + detached process).
+// Lifecycle of the sync services (twake-sync) on Linux: one per account (ADR 034), found next to the app (or
+// configured), installed as an instance of the systemd --user template unit (`twake-sync@<id>.service`: `twake-sync
+// --instance <space> --data-dir … --cache-dir … mount "<folder>"`, tokens read from the account's item of the secret
+// store) and started after the wizard; "Relancer le service" restarts it. Without a systemd user manager (containers,
+// some distros), the app starts it itself as a detached process (pid file in the account's run directory).
+// Windows: service-windows.ts (Run key + detached process).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+/** Unit of an install made before ADR 034 (one account): replaced by `twake-sync@<id>.service`, disabled at the first
+ *  start of this version (Q11). Still shipped by the packages for one more version. */
 export const UNIT_NAME = 'twake-sync.service';
+/** Template unit: one instance per account (ADR 034), `twake-sync@ben.twake.app.service`. */
+export const TEMPLATE_NAME = 'twake-sync@.service';
 
 const run = (cmd: string, args: string[], timeout = 15000) => new Promise<{ code: number; out: string }>(resolve => {
   execFile(cmd, args, { timeout }, (err, stdout, stderr) => {
@@ -44,32 +49,62 @@ export function systemdQuote(arg: string): string {
 
 const UNIT_HEADER = '# Installed by Twake Desktop NG';
 
-/** ~/.config/twake-desktop-ng/twake-sync.env, read by the packaged unit (EnvironmentFile). */
-export function envFile(mountPoint: string, extraArgs: string[] = []): string {
-  const q = (v: string) => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-  return `# Written by Twake Desktop NG: settings of twake-sync.service (packaged unit).\nTWAKE_MOUNT=${q(mountPoint)}\n${extraArgs.length ? `# extra arguments are not supported by the packaged unit: ${extraArgs.join(' ')}\n` : ''}`;
+/** The account a service runs for (accounts.ts, `accountPaths`). */
+export interface ServiceAccount {
+  id: string;
+  /** Address of the space: `twake-sync --instance` (its item in the OS secret store). */
+  url: string;
+  dataDir: string;
+  cacheDir: string;
+  /** Spawn mode: pid and launch files. */
+  runDir: string;
+  /** Spawn mode: log of the detached service. */
+  serviceLog: string;
+  /** Instance of the template unit, `twake-sync@<id>.service`. */
+  unit: string;
+  /** Environment file of the unit (~/.config/twake-desktop-ng/accounts/<id>.env). */
+  envFile: string;
 }
 
-/** Content of ~/.config/systemd/user/twake-sync.service (no packaged unit). */
-export function unitFile(bin: string, mountPoint: string, extraArgs: string[] = []): string {
+const envQuote = (v: string) => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+/** ~/.config/twake-desktop-ng/accounts/<id>.env, read by the template unit (packaged or written by the app). */
+export function accountEnvFile(a: ServiceAccount, mountPoint: string): string {
+  return `# Written by Twake Desktop NG: settings of ${a.unit} (ADR 034).
+TWAKE_MOUNT=${envQuote(mountPoint)}
+TWAKE_INSTANCE=${envQuote(a.url)}
+TWAKE_DATA_DIR=${envQuote(a.dataDir)}
+TWAKE_CACHE_DIR=${envQuote(a.cacheDir)}
+`;
+}
+
+/** Content of ~/.config/systemd/user/twake-sync@.service (no packaged unit: development, tarball). */
+export function templateUnitFile(bin: string, extraArgs: string[] = []): string {
   const q = systemdQuote;
-  return `${UNIT_HEADER} (rewritten at each sign-in or change of the mount point).
+  return `${UNIT_HEADER} (template: one instance per account, ADR 034; rewritten at each sign-in).
 [Unit]
-Description=Twake Desktop NG : synchronisation de Twake Drive (${mountPoint.replace(/%/g, '%%')})
+Description=Twake Desktop NG : synchronisation de Twake Drive (compte %i)
 After=network-online.target dbus.socket
 
 [Service]
 Type=simple
-ExecStartPre=/bin/mkdir -p ${q(mountPoint)}
-ExecStartPre=-fusermount3 -u -z ${q(mountPoint)}
-ExecStart=${q(bin)} ${extraArgs.map(q).join(' ')}${extraArgs.length ? ' ' : ''}mount ${q(mountPoint)}
-ExecStopPost=-fusermount3 -u -z ${q(mountPoint)}
+EnvironmentFile=%E/twake-desktop-ng/accounts/%i.env
+ExecStartPre=/bin/mkdir -p \${TWAKE_MOUNT}
+ExecStartPre=-fusermount3 -u -z \${TWAKE_MOUNT}
+ExecStart=${q(bin)} ${extraArgs.map(q).join(' ')}${extraArgs.length ? ' ' : ''}--instance \${TWAKE_INSTANCE} --data-dir \${TWAKE_DATA_DIR} --cache-dir \${TWAKE_CACHE_DIR} mount \${TWAKE_MOUNT}
+ExecStopPost=-fusermount3 -u -z \${TWAKE_MOUNT}
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=10
 
 [Install]
 WantedBy=default.target
 `;
+}
+
+/** Arguments of twake-sync for an account (spawn mode; the unit builds the same from its environment file). */
+export function serviceArgs(a: ServiceAccount, mountPoint: string, extraArgs: string[] = []): string[] {
+  return [...extraArgs, '--instance', a.url, '--data-dir', a.dataDir, '--cache-dir', a.cacheDir, 'mount', mountPoint];
 }
 
 export type ServiceMode = 'systemd' | 'spawn';
@@ -86,82 +121,105 @@ export interface ManagedService {
 export interface ServiceManagerOptions {
   bin: string;
   userData: string;
+  /** The account this service runs for. */
+  account: ServiceAccount;
   /** Forced mode (TDESK_SERVICE_MODE); default: systemd when a user manager answers. */
   mode?: ServiceMode;
-  /** Extra arguments of twake-sync before `mount` (tests: --data-dir…). */
+  /** Extra arguments of twake-sync before `mount` (tests). */
   extraArgs?: string[];
   home?: string;
   /** Where packaged units are looked for (tests). */
   systemUnitDirs?: string[];
+  /** systemctl runner (tests). */
+  run?: (cmd: string, args: string[], timeout?: number) => Promise<{ code: number; out: string }>;
   log?: (event: string, data?: Record<string, unknown>) => void;
 }
 
-export class ServiceManager {
+export class ServiceManager implements ManagedService {
   private modeCache?: ServiceMode;
-  readonly unitPath: string;
-  readonly envPath: string;
+  /** ~/.config/systemd/user/twake-sync@.service (written when no package ships it). */
+  readonly templatePath: string;
+  /** ~/.config/systemd/user/twake-sync.service of an install made before ADR 034. */
+  readonly legacyUnitPath: string;
   readonly pidFile: string;
   /** Spawn mode: what the running service was started with (binary identity, arguments, mount point). */
   readonly spawnInfoFile: string;
-  readonly logFile: string;
+  private readonly sh: NonNullable<ServiceManagerOptions['run']>;
 
   constructor(private readonly o: ServiceManagerOptions) {
     const home = o.home ?? os.homedir();
     const cfg = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
-    this.unitPath = path.join(cfg, 'systemd', 'user', UNIT_NAME);
-    this.envPath = path.join(cfg, 'twake-desktop-ng', 'twake-sync.env');
-    this.pidFile = path.join(o.userData, 'run', 'twake-sync.pid');
-    this.spawnInfoFile = path.join(o.userData, 'run', 'twake-sync.spawn.json');
-    this.logFile = path.join(o.userData, 'logs', 'twake-sync.log');
+    this.templatePath = path.join(cfg, 'systemd', 'user', TEMPLATE_NAME);
+    this.legacyUnitPath = path.join(cfg, 'systemd', 'user', UNIT_NAME);
+    this.pidFile = path.join(o.account.runDir, 'twake-sync.pid');
+    this.spawnInfoFile = path.join(o.account.runDir, 'twake-sync.spawn.json');
+    this.sh = o.run ?? run;
   }
 
   get bin() { return this.o.bin; }
+  get unit() { return this.o.account.unit; }
+  get logFile() { return this.o.account.serviceLog; }
 
-  /** Unit shipped by an installed package, if any. */
+  /** Template unit shipped by an installed package, if any. */
   packagedUnit(): string | null {
     const dirs = this.o.systemUnitDirs ?? ['/etc/systemd/user', '/usr/lib/systemd/user', '/usr/local/lib/systemd/user'];
-    return dirs.map(d => path.join(d, UNIT_NAME)).find(p => fs.existsSync(p)) ?? null;
+    return dirs.map(d => path.join(d, TEMPLATE_NAME)).find(p => fs.existsSync(p)) ?? null;
   }
 
-  /** The user unit in ~/.config was written by this app (not by the user). */
-  private ownsUserUnit(): boolean {
-    try { return fs.readFileSync(this.unitPath, 'utf8').startsWith(UNIT_HEADER); } catch { return false; }
+  private static ours(file: string): boolean {
+    try { return fs.readFileSync(file, 'utf8').startsWith(UNIT_HEADER); } catch { return false; }
   }
 
   async mode(): Promise<ServiceMode> {
     if (this.o.mode) return this.o.mode;
     if (!this.modeCache) {
-      const r = await run('systemctl', ['--user', 'show-environment'], 5000);
+      const r = await this.sh('systemctl', ['--user', 'show-environment'], 5000);
       this.modeCache = r.code === 0 ? 'systemd' : 'spawn';
     }
     return this.modeCache;
   }
 
-  private log(event: string, data: Record<string, unknown> = {}) { this.o.log?.(event, data); }
+  private log(event: string, data: Record<string, unknown> = {}) { this.o.log?.(event, { account: this.o.account.id, ...data }); }
 
-  /** Installs (or updates) the service for `mountPoint` and (re)starts it. */
+  /** Install made before ADR 034 (Q11): its unit `twake-sync.service` is disabled and stopped, our own copy removed;
+   *  the account's data stay where they are (its environment file points to them). */
+  private async migrateLegacyUnit() {
+    const en = await this.sh('systemctl', ['--user', 'is-enabled', UNIT_NAME], 5000);
+    const ac = await this.sh('systemctl', ['--user', 'is-active', UNIT_NAME], 5000);
+    if (en.out === 'enabled' || ac.out === 'active' || ac.out === 'activating') {
+      await this.sh('systemctl', ['--user', 'disable', '--now', UNIT_NAME]);
+      this.log('service-migrated', { from: UNIT_NAME, to: this.unit, enabled: en.out, active: ac.out });
+    }
+    if (ServiceManager.ours(this.legacyUnitPath)) fs.rmSync(this.legacyUnitPath, { force: true });
+  }
+
+  /** Installs (or updates) the account's service for `mountPoint` and (re)starts it. */
   async install(mountPoint: string): Promise<{ mode: ServiceMode; detail: string }> {
     fs.mkdirSync(mountPoint, { recursive: true });
     const mode = await this.mode();
     if (mode === 'systemd') {
-      // Installed packages (deb/rpm, lot 9) ship /usr/lib/systemd/user/twake-sync.service, which
-      // reads TWAKE_MOUNT from ~/.config/twake-desktop-ng/twake-sync.env: only that file is
-      // written (and a unit of ours left in ~/.config, which would shadow it, is removed).
-      // Without a packaged unit (development, tarball), the app writes its own user unit.
+      await this.migrateLegacyUnit();
+      // Installed packages ship /usr/lib/systemd/user/twake-sync@.service: only the account's environment file is
+      // written (and a template of ours left in ~/.config, which would shadow it, is removed). Without a packaged
+      // unit (development, tarball), the app writes its own template.
       const packaged = this.packagedUnit();
-      const [file, content] = packaged
-        ? [this.envPath, envFile(mountPoint, this.o.extraArgs)]
-        : [this.unitPath, unitFile(this.o.bin, mountPoint, this.o.extraArgs)];
-      const changed = (() => { try { return fs.readFileSync(file, 'utf8') !== content; } catch { return true; } })();
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      if (changed) fs.writeFileSync(file, content);
-      if (packaged && this.ownsUserUnit()) fs.rmSync(this.unitPath, { force: true });
-      await run('systemctl', ['--user', 'daemon-reload']);
-      const en = await run('systemctl', ['--user', 'enable', UNIT_NAME]);
-      const st = await run('systemctl', ['--user', changed ? 'restart' : 'start', UNIT_NAME]);
-      this.log('service-install', { mode, unit: packaged ?? this.unitPath, config: file, changed, enable: en.code, start: st.code, out: st.out.slice(0, 300) });
-      if (st.code !== 0) throw new Error(`systemctl --user start ${UNIT_NAME} : ${st.out}`);
-      return { mode, detail: packaged ?? this.unitPath };
+      const writes: [string, string][] = [[this.o.account.envFile, accountEnvFile(this.o.account, mountPoint)]];
+      if (!packaged) writes.push([this.templatePath, templateUnitFile(this.o.bin, this.o.extraArgs)]);
+      let changed = false;
+      for (const [file, content] of writes) {
+        const same = (() => { try { return fs.readFileSync(file, 'utf8') === content; } catch { return false; } })();
+        if (same) continue;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, content);
+        changed = true;
+      }
+      if (packaged && ServiceManager.ours(this.templatePath)) fs.rmSync(this.templatePath, { force: true });
+      await this.sh('systemctl', ['--user', 'daemon-reload']);
+      const en = await this.sh('systemctl', ['--user', 'enable', this.unit]);
+      const st = await this.sh('systemctl', ['--user', changed ? 'restart' : 'start', this.unit]);
+      this.log('service-install', { mode, unit: this.unit, template: packaged ?? this.templatePath, changed, enable: en.code, start: st.code, out: st.out.slice(0, 300) });
+      if (st.code !== 0) throw new Error(`systemctl --user start ${this.unit} : ${st.out}`);
+      return { mode, detail: packaged ?? this.templatePath };
     }
     // Without systemd the service outlives the app (detached): relaunching the app must not restart it
     // (A.2, 2026-12-15). Kept when it runs the same binary (not replaced by an update) on the same mount point.
@@ -180,7 +238,7 @@ export class ServiceManager {
     try { const st = fs.statSync(this.o.bin); return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}`; } catch { return null; }
   }
 
-  private spawnArgs(mountPoint: string): string[] { return [...(this.o.extraArgs ?? []), 'mount', mountPoint]; }
+  private spawnArgs(mountPoint: string): string[] { return serviceArgs(this.o.account, mountPoint, this.o.extraArgs); }
 
   /** The detached service `pid` was started by this app with the current binary, arguments and mount point. */
   private spawnedMatches(pid: number, mountPoint: string): boolean {
@@ -203,8 +261,8 @@ export class ServiceManager {
   async restart(mountPoint: string): Promise<void> {
     const mode = await this.mode();
     if (mode === 'systemd') {
-      if (!this.packagedUnit() && !fs.existsSync(this.unitPath)) { await this.install(mountPoint); return; }
-      const r = await run('systemctl', ['--user', 'restart', UNIT_NAME]);
+      if (!fs.existsSync(this.o.account.envFile)) { await this.install(mountPoint); return; }
+      const r = await this.sh('systemctl', ['--user', 'restart', this.unit]);
       this.log('service-restart', { mode, code: r.code, out: r.out.slice(0, 300) });
       return;
     }
@@ -212,12 +270,16 @@ export class ServiceManager {
     await this.spawnService(mountPoint);
   }
 
-  /** Stops and disables the service (sign-out). */
+  /** Stops and disables the account's service (removal of the account, sign-out). */
   async uninstall(): Promise<void> {
     if ((await this.mode()) === 'systemd') {
-      await run('systemctl', ['--user', 'disable', '--now', UNIT_NAME]);
-      if (this.ownsUserUnit()) fs.rmSync(this.unitPath, { force: true });
-      await run('systemctl', ['--user', 'daemon-reload']);
+      await this.sh('systemctl', ['--user', 'disable', '--now', this.unit]);
+      fs.rmSync(this.o.account.envFile, { force: true });
+      // Our template goes with the last account.
+      const dir = path.dirname(this.o.account.envFile);
+      const left = (() => { try { return fs.readdirSync(dir).filter(f => f.endsWith('.env')); } catch { return []; } })();
+      if (!left.length && ServiceManager.ours(this.templatePath)) fs.rmSync(this.templatePath, { force: true });
+      await this.sh('systemctl', ['--user', 'daemon-reload']);
     } else {
       await this.stopSpawned();
     }
@@ -226,7 +288,7 @@ export class ServiceManager {
 
   /** systemd: ActiveState; spawn: running pid or "inactive". */
   async state(): Promise<string> {
-    if ((await this.mode()) === 'systemd') return (await run('systemctl', ['--user', 'is-active', UNIT_NAME])).out || 'unknown';
+    if ((await this.mode()) === 'systemd') return (await this.sh('systemctl', ['--user', 'is-active', this.unit])).out || 'unknown';
     const pid = this.spawnedPid();
     return pid ? `running (pid ${pid})` : 'inactive';
   }
@@ -243,7 +305,7 @@ export class ServiceManager {
     fs.mkdirSync(path.dirname(this.pidFile), { recursive: true, mode: 0o700 });
     fs.mkdirSync(path.dirname(this.logFile), { recursive: true });
     // A previous crash may have left a dead FUSE mount ("Transport endpoint is not connected").
-    try { fs.statSync(mountPoint); } catch { void run('fusermount3', ['-u', '-z', mountPoint]); }
+    try { fs.statSync(mountPoint); } catch { void this.sh('fusermount3', ['-u', '-z', mountPoint]); }
     const args = this.spawnArgs(mountPoint);
     // Right after the binary was rewritten (package update), exec may fail with ETXTBSY while another thread's
     // fork still holds a write descriptor on it: retry a few times instead of leaving no service.
@@ -262,7 +324,6 @@ export class ServiceManager {
     fs.writeFileSync(this.spawnInfoFile, JSON.stringify({ pid, bin: this.o.bin, binId: this.binIdentity(), args, mountPoint }), { mode: 0o600 });
     this.log('service-spawn', { pid, mountPoint, log: this.logFile });
   }
-
 
   private async stopSpawned() {
     const pid = this.spawnedPid();

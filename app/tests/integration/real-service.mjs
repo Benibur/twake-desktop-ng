@@ -153,6 +153,71 @@ try {
   spawnSync('fusermount3', ['-u', MNT]);
 }
 check('Démontage : socket supprimé', !fs.existsSync(SOCK));
+
+// ---- several accounts (ADR 034): two real services (instances perso and pro), one app ----
+async function multiAccounts() {
+  const files = { perso: path.join(OUT, 'token-perso.json'), pro: path.join(OUT, 'token-pro.json') };
+  if (!fs.existsSync(files.perso) || !fs.existsSync(files.pro)) { check('Plusieurs comptes : jetons perso et pro fournis (bin/stack reset multi)', false); return; }
+  const accs = Object.entries(files).map(([name, file]) => {
+    const t = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const id = new URL(t.instance).host.toLowerCase().replace(/:/g, '_');
+    const data = `/tmp/multi-${name}-data`, cache = `/tmp/multi-${name}-cache`, mnt = `/mnt/twake-${name}`;
+    for (const d of [data, cache, mnt]) fs.mkdirSync(d, { recursive: true });
+    return { name, file, t, id, data, cache, mnt, sock: `${data}/twake-sync.sock`, label: name === 'perso' ? 'Perso' : 'Pro' };
+  });
+  const procs = [];
+  for (const a of accs) {
+    const e = { ...process.env, TWAKE_TOKEN_FILE: a.file };
+    const r = spawnSync('twake-sync', ['--data-dir', a.data, '--cache-dir', a.cache, 'sync'], { env: e, encoding: 'utf8' });
+    check(`Plusieurs comptes : synchro initiale de ${a.name}`, r.status === 0, (r.stdout || r.stderr).trim().slice(0, 120));
+    procs.push(spawn('twake-sync', ['--data-dir', a.data, '--cache-dir', a.cache, 'mount', a.mnt, '--poll', '30'], { env: e, stdio: ['ignore', fs.openSync(path.join(OUT, `mount-${a.name}.log`), 'w'), 'inherit'] }));
+  }
+  check('Plusieurs comptes : deux services montés en même temps', await waitFor(() => accs.every(a => fs.existsSync(a.sock)), 20000), accs.map(a => a.sock).join(', '));
+  const m = await electron.launch({
+    executablePath: path.resolve('node_modules/electron/dist/electron'), args: ['--no-sandbox', '.'],
+    env: { ...process.env, TDESK_TEST: '1', TDESK_USER_DATA: '/tmp/tdesk-real-multi', TDESK_PASSWORD_STORE: 'gnome-libsecret', TDESK_OPEN: 'activity',
+      TDESK_SERVICES: JSON.stringify(Object.fromEntries(accs.map(a => [a.id, `socket:${a.sock}`]))),
+      TDESK_TEST_ACCOUNTS: JSON.stringify(accs.map(a => ({ url: a.t.instance, name: a.label, label: a.label, deviceName: 'Twake Desktop NG (e2e)', mountPoint: a.mnt }))),
+      TDESK_TEST_TOKEN_FILES: JSON.stringify(Object.fromEntries(accs.map(a => [a.id, a.file]))) },
+  });
+  const hook = (f, ...args) => m.evaluate((_e, [fn, x]) => globalThis.__tdesk[fn](...x), [f, args]);
+  const mshot = async (view, file) => {
+    const b = await m.evaluate(({ BrowserWindow }, v) => { const w = BrowserWindow.getAllWindows().find(x => x.webContents.getURL().includes(`view=${v}`)); w.show(); w.focus(); w.moveTop(); return w.getBounds(); }, view);
+    await sleep(500);
+    sh('import', ['-window', 'root', '-crop', `${b.width}x${b.height + 24}+${b.x}+${Math.max(0, b.y - 24)}`, '+repage', path.join(SHOTS, file)]);
+  };
+  try {
+    const up = await waitFor(async () => (await hook('accounts')).every(v => v.connected && v.status?.state === 'up_to_date'), 30000);
+    const views = await hook('accounts');
+    check('Plusieurs comptes : l\'application suit les deux services, à jour', up && views.length === 2, views.map(v => `${v.label}:${v.status?.state}`).join(', '));
+    check('Plusieurs comptes : chaque compte voit son propre service (instance dans status)', accs.every(a => views.find(v => v.id === a.id)?.status?.instance?.replace(/\/$/, '') === a.t.instance.replace(/\/$/, '')),
+      views.map(v => `${v.id}→${v.status?.instance}`).join(', '));
+    await sleep(800);
+    const l = menu();
+    check('Menu D-Bus : « Tous vos comptes sont à jour », un bloc par compte', l[0].label === '✓ Tous vos comptes sont à jour' && accs.every(a => l.some(n => n.label?.startsWith(`${a.label} — `))), l.map(n => n.label).filter(Boolean).slice(0, 8).join(' | '));
+    check('Menu D-Bus : dossier de chaque compte', l.some(n => n.label === `Ouvrir le dossier « twake-pro »`), '');
+    await hook('trayAction', 'pause', accs[1].id);
+    const paused = await waitFor(async () => (await hook('state', accs[1].id)).status?.paused === true, 8000);
+    check('Pause du seul compte Pro (vrai service) ; Perso continue', paused && (await hook('state', accs[0].id)).status?.paused === false);
+    const a = await pageOf2(m, 'activity');
+    await a.getByTestId('account-chips').waitFor({ timeout: 8000 });
+    check('Fenêtre Activité : pastilles « Tous », Perso, Pro', await a.getByTestId('chip-all').isVisible() && await a.getByTestId(`chip-${accs[1].id}`).isVisible());
+    await a.getByText(/Pro · /).first().waitFor({ timeout: 8000 }).catch(() => {});
+    check('« Tous » : activité des deux comptes, chaque ligne avec son compte', await a.getByText(/Pro · /).count() > 0, '');
+    await mshot('activity', '07-service-reel-deux-comptes.png');
+    await hook('trayAction', 'resume', accs[1].id);
+    check('Reprise du compte Pro', await waitFor(async () => (await hook('state', accs[1].id)).status?.paused === false, 8000));
+  } catch (e) {
+    check('Plusieurs comptes (vrais services) : déroulé', false, String(e.message || e).split('\n')[0]);
+  } finally {
+    await m.close().catch(() => {});
+    for (const p of procs) p.kill('SIGTERM');
+    await waitFor(() => accs.every(a => !fs.existsSync(a.sock)), 10000);
+    for (const a of accs) spawnSync('fusermount3', ['-u', a.mnt]);
+  }
+}
+async function pageOf2(app, view) { let p; await waitFor(() => (p = app.windows().find(w => w.url().includes(`view=${view}`)))); await p.waitForLoadState('domcontentloaded'); return p; }
+await multiAccounts();
 const ok = results.every(r => r.ok);
 fs.writeFileSync(path.join(OUT, 'report-real.md'), `# Rapport — interface + vrai service twake-sync (${new Date().toISOString()})\n\nInstance ${tok.instance}\n\n` +
   results.map(r => `- ${r.ok ? '✅' : '❌'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`).join('\n') + `\n\nRésultat : **${ok ? 'tout est vert' : 'échecs'}** (${results.filter(r => r.ok).length}/${results.length})\n`);

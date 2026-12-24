@@ -107,3 +107,31 @@ export function Empty({ text, icon = true }: { text: string; icon?: boolean }) {
 }
 
 export { CloudSync };
+
+/** Initial of an account in its colour (Q14): chips, activity rows, preferences. */
+export function AccountBadge({ label, color, size = 20 }: { label: string; color: string; size?: number }) {
+  return <span className="acc-badge" style={{ background: color, width: size, height: size, fontSize: Math.round(size * 0.5) }} aria-hidden>{label.charAt(0).toUpperCase()}</span>;
+}
+
+const DOT: Partial<Record<ViewKind, string>> = { ok: 'ok', conflict: 'warn', warning: 'warn', error: 'err', stopped: 'err', offline: 'off', paused: 'off' };
+
+/** Several accounts (ADR 034, mockup « Plusieurs comptes »): « Tous », one chip per account with its state, « Ajouter ». */
+export function AccountChips({ accounts, current, kinds, onSelect, onAdd }: {
+  accounts: { id: string; label: string; color: string; url: string }[];
+  current: string;
+  kinds: Record<string, ViewKind>;
+  onSelect: (id: string) => void;
+  onAdd: () => void;
+}) {
+  return (
+    <div className="acc-chips" role="tablist" aria-label="Comptes" data-testid="account-chips">
+      <button role="tab" aria-selected={current === 'all'} className={`acc-chip all ${current === 'all' ? 'on' : ''}`} onClick={() => onSelect('all')} data-testid="chip-all">Tous</button>
+      {accounts.map(a => (
+        <button key={a.id} role="tab" aria-selected={current === a.id} className={`acc-chip ${current === a.id ? 'on' : ''}`} title={a.url} onClick={() => onSelect(a.id)} data-testid={`chip-${a.id}`}>
+          <AccountBadge label={a.label} color={a.color} />{a.label}<span className={`acc-dot ${DOT[kinds[a.id]] ?? 'busy'}`} />
+        </button>
+      ))}
+      <button className="acc-chip add" onClick={onAdd} data-testid="chip-add">＋ Ajouter</button>
+    </div>
+  );
+}

@@ -5,7 +5,9 @@
 // (Tab), preview on the right with the actions and their shortcuts. Logic in src/shared/launcher.ts.
 // Content (ADR 028): search.query in parallel; files found by their text only go to « Dans le contenu », with the
 // highlighted snippet (also shown for a name match whose text matches).
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+// Several accounts (ADR 034, Q7, Q15): the window shows every account; each file or folder carries its account (shown
+// before its location), an application present in several accounts is one line with one chip per account.
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon, Folder, FolderOpen, Gear, Magnifier, Offline, Drive, LinkOut, Openapp, FileNew, History, Laptop, Globe, WarningCircle, Sync } from '@linagora/twake-icons';
 import type { AppsList, LauncherRun, TwakeApp, UiState } from '../../shared/ipc';
 import type { SearchHit, SnippetPart } from '../../service/contract';
@@ -16,7 +18,7 @@ import {
 } from '../../shared/launcher';
 import type { Command, ItemKind, UsageHistory } from '../../shared/launcher';
 import { formatBytes, formatRelative } from '../../shared/present';
-import { Logo, PauseGlyph, PlayGlyph } from '../components';
+import { AccountBadge, Logo, PauseGlyph, PlayGlyph } from '../components';
 import { FileIcon } from '../fileIcon';
 import { twake } from '../hooks';
 
@@ -36,6 +38,16 @@ const toEntry = (h: SearchHit): EntryItem => (h.type === 'directory'
   : { key: `file:${h.id}`, kind: 'file', name: h.name, relevance: h.score, hit: h });
 const parentOf = (p: string) => { const s = p.split('/').filter(Boolean); s.pop(); return s; };
 const where = (p: string) => { const s = parentOf(p); return s.length ? s.join(' › ') : 'Twake Drive'; };
+
+/** Several accounts: label and colour of each account (null with one account: nothing shown). */
+type AccountsMap = Map<string, { label: string; color: string }> | null;
+const AccountsCtx = createContext<AccountsMap>(null);
+/** « Perso › Projets › 2027 »: the account first when there are several. */
+function Where({ hit }: { hit: SearchHit }) {
+  const accs = useContext(AccountsCtx);
+  const a = accs && hit.account ? accs.get(hit.account) : undefined;
+  return a ? <span className="acc-tag"><AccountBadge label={a.label} color={a.color} size={14} />{a.label} › {where(hit.path)}</span> : <>{where(hit.path)}</>;
+}
 
 function Highlighted({ text, query }: { text: string; query: string }) {
   const ranges = highlight(text, query);
@@ -98,6 +110,9 @@ export function Launcher({ state }: { state: UiState }) {
 
   const q = parseQuery(raw);
   const s = state.status;
+  const accounts: AccountsMap = useMemo(() => ((state.accounts?.length ?? 0) > 1 ? new Map(state.accounts!.map(a => [a.id, { label: a.label, color: a.color }])) : null), [state.accounts]);
+  /** Browsing in several accounts: the account of the folder being browsed (none at the root: every account). */
+  const browseAccount = useRef<string | undefined>(undefined);
   const offline = !state.connected || !!s?.offline;
   const fm = state.platform === 'win32' ? 'l\'Explorateur' : state.platform === 'darwin' ? 'le Finder' : 'Fichiers';
 
@@ -133,6 +148,7 @@ export function Launcher({ state }: { state: UiState }) {
     let params: { q: string; limit: number; dir?: string } | null = null;
     if (q.mode === 'browse') params = { q: q.text, dir: q.dir, limit: 300 };
     else if (q.mode === 'all' && q.text.trim()) params = { q: q.text, limit: 40 };
+    const acc = q.mode === 'browse' && q.segments.length ? browseAccount.current : undefined;
     if (!params) { setHits([]); setTotal(0); setContentHits([]); return; }
     // Content: from two characters on, files only; a service without the index (-32601) just gives none.
     if (q.mode === 'all' && q.text.trim().length >= 2) {
@@ -156,9 +172,9 @@ export function Launcher({ state }: { state: UiState }) {
       }, 350);
     }
     const t0 = performance.now();
-    twake().rpc('search.names', params).then(r => {
+    twake().rpc('search.names', params, acc).then(r => {
       if (id !== seq.current) return;
-      setHits(r.items); setTotal(r.total); setTook(Math.round(performance.now() - t0));
+      setHits(acc ? r.items.map(h => ({ ...h, account: acc })) : r.items); setTotal(r.total); setTook(Math.round(performance.now() - t0));
     }, (e: { code?: number; message: string }) => {
       if (id !== seq.current) return;
       setHits([]); setTotal(0);
@@ -207,7 +223,7 @@ export function Launcher({ state }: { state: UiState }) {
       const rec = recentEntries(history, 6).map(([key, e]) => {
         if (e.kind === 'app') { const app = apps.apps.find(a => `app:${a.slug}` === key); return app ? { key, kind: 'app', name: app.name, relevance: 0, app } as AppItem : null; }
         if (e.kind === 'command') { const cmd = cmdList.find(c => `cmd:${c.id}` === key); return cmd ? { key, kind: 'command', name: cmd.name, relevance: 0, cmd } as CmdItem : null; }
-        const hit: SearchHit = { id: key.slice(5), path: e.path ?? `/${e.label}`, name: e.label, type: e.kind === 'folder' ? 'directory' : 'file', state: 'online', pinned: false, available: false, score: 0 };
+        const hit: SearchHit = { id: key.slice(5), path: e.path ?? `/${e.label}`, name: e.label, type: e.kind === 'folder' ? 'directory' : 'file', state: 'online', pinned: false, available: false, score: 0, account: e.account };
         return { ...toEntry(hit), unknownState: true } as EntryItem;
       }).filter((x): x is AppItem | CmdItem | EntryItem => !!x);
       if (rec.length) groups.push({ title: 'Récents', items: rec });
@@ -255,7 +271,7 @@ export function Launcher({ state }: { state: UiState }) {
   const remember = (it: Item) => {
     if (it.kind === 'create') return;
     const info = it.kind === 'app' ? { label: it.name, kind: it.kind, slug: it.app.slug }
-      : it.kind === 'command' ? { label: it.name, kind: it.kind } : { label: it.name, kind: it.kind, path: it.hit.path };
+      : it.kind === 'command' ? { label: it.name, kind: it.kind } : { label: it.name, kind: it.kind, path: it.hit.path, ...(it.hit.account ? { account: it.hit.account } : {}) };
     void twake().launcher.use(it.key, info, q.mode === 'all' ? q.text : raw).then(setHistory);
   };
   const runIt = async (r: LauncherRun) => {
@@ -270,33 +286,33 @@ export function Launcher({ state }: { state: UiState }) {
       const why = !!it.unknownState ? null : unreachable(it.hit, offline);
       if (why) { setNotice({ text: `Hors ligne : « ${it.name} » n'est pas sur cet ordinateur (${why}). Il s'ouvrira au retour du réseau ; « Garder hors ligne » le télécharge dès que possible.`, tone: 'info' }); return; }
       remember(it);
-      if (it.kind === 'folder') localStorage.setItem('launcher.createDir', it.hit.path);
-      return runIt({ type: 'open', kind: it.kind, path: it.hit.path, localPath: it.hit.local_path });
+      if (it.kind === 'folder') { localStorage.setItem('launcher.createDir', it.hit.path); if (it.hit.account) localStorage.setItem('launcher.createAccount', it.hit.account); else localStorage.removeItem('launcher.createAccount'); }
+      return runIt({ type: 'open', kind: it.kind, path: it.hit.path, localPath: it.hit.local_path, account: it.hit.account });
     }
-    if (it.kind === 'app') { remember(it); return runIt({ type: 'app', slug: it.app.slug }); }
-    if (it.kind === 'create') return runIt({ type: 'new-document', dir: q.dir, ext: it.cmd.ext!, name: it.docName });
+    if (it.kind === 'app') { remember(it); return runIt({ type: 'app', slug: it.app.slug, account: it.app.accounts?.[0]?.id }); }
+    if (it.kind === 'create') return runIt({ type: 'new-document', dir: q.dir, ext: it.cmd.ext!, name: it.docName, account: browseAccount.current });
     remember(it);
     const c = it.cmd;
     if (c.id === 'pause' || c.id === 'resume') {
       try { await twake().rpc(c.id); await twake().launcher.hide(); } catch (e) { setNotice({ text: (e as Error).message, tone: 'err' }); }
       return;
     }
-    if (c.ext) return runIt({ type: 'new-document', dir: createDir, ext: c.ext, name: newDocumentName(q.text, c) });
+    if (c.ext) return runIt({ type: 'new-document', dir: createDir, ext: c.ext, name: newDocumentName(q.text, c), account: localStorage.getItem('launcher.createAccount') || undefined });
     return runIt({ type: 'command', id: c.id });
   };
   const secondary = (it: Item | undefined = current) => {
     if (!it) return;
-    if (it.kind === 'file') { remember(it); return runIt({ type: 'reveal', path: it.hit.path, localPath: it.hit.local_path }); }
-    if (it.kind === 'folder') { remember(it); return runIt({ type: 'drive-web', dirId: it.hit.id }); }
-    if (it.kind === 'app') { remember(it); return runIt({ type: 'app', slug: it.app.slug, browser: true }); }
+    if (it.kind === 'file') { remember(it); return runIt({ type: 'reveal', path: it.hit.path, localPath: it.hit.local_path, account: it.hit.account }); }
+    if (it.kind === 'folder') { remember(it); return runIt({ type: 'drive-web', dirId: it.hit.id, account: it.hit.account }); }
+    if (it.kind === 'app') { remember(it); return runIt({ type: 'app', slug: it.app.slug, browser: true, account: it.app.accounts?.[0]?.id }); }
   };
   const tertiary = (it: Item | undefined = current) => {
-    if (it?.kind === 'file') { remember(it); return runIt({ type: 'drive-web', dirId: it.hit.dir_id }); }
+    if (it?.kind === 'file') { remember(it); return runIt({ type: 'drive-web', dirId: it.hit.dir_id, account: it.hit.account }); }
   };
   const togglePin = async (it: Item | undefined = current) => {
     if (!it || (it.kind !== 'file' && it.kind !== 'folder')) return;
     try {
-      const r = await twake().rpc(it.hit.pinned ? 'unpin' : 'pin', { id: it.hit.id });
+      const r = await twake().rpc(it.hit.pinned ? 'unpin' : 'pin', { id: it.hit.id }, it.hit.account);
       setHits(hs => hs.map(h => (h.id === it.hit.id ? { ...h, pinned: r.pinned, state: r.pinned ? (h.available ? 'pinned' : h.state) : h.state } : h)));
       setNotice({ text: r.pinned ? `« ${it.name} » sera gardé sur cet ordinateur${offline ? ' (téléchargé au retour du réseau)' : ''}.` : `« ${it.name} » n'est plus gardé hors ligne.`, tone: 'info' });
     } catch (e) { setNotice({ text: (e as Error).message, tone: 'err' }); }
@@ -305,17 +321,18 @@ export function Launcher({ state }: { state: UiState }) {
   const tab = () => {
     const it = current;
     if (q.mode === 'browse') {
-      if (it?.kind === 'folder') return setRaw(browseQuery([...q.segments, it.name]));
+      if (it?.kind === 'folder') { browseAccount.current = it.hit.account ?? browseAccount.current; return setRaw(browseQuery([...q.segments, it.name])); }
       if (ghost && current && current.kind !== 'create') return setRaw(browseQuery(q.segments, current.name));
       return;
     }
     if (it?.kind === 'command' && it.cmd.ext) {
       setPendingCreate({ cmd: it.cmd, name: newDocumentName(q.text, it.cmd) });
       const segs = createDir.split('/').filter(Boolean);
+      browseAccount.current = localStorage.getItem('launcher.createAccount') || undefined;
       return setRaw(browseQuery(segs));
     }
     if (ghost && current && current.kind !== 'create') return setRaw((q.mode === 'commands' ? '>' : '') + current.name);
-    if (it?.kind === 'folder') return setRaw(browseQuery(it.hit.path.split('/').filter(Boolean)));
+    if (it?.kind === 'folder') { browseAccount.current = it.hit.account; return setRaw(browseQuery(it.hit.path.split('/').filter(Boolean))); }
   };
 
   const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -344,6 +361,7 @@ export function Launcher({ state }: { state: UiState }) {
 
   // ------------------------------------------------------------ render
   return (
+    <AccountsCtx.Provider value={accounts}>
     <div className={`launcher${offline ? ' offline' : ''}`} data-testid="view-launcher" data-mode={q.mode} data-os={state.platform}>
       <div className="lch" onMouseDown={e => { if (e.target !== input.current) e.preventDefault(); }}>
         <div className="lin">
@@ -412,6 +430,7 @@ export function Launcher({ state }: { state: UiState }) {
         </div>
       </div>
     </div>
+    </AccountsCtx.Provider>
   );
 }
 
@@ -425,11 +444,18 @@ function Row({ it, sel, query, offline, browse, onHover, onClick }: { it: Item; 
     const sv = stateView(h.state, h.type, h.pinned);
     const why = known ? unreachable(h, offline) : null;
     dim = !!why;
-    sub = <>{known && <span className={`stl ${sv.tone}`}>{sv.label}</span>}{known && <span className="dot">·</span>}{browse ? (it.kind === 'folder' ? 'dossier' : formatBytes(h.size)) : where(h.path)}{why && <><span className="dot">·</span>{why}</>}</>;
+    sub = <>{known && <span className={`stl ${sv.tone}`}>{sv.label}</span>}{known && <span className="dot">·</span>}{browse ? (it.kind === 'folder' ? 'dossier' : formatBytes(h.size)) : <Where hit={h} />}{why && <><span className="dot">·</span>{why}</>}</>;
     if (sel && browse && it.kind === 'folder') right = <><Kbd k="Tab" /> entrer</>;
   } else if (it.kind === 'app') {
     dim = offline && it.app.slug !== 'drive';
     sub = <>Application Twake{dim ? ' · a besoin du réseau' : it.app.slug === 'drive' && offline ? ' · disponible hors ligne' : ''}</>;
+    // One chip per account that has the application (Q15): a click opens it in that account.
+    if (it.app.accounts && it.app.accounts.length > 1) {
+      right = <span className="l-chips" data-testid="launcher-app-accounts">{it.app.accounts.map(a => (
+        <button key={a.id} className="acc-chip" title={`Ouvrir dans ${a.label}`} onMouseDown={e => e.preventDefault()}
+          onClick={e => { e.stopPropagation(); void twake().launcher.run({ type: 'app', slug: it.app.slug, account: a.id }); }} data-testid={`launcher-app-${a.id}`}>
+          <AccountBadge label={a.label} color={a.color} size={16} />{a.label}</button>))}{sel && <Kbd k="↵" />}</span>;
+    }
   } else if (it.kind === 'command') sub = it.cmd.sub;
   else sub = 'Créer le document ici et l\'ouvrir dans l\'éditeur Twake';
   const title = it.kind === 'create' ? `Créer « ${(it.docName || 'Sans titre').replace(new RegExp(`\\.${it.cmd.ext}$`), '')}.${it.cmd.ext} » ici` : it.name;
@@ -455,7 +481,7 @@ function Preview({ it, offline, fm, createDir, q, actions }: { it: Item; offline
     setCount(null);
     if (it.kind !== 'folder') return;
     let alive = true;
-    void twake().rpc('search.names', { q: '', dir: it.hit.path, limit: 0 }).then(r => { if (alive) setCount(r.total); }).catch(() => {});
+    void twake().rpc('search.names', { q: '', dir: it.hit.path, limit: 0 }, it.hit.account).then(r => { if (alive) setCount(r.total); }).catch(() => {});
     return () => { alive = false; };
   }, [it.key]); // eslint-disable-line react-hooks/exhaustive-deps
   if (it.kind === 'file' || it.kind === 'folder') {
@@ -466,7 +492,7 @@ function Preview({ it, offline, fm, createDir, q, actions }: { it: Item; offline
       <>
         <h3><FileIcon name={h.name} folder={it.kind === 'folder'} mime={h.mime} size={32} /><span className="nm">{h.name}</span></h3>
         <div className="meta">
-          <span>Emplacement</span><span className="v">{where(h.path)}</span>
+          <span>Emplacement</span><span className="v"><Where hit={h} /></span>
           {known && <><span>{it.kind === 'folder' ? 'Hors ligne' : 'État'}</span><span className={`v stl ${sv.tone}`} data-testid="launcher-state">{sv.label}{why ? ` · ${why}` : ''}</span></>}
           {it.kind === 'folder' ? <><span>Contenu</span><span className="v">{count === null ? '…' : `${count.toLocaleString('fr-FR')} élément${count > 1 ? 's' : ''}`}</span></>
             : known && <><span>Taille</span><span className="v">{formatBytes(h.size)}</span></>}
