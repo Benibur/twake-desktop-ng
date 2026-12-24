@@ -68,6 +68,55 @@ check "account refresh (forcé)" "grep -q '\"can_refresh\":true' <<<'$out'" "$ou
 kill -TERM $pid; wait $pid 2>/dev/null
 check "démontage propre" "! mountpoint -q $MNT"
 
+if [ -f /out/account-perso.json ]; then
+  echo "# Deux comptes dans le même coffre (ADR 034)"
+  UI=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["instance"])' "$ACC")
+  PE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["instance"])' /out/account-perso.json)
+  ui_tok=$(twake-sync account show --secrets | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+  out=$(twake-sync account save < /out/account-perso.json 2>&1)
+  check "save du second compte" "grep -q '\"saved\":true' <<<'$out'" "$out"
+  n=$(python3 - <<'PY'
+import dbus
+bus = dbus.SessionBus()
+svc = dbus.Interface(bus.get_object('org.freedesktop.secrets', '/org/freedesktop/secrets'), 'org.freedesktop.Secret.Service')
+u, l = svc.SearchItems({'application': 'twake-desktop-ng', 'kind': 'oauth-account'})
+print(len(u) + len(l))
+PY
+)
+  check "le premier compte n'a pas été effacé (2 éléments)" "[ '$n' = 2 ]" "$n"
+  out=$(twake-sync account show 2>&1); rc=$?
+  check "sans --instance : refus de choisir" "[ $rc != 0 ] && grep -q 'several accounts' <<<'$out'" "$out"
+  out=$(twake-sync --instance "$UI" account show 2>&1)
+  check "--instance ui → compte ui" "grep -q '\"instance\":\"$UI\"' <<<'$out'" "$out"
+  out=$(TWAKE_INSTANCE="$PE/" twake-sync account show 2>&1)
+  check "TWAKE_INSTANCE perso (barre finale) → compte perso" "grep -q '\"instance\":\"$PE\"' <<<'$out'" "$out"
+  out=$(twake-sync --instance "$UI" account save < /out/account-perso.json 2>&1); rc=$?
+  check "compte perso refusé par le coffre de ui" "[ $rc != 0 ]" "$out"
+  # Both services at once, each with its own data, cache and mount point.
+  P=(--data-dir /tmp/kr2-data --cache-dir /tmp/kr2-cache)
+  mkdir -p /tmp/kr2-mnt
+  python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); a["access_token"]="expired.invalid.token"; print(json.dumps(a))' /out/account-perso.json | twake-sync --instance "$PE" account save >/dev/null
+  twake-sync "${D[@]}" --instance "$UI" mount "$MNT" --poll 5 > /out/keyring-mount-ui.log 2>&1 &
+  p1=$!
+  twake-sync "${P[@]}" --instance "$PE" mount /tmp/kr2-mnt --poll 5 > /out/keyring-mount-perso.log 2>&1 &
+  p2=$!
+  for _ in $(seq 1 60); do [ -S /tmp/kr-data/twake-sync.sock ] && [ -S /tmp/kr2-data/twake-sync.sock ] && break; sleep 0.5; done
+  check "deux services démarrés" "[ -S /tmp/kr-data/twake-sync.sock ] && [ -S /tmp/kr2-data/twake-sync.sock ]" "$(tail -2 /out/keyring-mount-perso.log)"
+  check "les deux montages montrent leurs fichiers" "ls '$MNT/Projets' >/dev/null 2>&1 && ls /tmp/kr2-mnt/Projets >/dev/null 2>&1"
+  s1=$(twake-sync "${D[@]}" rpc status 2>&1); s2=$(twake-sync "${P[@]}" rpc status 2>&1)
+  check "status donne l'espace de chaque service" "grep -q '$UI' <<<'$s1' && grep -q '$PE' <<<'$s2'" "$s1 / $s2"
+  check "jeton expiré de perso rafraîchi" "grep -q 'access token refreshed' /out/keyring-mount-perso.log"
+  new=$(twake-sync --instance "$PE" account show --secrets | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+  check "nouveau jeton écrit dans l'élément de perso" "[ -n '$new' ] && [ '$new' != expired.invalid.token ]"
+  now=$(twake-sync --instance "$UI" account show --secrets | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+  check "élément de ui inchangé" "[ '$now' = '$ui_tok' ]"
+  kill -TERM $p1 $p2; wait $p1 $p2 2>/dev/null
+  out=$(twake-sync --instance "$PE" account delete)
+  check "delete --instance perso" "grep -q '\"deleted\":true' <<<'$out'" "$out"
+  out=$(twake-sync account show 2>&1)
+  check "ui reste seul, lisible sans --instance" "grep -q '\"instance\":\"$UI\"' <<<'$out'" "$out"
+fi
+
 echo "# Effacement"
 out=$(twake-sync account delete)
 check "account delete" "grep -q '\"deleted\":true' <<<'$out'" "$out"

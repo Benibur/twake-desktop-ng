@@ -13,7 +13,8 @@
 #        SKIP_WRITE=1              skip write-in-container.sh (still runs the tree tests unless READ_ONLY=1)
 #        SKIP_TREE=1 / SKIP_LOT5=1 skip the tree tests / the lot 5 tests (conflicts, cache + API)
 #        ONLY=<name>               run only tests/core/<name>-in-container.sh (against claire)
-#        ONLY=keyring              account in the Secret Service + token refresh (instance ui, bin/stack account)
+#        ONLY=keyring              account in the Secret Service + token refresh (instance ui, bin/stack account);
+#                                  two accounts side by side (ui + perso, ADR 034) when perso exists
 #        ONLY=drives|inval|names|recovery|bigfile|nm  (2026-12-15 gaps; claire, or bob/alice of the
 #                                  "sharing" dataset); ONLY=revoke is destructive (bin/stack reset sharing after)
 #        ONLY=editlock             office editor <-> service (item.info, edit.begin/end, cache.keep_fresh), claire
@@ -50,6 +51,9 @@ rc=0
 sharing_ready() { python3 -I tests/core/srvapi.py "$OUT/token.json" exists "/Drive Équipe" 2>/dev/null; }
 if [ "${ONLY:-}" = keyring ]; then   # token handoff through the Secret Service (instance ui)
   bin/stack account ui > "$OUT/account-ui.json"
+  # Second account in the same keyring (ADR 034), instance perso of `bin/stack reset multi`; skipped when missing.
+  rm -f "$OUT/account-perso.json"
+  ( umask 077; bin/stack account perso > "$OUT/account-perso.json" 2>/dev/null ) || rm -f "$OUT/account-perso.json"
   docker run --rm --name "${CORE_TEST_NAME:-tdesk-core-test}" --init --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
     -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" -v "$PWD/tests/core:/tests:ro" -v "$OUT:/out" \
     tdesk-e2e:22.04 /tests/keyring-in-container.sh   # default entrypoint: D-Bus session + unlocked keyring

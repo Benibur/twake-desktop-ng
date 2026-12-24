@@ -42,7 +42,7 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 | `core-inval` | invalidation du cache du noyau, mesure (ADR 022) | `ONLY=inval TRIALS=10 …` | 1-2 min | `claire` |
 | `core-drives` | déplacements entre Drive personnel et drives partagés (ADR 019, 26) | `ONLY=drives …` | 1 min | jeu `sharing` (`bob`, `alice`) |
 | **`core-edge`** | **cas particuliers de synchro `EDGE-*`** (§ 2) : 49 scénarios dont 12 de drives partagés `EDGE-SD-*` (2026-12-22), échecs connus marqués | `ONLY=edge [EDGE_ONLY=EDGE-MV] tests/core/run.sh <dossier>` | 3-5 min | instance **`edge`**, vide, réservée, et **`edge2`** propriétaire des drives (`bin/stack reset edge`) |
-| `core-keyring` (hors `all`) | compte dans le Secret Service, rafraîchissement du jeton | `ONLY=keyring …` | 30 s | `ui` |
+| `core-keyring` (hors `all`) | compte dans le Secret Service, rafraîchissement du jeton ; deux comptes côte à côte (ADR 034 : `--instance`, refus sans, deux montages, rafraîchissement de l'un sans toucher l'autre) | `ONLY=keyring …` | 7 min (compilation comprise) | `ui`, `perso` |
 | `core-bigfile` (hors `all`) | envoi en flux de 2 Gio, mémoire bornée, progression (9) | `ONLY=bigfile SIZE_MB=2048 …` (dossier sur disque) | 3-5 min | `claire` |
 | `core-revoke` (hors `all`, **destructif**) | drive retiré avec des modifications non envoyées → « Récupérés » (9) | `ONLY=revoke …` puis `bin/stack reset sharing` | 1 min | jeu `sharing` |
 | (mesures) | 100 000 éléments : synchro initiale, redémarrage, 50 000 changements hors ligne des deux côtés, délai temps réel (`bench_large.py`, `latency.py`, résultats `results-large.json`) | `python3 tests/core/bench_large.py` | 15-30 min | instance `large` |

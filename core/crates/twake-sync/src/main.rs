@@ -37,6 +37,11 @@ struct Cli {
     /// (Secret Service), where the app's wizard stores it.
     #[arg(long, global = true)]
     token_file: Option<PathBuf>,
+    /// Account of this service in the OS secret store, by the address of its space
+    /// (`https://ben.twake.app`; ADR 034, several accounts on one computer). Defaults to
+    /// $TWAKE_INSTANCE; without it, the store must hold a single account.
+    #[arg(long, global = true)]
+    instance: Option<String>,
     /// Verbose logs (-v: debug, -vv: trace).
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
@@ -170,9 +175,14 @@ fn secret_store(cli: &Cli) -> Result<Arc<dyn SecretStore>> {
         .token_file
         .clone()
         .or_else(|| std::env::var_os("TWAKE_TOKEN_FILE").map(PathBuf::from));
+    let instance = cli
+        .instance
+        .clone()
+        .or_else(|| std::env::var("TWAKE_INSTANCE").ok())
+        .filter(|i| !i.is_empty());
     Ok(match path {
         Some(p) => Arc::new(FileStore::new(p)),
-        None => Arc::from(twake_core::secrets::os_store()?),
+        None => Arc::from(twake_core::secrets::os_store_for(instance.as_deref())?),
     })
 }
 

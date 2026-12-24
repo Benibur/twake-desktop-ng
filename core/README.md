@@ -471,6 +471,18 @@ twake-sync account delete
 twake-sync mount ~/Twake\ Drive            # sans --token-file : compte lu dans le coffre (attendu 60 s au plus, --wait-account)
 ```
 
+**Plusieurs comptes (ADR 034)** : un élément par compte, distingué par son attribut `instance` (Windows : identifiant
+`twake-desktop-ng/account/<id>`, `<id>` = hôte de l'espace en minuscules, `:port` → `_port` ; l'ancien
+`twake-desktop-ng/account` reste celui de son compte). `--instance <adresse de l'espace>` (ou `TWAKE_INSTANCE`) limite
+`account …` et `mount` à ce compte ; `save` ne remplace que l'élément du même espace ; sans `--instance`, un coffre
+qui contient plusieurs comptes est refusé (« several accounts… ») au lieu d'en choisir un. Un service par compte, chacun
+avec ses `--data-dir` et `--cache-dir` ; `status` renvoie `instance`.
+
+```
+twake-sync --instance https://ben.twake.app --data-dir ~/.local/share/twake-desktop/accounts/ben.twake.app \
+  --cache-dir ~/.cache/twake-desktop/accounts/ben.twake.app mount ~/Twake\ Drive\ -\ Perso
+```
+
 Rafraîchissement (`twake-core::api`) : sur un 401, ou un 400 « Expired token » / « Invalid JWT token » (réponses de
 cozy-stack), le client relit d'abord le coffre (l'interface a pu enregistrer une nouvelle autorisation), sinon
 `POST /auth/access_token` (`grant_type=refresh_token`), réécrit le compte et rejoue la requête une fois. Un seul

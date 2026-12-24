@@ -14,6 +14,12 @@
 //!   machine).
 //! - **Tests and tools**: a JSON file (`--token-file`), same JSON; the output of
 //!   `bin/stack token` (`instance`, `access_token`, no refresh token) is accepted too.
+//!
+//! **Several accounts** (ADR 034): one item per account. [`os_store_for`] with an instance only
+//! reads, writes and deletes the item of that account (Linux: its `instance` attribute; Windows:
+//! the credential `twake-desktop-ng/account/<id>`, or the older `twake-desktop-ng/account` when it
+//! holds that instance). Without an instance, the store refuses to choose when it holds several
+//! accounts; saving never deletes the item of another account.
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -27,6 +33,26 @@ pub const KIND: &str = "oauth-account";
 pub const XDG_SCHEMA: &str = "org.twake.DesktopNG.Account";
 /// Target name of the Windows generic credential.
 pub const WINDOWS_TARGET: &str = "twake-desktop-ng/account";
+
+/// Identifier of the account of `instance` on this computer (ADR 034): the host of the space in
+/// lowercase, `:port` written `_port` (`https://Ben.Twake.app` → `ben.twake.app`). Used in unit,
+/// folder and credential names; mirrored by `app/src/main/accounts.ts` (`accountIdOf`).
+pub fn account_id(instance: &str) -> String {
+    let rest = instance
+        .split_once("://")
+        .map(|(_, r)| r)
+        .unwrap_or(instance);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map(|(_, h)| h).unwrap_or(host);
+    host.to_ascii_lowercase().replace(':', "_")
+}
+
+/// Same space? (scheme and trailing slash ignored, host case-insensitive).
+pub fn same_instance(a: &str, b: &str) -> bool {
+    account_id(a) == account_id(b)
+}
+
+const SEVERAL: &str = "several accounts in the secret store: pass --instance <address of the space> (or TWAKE_INSTANCE)";
 
 /// The OAuth account of this device: Twake space + registered client + tokens.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -230,18 +256,27 @@ pub fn account_command(
     Ok(0)
 }
 
-/// The secret store of the OS (Secret Service on Linux, Credential Manager on Windows).
+/// The secret store of the OS (Secret Service on Linux, Credential Manager on Windows), without
+/// choosing an account: fine while there is one; refuses when there are several (ADR 034).
 pub fn os_store() -> Result<Box<dyn SecretStore>> {
+    os_store_for(None)
+}
+
+/// The secret store of the OS limited to the account of `instance` (ADR 034); `None`: see
+/// [`os_store`].
+pub fn os_store_for(instance: Option<&str>) -> Result<Box<dyn SecretStore>> {
+    let instance = instance.map(|i| i.trim_end_matches('/').to_owned());
     #[cfg(target_os = "linux")]
     {
-        Ok(Box::new(linux::SecretServiceStore))
+        Ok(Box::new(linux::SecretServiceStore { instance }))
     }
     #[cfg(windows)]
     {
-        Ok(Box::new(windows_cred::CredentialManagerStore))
+        Ok(Box::new(windows_cred::CredentialManagerStore { instance }))
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
+        let _ = instance;
         Err(Error::Other(
             "no OS secret store on this platform yet".into(),
         ))
@@ -255,7 +290,10 @@ mod linux {
     use secret_service::blocking::SecretService;
     use std::collections::HashMap;
 
-    pub struct SecretServiceStore;
+    pub struct SecretServiceStore {
+        /// Account this store is limited to (ADR 034); None: the only one.
+        pub instance: Option<String>,
+    }
 
     fn ss_err(e: secret_service::Error) -> Error {
         Error::Other(format!("secret service: {e}"))
@@ -269,19 +307,58 @@ mod linux {
         SecretService::connect(EncryptionType::Dh).map_err(ss_err)
     }
 
+    fn instance_of(it: &secret_service::blocking::Item<'_>) -> Option<String> {
+        it.get_attributes()
+            .ok()
+            .and_then(|a| a.get("instance").cloned())
+    }
+
+    impl SecretServiceStore {
+        /// Items of this store's account (all of ours when it is not limited), locked ones last.
+        fn items<'a>(
+            &self,
+            ss: &'a SecretService<'a>,
+        ) -> Result<Vec<secret_service::blocking::Item<'a>>> {
+            let found = ss.search_items(query()).map_err(ss_err)?;
+            let all = found.unlocked.into_iter().chain(found.locked);
+            Ok(match &self.instance {
+                Some(i) => all
+                    .filter(|it| instance_of(it).is_some_and(|x| same_instance(&x, i)))
+                    .collect(),
+                None => all.collect(),
+            })
+        }
+
+        /// Without an instance, several accounts are an error (never pick one at random).
+        fn check_single(&self, items: &[secret_service::blocking::Item<'_>]) -> Result<()> {
+            if self.instance.is_none() {
+                let mut ids: Vec<String> = items
+                    .iter()
+                    .filter_map(instance_of)
+                    .map(|i| account_id(&i))
+                    .collect();
+                ids.sort();
+                ids.dedup();
+                if ids.len() > 1 {
+                    return Err(Error::Other(SEVERAL.into()));
+                }
+            }
+            Ok(())
+        }
+    }
+
     impl SecretStore for SecretServiceStore {
         fn load(&self) -> Result<Option<Account>> {
             let ss = connect()?;
-            let found = ss.search_items(query()).map_err(ss_err)?;
-            let item = match (found.unlocked.first(), found.locked.first()) {
-                (Some(i), _) => i,
-                (None, Some(i)) => {
-                    // May show the keyring's unlock prompt in a desktop session.
-                    i.unlock().map_err(ss_err)?;
-                    i
-                }
-                (None, None) => return Ok(None),
+            let items = self.items(&ss)?;
+            self.check_single(&items)?;
+            let Some(item) = items.first() else {
+                return Ok(None);
             };
+            if item.is_locked().map_err(ss_err)? {
+                // May show the keyring's unlock prompt in a desktop session.
+                item.unlock().map_err(ss_err)?;
+            }
             let secret = item.get_secret().map_err(ss_err)?;
             let s = String::from_utf8(secret)
                 .map_err(|_| Error::Other("secret service: account is not UTF-8".into()))?;
@@ -289,6 +366,14 @@ mod linux {
         }
 
         fn save(&self, account: &Account) -> Result<()> {
+            if let Some(i) = &self.instance
+                && !same_instance(i, &account.instance)
+            {
+                return Err(Error::Other(format!(
+                    "secret service: account of {} given to the store of {i}",
+                    account.instance
+                )));
+            }
             let ss = connect()?;
             // Never the "session" collection (in memory, lost at logout). Without a default
             // collection (no login keyring, e.g. automatic login), ask the keyring to create
@@ -303,14 +388,9 @@ mod linux {
             let mut attrs = query();
             attrs.insert("xdg:schema", XDG_SCHEMA);
             attrs.insert("instance", account.instance.as_str());
-            // Replace = same attributes; delete first any item of another instance.
+            // Replace the item of the same account only: the other accounts stay (ADR 034).
             for it in ss.search_items(query()).map_err(ss_err)?.unlocked {
-                let same = it
-                    .get_attributes()
-                    .ok()
-                    .and_then(|a| a.get("instance").cloned())
-                    .is_some_and(|i| i == account.instance);
-                if !same {
+                if instance_of(&it).is_some_and(|i| same_instance(&i, &account.instance)) {
                     it.delete().map_err(ss_err)?;
                 }
             }
@@ -327,9 +407,10 @@ mod linux {
 
         fn delete(&self) -> Result<bool> {
             let ss = connect()?;
-            let found = ss.search_items(query()).map_err(ss_err)?;
+            let items = self.items(&ss)?;
+            self.check_single(&items)?;
             let mut any = false;
-            for it in found.unlocked.iter().chain(found.locked.iter()) {
+            for it in &items {
                 it.delete().map_err(ss_err)?;
                 any = true;
             }
@@ -352,7 +433,11 @@ mod windows_cred {
     };
     use windows::core::{HSTRING, PWSTR};
 
-    pub struct CredentialManagerStore;
+    pub struct CredentialManagerStore {
+        /// Account this store is limited to (ADR 034); None: the credential of an install made
+        /// before ADR 034 (`twake-desktop-ng/account`).
+        pub instance: Option<String>,
+    }
 
     /// Maximum blob size of a generic credential (CRED_MAX_CREDENTIAL_BLOB_SIZE).
     const MAX_BLOB: usize = 5 * 512;
@@ -361,67 +446,105 @@ mod windows_cred {
         e.code() == ERROR_NOT_FOUND.to_hresult()
     }
 
+    fn read(target_name: &str) -> Result<Option<Account>> {
+        let target = HSTRING::from(target_name);
+        let mut p: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: valid target string and out pointer; freed with CredFree below.
+        match unsafe { CredReadW(&target, CRED_TYPE_GENERIC, None, &mut p) } {
+            Ok(()) => {}
+            Err(e) if not_found(&e) => return Ok(None),
+            Err(e) => return Err(Error::Other(format!("credential manager: {e}"))),
+        }
+        // SAFETY: CredReadW succeeded: p points to a CREDENTIALW whose blob holds
+        // CredentialBlobSize bytes.
+        let bytes = unsafe {
+            let c = &*p;
+            let b = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize)
+                .to_vec();
+            CredFree(p as *const _);
+            b
+        };
+        let s = String::from_utf8(bytes)
+            .map_err(|_| Error::Other("credential manager: account is not UTF-8".into()))?;
+        Account::from_json(&s).map(Some)
+    }
+
+    fn write(target_name: &str, account: &Account) -> Result<()> {
+        let mut blob = account.to_json().into_bytes();
+        if blob.len() > MAX_BLOB {
+            return Err(Error::Other(format!(
+                "credential manager: account too large ({} bytes > {MAX_BLOB})",
+                blob.len()
+            )));
+        }
+        let mut target: Vec<u16> = target_name.encode_utf16().chain([0]).collect();
+        let mut user: Vec<u16> = account.instance.encode_utf16().chain([0]).collect();
+        let cred = CREDENTIALW {
+            Flags: CRED_FLAGS(0),
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(target.as_mut_ptr()),
+            Comment: PWSTR::null(),
+            LastWritten: FILETIME::default(),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            AttributeCount: 0,
+            Attributes: std::ptr::null_mut(),
+            TargetAlias: PWSTR::null(),
+            UserName: PWSTR(user.as_mut_ptr()),
+        };
+        // SAFETY: every pointer of `cred` outlives the call.
+        unsafe { CredWriteW(&cred, 0) }
+            .map_err(|e| Error::Other(format!("credential manager: {e}")))
+    }
+
+    fn remove(target_name: &str) -> Result<bool> {
+        let target = HSTRING::from(target_name);
+        // SAFETY: valid target string.
+        match unsafe { CredDeleteW(&target, CRED_TYPE_GENERIC, None) } {
+            Ok(()) => Ok(true),
+            Err(e) if not_found(&e) => Ok(false),
+            Err(e) => Err(Error::Other(format!("credential manager: {e}"))),
+        }
+    }
+
+    impl CredentialManagerStore {
+        /// Credential of this account: `twake-desktop-ng/account/<id>`, or the older
+        /// `twake-desktop-ng/account` when that one holds this account.
+        fn target(&self) -> Result<String> {
+            match &self.instance {
+                None => Ok(WINDOWS_TARGET.to_owned()),
+                Some(i) => {
+                    let legacy = read(WINDOWS_TARGET)?;
+                    if legacy.is_some_and(|a| same_instance(&a.instance, i)) {
+                        Ok(WINDOWS_TARGET.to_owned())
+                    } else {
+                        Ok(format!("{WINDOWS_TARGET}/{}", account_id(i)))
+                    }
+                }
+            }
+        }
+    }
+
     impl SecretStore for CredentialManagerStore {
         fn load(&self) -> Result<Option<Account>> {
-            let target = HSTRING::from(WINDOWS_TARGET);
-            let mut p: *mut CREDENTIALW = std::ptr::null_mut();
-            // SAFETY: valid target string and out pointer; freed with CredFree below.
-            match unsafe { CredReadW(&target, CRED_TYPE_GENERIC, None, &mut p) } {
-                Ok(()) => {}
-                Err(e) if not_found(&e) => return Ok(None),
-                Err(e) => return Err(Error::Other(format!("credential manager: {e}"))),
-            }
-            // SAFETY: CredReadW succeeded: p points to a CREDENTIALW whose blob holds
-            // CredentialBlobSize bytes.
-            let bytes = unsafe {
-                let c = &*p;
-                let b = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize)
-                    .to_vec();
-                CredFree(p as *const _);
-                b
-            };
-            let s = String::from_utf8(bytes)
-                .map_err(|_| Error::Other("credential manager: account is not UTF-8".into()))?;
-            Account::from_json(&s).map(Some)
+            read(&self.target()?)
         }
 
         fn save(&self, account: &Account) -> Result<()> {
-            let mut blob = account.to_json().into_bytes();
-            if blob.len() > MAX_BLOB {
+            if let Some(i) = &self.instance
+                && !same_instance(i, &account.instance)
+            {
                 return Err(Error::Other(format!(
-                    "credential manager: account too large ({} bytes > {MAX_BLOB})",
-                    blob.len()
+                    "credential manager: account of {} given to the store of {i}",
+                    account.instance
                 )));
             }
-            let mut target: Vec<u16> = WINDOWS_TARGET.encode_utf16().chain([0]).collect();
-            let mut user: Vec<u16> = account.instance.encode_utf16().chain([0]).collect();
-            let cred = CREDENTIALW {
-                Flags: CRED_FLAGS(0),
-                Type: CRED_TYPE_GENERIC,
-                TargetName: PWSTR(target.as_mut_ptr()),
-                Comment: PWSTR::null(),
-                LastWritten: FILETIME::default(),
-                CredentialBlobSize: blob.len() as u32,
-                CredentialBlob: blob.as_mut_ptr(),
-                Persist: CRED_PERSIST_LOCAL_MACHINE,
-                AttributeCount: 0,
-                Attributes: std::ptr::null_mut(),
-                TargetAlias: PWSTR::null(),
-                UserName: PWSTR(user.as_mut_ptr()),
-            };
-            // SAFETY: every pointer of `cred` outlives the call.
-            unsafe { CredWriteW(&cred, 0) }
-                .map_err(|e| Error::Other(format!("credential manager: {e}")))
+            write(&self.target()?, account)
         }
 
         fn delete(&self) -> Result<bool> {
-            let target = HSTRING::from(WINDOWS_TARGET);
-            // SAFETY: valid target string.
-            match unsafe { CredDeleteW(&target, CRED_TYPE_GENERIC, None) } {
-                Ok(()) => Ok(true),
-                Err(e) if not_found(&e) => Ok(false),
-                Err(e) => Err(Error::Other(format!("credential manager: {e}"))),
-            }
+            remove(&self.target()?)
         }
 
         fn describe(&self) -> String {
@@ -444,6 +567,22 @@ mod tests {
         assert_eq!(a.version, 1);
         assert!(!a.can_refresh());
         assert!(Account::from_json(r#"{"instance": "x"}"#).is_err());
+    }
+
+    #[test]
+    fn account_ids() {
+        assert_eq!(account_id("https://Ben.Twake.app/"), "ben.twake.app");
+        assert_eq!(account_id("https://ben.twake.app"), "ben.twake.app");
+        assert_eq!(account_id("http://localhost:8080"), "localhost_8080");
+        assert_eq!(account_id("ben.twake.app"), "ben.twake.app");
+        assert!(same_instance(
+            "https://ben.twake.app/",
+            "https://BEN.twake.app"
+        ));
+        assert!(!same_instance(
+            "https://ben.twake.app",
+            "https://bandre.linagora.twake.app"
+        ));
     }
 
     #[test]

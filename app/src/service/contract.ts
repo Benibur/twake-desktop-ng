@@ -29,6 +29,8 @@ export interface SyncStatus {
   at?: number;
   /** Error message when state = error. */
   error?: string;
+  /** Space this service synchronises (twake-sync since ADR 034: one service per account). */
+  instance?: string;
   // Engine diagnostics reported by twake-sync (not used by the UI, shown in "Avancé").
   since_start_s?: number;
   last_cycle_s?: number;
