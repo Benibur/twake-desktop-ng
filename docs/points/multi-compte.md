@@ -61,15 +61,15 @@ _Fichier de décisions entre Ben et la session du chantier « multi-compte » (c
 
 - **Q13 — Barre des fenêtres d'applications** : variante A (barre du système avec le titre « Twake Drive — Perso · ben.twake.app », plus une bande de 30 px à la couleur du compte dessinée par nous sous la barre, comme le bandeau « Hors ligne » actuel) ou variante B (barre dessinée par l'application avec la pastille, le libellé et « Changer de compte », boutons de fenêtre natifs) ?
   - *Recommandation* : A partout maintenant (aucun risque, les trois systèmes), puis B sous Windows et macOS dans un second temps (avec le chantier `windows`) ; Linux reste en A.
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 - **Q14 — Couleur par compte** (ajout de la maquette, pas dans la spécification) : chaque compte a une couleur (pastille à l'initiale du libellé), choisie automatiquement parmi celles non prises et modifiable, utilisée partout avec le libellé (panneau, fenêtres, lanceur, notifications, préférences). Le menu natif de Linux reste en texte seul.
   - *Recommandation* : oui.
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 - **Q15 — Lanceur, application présente dans plusieurs comptes** : une ligne avec une puce par compte (Entrée = compte principal, clic sur une puce = ce compte), plutôt qu'une ligne par compte.
   - *Recommandation* : oui (la liste reste courte avec 3 ou 4 comptes).
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 - **Q16 — Retrait avec envois en attente** : « Attendre l'envoi » (par défaut) ferme la fenêtre et fait le retrait tout seul une fois les envois terminés, avec une notification.
   - *Recommandation* : oui.
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
 - **Q17 — Validation de la maquette** : les écrans vous conviennent-ils pour lancer l'implémentation (Linux et application) ? Vos remarques par écran ici.
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
