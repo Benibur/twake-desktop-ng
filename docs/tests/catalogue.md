@@ -5,11 +5,11 @@ couvrir les risques de régression et explorer tous les cas particuliers »). Co
 ajouter un test, `bin/test`) : [conventions.md](conventions.md). À tenir à jour à chaque test ajouté ou bogue trouvé._
 
 **En bref.** 23 suites, de quelques secondes (tests unitaires) à 45 minutes (tout `bin/test all`), plus les suites
-des VM et l'exécution de nuit. Le moteur de synchro a une batterie de **cas particuliers** (`tests/core/edge.py`, 64
+des VM et l'exécution de nuit. Le moteur de synchro a une batterie de **cas particuliers** (`tests/core/edge.py`, 65
 scénarios `EDGE-*`, instances jetables `edge` ou `robust`) et, depuis le 2026-12-24, des **tests aléatoires dirigés par
 un modèle** (`tests/core/fuzz.py`, § 2 bis : deux postes et Drive web en même temps, pannes et arrêts brutaux,
-invariant « aucun contenu perdu », réduction automatique des cas). Ensemble ils ont trouvé **16 bogues** (§ 4 :
-BUG-EDGE-1 à 11, BUG-FUZZ-1 à 5), chacun corrigé avec son scénario devenu test de non-régression et, quand le chemin
+invariant « aucun contenu perdu », réduction automatique des cas). Ensemble ils ont trouvé **17 bogues** (§ 4 :
+BUG-EDGE-1 à 11, BUG-FUZZ-1 à 6), chacun corrigé avec son scénario devenu test de non-régression et, quand le chemin
 le permet, un test unitaire. Les erreurs serveur (5xx, 429, réponses coupées ou perdues) ont un banc d'injection
 (mandataire Python dans le conteneur). Les manques les plus risqués restants : gros arbres côté Windows, cas
 Windows/macOS insensibles à la casse, notes Twake, mises à jour interrompues, aucun jeton dans les journaux (§ 3).
@@ -188,7 +188,7 @@ Lancer (instance vide **`robust`**, `bin/stack reset robust`) :
 - à la main : `ONLY=fuzz FUZZ_PROFILE=short|long [FUZZ_SEED=n] [FUZZ_BUDGET=s] tests/core/run.sh <dossier>` ; rejouer un cas : `FUZZ_REPLAY=<dossier>/fuzz/<cas>/minimal.json`.
 - Rapport : `<dossier>/fuzz/report.html` (un tableau par cas : graine, verdict, invariants violés, recette réduite, journaux) et `report.json`.
 
-Bogues trouvés (§ 4) : BUG-FUZZ-1 (EDGE-MV-10), BUG-FUZZ-2 (EDGE-DL-06), BUG-FUZZ-3 (EDGE-DL-07), dès les graines 1 et 2 ; BUG-FUZZ-4 (EDGE-ER-05) et BUG-FUZZ-5 (cause pas encore trouvée) par la première campagne longue (graine 31). Faux positifs de l'oracle corrigés en route : copie de conflit renommée par un acteur, lecture préalable d'un renommage par-dessus un fichier hors ligne.
+Bogues trouvés (§ 4) : BUG-FUZZ-1 (EDGE-MV-10), BUG-FUZZ-2 (EDGE-DL-06), BUG-FUZZ-3 (EDGE-DL-07), dès les graines 1 et 2 ; BUG-FUZZ-4 (EDGE-ER-05) et BUG-FUZZ-5 (cause pas encore trouvée) par la première campagne longue (graine 31) ; BUG-FUZZ-6 (EDGE-MV-11) par l'exécution courte suivante. Faux positifs de l'oracle corrigés en route : copie de conflit renommée par un acteur, lecture préalable d'un renommage par-dessus un fichier hors ligne.
 
 ## 2 bis. Les mêmes cas particuliers sous Windows : `tests/windows/edge_win.py`
 
