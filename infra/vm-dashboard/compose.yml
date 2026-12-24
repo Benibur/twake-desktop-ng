@@ -1,0 +1,29 @@
+# Web container of the « VM Twake Desktop » dashboard (README.md). Started by `bin/vm-dashboard install`.
+# Holds no Docker socket, no SSH key, no secret: it reads the runner's status (read-only) and writes action
+# requests into the spool, its only writable mount. Network: dev-hub_trusted only (created by dev-hub, shared with
+# Caddy alone, internal: no other container can reach it nor forge the Remote-User header; no Internet access).
+name: tdesk-vmdash
+services:
+  web:
+    build: ./web
+    image: tdesk-vmdash:1
+    container_name: tdesk-vmdash
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 64
+    environment:
+      VMDASH_ADMINS: ${VMDASH_ADMINS:-ben}
+      VMDASH_ORIGIN: https://vms.tdesk.dev.sonadresse.com
+    volumes:
+      - ${TDESK_VMDASH_STATE:?set TDESK_VMDASH_STATE}/status:/data:ro
+      - ${TDESK_VMDASH_STATE}/spool:/spool
+    networks:
+      trusted:
+        aliases: [tdesk-vmdash]
+networks:
+  trusted:
+    name: dev-hub_trusted
+    external: true

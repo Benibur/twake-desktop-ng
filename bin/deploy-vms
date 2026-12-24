@@ -25,6 +25,10 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
+# Reservations (docs/organisation.md § 3): refuse a VM held by another stream before doing anything.
+# shellcheck source=bin/lib/reservation.sh
+. bin/lib/reservation.sh
+for vm in $VMS; do res_valid_vm "$vm" || { echo "unknown vm $vm" >&2; exit 2; }; res_guard "$vm" || exit $?; done
 [ -n "$VERSION" ] || VERSION="$(find .tdesk-out/packages -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
 PKG=".tdesk-out/packages/$VERSION"
 [ -f "$PKG/build-info.json" ] || { echo "no build $VERSION: bin/build linux" >&2; exit 1; }

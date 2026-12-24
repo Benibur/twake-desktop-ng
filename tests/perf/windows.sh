@@ -26,6 +26,7 @@ cd "$(dirname "$0")/../.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
 OUT="${1:-/tmp/tdesk-perf-windows}"; mkdir -p "$OUT"; chmod 700 "$OUT"
 PS=tests/windows/winps
+bin/stream vm check windows || exit $?   # reservations (docs/organisation.md § 3)
 KEY="$HOME/.config/tdesk/vm_ed25519"
 TOK="$OUT/token.json"; (umask 077; bin/stack token large > "$TOK")
 log() { echo "$(date +%H:%M:%S) $*"; }

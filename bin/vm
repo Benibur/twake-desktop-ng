@@ -16,6 +16,10 @@
 #   rdp                  print how to reach the VMs over RDP from Ben's PC
 #   rdp-setup <vm>       (re)apply RDP desktop sharing on a running VM (infra/vm/session/, also run at build)
 #   rdp-check <vm> [dir] connect with FreeRDP from the server, screenshots in dir (default /tmp/tdesk-rdp-check)
+# Reservations (docs/organisation.md § 3): every command acting on a VM (build, start, resume, stop, ssh, qmp, net,
+# offline, rdp-setup, rdp-check) refuses when another stream holds the VM (`bin/stream vm reserve`); the caller is
+# $TDESK_STREAM or the stream of this worktree; a free VM is allowed with a warning; the holder's reservation is
+# renewed. status and screenshot (read-only) are never blocked.
 # VMs: ubuntu (Ubuntu 24.04 + GNOME), fedora (Fedora 45 Workstation). Windows 11: see bin/vm-windows.
 # Ports (127.0.0.1 only): ubuntu ssh 8230 / rdp 8231, fedora ssh 8232 / rdp 8233.
 # Web viewer (noVNC, behind Authelia): https://<vm>.tdesk.dev.sonadresse.com (needs dev-hub). Clipboard:
@@ -25,6 +29,8 @@ cd "$(dirname "$0")/.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
 VM_DIR="$HOME/vm"; CONF="$HOME/.config/tdesk"; ENV_FILE="$CONF/vm.env"; KEY="$CONF/vm_ed25519"
 IMG=tdesk-qemu:1
+# shellcheck source=bin/lib/reservation.sh
+. bin/lib/reservation.sh
 KVM=(--runtime crun --annotation run.oci.keep_original_groups=1 --device /dev/kvm)
 
 declare -A SSH_PORT=([ubuntu]=8230 [fedora]=8232) RDP_PORT=([ubuntu]=8231 [fedora]=8233)
@@ -54,6 +60,10 @@ qmp() { # $1 vm, $2 json command
 }
 
 cmd="${1:-help}"; shift || true
+case "$cmd" in
+  build|start|resume|stop|ssh|qmp|net|offline|rdp-setup|rdp-check)
+    if [ -n "${1:-}" ] && res_valid_vm "$1"; then res_guard "$1" || exit $?; fi ;;
+esac
 case "$cmd" in
   init)
     umask 077; mkdir -p "$CONF" "$VM_DIR"/{base,disks,run,cloud}
@@ -98,7 +108,7 @@ PY
     need; vm="${1:?vm}"; vmok "$vm"
     [ -f "$VM_DIR/base/$vm.qcow2" ] || { echo "no base image, run: bin/vm build $vm" >&2; exit 1; }
     docker rm -f "tdesk-vm-$vm" >/dev/null 2>&1 || true
-    mkdir -p "$VM_DIR/run/$vm"; rm -f "$VM_DIR/run/$vm/"*.sock
+    mkdir -p "$VM_DIR/run/$vm"; rm -f "$VM_DIR/run/$vm/"*.sock "$VM_DIR/run/$vm/link"
     disk="$VM_DIR/disks/$vm.qcow2"
     if [ "$cmd" = start ] || [ ! -f "$disk" ]; then
       # Relative backing path: the same file is opened as /vm/disks/… inside the container.
@@ -129,8 +139,11 @@ PY
     sleep 1; cp "$VM_DIR/run/$vm/screen.ppm" "$out" && echo "$out"
     ;;
   qmp) qmp "${1:?vm}" "${2:?json}" ;;
-  net) vm="${1:?vm}"; up=$([ "${2:?up|down}" = up ] && echo true || echo false)
-       qmp "$vm" "{\"execute\":\"set_link\",\"arguments\":{\"name\":\"n0\",\"up\":$up}}" ;;
+  net) vm="${1:?vm}"; vmok "$vm"; up=$([ "${2:?up|down}" = up ] && echo true || echo false)
+       # QEMU does not report the link state back (info network): remember it for the VM dashboard (reset at start).
+       r="$(qmp "$vm" "{\"execute\":\"set_link\",\"arguments\":{\"name\":\"n0\",\"up\":$up}}")"
+       grep -q '"return"' <<<"$r" &&
+         { [ "$up" = true ] && echo up || echo down; } | tee "$VM_DIR/run/$vm/link" ;;
   offline)
     vm="${1:?vm}"; mode="${2:?on|off}"
     # Addresses of the Twake test platform (every *.cozy.tdesk name points to this server).
@@ -188,5 +201,5 @@ EOF
     ;;
   rdp-password) need; envval VM_RDP_PASSWORD ;;
   user-password) need; envval VM_USER_PASSWORD ;;
-  *) sed -n '2,22p' "$0" ;;
+  *) sed -n '2,/^set -e/p' "$0" | grep '^#' ;;
 esac

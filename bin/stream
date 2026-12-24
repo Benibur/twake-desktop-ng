@@ -6,9 +6,13 @@
 #   new <name> [base]        create the worktree ~/dev/twake-desktop-wt/<name> on branch stream/<name> (from
 #                            origin/main or <base>) and its decision file docs/points/<name>.md (from the template)
 #   list                     worktrees, their branch, pull request and the VM reservations
-#   vm reserve <vm> <name>   reserve a VM (ubuntu, fedora, windows) for a stream; refuses if another stream holds it
+#   vm reserve <vm> <name>   reserve a VM (ubuntu, fedora, windows) for a stream (or "ben"); refuses (exit 3) if
+#                            another stream holds it, unless its reservation is stale (not renewed for 2 h): then taken
+#   vm renew <vm> <name>     renew it (VM commands run by the holder renew it automatically)
 #   vm release <vm> <name>   release it (--force to release another stream's reservation)
-#   vm status                who holds which VM
+#   vm check <vm>            may the caller ($TDESK_STREAM, or this worktree's stream) act on <vm>? exit 0 (and
+#                            renew), or 3 with the reason (for tools not written in bash)
+#   vm status [--json]       who holds which VM: owner, since, last renewal, stale flag
 #   pr <name>                push the branch and open (or show) its pull request
 #   merge <name>             squash-merge its pull request once the CI is green (decision A, Ben 2026-12-23)
 #   done <name> [--force]    after the merge: remove the worktree and the local branch (--force: abandon a stream
@@ -17,12 +21,14 @@ set -euo pipefail
 # The main checkout (the one holding the shared .git), also when this script runs from a stream's worktree.
 ROOT="$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")"
 WT_BASE="${TDESK_WORKTREES:-$HOME/dev/twake-desktop-wt}"
-RES_DIR="${TDESK_RESERVATIONS:-$HOME/.config/tdesk/reservations}"
-VMS="ubuntu fedora windows"
+TDESK_RES_REPO="$(dirname "$0")"
+# shellcheck source=bin/lib/reservation.sh
+. "$(dirname "$0")/lib/reservation.sh"
+VMS="$TDESK_VMS"
 
 die() { echo "$*" >&2; exit 1; }
-valid_name() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{1,40}$ ]] || die "invalid stream name '$1' (a-z, 0-9, -)"; }
-valid_vm() { [[ " $VMS " == *" $1 "* ]] || die "unknown vm '$1' ($VMS)"; }
+valid_name() { res_valid_name "$1" || die "invalid stream name '$1' (a-z, 0-9, -)"; }
+valid_vm() { res_valid_vm "$1" || die "unknown vm '$1' ($VMS)"; }
 
 case "${1:-help}" in
   new)
@@ -46,22 +52,56 @@ case "${1:-help}" in
     echo; "$0" vm status
     ;;
   vm)
-    sub="${2:?reserve|release|status}"; mkdir -p "$RES_DIR"; chmod 700 "$RES_DIR"
+    sub="${2:?reserve|renew|release|check|status}"; mkdir -p "$TDESK_RES_DIR"; chmod 700 "$TDESK_RES_DIR"
     case "$sub" in
       status)
-        for vm in $VMS; do
-          f="$RES_DIR/vm-$vm"; if [ -f "$f" ]; then echo "$vm: $(cat "$f")"; else echo "$vm: free"; fi
-        done ;;
+        if [ "${3:-}" = --json ]; then
+          first=1; printf '{"ttl":%s,"now":%s,"vms":{' "$TDESK_RES_TTL" "$(res_now)"
+          for vm in $VMS; do
+            [ "$first" = 1 ] || printf ','; first=0
+            if res_read "$vm"; then
+              stale=false; res_is_stale && stale=true
+              legacy=false; [ "$RES_LEGACY" = 0 ] || legacy=true
+              printf '"%s":{"owner":"%s","since":%s,"renewed":%s,"stale":%s,"legacy":%s}' "$vm" "$RES_OWNER" "$RES_SINCE" "$RES_RENEWED" "$stale" "$legacy"
+            else printf '"%s":null' "$vm"; fi
+          done
+          printf '}}\n'
+        else
+          for vm in $VMS; do if res_read "$vm"; then echo "$vm: $(res_describe)"; else echo "$vm: free"; fi; done
+        fi ;;
       reserve)
-        vm="${3:?vm}"; name="${4:?stream}"; valid_vm "$vm"; valid_name "$name"; f="$RES_DIR/vm-$vm"
-        if [ -f "$f" ] && [ "$(cut -d' ' -f1 "$f")" != "$name" ]; then die "$vm is reserved: $(cat "$f")"; fi
-        echo "$name since $(date '+%F %H:%M')" > "$f"; echo "$vm reserved by $name" ;;
+        vm="${3:?vm}"; name="${4:?stream}"; valid_vm "$vm"; valid_name "$name"
+        _reserve() {
+          if res_read "$1" && [ "$RES_OWNER" != "$2" ]; then
+            res_is_stale || { echo "$1 is reserved: $(res_describe)" >&2; exit 3; }
+            echo "$1: stale reservation of $RES_OWNER taken over (renewed $(res_fmt "$RES_RENEWED"))"
+            res_write "$1" "$2" "$(res_now)" "$(res_now)"
+          elif [ -n "$RES_OWNER" ]; then
+            res_write "$1" "$2" "$RES_SINCE" "$(res_now)"   # already ours: renewal
+          else
+            res_write "$1" "$2" "$(res_now)" "$(res_now)"
+          fi
+        }
+        res_locked _reserve "$vm" "$name"; echo "$vm reserved by $name" ;;
+      renew)
+        vm="${3:?vm}"; name="${4:?stream}"; valid_vm "$vm"; valid_name "$name"
+        _renew() {
+          res_read "$1" || die "$1 is not reserved (bin/stream vm reserve $1 $2)"
+          [ "$RES_OWNER" = "$2" ] || die "$1 is reserved by another stream: $(res_describe)"
+          res_write "$1" "$2" "$RES_SINCE" "$(res_now)"
+        }
+        res_locked _renew "$vm" "$name"; echo "$vm: reservation of $name renewed" ;;
       release)
-        vm="${3:?vm}"; name="${4:?stream}"; valid_vm "$vm"; f="$RES_DIR/vm-$vm"
-        [ -f "$f" ] || { echo "$vm: already free"; exit 0; }
-        if [ "$(cut -d' ' -f1 "$f")" != "$name" ] && [ "${5:-}" != "--force" ]; then die "$vm is reserved by another stream: $(cat "$f") (add --force)"; fi
-        rm -f "$f"; echo "$vm released" ;;
-      *) die "vm reserve|release|status" ;;
+        vm="${3:?vm}"; name="${4:?stream}"; valid_vm "$vm"
+        _release() {
+          res_read "$1" || { echo "$1: already free"; return 0; }
+          if [ "$RES_OWNER" != "$2" ] && [ "$3" != "--force" ]; then echo "$1 is reserved by another stream: $(res_describe) (add --force)" >&2; exit 3; fi
+          rm -f "$(res_file "$1")"; echo "$1 released$([ "$RES_OWNER" = "$2" ] || echo " (was held by $RES_OWNER)")"
+        }
+        res_locked _release "$vm" "$name" "${5:-}" ;;
+      check)
+        vm="${3:?vm}"; valid_vm "$vm"; res_guard "$vm" || exit $? ;;
+      *) die "vm reserve|renew|release|check|status" ;;
     esac ;;
   pr)
     name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
@@ -84,7 +124,7 @@ case "${1:-help}" in
     if [ "$state" != "MERGED" ] && [ "${3:-}" != "--force" ]; then die "pull request of $name is $state, not merged: merge it first (bin/stream merge $name), or abandon with --force"; fi
     if [ "${3:-}" = "--force" ]; then git -C "$ROOT" worktree remove --force "$wt"; else git -C "$ROOT" worktree remove "$wt" || die "uncommitted work in $wt: commit it, or abandon with --force"; fi
     git -C "$ROOT" branch -D "stream/$name" 2>/dev/null || true
-    for vm in $VMS; do f="$RES_DIR/vm-$vm"; [ -f "$f" ] && [ "$(cut -d' ' -f1 "$f")" = "$name" ] && rm -f "$f" && echo "$vm released"; done
+    for vm in $VMS; do if res_read "$vm" && [ "$RES_OWNER" = "$name" ]; then rm -f "$(res_file "$vm")"; echo "$vm released"; fi; done
     echo "stream $name closed"
     ;;
   *) sed -n '2,/^set -e/p' "$0" | grep '^#' ;;

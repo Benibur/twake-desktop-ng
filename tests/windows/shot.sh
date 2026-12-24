@@ -8,6 +8,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 out="$1"; open="${2:-}"; select="${3:-}"; menu="${4:-}"
 KEY="$HOME/.config/tdesk/vm_ed25519"
+"$here/../../bin/stream" vm check windows || exit $?   # reservations (docs/organisation.md § 3)
 name="shot-$(date +%s%N).png"
 # Arguments travel as base64 JSON: no quoting issues with spaces and accents.
 args64="$(python3 -c 'import json,sys,base64; print(base64.b64encode(json.dumps({"open": sys.argv[1], "select": sys.argv[2], "menu": sys.argv[3] == "menu"}).encode()).decode())' "$open" "$select" "$menu")"
