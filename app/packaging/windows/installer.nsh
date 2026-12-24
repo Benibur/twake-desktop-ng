@@ -57,5 +57,8 @@
     !insertmacro tdeskUnassociate xlsx
     !insertmacro tdeskUnassociate pptx
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+    ; AppContainer profile of the full-text extraction child (ADR 032, created by the service at its first
+    ; extraction): removed with the app. Harmless when it does not exist.
+    System::Call 'userenv::DeleteAppContainerProfile(w "TwakeDesktopNG.Extractor") i.r0'
   ${endIf}
 !macroend

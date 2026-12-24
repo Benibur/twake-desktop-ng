@@ -6,7 +6,8 @@
 //! standard input; it only inherits that handle and its two output pipes.
 //!
 //! The container profile (`TwakeDesktopNG.Extractor`) is created at the first use, in the
-//! user's profile; the container is granted read and execute on the program only.
+//! user's profile (removed by the uninstaller: `app/packaging/windows/installer.nsh`); the
+//! container is granted read and execute on the program only.
 
 use super::{Ended, Run, Sandbox};
 use std::fs::File;
