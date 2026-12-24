@@ -994,9 +994,9 @@ async function scSearch() {
   check(`search.query : txt hydraté trouvé par un mot de son texte (${Math.round(metrics.search_index_ms / 1000)} s)`, h1 && h1.match === 'content'
     && (h1.snippet || []).some(p => p.hl && p.text.toLowerCase() === W.txt), JSON.stringify(h1 ?? rpc('search.status')).slice(0, 400));
   check('search.query : docx hydraté trouvé par son texte (extraction dans l\'AppContainer)', h2 && h2.match === 'content', JSON.stringify(h2 ?? rpc('search.status')).slice(0, 400));
-  check('fantôme jamais hydraté : ni lu ni rapatrié pour l\'index', !hit(W.cold, cold.id)
-    && ps(`(Get-Item -LiteralPath ((${localPath(`/${FOLDER}/Recherche`)}) + "\\Jamais ouvert.txt")).Attributes`).includes('Offline'),
-    ps(`(Get-Item -LiteralPath ((${localPath(`/${FOLDER}/Recherche`)}) + "\\Jamais ouvert.txt")).Attributes`).trim());
+  // Still a placeholder: FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS (0x400000) set, so its data never came down.
+  const attrs = Number(ps(`[int](Get-Item -LiteralPath ((${localPath(`/${FOLDER}/Recherche`)}) + "\\Jamais ouvert.txt")).Attributes`).trim());
+  check('fantôme jamais hydraté : ni lu ni rapatrié pour l\'index', !hit(W.cold, cold.id) && (attrs & 0x400000) !== 0, `attributs 0x${attrs.toString(16)}`);
   const st2 = rpc('search.status');
   check('search.status : aucun échec d\'extraction pour ces fichiers', !(st2.failures || []).some(f => [txt.id, doc.id].includes(f.id)), JSON.stringify(st2.failures).slice(0, 300));
 
