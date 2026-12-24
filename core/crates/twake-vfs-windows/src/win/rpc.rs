@@ -199,6 +199,13 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
         o.insert("conflicts".into(), json!(open));
         // Among them, ops refused for good (`failed`, `sync_error` in the activity): `ops.retry`.
         o.insert("failed_ops".into(), json!(store.failed_ops().unwrap_or(0)));
+        // Changes refused by a shared drive (read-only?), kept and tried again: one alert per
+        // drive (`drives.refused`, « Envoyer maintenant / Annuler », P35).
+        o.insert("refused_ops".into(), json!(store.refused_ops().unwrap_or(0)));
+        o.insert(
+            "drives_refused".into(),
+            json!(store.refused_by_drive().unwrap_or_default()),
+        );
         o.insert("edit_locks".into(), json!(shared.edit_locks.len()));
         o.insert("paused".into(), json!(paused));
         let offline = shared.offline_since.load(Ordering::Relaxed) != 0;
@@ -700,6 +707,83 @@ fn dispatch(
             shared.note_reverted(&reset, &r.gone);
             json!({"reverted": r.id, "recovered_path": r.recovered_path, "kind": r.kind})
         }
+        // Writes refused by a shared drive (P35): one entry per drive, for the alert
+        // « Envoyer maintenant / Annuler ».
+        "drives.refused" => json!(store.refused_by_drive()?),
+        // « Envoyer maintenant »: the refused changes of the drive are tried again now.
+        "drives.refused.send" => {
+            let sid = params["sharing_id"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"sharing_id\""))?;
+            let n = store.requeue_refused(Some(sid))?;
+            if n > 0 {
+                shared.wake(Wake::Api);
+            }
+            json!({"retried": n})
+        }
+        // « Annuler »: given up; contents kept in « Récupérés/<drive> », items back to the
+        // server version (on disk: local versions dropped, local creations removed).
+        "drives.refused.cancel" => {
+            let sid = params["sharing_id"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"sharing_id\""))?;
+            let mut store = Store::open(&shared.db_path)?;
+            let feed = twake_core::drive_feed(sid);
+            let (mut reset, mut gone) = (Vec::new(), Vec::new());
+            for op in store.due_refused_ops(f64::INFINITY)? {
+                let Some(n) = store.node_by_ino(op.ino)? else {
+                    continue;
+                };
+                if n.feed != feed {
+                    continue;
+                }
+                match op.kind.as_str() {
+                    _ if n.is_tmp() => gone.push(n.ino),
+                    "upload" => reset.push(n.ino),
+                    _ => {}
+                }
+            }
+            let (changes, recovered) = twake_core::recovery::cancel_refused(&mut store, sid)?;
+            shared.note_reverted(&reset, &gone);
+            json!({"cancelled": changes, "recovered": recovered})
+        }
+        // Shared drives shown inside another drive or a shared folder (P50): the shortcuts of
+        // « Drives partagés ». `target_path`: null while the target is not visible.
+        "drives.links" => {
+            let mut out = Vec::new();
+            for l in store.drive_links()? {
+                let target = store.link_target_path(&l)?;
+                out.push(json!({
+                    "sharing_id": l.sharing_id, "name": l.name,
+                    "path": format!("/{}/{}", twake_core::SHARED_DRIVES_DIR_NAME, l.name),
+                    "shortcut": shared.abs(&format!("{}/{}.lnk", twake_core::SHARED_DRIVES_DIR_NAME, l.name)),
+                    "target_id": l.target_id, "target_path": target, "enclosure": l.enclosure,
+                }));
+            }
+            json!(out)
+        }
+        // Sharings kept locally (P6 b): Drive's « Partagés avec moi / par moi » offline.
+        "sharings.list" => {
+            let filter: twake_core::sharings::Filter = params["filter"]
+                .as_str()
+                .unwrap_or("all")
+                .parse()
+                .map_err(|e: twake_core::Error| err(-32602, e.to_string()))?;
+            let st = twake_core::mirror::state(store, twake_core::mirror::SHARINGS)?;
+            json!({"sharings": twake_core::sharings::list(store, filter)?,
+                "synced_at": st.as_ref().and_then(|s| s.synced_at),
+                "status": st.as_ref().map_or("never", |s| s.status.as_str())})
+        }
+        "sharings.get" => {
+            let id = params["id"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"id\""))?;
+            match twake_core::sharings::get(store, id)? {
+                Some(s) => json!({"sharing": s}),
+                None => return Err(err(-32004, format!("unknown sharing {id}"))),
+            }
+        }
+        "mirror.status" => json!(twake_core::mirror::states(store)?),
         "conflicts.list" => {
             let all = params["all"].as_bool().unwrap_or(false);
             let mut v = Vec::new();

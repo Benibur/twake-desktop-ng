@@ -46,6 +46,7 @@
 //! server versions of recently edited documents.
 
 use super::cf;
+use super::drives;
 use super::local::{Item, LocalDb};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -56,10 +57,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use twake_core::api::Client;
+use twake_core::discover::{discover_shares, refresh_links, share_of};
 use twake_core::editlock::{EditLock, EditLocks};
 use twake_core::store::{Node, Store, TMP_ID_PREFIX};
 use twake_core::util::Md5Writer;
-use twake_core::{ROOT_DIR_ID, ops, sync};
+use twake_core::{ROOT_DIR_ID, SHARED_DRIVES_DIR_ID, drive_feed, drive_of, ops, sync};
 use windows::Win32::Storage::CloudFilters::CF_PIN_STATE_UNSPECIFIED;
 
 /// An item missing from disk is trashed only if still missing after this delay: editors
@@ -83,6 +85,9 @@ const LIST_ABOVE: usize = 4;
 /// More changed nodes than this since the last application: the whole remote tree is
 /// compared (placeholders of a folder created in one call), not node by node.
 const INCREMENTAL_MAX: usize = 3000;
+/// The sharings (shared drives, folders, rights) are read again this often, besides startup,
+/// the return of the network, a realtime event on `io.cozy.sharings` and a refused write.
+const SHARES_EVERY: Duration = Duration::from_secs(60);
 
 /// Local work for the engine's next scan: notified paths (watcher, RPC) and paths to look at
 /// again (file being written, deletion grace period…).
@@ -399,6 +404,20 @@ pub struct Engine {
     /// The "items" figure: when it was last counted, and whether the tree changed since.
     last_items: Option<Instant>,
     items_stale: bool,
+    /// Shared drives that cannot be read right now (named in the status, retried).
+    drives_down: drives::DrivesDown,
+    /// Last discovery of the sharings (None: not done since startup or since offline).
+    last_shares: Option<Instant>,
+    /// A sharing changed (realtime event): read them again at the next cycle.
+    sharings_changed: bool,
+    /// Retry delay (s) asked by a drive that could not be read in the last cycle.
+    drive_retry: Option<f64>,
+    /// Shortcuts placed in « Drives partagés » (file name → target folder, absolute).
+    links: HashMap<String, PathBuf>,
+    /// Local paths whose change was refused (« Drives partagés »): warned once.
+    refused_paths: HashSet<String>,
+    /// Rights of the sharings as last applied on disk (read-only attribute).
+    rights: Vec<(String, bool)>,
 }
 
 #[derive(Default)]
@@ -518,7 +537,7 @@ fn remove_tree(path: &Path) -> std::io::Result<()> {
         if md.file_attributes() & cf::ATTR_DIRECTORY != 0 {
             remove_tree(&e.path())?;
         } else {
-            std::fs::remove_file(e.path())?;
+            cf::remove_file(&e.path())?;
         }
     }
     std::fs::remove_dir(path)
@@ -599,6 +618,18 @@ impl Engine {
             last_items: None,
             new_local_dirs: Vec::new(),
             items_stale: false,
+            drives_down: drives::DrivesDown::default(),
+            last_shares: None,
+            sharings_changed: false,
+            drive_retry: None,
+            links: local
+                .meta_get("drive_links")
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_default(),
+            refused_paths: HashSet::new(),
+            rights: Vec::new(),
             root,
             client,
             store,
@@ -1004,7 +1035,37 @@ impl Engine {
                 }
             }
         }
-        // Not a known placeholder.
+        // Not a known placeholder. In « Drives partagés »: our shortcuts, or something the
+        // account may not add (left on this device, never sent).
+        if dir_id == SHARED_DRIVES_DIR_ID {
+            if !(e.name.to_lowercase().ends_with(".lnk") && self.links.contains_key(&e.name))
+                && self.refused_paths.insert(rel.to_lowercase())
+            {
+                tracing::warn!(
+                    path = rel,
+                    "nothing can be added to « Drives partagés »: left on this device, not sent"
+                );
+                let _ = self.store.log_activity(
+                    "local_refused",
+                    serde_json::json!({"path": rel, "reason": "nothing can be added to the « Drives partagés » folder"}),
+                );
+            }
+            return Ok(());
+        }
+        // Created in a read-only shared drive or folder: never sent there, kept in
+        // « Récupérés/<name> » (Cloud Files cannot refuse a creation).
+        if let Some(dir) = self.read_only_dir(dir_id)? {
+            if !is_dir && recently_written_ft(e.last_write) {
+                cx.retry(&rel);
+                return Ok(());
+            }
+            if self.recover_created(&abs, &rel, &name, &dir)? {
+                cx.changed = true;
+            } else {
+                cx.retry(&rel);
+            }
+            return Ok(());
+        }
         if !is_dir
             && !relabel
             && let Some(it) = self
@@ -1104,6 +1165,12 @@ impl Engine {
     /// Second half of a scan: moves, modifications, deletions, pin states.
     fn finish_scan(&mut self, cx: &mut Scan) -> Result<()> {
         for (ino, parent_id, name, rel, abs) in std::mem::take(&mut cx.moves) {
+            if let Some(why) = self.move_refusal(ino, &parent_id)? {
+                if !self.undo_move(ino, &rel, &abs, why)? {
+                    cx.retry(&rel);
+                }
+                continue;
+            }
             let over = self
                 .local
                 .by_rel(&rel)?
@@ -1230,6 +1297,25 @@ impl Engine {
             }
             if let Some(node) = self.store.node_by_ino(it.ino)?
                 && !node.trashed
+                && self.protected(&node)?
+            {
+                // « Drives partagés », a drive root, or in a read-only place: put back (the
+                // provider refuses such deletions; this is for those it did not see).
+                tracing::warn!(
+                    path = it.rel,
+                    "deleted locally where the account may not delete: put back"
+                );
+                let _ = self.store.log_activity(
+                    "local_refused",
+                    serde_json::json!({"path": it.rel, "reason": "read-only: put back"}),
+                );
+                self.local.remove_tree(it.ino, &it.rel)?;
+                self.revisit.insert(it.ino);
+                cx.changed = true;
+                continue;
+            }
+            if let Some(node) = self.store.node_by_ino(it.ino)?
+                && !node.trashed
             {
                 let obsolete = self.store.local_trash(it.ino, 0.0, false)?;
                 Self::remove_files(obsolete);
@@ -1274,6 +1360,9 @@ impl Engine {
         if std::fs::metadata(abs).is_ok_and(|m| recently_written(&m)) {
             *retry = true;
             return Ok(false);
+        }
+        if self.store.is_read_only(&node)? {
+            return self.recover_modified(&node, &item, abs, retry);
         }
         let (work, md5, size) = match self.snapshot(abs) {
             Ok(s) => s,
@@ -1328,6 +1417,365 @@ impl Engine {
             "modified locally: upload queued"
         );
         Ok(true)
+    }
+
+    // ---------------------------------------------------------------- read-only places
+
+    /// Folder `dir_id` when changes in it may not be sent (a read-only shared drive or folder),
+    /// None otherwise (« Drives partagés » itself is handled apart).
+    fn read_only_dir(&self, dir_id: &str) -> Result<Option<Node>> {
+        if dir_id == ROOT_DIR_ID || dir_id == SHARED_DRIVES_DIR_ID {
+            return Ok(None);
+        }
+        Ok(self
+            .store
+            .node_by_id(dir_id)?
+            .filter(|d| self.store.is_read_only(d).unwrap_or(false)))
+    }
+
+    /// « Drives partagés », a drive root, or an item of a read-only place: the account may not
+    /// delete, rename or move it.
+    fn protected(&self, node: &Node) -> Result<bool> {
+        Ok(node.id == SHARED_DRIVES_DIR_ID
+            || node.parent_id.as_deref() == Some(SHARED_DRIVES_DIR_ID)
+            || self.store.is_read_only(node)?)
+    }
+
+    /// Why moving `ino` into folder `parent_id` may not be sent (None: allowed).
+    fn move_refusal(&self, ino: u64, parent_id: &str) -> Result<Option<&'static str>> {
+        let Some(node) = self.store.node_by_ino(ino)? else {
+            return Ok(None);
+        };
+        if self.protected(&node)? {
+            return Ok(Some("read-only, a shared drive or « Drives partagés »"));
+        }
+        if parent_id == SHARED_DRIVES_DIR_ID {
+            return Ok(Some("nothing can be added to « Drives partagés »"));
+        }
+        if self.read_only_dir(parent_id)?.is_some() {
+            return Ok(Some("the destination is read-only"));
+        }
+        Ok(None)
+    }
+
+    /// A refused local move (the provider refuses them; this is for those it did not see):
+    /// the item goes back where the local base has it. True if done.
+    fn undo_move(&mut self, ino: u64, rel: &str, abs: &Path, why: &str) -> Result<bool> {
+        let Some(it) = self.local.get(ino)? else {
+            return Ok(true);
+        };
+        let back = self.abs(&it.rel);
+        if std::fs::symlink_metadata(&back).is_ok() {
+            tracing::warn!(
+                path = rel,
+                to = it.rel,
+                "refused move: original name taken, retried"
+            );
+            return Ok(false);
+        }
+        match std::fs::rename(abs, &back) {
+            Ok(()) => {
+                tracing::warn!(
+                    path = rel,
+                    to = it.rel,
+                    "local move refused ({why}): put back"
+                );
+                let _ = self.store.log_activity(
+                    "local_refused",
+                    serde_json::json!({"path": rel, "back_to": it.rel, "reason": why}),
+                );
+                Ok(true)
+            }
+            Err(e) => {
+                tracing::debug!(path = rel, "refused move: put back later: {e}");
+                Ok(false)
+            }
+        }
+    }
+
+    /// Name of the read-only place holding `node` (sub-folder of « Récupérés »).
+    fn ro_zone_name(&self, node: &Node) -> Result<String> {
+        let shares = self.store.shares()?;
+        if let Some(sid) = drive_of(&node.feed) {
+            return Ok(shares
+                .into_iter()
+                .find(|s| s.sharing_id == sid)
+                .map(|s| s.name)
+                .unwrap_or_else(|| sid.to_owned()));
+        }
+        let mut ids = vec![node.id.clone()];
+        ids.extend(self.store.ancestors(node)?.into_iter().map(|a| a.id));
+        Ok(shares
+            .into_iter()
+            .find(|s| s.kind == "folder" && ids.contains(&s.root_id))
+            .map(|s| s.name)
+            .unwrap_or_else(|| "Lecture seule".into()))
+    }
+
+    fn work_path(&mut self) -> PathBuf {
+        self.work_counter += 1;
+        self.work_dir.join(format!(
+            "r-{}-{}-{}",
+            std::process::id(),
+            now(),
+            self.work_counter
+        ))
+    }
+
+    /// A file or folder created locally in a read-only place (`dir`): moved out of the sync
+    /// root into the work folder, then queued as new items of « Récupérés/<place> » (folder
+    /// structure kept), placed on disk by the next application. True if done (false: in use,
+    /// retried).
+    fn recover_created(&mut self, abs: &Path, rel: &str, name: &str, dir: &Node) -> Result<bool> {
+        let moved = self.work_path();
+        if let Err(e) = std::fs::rename(abs, &moved) {
+            tracing::debug!(path = rel, "read-only place: not movable yet: {e}");
+            return Ok(false);
+        }
+        let zone = self.ro_zone_name(dir)?;
+        let parent = twake_core::recovery::recovered_dir(&mut self.store, Some(&zone))?;
+        let is_dir = moved.is_dir();
+        let top = twake_core::recovery::recovered_name(&self.store, &parent, name, is_dir)?;
+        let files = if is_dir {
+            let d = self.store.create_local_dir(&parent, &top)?;
+            self.recover_tree(&moved, &d.id)?
+        } else {
+            let (md5, size) = file_md5(&moved)?;
+            let n = self.store.create_local_file(&parent, &top)?;
+            self.store.set_local_content(n.ino, size, &md5)?;
+            self.store
+                .enqueue_upload(n.ino, None, &moved.to_string_lossy(), &md5, size)?;
+            1
+        };
+        let to = format!("{}/{zone}/{top}", twake_core::recovery::RECOVERED_DIR_NAME);
+        tracing::warn!(
+            path = rel,
+            to,
+            files,
+            "created in a read-only place: kept in « Récupérés »"
+        );
+        self.store.log_activity(
+            "recovered",
+            serde_json::json!({"path": to, "from": rel, "name": name, "drive": zone,
+                "reason": "created in a read-only shared drive or folder: not sent there, kept in « Récupérés »"}),
+        )?;
+        Ok(true)
+    }
+
+    /// Queues the content of folder `dir` (moved into the work folder) below folder `parent_id`
+    /// of the store. Returns the number of files.
+    fn recover_tree(&mut self, dir: &Path, parent_id: &str) -> Result<u64> {
+        let mut n = 0;
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if ignored(&name) {
+                continue;
+            }
+            if e.file_type()?.is_dir() {
+                let d = self.store.create_local_dir(parent_id, &name)?;
+                n += self.recover_tree(&e.path(), &d.id)?;
+            } else {
+                let (md5, size) = file_md5(&e.path())?;
+                let f = self.store.create_local_file(parent_id, &name)?;
+                self.store.set_local_content(f.ino, size, &md5)?;
+                self.store
+                    .enqueue_upload(f.ino, None, &e.path().to_string_lossy(), &md5, size)?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// New local content of a file of a read-only place: the content goes to
+    /// « Récupérés/<place> » (sent as a new file of the personal drive), the file on disk
+    /// goes back to the server version.
+    fn recover_modified(
+        &mut self,
+        node: &Node,
+        item: &Item,
+        abs: &Path,
+        retry: &mut bool,
+    ) -> Result<bool> {
+        if item.md5.is_some() && file_md5(abs).ok().map(|(m, _)| m) == item.md5 {
+            // Same content as the synced one (metadata change only): back in sync.
+            let _ = cf::set_in_sync(abs);
+            return Ok(false);
+        }
+        let (work, md5, size) = match self.snapshot(abs) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::debug!("{} not readable yet: {e}", abs.display());
+                *retry = true;
+                return Ok(false);
+            }
+        };
+        // The disk first (the file may be in use): only then is the content queued.
+        let is_ph = cf::placeholder_info(abs).ok().flatten().is_some();
+        let reverted = if is_ph {
+            cf::update(abs, node, true).map_err(|e| e.to_string())
+        } else {
+            cf::remove_file(abs).map_err(|e| e.to_string())
+        };
+        if let Err(e) = reverted {
+            tracing::debug!(path = item.rel, "read-only place: not revertable yet: {e}");
+            Self::remove_files([work]);
+            *retry = true;
+            return Ok(false);
+        }
+        if is_ph {
+            let _ = cf::set_readonly(abs, true);
+            self.local
+                .set_synced(node.ino, node.md5.as_deref(), &node.rev)?;
+            self.record_stamp(node.ino, abs)?;
+        } else {
+            self.local.remove(node.ino)?;
+            self.revisit.insert(node.ino);
+        }
+        let zone = self.ro_zone_name(node)?;
+        let ino = twake_core::recovery::recover_file(
+            &mut self.store,
+            Some(&zone),
+            &node.name,
+            &work,
+            &md5,
+            size,
+        )?;
+        let to = self
+            .store
+            .node_by_ino(ino)?
+            .map(|r| self.store.path_of(&r))
+            .transpose()?;
+        tracing::warn!(path = item.rel, to = ?to, "modified in a read-only place: kept in « Récupérés », server version back");
+        self.store.log_activity(
+            "recovered",
+            serde_json::json!({"path": to, "from": item.rel, "name": node.name, "size": size,
+                "drive": zone, "reason": "modified in a read-only shared drive or folder: the \
+                server version stays, yours is kept in « Récupérés »"}),
+        )?;
+        Ok(true)
+    }
+
+    /// After a change of rights (a drive or folder turned read-only or writable), and once at
+    /// startup: the read-only attribute of the files of the places concerned follows.
+    pub fn apply_rights(&mut self) -> Result<()> {
+        let mut now: Vec<(String, bool)> = self
+            .store
+            .shares()?
+            .into_iter()
+            .filter(|s| s.kind != "owned_drive")
+            .map(|s| (s.sharing_id, s.read_only))
+            .collect();
+        now.sort();
+        if now == self.rights {
+            return Ok(());
+        }
+        let first = self.rights.is_empty();
+        let changed: Vec<String> = now
+            .iter()
+            .filter(|(sid, ro)| {
+                (first && *ro) || self.rights.iter().any(|(s, r)| s == sid && r != ro)
+            })
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        self.rights = now;
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let roots: Vec<String> = self
+            .store
+            .shares()?
+            .into_iter()
+            .filter(|s| changed.contains(&s.sharing_id))
+            .filter_map(|s| {
+                let n = self.store.node_by_id(&s.root_id).ok().flatten()?;
+                self.local.get(n.ino).ok().flatten().map(|i| i.rel)
+            })
+            .collect();
+        let mut n = 0;
+        for it in self.local.all()? {
+            if it.is_dir || !roots.iter().any(|r| is_under(&it.rel, r)) {
+                continue;
+            }
+            let Some(node) = self.store.node_by_ino(it.ino)? else {
+                continue;
+            };
+            let ro = self.store.is_read_only(&node)?;
+            if cf::set_readonly(&self.abs(&it.rel), ro).unwrap_or(false) {
+                n += 1;
+            }
+        }
+        tracing::info!(
+            places = roots.len(),
+            files = n,
+            "rights changed: read-only attributes updated"
+        );
+        Ok(())
+    }
+
+    /// Shortcuts in « Drives partagés » to the drives shown inside another drive or a shared
+    /// folder (P50, ADR 027): created, recreated if gone, removed when the link goes.
+    pub fn place_links(&mut self) -> Result<()> {
+        let dir = match self.store.node_by_id(SHARED_DRIVES_DIR_ID)? {
+            Some(sd) => self.local.get(sd.ino)?.map(|i| self.abs(&i.rel)),
+            None => None,
+        };
+        let mut wanted: HashMap<String, PathBuf> = HashMap::new();
+        if dir.is_some() {
+            for l in self.store.drive_links()? {
+                if self.store.link_target_path(&l)?.is_none() {
+                    continue;
+                }
+                let Some(t) = self.store.node_by_id(&l.target_id)? else {
+                    continue;
+                };
+                if let Some(ti) = self.local.get(t.ino)? {
+                    wanted.insert(drives::shortcut_name(&l.name), self.abs(&ti.rel));
+                }
+            }
+        }
+        let before = self.links.len();
+        let mut dirty = false;
+        let stale: Vec<String> = self
+            .links
+            .keys()
+            .filter(|k| !wanted.contains_key(*k))
+            .cloned()
+            .collect();
+        for name in stale {
+            if let Some(d) = &dir {
+                let _ = cf::remove_file(&d.join(&name));
+            }
+            tracing::info!(name, "shortcut of « Drives partagés » removed");
+            self.links.remove(&name);
+            dirty = true;
+        }
+        if let Some(d) = &dir {
+            for (name, target) in wanted {
+                let p = d.join(&name);
+                if self.links.get(&name) == Some(&target) && p.is_file() {
+                    continue;
+                }
+                let label = format!(
+                    "Drive partagé « {} », dans {}",
+                    name.trim_end_matches(".lnk"),
+                    target.display()
+                );
+                match drives::create_shortcut(&p, &target, &label) {
+                    Ok(()) => {
+                        tracing::info!(name, target = %target.display(), "shortcut of « Drives partagés » placed");
+                        self.links.insert(name, target);
+                        dirty = true;
+                    }
+                    Err(e) => tracing::warn!(name, "shortcut: {e:#}"),
+                }
+            }
+        }
+        if dirty || before != self.links.len() {
+            self.local
+                .meta_set("drive_links", &serde_json::to_string(&self.links)?)?;
+        }
+        Ok(())
     }
 
     // ---------------------------------------------------------------- store → disk
@@ -1731,7 +2179,7 @@ impl Engine {
                     let r = if it.is_dir {
                         remove_tree(&abs)
                     } else {
-                        std::fs::remove_file(&abs)
+                        cf::remove_file(&abs)
                     };
                     if let Err(e) = r {
                         tracing::warn!(path = it.rel, "revert: local version not removed yet: {e}");
@@ -1763,16 +2211,22 @@ impl Engine {
         changed: &mut bool,
     ) -> Result<HashSet<String>> {
         let nodes: Vec<&Node> = items.iter().map(|(n, _)| n).collect();
-        let results = match cf::create_placeholders(&self.abs(dir_rel), &nodes) {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!("{e:#}");
-                nodes
-                    .iter()
-                    .map(|_| Err(anyhow::anyhow!("not created")))
-                    .collect()
-            }
-        };
+        let ro: HashSet<u64> = nodes
+            .iter()
+            .filter(|n| !n.is_dir() && self.store.is_read_only(n).unwrap_or(false))
+            .map(|n| n.ino)
+            .collect();
+        let results =
+            match cf::create_placeholders(&self.abs(dir_rel), &nodes, &|n| ro.contains(&n.ino)) {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    nodes
+                        .iter()
+                        .map(|_| Err(anyhow::anyhow!("not created")))
+                        .collect()
+                }
+            };
         let mut failed = HashSet::new();
         let mut created: Vec<(String, u64)> = Vec::new();
         for ((node, rel), res) in items.iter().zip(results) {
@@ -1850,7 +2304,7 @@ impl Engine {
                                 && it.stamp.is_some()
                                 && ph.stamp.map(|s| s.1) == it.stamp) =>
                     {
-                        if let Err(e) = std::fs::remove_file(&abs) {
+                        if let Err(e) = cf::remove_file(&abs) {
                             tracing::warn!(path = it.rel, "removing: {e}");
                             self.revisit.insert(it.ino);
                             return Ok(false);
@@ -1897,6 +2351,9 @@ impl Engine {
                     path = rel,
                     "content changed on the server: placeholder updated"
                 );
+                if self.store.is_read_only(node)? {
+                    let _ = cf::set_readonly(&abs, true);
+                }
                 // Pinned, or a document edited recently in the office editor whose content was
                 // on this device ("keep fresh"): the new version is downloaded at once.
                 let fresh = self.store.keep_fresh_until(&node.id)?.is_some();
@@ -2041,11 +2498,88 @@ impl Engine {
 
     // ---------------------------------------------------------------- loop
 
+    /// Reads the sharings again (rights, drives added or removed). Network and auth errors
+    /// stop the cycle; another error is logged (the feeds go on).
+    fn refresh_shares(&mut self, client: &Client) -> twake_core::Result<()> {
+        match discover_shares(client, &mut self.store) {
+            Ok(_) => {
+                self.last_shares = Some(Instant::now());
+                Ok(())
+            }
+            Err(e) if e.is_network() || e.is_auth() => Err(e),
+            Err(e) => {
+                tracing::warn!("sharings: discovery failed: {e}");
+                Ok(())
+            }
+        }
+    }
+
+    /// Pulls every feed: the personal drive, then each shared drive (H4, P34: a drive that
+    /// cannot be read waits, the others go on). Returns (changes, owners whose deletions wait).
+    fn pull_feeds(&mut self, client: &Client) -> twake_core::Result<(u64, HashSet<String>)> {
+        let mut pulled = 0;
+        // Owners (instances) with a drive that could not be read: the deletions reported by
+        // their other drives wait (the item may have moved into the unreadable one).
+        let mut blocked: HashSet<String> = HashSet::new();
+        for feed in self.store.feeds_to_pull()? {
+            let sid = drive_of(&feed).map(str::to_owned);
+            let page = if sid.is_some() { sync::PAGE_SIZE } else { 2000 };
+            match sync::pull_feed(client, &mut self.store, &feed, page) {
+                Ok(p) => {
+                    pulled += p.changes;
+                    match &sid {
+                        Some(sid) => self.drives_down.up(&self.store, sid),
+                        // A drive inside a folder shared with us is known before its own
+                        // feed would be read (P50).
+                        None => refresh_links(&mut self.store)?,
+                    }
+                }
+                // A drive we lost access to (revoked, deleted): the sharings are read now (the
+                // drive is retired, local changes recovered). Still listed: refused (rights
+                // changed, revocation not propagated yet), named in the status.
+                Err(e)
+                    if sid.is_some()
+                        && matches!(
+                            e,
+                            twake_core::Error::NotFound(_)
+                                | twake_core::Error::Http { status: 403, .. }
+                        ) =>
+                {
+                    tracing::warn!(feed, "shared drive refused ({e}): checking the sharings");
+                    discover_shares(client, &mut self.store)?;
+                    if let Some(share) = share_of(&self.store, sid.as_deref().unwrap_or(""))? {
+                        blocked.insert(Store::owner_key(&share));
+                        let d = self.drives_down.down(&self.store, &share, &e);
+                        self.drive_retry = Some(self.drive_retry.map_or(d, |x| x.min(d)));
+                    }
+                }
+                // The owner's server (or the relay to it) in trouble: this drive waits.
+                Err(e) if sid.is_some() && e.is_unavailable() => {
+                    if let Some(share) = share_of(&self.store, sid.as_deref().unwrap_or(""))? {
+                        blocked.insert(Store::owner_key(&share));
+                        let d = self.drives_down.down(&self.store, &share, &e);
+                        self.drive_retry = Some(self.drive_retry.map_or(d, |x| x.min(d)));
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((pulled, blocked))
+    }
+
     fn remote_cycle(&mut self) -> twake_core::Result<(u64, u64)> {
         let Some(client) = self.client.clone() else {
             return Ok((0, 0));
         };
         let (mut pulled, mut pushed) = (0, 0);
+        self.drive_retry = None;
+        // Sharings: at startup, every minute, back online, and on a realtime event.
+        let refresh = std::mem::take(&mut self.sharings_changed)
+            || self.last_shares.is_none_or(|t| t.elapsed() >= SHARES_EVERY);
+        let mut shares_checked = refresh;
+        if refresh {
+            self.refresh_shares(&client)?;
+        }
         for round in 0..6 {
             // Edit locks of the office editor: hold back server changes to the files open in
             // the local editor; apply those held for files unlocked or edited since.
@@ -2054,8 +2588,14 @@ impl Engine {
             let (released, obsolete) = self.store.release_held()?;
             pulled += released.upserts + released.deletes;
             Self::remove_files(obsolete);
-            let st = sync::pull(&client, &mut self.store, 2000)?;
-            pulled += st.changes;
+            let (n, blocked) = self.pull_feeds(&client)?;
+            pulled += n;
+            // Deletions reported by the drives' feeds, after every creation and update of the
+            // round (moves between two drives of one owner keep their row, H2).
+            let (applied, obsolete) = self.store.apply_deferred_deletes(&blocked)?;
+            pulled += applied.deletes;
+            Self::remove_files(obsolete);
+            refresh_links(&mut self.store)?;
             // Changed on both sides: the planner decides (conflict copy of the local version,
             // server name wins, restore…), as in twake-sync.
             // (Network reachable here: the public name is looked up once, then kept.)
@@ -2077,6 +2617,12 @@ impl Engine {
             }
             let r = ops::run_pending(&client, &mut self.store, &ops::Ctx::default())?;
             pushed += r.done;
+            if r.refused > 0 && !shares_checked {
+                // A shared drive refused a write: are we read-only there now? (The planner then
+                // keeps a conflicting local version in « Récupérés », P35.)
+                shares_checked = true;
+                self.refresh_shares(&client)?;
+            }
             if r.done == 0 && r.replan == 0 {
                 break;
             }
@@ -2084,6 +2630,7 @@ impl Engine {
                 tracing::warn!("still changing after 6 rounds, continuing at the next cycle");
             }
         }
+        self.store.clear_refused_alerts()?;
         let _ = self.store.clear_keep_fresh(false);
         Ok((pulled, pushed))
     }
@@ -2350,6 +2897,13 @@ impl Engine {
                     tracing::error!("apply remote changes: {e:#}");
                 }
             }
+            // Read-only attribute after a change of rights, shortcuts of « Drives partagés ».
+            if let Err(e) = self.apply_rights() {
+                tracing::error!("read-only attributes: {e:#}");
+            }
+            if let Err(e) = self.place_links() {
+                tracing::error!("shortcuts of « Drives partagés »: {e:#}");
+            }
             let mut error = serde_json::json!({});
             let (state, pulled, pushed) = match net {
                 Ok(_) if paused => ("paused", 0, 0),
@@ -2365,6 +2919,8 @@ impl Engine {
                     ("syncing", pulled, pushed)
                 }
                 Err(e) if e.is_network() => {
+                    // Back online: the sharings are read again (a drive may be gone meanwhile).
+                    self.last_shares = None;
                     if !offline {
                         tracing::warn!("offline, local changes stay queued: {e}");
                         let _ = self
@@ -2396,8 +2952,31 @@ impl Engine {
             if let Err(e) = self.finalize() {
                 tracing::error!("finalize: {e:#}");
             }
-            let pending = self.store.pending_ops().unwrap_or(0);
+            let mut pending = self.store.pending_ops().unwrap_or(0);
+            // Drives that cannot be read: named in the status; the changes waiting for them do
+            // not count for the rest (P49): « warning », not « pending », once all else is sent.
+            let down = self.drives_down.current(&self.store);
+            if !down.is_empty() {
+                let feeds: Vec<String> = down.iter().map(|d| drive_feed(&d.sharing_id)).collect();
+                pending = self
+                    .store
+                    .pending_ops_outside(&feeds)
+                    .map(|p| p.0)
+                    .unwrap_or(pending);
+                let names: Vec<String> = down
+                    .iter()
+                    .map(|d| format!("{} ({})", d.name, d.status))
+                    .collect();
+                error["warning_kind"] = serde_json::json!("drive_unavailable");
+                error["warning"] = serde_json::json!(format!(
+                    "Shared drive(s) not reachable, retried automatically: {}",
+                    names.join(", ")
+                ));
+            }
+            error["drives_unavailable"] =
+                serde_json::json!(down.iter().map(|d| d.json()).collect::<Vec<_>>());
             let state = match state {
+                "syncing" if pending == 0 && !retry && !down.is_empty() => "warning",
                 "syncing" if pending == 0 && !retry => "up_to_date",
                 "syncing" => "pending",
                 s => s,
@@ -2425,6 +3004,13 @@ impl Engine {
                 Duration::from_secs(1)
             } else if offline {
                 Duration::from_secs(5)
+            } else if let Some(d) = self.drive_retry.filter(|_| state == "warning") {
+                // A drive that cannot be read: tried again after its backoff.
+                Duration::from_secs_f64(d.clamp(1.0, 300.0)).min(if self.poll.is_zero() {
+                    Duration::from_secs(300)
+                } else {
+                    self.poll
+                })
             } else if state != "up_to_date" {
                 Duration::from_secs(2)
             } else if self.poll.is_zero() {
@@ -2447,9 +3033,15 @@ impl Engine {
                 Some(Wake::Realtime(_)) => Duration::from_millis(100),
                 Some(Wake::Api) | None => Duration::ZERO,
             };
+            let mut sharings_changed = false;
             let mut track = |w: &Wake| {
                 if let Wake::Realtime(sig) = w {
-                    realtime_up = *sig != twake_core::realtime::Signal::Disconnected;
+                    use twake_core::realtime::Signal;
+                    realtime_up = *sig != Signal::Disconnected;
+                    // A sharing changed (or events may have been missed): read them again.
+                    if matches!(sig, Signal::Doc(_) | Signal::Connected) {
+                        sharings_changed = true;
+                    }
                 }
             };
             if let Some(w) = &wake {
@@ -2459,6 +3051,7 @@ impl Engine {
             while let Ok(w) = rx.try_recv() {
                 track(&w);
             }
+            self.sharings_changed |= sharings_changed;
         }
     }
 }
