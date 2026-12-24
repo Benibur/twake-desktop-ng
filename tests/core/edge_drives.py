@@ -53,6 +53,8 @@ DRIVES = {
 #   FD: sub-folder of a folder edge2 shares with edge (synchronized sharing "FS"), made a drive.
 NESTED_FILES = {"budget.txt": "budget 2027", "2026/bilan.txt": "bilan 2026"}
 FOLDER_SHARING = ("Dossier partagé", {"lisez-moi.txt": "dossier partagé par edge2"})
+# FR: a folder shared with edge, from which edge is removed with pending changes (EDGE-SD-14).
+FOLDER_REVOKED = ("Dossier retiré", {"a.txt": "version du propriétaire", "b.txt": "b"})
 
 
 def log(*a):
@@ -228,7 +230,7 @@ class Session:
             raise RuntimeError(f"POST {path}: HTTP {e.code}")
 
 
-def accept_folder_sharing(owner, member, fs):
+def accept_folder_sharing(owner, member, fs, inside="/Sous-drive"):
     """Invitation mail -> discovery (if any) -> authorization form as edge; waits for the replica."""
     sid = fs["sharing_id"]
     pat = re.compile(r"/sharings/" + re.escape(sid) + r"/discovery\?state=([A-Za-z0-9_\-]+)"
@@ -252,7 +254,7 @@ def accept_folder_sharing(owner, member, fs):
     sess = Session(member.base, edge_password())
     st = sess.post("/auth/authorize/sharing", {"csrf_token": sess.csrf, "sharing_id": sid, "state": state})
     log("folder sharing authorized as edge (HTTP", st, ")")
-    q = urllib.parse.quote("/Partages reçus/" + fs["name"] + "/Sous-drive")
+    q = urllib.parse.quote("/Partages reçus/" + fs["name"] + inside)
     t0 = time.time()
     while time.time() - t0 < 120:
         try:
@@ -315,6 +317,23 @@ def setup(out):
             except urllib.error.HTTPError as e:
                 log("accept", key, "HTTP", e.code, "(retrying)")
                 time.sleep(1)
+    try:
+        fname, ffiles = FOLDER_REVOKED
+        froot = owner.mkdir("io.cozy.files.root-dir", f"{fname} {stamp}")
+        put_tree(owner, froot, ffiles)
+        r = owner.call("POST", "/sharings/", {"data": {"type": "io.cozy.sharings", "attributes": {
+            "description": f"{fname} {stamp}",
+            "rules": [{"title": f"{fname} {stamp}", "doctype": "io.cozy.files", "values": [froot],
+                       "add": "sync", "update": "sync", "remove": "sync"}]},
+            "relationships": {"recipients": {"data": [{"type": "io.cozy.contacts",
+                                                       "email": MEMBER_EMAIL}]}}}})
+        fr = {"sharing_id": r["data"]["id"], "root_id": froot, "name": f"{fname} {stamp}"}
+        accept_folder_sharing(owner, member, fr, inside="/a.txt")
+        fr["replica_root"] = member.call("GET", "/files/metadata?Path=" + urllib.parse.quote(
+            "/Partages reçus/" + fr["name"]))["data"]["id"]
+    except (urllib.error.HTTPError, RuntimeError) as e:
+        log("folder sharing to revoke not made (EDGE-SD-14 skipped):", e)
+        fr = None
     want = {d["sharing_id"] for d in made.values()}
     t0 = time.time()
     while time.time() - t0 < 90:
@@ -324,6 +343,8 @@ def setup(out):
         time.sleep(1)
     else:
         raise RuntimeError("edge does not list every drive")
+    if fr:
+        made["FR"] = fr  # a folder sharing, not a drive: after the drives' checks
     json.dump(made, open(f"{out}/edge-drives.json", "w"), ensure_ascii=False, indent=1)
     log("drives ready:", ", ".join(f"{k}={v['name']}" for k, v in made.items()))
 

@@ -12,8 +12,8 @@
 # Logs: $TDESK_TEST_OUT (default /tmp/tdesk-test-$USER)/<suite>.log ; suite outputs in <suite>.out/.
 # A summary table (suite, result, duration, log) is printed at the end; exit code = number of failed suites.
 # Never in `all` (by name only): core-revoke (destructive: `bin/stack reset sharing` after), core-bigfile
-# (2 GiB), core-keyring, e2e-temoin. Not here at all: VM suites (bin/deploy-vms, bin/deploy-windows --checks,
-# tests/windows/run_tests.py) and the Nautilus suite: see the catalogue.
+# (2 GiB), core-keyring, e2e-temoin, core-fuzz-long (night run), core-soak (30 min). Not here at all: VM suites
+# (bin/deploy-vms, bin/deploy-windows --checks, tests/windows/run_tests.py) and the Nautilus suite: see the catalogue.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 ROOT="$PWD"
@@ -38,6 +38,7 @@ core-nm|core|1|ONLY=nm: NetworkManager offline / metered (claire)
 core-inval|core|1|ONLY=inval: kernel cache invalidation measure (claire)
 core-drives|core|1|ONLY=drives: moves across shared drives (dataset sharing)
 core-edge|core|1|ONLY=edge: sync edge cases EDGE-* (instance edge, bin/stack reset edge)
+core-fuzz|core|1|ONLY=fuzz short: model-based random tests, ~5 min (instance robust, bin/stack reset robust)
 e2e-app|e2e|1|bin/e2e app: wizard (instance ui), tray, panel, prefs, conflicts, first run
 e2e-app-real|e2e|1|bin/e2e app-real: UI + client on the real twake-sync (instance ui)
 e2e-office|e2e|1|bin/e2e office: embedded editor online/offline/switch (claire)
@@ -46,6 +47,8 @@ core-keyring|extra|1|ONLY=keyring: account in the Secret Service + refresh (inst
 core-bigfile|extra|1|ONLY=bigfile: streamed 2 GiB upload (SIZE_MB to change; disk-backed output)
 core-revoke|extra|1|ONLY=revoke: DESTRUCTIVE for dataset sharing (bin/stack reset sharing after)
 e2e-temoin|extra|1|bin/e2e temoin: harness self-test
+core-fuzz-long|extra|1|ONLY=fuzz long: night run (~3 h, FUZZ_BUDGET), report <out>/fuzz/report.html (instance robust)
+core-soak|extra|1|EDGE-TR-03 for EDGE_SOAK_S (default 1800 s): fd and memory leaks (instance robust)
 "
 
 field() { echo "$SUITES" | awk -F'|' -v n="$1" -v f="$2" '$1 == n { print $f }'; }
@@ -93,6 +96,9 @@ run_suite() {
     core) core core ;;
     core-names|core-recovery|core-editlock|core-nm|core-inval|core-drives|core-edge|core-keyring|core-bigfile|core-revoke)
       core "$1" "${1#core-}" ;;
+    core-fuzz) FUZZ_PROFILE=short core "$1" fuzz ;;
+    core-fuzz-long) FUZZ_PROFILE=long core "$1" fuzz ;;
+    core-soak) EDGE_INSTANCE=robust EDGE_NO_DRIVES=1 EDGE_ONLY=EDGE-TR-03 EDGE_SOAK_S="${EDGE_SOAK_S:-1800}" core "$1" edge ;;
     e2e-app) bin/e2e app "$OUTDIR/$1.out" ;;
     e2e-app-real) bin/e2e app-real "$OUTDIR/$1.out" ;;
     e2e-office) bin/e2e office "$OUTDIR/$1.out" ;;
@@ -130,7 +136,7 @@ for s in "${TODO[@]}"; do
   dt=$(( $(date +%s) - t0 ))
   # Counts from the suites' own summaries, when they print one.
   detail=$(
-    grep -hoE '=== edge: .*===|=== [0-9]+ failure\(s\) ===|Tests +[0-9]+ (passed|failed).*' "$log" | tail -3 | tr '\n' ' '
+    grep -hoE '=== edge: .*===|=== fuzz: .*===|=== [0-9]+ failure\(s\) ===|Tests +[0-9]+ (passed|failed).*' "$log" | tail -3 | tr '\n' ' '
     grep -hoE 'test result: [a-zA-Z]+\. [0-9]+ passed; [0-9]+ failed' "$log" |
       awk '{ p += $4; f += $6 } END { if (NR) printf "cargo: %d passed, %d failed", p, f }'
   )
