@@ -1487,3 +1487,7 @@ Session reprise (branche `stream/index-plein-texte`). Réponses de Ben à Q1-Q5 
 - **Règle** : les résultats locaux d'abord (instantanés, hors ligne compris) ; puis les fichiers que le serveur trouve **par leur texte** et qui ne sont ni dans les résultats par nom ni dans « Dans le contenu » ; un fichier que le service connaît garde son état local (`item.info`), le serveur apporte l'extrait. Une requête par pause de frappe (350 ms), 4 s au plus, rien hors ligne.
 - **Vérifié** : tests unitaires ; `bin/e2e launcher` mock + réel (53 vérifications) avec une réponse du serveur enregistrée au format de cozy-stack (la pile de test n'a pas OpenSearch : en réel elle répond 503 et rien n'est ajouté). **Pas vérifié** : contre une vraie recherche du serveur (Q6).
 
+
+## 2026-12-24 — Préparation de deux sujets pour un contributeur
+
+À la demande de Ben (un collègue veut contribuer) : spécification `specs/interface-com-editeur.md` (ouvrir un document dans l'éditeur depuis une application locale : serveur COM sous Windows, contrat JSON-RPC commun, D-Bus et AppleScript ensuite) et guide `guides/portage-macos.md` (lot 10 : File Provider + twake-core par UniFFI, modèle Windows, ce qui reste à concevoir, CI `macos-latest`). Issues GitHub ouvertes pour les deux sujets.
