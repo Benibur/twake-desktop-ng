@@ -444,6 +444,8 @@ mod tests {
             t0.elapsed() < Duration::from_millis(250),
             "no wait before failing"
         );
+        fs::remove_dir_all(dir).ok();
+    }
 
     /// BUG-EDGE-10 (EDGE-CR-04): the downloads of a killed process are removed at the next
     /// start; those of a live process (this one) are kept.
