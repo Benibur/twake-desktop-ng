@@ -9,7 +9,7 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 - `points/windows.md` — service Windows à la parité avec Linux (drives partagés, éviction du cache, conflits, cas limites) ; ouvert le 2026-12-24 ; fait (PR #20) ; 1 question ouverte (Q1).
 - `points/index-plein-texte.md` — index local plein texte (`specs/index-plein-texte.md`) ; ouvert le 2026-12-23 ; 5 questions ouvertes (Q1-Q5).
 - `points/multi-compte.md` — plusieurs comptes Twake sur un même poste (`specs/multi-compte.md`, ADR 034) ; ouvert le 2026-12-24 ; Q1-Q17 répondues, maquette validée ; implémenté sous Linux et dans l'application (PR #18), Windows au chantier `windows`.
-- `points/macos.md` — version macOS (lot 10, `guides/portage-macos.md`) ; ouvert le 2026-12-24 ; faisabilité démontrée par un prototype dans le Finder, ADR de conception à écrire ; 2 questions ouvertes (Q1-Q2).
+- `points/macos.md` — version macOS (lot 10, `guides/portage-macos.md`) ; ouvert le 2026-12-24 ; faisabilité démontrée par un prototype dans le Finder, conception proposée (ADR 035) ; 4 questions ouvertes (Q1-Q4).
 
 ## Historique
 

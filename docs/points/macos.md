@@ -4,14 +4,14 @@ _Fichier de décisions entre Ben et la session du chantier « macos » (créé l
 
 ## 1. Objet du chantier
 
-- Livrer la version macOS (lot 10, issue 15) : extension File Provider et `twake-core` par UniFFI, en suivant `guides/portage-macos.md`.
+- Livrer la version macOS (lot 10, issue 15) : Twake Drive dans le Finder par une extension File Provider, un service de synchro commun avec Linux, l'application Electron et son paquet. Conception : `decisions/035-macos-service-permanent-extension-relais.md` (proposée).
 - Ordre prévu : lever le doute de faisabilité, écrire l'ADR de conception, puis le squelette, le branchement de l'application et la parité avec Linux et Windows.
 
 ## 2. Ce qui a été fait
 
 - **Faisabilité démontrée** (2026-12-24) : un prototype jetable (`prototypes/macos-file-provider`) tourne dans le Finder d'un Mac Apple Silicon, sous macOS 27.2.1, en lecture, en écriture, hors ligne et avec deux comptes. Mesures et mode d'emploi : `prototypes/macos-file-provider/NOTES.md`.
 - **Limite de l'essai** : tout s'est fait contre un faux serveur local. Un vrai serveur Twake, le Trousseau, la notarisation, Intel et les macOS plus anciens ne sont pas vérifiés.
-- **À trancher dans l'ADR** : l'extension s'arrête quelques secondes après sa dernière activité, donc l'écoute du serveur doit vivre ailleurs (dans l'application, ou dans un service de son paquet) ; journal des suppressions à enregistrer dans la base ; verrou entre processus autour de la synchro ; transport entre l'application et l'extension (XPC et socket Unix fonctionnent tous les deux).
+- **Conception écrite** (2026-12-24) : ADR 035 (proposé), après quatre séries de questions tranchées par Michel-Marie. L'extension s'arrête quelques secondes après sa dernière activité : un service permanent par compte fait donc la synchro, comme sous Linux et Windows, et l'extension relaie le Finder. Vocabulaire commun : `GLOSSARY.md` à la racine.
 
 ## 3. Questions pour Ben
 
@@ -20,4 +20,10 @@ _Fichier de décisions entre Ben et la session du chantier « macos » (créé l
   - <u>**Réponse**</u> :
 - **Q2** — Quelle équipe Apple signe l'application ? Son identifiant entre dans le conteneur partagé entre l'application et l'extension et dans l'accès au Trousseau : en changer plus tard obligerait les utilisateurs à se reconnecter et à resynchroniser.
   - *Recommandation* : l'équipe Linagora (choix de Michel-Marie, le 2026-12-24).
+  - <u>**Réponse**</u> :
+- **Q3** — L'ADR 035 s'écarte de deux décisions que tu as acceptées. (a) ADR 001 : le moteur ne vit plus dans l'extension mais dans un service permanent, parce que macOS arrête l'extension quelques secondes après son dernier travail. (b) ADR 006 : macOS 15 et suivants au lieu de 13, sur Apple Silicon seulement, parce qu'Apple ne corrige plus que macOS 15, 26 et 27. Tu valides les deux ?
+  - *Recommandation* : oui aux deux (choix de Michel-Marie, le 2026-12-24). Le code reste compatible Intel, un paquet Intel se décidera sur demande d'un client.
+  - <u>**Réponse**</u> :
+- **Q4** — Pour ne pas écrire deux fois le service, le moteur, l'API locale et la recherche de `twake-sync` deviendraient une bibliothèque commune à Linux et macOS, sans changement de comportement sous Linux. C'est ton code : tu relis cette PR avant toute fusion. D'accord sur le principe ?
+  - *Recommandation* : oui, dans une PR à part, avant le squelette macOS.
   - <u>**Réponse**</u> :
