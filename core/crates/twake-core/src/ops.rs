@@ -478,6 +478,12 @@ fn run_batch(
     // Prepare (store reads; trivial cases resolved here).
     let mut sends: Vec<(Op, Req)> = Vec::new();
     for op in batch {
+        // The queue was read at the start of the cycle: an earlier batch may have changed this
+        // op (a restore gives the ops of its item the restored revision, BUG-FUZZ-1) or settled it.
+        let op = match store.op(op.id)? {
+            Some(fresh) if fresh.state == op.state => fresh,
+            _ => continue,
+        };
         match prepare(store, &op) {
             Ok(Prep::Skip(o)) => count(stats, o, &op, retry),
             Ok(Prep::Send(req)) => sends.push((op, req)),
@@ -1320,7 +1326,7 @@ fn apply(
             // The pending changes now apply to the restored revision.
             store.transaction(|tx| {
                 tx.execute(
-                    "UPDATE ops SET base_rev = ?2 WHERE ino = ?1 AND state = 'pending' AND base_rev IS NOT NULL",
+                    "UPDATE ops SET base_rev = ?2, attempts = 0 WHERE ino = ?1 AND state = 'pending' AND base_rev IS NOT NULL",
                     rusqlite::params![op.ino as i64, doc.rev],
                 )?;
                 Ok(())
@@ -2182,6 +2188,50 @@ mod tests {
         assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().done, 1);
         assert!(s.ops(false).unwrap().is_empty());
         assert_eq!(log.lock().unwrap().len(), 1);
+    }
+
+    /// BUG-FUZZ-1 (fuzz, EDGE-MV-10): a file moved locally while it is trashed on the server
+    /// is restored, then moved, in the same cycle. The move must carry the revision the restore
+    /// returned, not the one read before the cycle: it used to get 412 three times in a row and
+    /// be parked as a conflict, the local tree differing from the server's for good.
+    #[test]
+    fn move_after_a_restore_in_the_same_cycle_uses_the_restored_revision() {
+        use crate::ROOT_DIR_ID;
+        use crate::store::tests::initial;
+        let (base, log) = testserver::start(Arc::new(|req| {
+            let doc = |rev: &str, dir: &str| {
+                format!(
+                    r#"{{"data":{{"type":"io.cozy.files","id":"f1","meta":{{"rev":"{rev}"}},
+                    "attributes":{{"type":"file","name":"a.txt","dir_id":"{dir}","size":"3","md5sum":"x"}}}}}}"#
+                )
+            };
+            match (req.method.as_str(), req.target.as_str()) {
+                ("POST", "/files/trash/f1") => (200, doc("3-f", "d1").into_bytes()),
+                ("PATCH", "/files/f1") if req.header("if-match") == Some("3-f") => {
+                    (200, doc("4-f", ROOT_DIR_ID).into_bytes())
+                }
+                ("PATCH", "/files/f1") => (412, br#"{"errors":[{"status":"412"}]}"#.to_vec()),
+                other => panic!("unexpected request {other:?}"),
+            }
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        // Trashed on the server (seen by the last pull), moved locally to the root meanwhile.
+        s.transaction(|tx| {
+            tx.execute("UPDATE nodes SET trashed = 1, rev = '2-f' WHERE id = 'f1'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        let f = s.node_by_id("f1").unwrap().unwrap().ino;
+        s.local_move(f, ROOT_DIR_ID, "a.txt").unwrap();
+        s.enqueue_restore(f).unwrap(); // the planner: local change vs remote trash -> restore
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        let sent = log.lock().unwrap().clone();
+        assert_eq!(st.done, 2, "restored then moved in one cycle: {sent:?}");
+        assert!(s.ops(false).unwrap().is_empty(), "nothing left, nothing parked");
+        let n = s.node_by_ino(f).unwrap().unwrap();
+        assert_eq!((n.rev.as_str(), n.parent_id.as_deref()), ("4-f", Some(ROOT_DIR_ID)));
     }
 
     /// BUG-EDGE-1 (EDGE-MT-02): `chmod +x` is sent (PATCH executable with If-Match), then the

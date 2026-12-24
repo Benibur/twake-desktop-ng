@@ -632,6 +632,36 @@ def mv09(t):
     t.same_tree()
 
 
+def log_since(mark):
+    """Service log written since `mark` (a byte offset, from log_mark())."""
+    with open(SVC.log, "rb") as f:
+        f.seek(mark)
+        return f.read().decode(errors="replace")
+
+
+def log_mark():
+    return os.path.getsize(SVC.log)
+
+
+@scenario("EDGE-MV-10", "moves", "file moved locally while trashed on the server: restored, then moved in the same cycle (BUG-FUZZ-1)")
+def mv10(t):
+    wf(t.p("f.txt"), "à déplacer"); os.mkdir(t.p("D"))
+    SVC.settle()
+    fid, did = xattr(t.p("f.txt"), "id"), xattr(t.p("D"), "id")
+    SVC.pause()
+    os.rename(t.p("f.txt"), t.p("D", "f.txt"))
+    API.trash(fid)
+    mark = log_mark()
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    info = API.info(fid)
+    t.check(info and not info["trashed"] and info["dir_id"] == did, f"server: restored and moved into D ({info})")
+    t.check(rf(t.p("D", "f.txt")) == "à déplacer", "local: D/f.txt, content kept")
+    parked = [o for o in SVC.ops() if o.get("state") in ("conflict", "failed")]
+    t.check(not parked, f"no move parked as a conflict ({parked})")
+    t.check("412" not in log_since(mark), "the move carries the restored revision (no 412)")
+    t.same_tree()
+
+
 # --------------------------------------------------------------------- data loss (risk: data-loss)
 # Regression test of BUG-EDGE-4 (fixed 2026-12-16: the folder comes back with the server version, in place).
 @scenario("EDGE-DL-01", "data-loss", "folder deleted locally (rm -r) while a file inside is modified on the server")
