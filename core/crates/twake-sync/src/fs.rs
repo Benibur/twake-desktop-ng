@@ -468,7 +468,13 @@ impl TwakeFs {
         let t0 = std::time::Instant::now();
         while t0.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(100));
-            let n = self.store.lock().unwrap().node_by_ino(node.ino).ok().flatten()?;
+            let n = self
+                .store
+                .lock()
+                .unwrap()
+                .node_by_ino(node.ino)
+                .ok()
+                .flatten()?;
             if n.rev != node.rev || n.remote.md5 != node.remote.md5 {
                 return (!n.is_dir() && !n.local_content && n.size > 0).then_some(n);
             }
