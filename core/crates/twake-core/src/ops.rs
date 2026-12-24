@@ -536,10 +536,15 @@ fn run_batch(
                 let o = retry_later(store, &op, &e)?;
                 count(stats, o, &op, retry);
             }
-            // Dropped while it was being sent (its item was deleted on this device): nothing
-            // to report.
-            Err(e) if store.op(op.id)?.is_none() => {
-                tracing::debug!(op = op.id, kind = %op.kind, "op dropped meanwhile: {e}");
+            // Dropped while it was being sent (its item was deleted on this device), or given a
+            // newer content (saved again: sent at the next cycle). The failure is about what is
+            // no longer queued.
+            Err(e)
+                if store
+                    .op(op.id)?
+                    .is_none_or(|now| now.path != op.path || now.md5 != op.md5) =>
+            {
+                tracing::debug!(op = op.id, kind = %op.kind, "op replaced meanwhile: {e}");
                 stats.done += 1;
             }
             res => match apply(store, ctx, &op, &req, res, alone) {
@@ -2033,6 +2038,44 @@ mod tests {
         let kinds: Vec<_> = s.activity_recent(20).unwrap();
         let kinds: Vec<_> = kinds.iter().map(|a| a.kind.as_str()).collect();
         assert!(!kinds.contains(&"sync_error"), "{kinds:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A file saved again while its previous content is being sent: that content is removed, its
+    /// sending fails, and the op now carries the new one. It was marked `failed` with it: the last
+    /// save was never sent.
+    #[test]
+    fn a_save_made_while_the_previous_one_is_sent_stays_queued() {
+        let dir = std::env::temp_dir().join(format!("twake-ops-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("twake.db");
+        let mut s = Store::open(&db).unwrap();
+        let (ino, _) = new_local_file(&mut s, &dir);
+        let p2 = dir.join("2");
+        std::fs::write(&p2, b"hello again").unwrap();
+        let again = md5_base64(b"hello again");
+        let first = Mutex::new(true);
+        let (to, md5) = (p2.to_str().unwrap().to_owned(), again.clone());
+        let (base, _log) = testserver::start(Arc::new(move |req| {
+            if std::mem::take(&mut *first.lock().unwrap()) {
+                // The file system takes the new save, on its own connection.
+                let mut fs = Store::open(&db).unwrap();
+                fs.set_local_content(ino, 11, &md5).unwrap();
+                let old = fs.enqueue_upload(ino, None, &to, &md5, 11).unwrap();
+                std::fs::remove_file(old.unwrap()).unwrap();
+                return (422, b"{}".to_vec());
+            }
+            let md5 = req.header("content-md5").unwrap_or("").to_owned();
+            (201, file_json("srv1", "1-s", "n.txt", req.body.len(), &md5))
+        }));
+        let c = client(base);
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.failed, st.refused), (0, 0));
+        let op = s.ops(true).unwrap()[0].clone();
+        assert_eq!((op.state.as_str(), op.md5.as_str()), ("pending", &*again));
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().done, 1);
+        let n = s.node_by_ino(ino).unwrap().unwrap();
+        assert_eq!((n.id.as_str(), n.md5.as_deref()), ("srv1", Some(&*again)));
         std::fs::remove_dir_all(dir).ok();
     }
 
