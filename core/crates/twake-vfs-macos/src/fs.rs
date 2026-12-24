@@ -35,7 +35,7 @@ use twake_core::settings::{Settings, free_bytes};
 use twake_core::store::{Node, Store};
 use twake_core::transfer::{Counting, Direction, transfers};
 use twake_core::util::{Md5Writer, now_s};
-use twake_core::{Error, ROOT_DIR_ID, SHARED_DRIVES_DIR_ID, TRASH_DIR_ID, drive_of, recovery};
+use twake_core::{Error, ROOT_DIR_ID, TRASH_DIR_ID, drive_of, recovery};
 use twake_service::engine::{Shared, Wake};
 use twake_service::rpc::{RpcError, err};
 use twake_service::vfs::Vfs;
@@ -43,6 +43,8 @@ use twake_service::vfs::Vfs;
 /// Error codes of the methods, besides those of the local API. The extension maps each to the error Apple defines.
 pub mod code {
     pub const NO_SUCH_ITEM: i64 = -32004;
+    /// The folder where the item goes.
+    pub const NO_SUCH_FOLDER: i64 = -32021;
     pub const SERVER_UNREACHABLE: i64 = -32003;
     pub const EXCLUDED: i64 = -32020;
     pub const DELETION_REJECTED: i64 = -32022;
@@ -128,13 +130,8 @@ fn target(store: &Store, v: &Value) -> Result<Target, RpcError> {
     match store.node_by_ino(ino).map_err(fault)? {
         Some(n) if n.is_dir() && !in_trash(store, &n)? => Ok(Target::Folder(Box::new(n))),
         // The system then creates the folder again, and comes back.
-        _ => Err(no_such(format!("folder {ino}"))),
+        _ => Err(err(code::NO_SUCH_FOLDER, format!("no such folder: {ino}"))),
     }
-}
-
-/// A folder where this account can put something.
-fn open_folder(store: &Store, n: &Node) -> Result<bool, RpcError> {
-    Ok(n.id != SHARED_DRIVES_DIR_ID && !store.is_read_only(n).map_err(fault)?)
 }
 
 fn answer(store: &Store, shared: &Shared, ino: u64) -> Result<Value, RpcError> {
@@ -371,7 +368,7 @@ impl MacFs {
                 true,
             ),
         };
-        if !open_folder(store, &folder)? {
+        if !item::open(store, &folder).map_err(fault)? {
             return Err(err(
                 code::CANNOT_SYNCHRONIZE,
                 format!("{}: read-only folder", folder.name),
@@ -495,7 +492,7 @@ impl MacFs {
                     tracing::info!(ino, "to the trash of this Mac");
                     changed = true;
                 }
-                Target::Folder(f) if !open_folder(store, &f)? => {}
+                Target::Folder(f) if !item::open(store, &f).map_err(fault)? => {}
                 Target::Folder(f) if trashed => {
                     self.back_from_trash(store, &n, &f.id, &name)?;
                     changed = true;

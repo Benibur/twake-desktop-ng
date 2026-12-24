@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use twake_core::cache::ContentCache;
 use twake_core::model::ChangesPage;
 use twake_core::store::Share;
-use twake_core::{PERSONAL_FEED, drive_feed};
+use twake_core::{PERSONAL_FEED, SHARED_DRIVES_DIR_ID, drive_feed};
 
 struct Mac {
     dir: PathBuf,
@@ -323,7 +323,10 @@ fn nowhere_to_create() {
     assert_eq!(m.code("fp.create", p), code::CANNOT_SYNCHRONIZE);
     m.server(&[dir_doc("d1", "2-d", TRASH_DIR_ID, "Docs", true)]);
     let p = json!({"parent": d1, "name": "x.txt", "path": m.gives("x")});
-    assert_eq!(m.code("fp.create", p), code::NO_SUCH_ITEM);
+    assert_eq!(m.code("fp.create", p), code::NO_SUCH_FOLDER);
+    let f1 = m.ino("f1");
+    let p = json!({"id": f1, "fields": ["parent"], "parent": 999, "name": "a.txt"});
+    assert_eq!(m.code("fp.modify", p), code::NO_SUCH_FOLDER);
     assert_eq!(m.exchange_files(), 0);
 }
 
@@ -472,13 +475,21 @@ fn renames_and_moves() {
 fn a_read_only_drive_stays_as_it_is() {
     let mut m = Mac::new();
     let (r1, r2, g2) = (m.ino("r1"), m.ino("r2"), m.ino("g2"));
-    let item = m.ok("fp.item", json!({"id": g2}))["item"].clone();
-    assert_eq!(item["read_only"], true);
-    assert_eq!(
-        m.ok("fp.item", json!({"id": r1}))["item"]["read_only"],
-        false
-    );
-    assert_eq!(m.ok("fp.item", json!({"id": r1}))["item"]["fixed"], true);
+    let drives = m.ino(SHARED_DRIVES_DIR_ID);
+    for (id, read_only, fixed) in [
+        (1, false, true),
+        (drives, true, true), // nothing can be put directly in « Drives partagés »
+        (r1, false, true),
+        (r2, true, true),
+        (g2, true, false),
+    ] {
+        let item = m.ok("fp.item", json!({"id": id}))["item"].clone();
+        assert_eq!(
+            (&item["read_only"], &item["fixed"]),
+            (&json!(read_only), &json!(fixed)),
+            "{item}"
+        );
+    }
     for p in [
         json!({"id": g2, "fields": ["name"], "parent": r2, "name": "s.txt"}),
         json!({"id": g2, "fields": ["parent"], "parent": 1, "name": "r.txt"}),

@@ -23,11 +23,17 @@ pub fn fixed(n: &Node) -> bool {
         || n.parent_id.as_deref() == Some(SHARED_DRIVES_DIR_ID)
 }
 
+/// True when this account can change `n`, or put something in it for a folder.
+pub fn open(store: &Store, n: &Node) -> Result<bool> {
+    Ok(n.id != SHARED_DRIVES_DIR_ID && !store.is_read_only(n)?)
+}
+
 /// Fields:
 /// - `id`, `parent` (number of the folder, or `"trash"`), `name`, `dir`, `size`, `mtime`, `exec`;
 /// - `content`: version of the content; `meta`: version of everything else;
 /// - `uploaded`: false while the server does not have this content (the system must keep it); `uploading`: being sent;
-/// - `read_only`, `fixed` (see [`fixed`]), `pinned` (« Toujours disponible hors ligne »);
+/// - `read_only`: this account cannot change the item, nor put anything in it for a folder;
+/// - `fixed` (see [`fixed`]), `pinned` (« Toujours disponible hors ligne »);
 /// - `used`, `extra`: what this computer alone knows, given back as it came;
 /// - `state`: `conflict`, `pending` or null, for the badges.
 pub fn json(store: &Store, shared: &Shared, n: &Node, place: Place) -> Result<Value> {
@@ -49,7 +55,7 @@ pub fn json(store: &Store, shared: &Shared, n: &Node, place: Place) -> Result<Va
         "mtime": attrs.mtime.unwrap_or(n.mtime as f64),
         "exec": n.executable && !n.is_dir(),
         "uploaded": !local,
-        "read_only": store.is_read_only(n)?,
+        "read_only": !open(store, n)?,
         "fixed": fixed(n),
         "pinned": store.is_pinned(n)?,
         "used": attrs.last_used,
