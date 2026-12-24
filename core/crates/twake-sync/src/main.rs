@@ -726,6 +726,7 @@ fn mount(
                 db_path: db_path.clone(),
                 paths: twake_index::Paths::of(data_dir),
                 sandbox,
+                contents: Arc::new(twake_index::indexer::CacheContents),
                 round: Duration::from_secs(15),
                 reindex_delay: twake_index::indexer::REINDEX_DELAY,
             })

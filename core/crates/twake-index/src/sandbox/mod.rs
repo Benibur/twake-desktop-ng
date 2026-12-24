@@ -215,16 +215,9 @@ impl Sandbox {
 }
 
 /// Opens the file handed to the child: a regular file of at most `max` bytes. Never blocks
-/// (a named pipe is refused, not read).
+/// (a named pipe is refused, not read), never downloads a placeholder (Windows).
 fn open_input(path: &Path, max: u64) -> Result<File, String> {
-    let mut o = std::fs::OpenOptions::new();
-    o.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
-    let f = o.open(path).map_err(|e| format!("open: {e}"))?;
+    let f = crate::extract::open_read(path).map_err(|e| format!("open: {e}"))?;
     let meta = f.metadata().map_err(|e| format!("stat: {e}"))?;
     if !meta.is_file() {
         return Err("not a regular file".into());
