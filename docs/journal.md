@@ -1563,6 +1563,7 @@ Campagne longue des tests aléatoires (`points/robustesse.md`, graine 31) : un f
 ## 2026-12-24 — Robustesse : BUG-FUZZ-6 (réponse appliquée à une ligne remplacée)
 
 Exécution courte des tests aléatoires (`points/robustesse.md`, graine 23899, perte reproduite 3 fois sur 3) : un poste déplace un fichier puis l'enregistre aussitôt par-dessus un autre (renommage par-dessus) pendant que le déplacement est en route ; la réponse du déplacement rendait à la ligne, qui portait déjà l'identité de la cible, celle du fichier déplacé, et le contenu destiné à la cible écrasait la version qu'un autre poste venait d'envoyer. Correction dans `ops.rs::apply` : une réponse n'est appliquée que si la ligne porte toujours l'identité visée. Test unitaire (deux connexions à la base, le renommage fait pendant la requête) et EDGE-MV-11 (nouvelle règle `delay` du mandataire). **Reste** : 1 échec de EDGE-MV-11 sur 7 passages avec la correction, cause pas trouvée (catalogue § 4 bis).
+
 ## 2026-12-24 — Chantier « windows » : service Windows à la parité avec Linux
 
 Demande de Ben : amener `twake-vfs-windows` au niveau de `twake-sync` (drives partagés, éviction automatique du cache, résolution des conflits, rejeu des cas particuliers, README). Branche `stream/windows`, PR #20 ; décisions dans `points/windows.md`.
