@@ -361,6 +361,18 @@ class Dashboard:
                 self.write_actions()
             # Refresh this VM's screenshot right away: the action probably changed what it shows.
             self.last_shot[vm] = 0
+            # Show the result at once instead of at the next status cycle (up to STATUS_EVERY later): the
+            # reservations are cheap to read; the probes run in the background right after.
+            try:
+                res, ttl = reservations()
+                with self.lock:
+                    for v in VMS:
+                        if v in self.status:
+                            self.status[v]["reservation"] = res.get(v)
+                    self.write_status(ttl)
+            except Exception as e:
+                log("quick refresh failed:", repr(e))
+            threading.Thread(target=self.refresh, kwargs={"shots": True}, daemon=True).start()
 
     def execute(self, a):
         vm, action = a["vm"], a["action"]
