@@ -31,6 +31,10 @@ import urllib.parse
 import urllib.request
 
 MAILPIT = os.environ.get("MAILPIT_CONTAINER", "tdesk-stack-stack-1")
+# The member instance (the service's account): "edge" for tests/core/edge.py, "winedge" for the
+# Windows service (tests/windows/edge_win.py, owner winedge2).
+MEMBER = os.environ.get("EDGE_MEMBER", "edge")
+MEMBER_EMAIL = f"{MEMBER}@example.invalid"
 # key -> (description = drive name shown to members, name of the root folder on edge2's side)
 DRIVES = {
     "A": ("Drive A", "Drive A"),
@@ -178,7 +182,7 @@ def make_drive(owner, desc, folder_id):
     r = owner.call("POST", "/sharings/drives", {"data": {"type": "io.cozy.sharings",
         "attributes": {"description": desc, "folder_id": folder_id},
         "relationships": {"recipients": {"data": [{"type": "io.cozy.contacts",
-                                                   "email": "edge@example.invalid"}]}}}})
+                                                   "email": MEMBER_EMAIL}]}}}})
     return {"sharing_id": r["data"]["id"], "root_id": folder_id, "name": desc}
 
 
@@ -186,9 +190,9 @@ def edge_password():
     """Passphrase of the instance edge (bin/stack's env file, in $HOME; never printed)."""
     with open(os.path.expanduser("~/.config/tdesk/stack.env")) as f:
         for line in f:
-            if line.startswith("PASSWORD_edge="):
+            if line.startswith(f"PASSWORD_{MEMBER}="):
                 return line.split("=", 1)[1].strip()
-    raise RuntimeError("PASSWORD_edge missing (bin/stack init)")
+    raise RuntimeError(f"PASSWORD_{MEMBER} missing (bin/stack reset {MEMBER})")
 
 
 class Session:
@@ -230,7 +234,7 @@ def accept_folder_sharing(owner, member, fs):
     state, discovery = None, False
     t0 = time.time()
     while state is None and time.time() - t0 < 90:
-        res = mailpit("/api/v1/search?" + urllib.parse.urlencode({"query": "to:edge@example.invalid", "limit": 30}))
+        res = mailpit("/api/v1/search?" + urllib.parse.urlencode({"query": "to:" + MEMBER_EMAIL, "limit": 30}))
         for m in res.get("messages", []):
             msg = mailpit("/api/v1/message/" + m["ID"])
             hit = pat.search(((msg.get("Text") or "") + (msg.get("HTML") or "")).replace("&amp;", "&"))
@@ -268,7 +272,7 @@ def setup(out):
         r = owner.call("POST", "/sharings/drives", {"data": {"type": "io.cozy.sharings",
             "attributes": {"description": desc, "name": f"{root_name} {stamp}"},
             "relationships": {"recipients": {"data": [{"type": "io.cozy.contacts",
-                                                       "email": "edge@example.invalid"}]}}}})
+                                                       "email": MEMBER_EMAIL}]}}}})
         sid = r["data"]["id"]
         made[key] = {"sharing_id": sid, "root_id": r["data"]["attributes"]["rules"][0]["values"][0],
                      "name": desc}
@@ -289,7 +293,7 @@ def setup(out):
             "rules": [{"title": f"{fname} {stamp}", "doctype": "io.cozy.files", "values": [froot],
                        "add": "sync", "update": "sync", "remove": "sync"}]},
             "relationships": {"recipients": {"data": [{"type": "io.cozy.contacts",
-                                                       "email": "edge@example.invalid"}]}}}})
+                                                       "email": MEMBER_EMAIL}]}}}})
         folder_sharing = {"sharing_id": r["data"]["id"], "root_id": froot, "name": f"{fname} {stamp}"}
         made["FD"] = dict(make_drive(owner, "Drive Interne", sub), folder="Sous-drive",
                           folder_sharing=folder_sharing)
@@ -299,7 +303,7 @@ def setup(out):
     if folder_sharing:
         accept_folder_sharing(owner, member, folder_sharing)
     for key, d in made.items():
-        state = discovery_state("edge@example.invalid", d["sharing_id"])
+        state = discovery_state(MEMBER_EMAIL, d["sharing_id"])
         if state:
             discover(owner, d["sharing_id"], state, member.base)
         for _ in range(30):
