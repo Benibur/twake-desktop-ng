@@ -20,6 +20,7 @@ use std::ffi::OsStr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use twake_core::store::{Node, Store};
+use twake_service::vfs::Vfs;
 
 #[derive(Default)]
 pub struct KernelCache {
@@ -34,6 +35,20 @@ pub struct KernelCache {
     pub sent: AtomicU64,
     /// Links of « Drives partagés » (name, target) at the last pass (P50).
     links: Mutex<Vec<(String, String)>>,
+}
+
+impl Vfs for KernelCache {
+    fn changed(&self, store: &Store, gone: &[u64]) {
+        self.invalidate(store, gone);
+    }
+
+    fn figures(&self) -> serde_json::Map<String, serde_json::Value> {
+        let figures = serde_json::json!({
+            "known_inodes": self.known(),
+            "notifications": self.sent.load(Ordering::Relaxed),
+        });
+        serde_json::Map::from_iter([("kernel_cache".to_owned(), figures)])
+    }
 }
 
 impl KernelCache {

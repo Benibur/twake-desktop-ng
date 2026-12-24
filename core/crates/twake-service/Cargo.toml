@@ -1,0 +1,15 @@
+[package]
+name = "twake-service"
+description = "Twake Desktop NG sync service, without its virtual file system: engine and local JSON-RPC API (Unix)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+libc = "0.2"
+serde_json = "1.0.157"
+tracing = "0.1.44"
+twake-core = { path = "../twake-core" }
+twake-index = { path = "../twake-index" }
