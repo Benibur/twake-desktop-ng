@@ -72,6 +72,13 @@ FZ = f"{OUT}/fuzz"
 ROOT_ID = "io.cozy.files.root-dir"
 TOKEN_RE = re.compile(rb"FZ\{(\d+)\.(\d+)\}")
 SUFFIX_RE = re.compile(r" \(\d+\)(\.[^.]*)?$")
+
+
+def is_conflict_name(path, renamed=()):
+    """A conflict copy (« name (conflit <device> <date>).ext », any case: a user may change its case), or a
+    file an actor renamed from one."""
+    base = unicodedata.normalize("NFC", os.path.basename(path)).lower()
+    return "(conflit " in base or base in renamed
 RECOVERED = "Récupérés"
 PROFILES = {
     "short": {"budget": 200, "rounds": 3, "actions": 10, "chaos": 1, "shrink_budget": 300, "cases": 0},
@@ -427,6 +434,7 @@ class Model:
         self.lock = threading.Lock()
         self.written, self.superseded, self.events, self.errors = {}, {}, [], []
         self.names = {}  # round -> {name: set(actors)} (names produced, to explain « name (2) »)
+        self.conflict_names = set()  # conflict copies renamed by an actor: still conflict copies (NFC, lower)
         self.t0 = time.time()
 
     def ev(self, rnd, actor, i, kind, path, result, wrote=(), saw=()):
@@ -438,6 +446,12 @@ class Model:
                 self.superseded.setdefault(tk, f"{actor}#{rnd}.{i} {kind} {path}")
             self.events.append({"t": t, "round": rnd, "actor": actor, "i": i, "k": kind, "path": path,
                                 "result": result})
+
+    def renamed(self, src, dst):
+        """An actor renamed `src` to `dst` (base names): a conflict copy keeps being one under its new name."""
+        with self.lock:
+            if is_conflict_name(src, self.conflict_names):
+                self.conflict_names.add(unicodedata.normalize("NFC", os.path.basename(dst)).lower())
 
     def named(self, rnd, actor, name):
         with self.lock:
@@ -592,6 +606,7 @@ class Run:
                     saw = tokens_of(self.local_read(full(dst)))
                 os.rename(full(path), full(dst))
                 self.model.named(rnd, actor, os.path.basename(dst))
+                self.model.renamed(path, dst)
                 return self.model.ev(rnd, actor, i, k, f"{path} -> {dst}", "ok", saw=saw)
             if k == "delete":
                 path = choose(files, act["u"])
@@ -715,6 +730,7 @@ class Run:
                     if k == "rename":
                         a.patch(fid, name=act["name"])
                         self.model.named(rnd, "s", act["name"])
+                        self.model.renamed(path, act["name"])
                         return self.model.ev(rnd, "s", i, k, f"{path} -> {act['name']}", "ok")
                     dpath, did = choose(dirs, act["v"])
                     a.patch(fid, dir_id=did)
@@ -894,7 +910,8 @@ class Run:
                 fail("content", f"content lost: token {tk} written by {w['actor']} (round {w['round']}, #{w['i']}, "
                      f"{w['path']}, t={w['t']} s){' — found in the TRASH: ' + trash[tk] if tk in trash else ''}")
         for tk, paths in where.items():
-            plain = [p for p in paths if "(conflit " not in p and not p.startswith("@") and "(récupéré" not in p]
+            plain = [p for p in paths if not is_conflict_name(p, self.model.conflict_names)
+                     and not p.startswith("@") and "(récupéré" not in p]
             if len(plain) > 1:
                 fail("dupes", f"token {tk} in several files: {plain}")
         names = {}
@@ -906,12 +923,12 @@ class Run:
             if ".twake-swap" in base:
                 fail("dupes", f"temporary swap name left: {p}")
             m = SUFFIX_RE.search(base)
-            if m and "(conflit " not in base:
+            if m and not is_conflict_name(base, self.model.conflict_names):
                 orig = unicodedata.normalize("NFC", base[:m.start()] + (m.group(1) or "")).lower()
                 if len(names.get(orig, ())) < 2:
                     fail("dupes", f"unexplained « (n) » name: {p} (only {sorted(names.get(orig, ()))} produced {orig!r})")
         res["counts"] = {"server_entries": len(srv), "tokens_alive": len(alive), "tokens_written": len(self.model.written),
-                         "conflict_copies": sum("(conflit " in p for p in srv)}
+                         "conflict_copies": sum(is_conflict_name(p) for p in srv)}
         return res
 
     def trash_tokens(self):
