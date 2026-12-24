@@ -536,6 +536,12 @@ fn run_batch(
                 let o = retry_later(store, &op, &e)?;
                 count(stats, o, &op, retry);
             }
+            // Dropped while it was being sent (its item was deleted on this device): nothing
+            // to report.
+            Err(e) if store.op(op.id)?.is_none() => {
+                tracing::debug!(op = op.id, kind = %op.kind, "op dropped meanwhile: {e}");
+                stats.done += 1;
+            }
             res => match apply(store, ctx, &op, &req, res, alone) {
                 Ok(o) => count(stats, o, &op, retry),
                 Err(e) => {
@@ -2004,6 +2010,30 @@ mod tests {
         assert_eq!(st.retrying, 1);
         let wait = s.ops(true).unwrap()[0].not_before - now_f();
         assert!(wait < 6.0, "short wait after an outage: {wait} s");
+    }
+
+    /// A file deleted on this device while its creation is being sent (a temporary file of an
+    /// application): its op is gone, its failure is not reported to the user.
+    #[test]
+    fn an_op_dropped_while_it_is_sent_is_not_an_error() {
+        let dir = std::env::temp_dir().join(format!("twake-ops-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("twake.db");
+        let mut s = Store::open(&db).unwrap();
+        let (ino, _) = new_local_file(&mut s, &dir);
+        let (base, _log) = testserver::start(Arc::new(move |_| {
+            // The file system deletes it, on its own connection.
+            let mut fs = Store::open(&db).unwrap();
+            fs.local_trash(ino, 0.0, false).unwrap();
+            (422, b"{}".to_vec())
+        }));
+        let st = run_pending(&client(base), &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.failed, st.refused), (0, 0));
+        assert!(s.ops(false).unwrap().is_empty());
+        let kinds: Vec<_> = s.activity_recent(20).unwrap();
+        let kinds: Vec<_> = kinds.iter().map(|a| a.kind.as_str()).collect();
+        assert!(!kinds.contains(&"sync_error"), "{kinds:?}");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
