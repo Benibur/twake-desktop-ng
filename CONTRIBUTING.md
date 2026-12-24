@@ -113,7 +113,7 @@ serveur (`wizard`, `flow`, `app-real`, `office`, `apps`), les VM. Le mainteneur 
 
 ## 7. Stack de test sur votre machine
 
-La stack de test (`infra/stack/`, `bin/stack`) réunit cozy-stack, CouchDB, OnlyOffice Document Server et Mailpit,
+La stack de test (`infra/stack/`, `bin/stack`) réunit cozy-stack, CouchDB, OnlyOffice Document Server, Mailpit et OpenSearch (recherche du serveur),
 avec des instances (`alice`, `bob`, `claire`, `ui`, `edge`…) et des jeux de données. Sur le serveur du mainteneur,
 elles sont servies en HTTPS sous `*.cozy.tdesk.dev.sonadresse.com` par un proxy partagé (dev-hub, ADR 009). Les
 tests passent par ces adresses publiques, comme un vrai client : il faut donc **un nom de domaine et un certificat**.
