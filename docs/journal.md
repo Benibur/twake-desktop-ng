@@ -1514,6 +1514,10 @@ Deuxième bogue des tests aléatoires (`points/robustesse.md`) : la lecture à l
 
 Troisième bogue des tests aléatoires (`points/robustesse.md`) : un fichier renommé puis supprimé sur un poste pendant que l'autre poste le modifiait revenait sous le nom local, sans opération pour l'envoyer (base différente du serveur pour de bon). Correction dans le planificateur (`planner.rs`) : la version du serveur revient avec son nom et sa place. Test unitaire et scénario EDGE-DL-07, qui échouent tous deux sans la correction.
 
+## 2026-12-24 — Robustesse : BUG-EDGE-9 (téléchargement à la demande et erreur serveur)
+
+Manque du catalogue comblé par le chantier « robustesse » (`points/robustesse.md`) : erreur serveur pendant un téléchargement à la demande. Nouveau scénario EDGE-ER-04 (503 injecté, puis réponse coupée à mi-chemin par le mandataire de pannes, règle `cut`). Il a montré que la lecture échouait (EIO) dès la première erreur, et qu'une réponse coupée faisait passer le montage « hors ligne » une dizaine de secondes. Correction dans `cache.rs` (deux nouveaux essais sur 5xx, 429 et réponse coupée, pas sur serveur injoignable) et `api.rs` / `error.rs` (`Error::Interrupted`). Vérifié : tests unitaires (3 nouveaux), EDGE-ER-* sur l'instance `robust` ; EDGE-ER-04 échoue sans la correction.
+
 ## 2026-12-24 — Multi-compte : spécification et ADR 034 proposés
 
 Chantier « multi-compte » ouvert (branche `stream/multi-compte`, worktree Paseo ; lien `~/dev/twake-desktop-wt/multi-compte`). But : plusieurs comptes Twake sur un même poste, chacun avec son dossier, son service, sa base, ses jetons et la connexion automatique à ses applications.
