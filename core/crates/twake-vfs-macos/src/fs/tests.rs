@@ -1,0 +1,673 @@
+//! The methods as the extension calls them, on a real store, without a server.
+
+use super::*;
+use std::collections::HashMap;
+use twake_core::cache::ContentCache;
+use twake_core::model::ChangesPage;
+use twake_core::store::Share;
+use twake_core::{PERSONAL_FEED, drive_feed};
+
+struct Mac {
+    dir: PathBuf,
+    store: Store,
+    shared: Arc<Shared>,
+    fs: Arc<MacFs>,
+}
+
+impl Drop for Mac {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn dir_doc(id: &str, rev: &str, parent: &str, name: &str, trashed: bool) -> Value {
+    json!({"id": id, "seq": "1", "doc": {"_id": id, "_rev": rev, "type": "directory", "name": name,
+        "dir_id": parent, "path": format!("/{name}"), "trashed": trashed}})
+}
+
+fn file_doc(id: &str, rev: &str, parent: &str, name: &str, text: &str, trashed: bool) -> Value {
+    json!({"id": id, "seq": "1", "doc": {"_id": id, "_rev": rev, "type": "file", "name": name,
+        "dir_id": parent, "size": text.len().to_string(), "trashed": trashed,
+        "md5sum": twake_core::util::md5_base64(text.as_bytes())}})
+}
+
+impl Mac {
+    /// /Docs (d1) with a.txt (f1, « one »), the trash, and two shared drives: Équipe (r1, writable) and Lecture
+    /// (r2, read-only) with r.txt (g2).
+    fn new() -> Self {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "twake-mac-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let pending = dir.join("pending");
+        std::fs::create_dir_all(&pending).unwrap();
+        let db = dir.join("twake.db");
+        let mut store = Store::open(&db).unwrap();
+        feed(
+            &mut store,
+            &[
+                dir_doc(ROOT_DIR_ID, "1-r", "", "", false),
+                dir_doc(TRASH_DIR_ID, "1-t", ROOT_DIR_ID, ".cozy_trash", false),
+                dir_doc("d1", "1-d", ROOT_DIR_ID, "Docs", false),
+                file_doc("f1", "1-a", "d1", "a.txt", "one", false),
+            ],
+        );
+        store.ensure_shared_drives_dir().unwrap();
+        for (sid, root, name, read_only) in
+            [("s1", "r1", "Équipe", false), ("s2", "r2", "Lecture", true)]
+        {
+            store
+                .upsert_share(&Share {
+                    sharing_id: sid.into(),
+                    kind: "drive".into(),
+                    root_id: root.into(),
+                    name: name.into(),
+                    read_only,
+                    owner: None,
+                    instance: None,
+                })
+                .unwrap();
+            store.ensure_drive_root(sid, root, name).unwrap();
+        }
+        let docs = [file_doc("g2", "1-g", "r2", "r.txt", "read", false)];
+        apply(&mut store, &drive_feed("s2"), &docs);
+        let fs = Arc::new(
+            MacFs::new(
+                Store::open(&db).unwrap(),
+                pending.clone(),
+                dir.join("exchange"),
+            )
+            .unwrap(),
+        );
+        let shared = Arc::new(Shared::new(
+            db,
+            pending,
+            Arc::new(ContentCache::new(&dir.join("cache")).unwrap()),
+            None,
+            fs.clone(),
+        ));
+        Mac {
+            dir,
+            store,
+            shared,
+            fs,
+        }
+    }
+
+    fn call(&mut self, method: &str, p: Value) -> Answer {
+        self.fs
+            .call(&mut self.store, &self.shared, method, &p, &mut |_| true)
+    }
+
+    fn ok(&mut self, method: &str, p: Value) -> Value {
+        match self.call(method, p) {
+            Ok(v) => v,
+            Err(e) => panic!("{method}: {} {}", e.code, e.message),
+        }
+    }
+
+    fn code(&mut self, method: &str, p: Value) -> i64 {
+        match self.call(method, p) {
+            Ok(v) => panic!("{method}: {v}"),
+            Err(e) => e.code,
+        }
+    }
+
+    /// A content as the extension hands it over.
+    fn gives(&self, text: &str) -> String {
+        let p = self
+            .dir
+            .join("exchange")
+            .join(format!("in-{}", self.fs.number()));
+        std::fs::write(&p, text).unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
+    fn ino(&self, id: &str) -> u64 {
+        self.store.node_by_id(id).unwrap().unwrap().ino
+    }
+
+    /// Changes of the server, then the end of an engine cycle.
+    fn server(&mut self, docs: &[Value]) {
+        feed(&mut self.store, docs);
+        self.fs.changed(&self.store, &[]);
+    }
+
+    fn names(&mut self, place: Value) -> Vec<String> {
+        let v = self.ok("fp.children", json!({"id": place}));
+        let mut names: Vec<String> = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn queue(&self) -> Vec<String> {
+        let ops = self.store.ops(true).unwrap();
+        ops.iter().map(|o| o.kind.clone()).collect()
+    }
+
+    fn pending_files(&self) -> usize {
+        std::fs::read_dir(self.dir.join("pending")).unwrap().count()
+    }
+
+    fn exchange_files(&self) -> usize {
+        std::fs::read_dir(self.dir.join("exchange"))
+            .unwrap()
+            .count()
+    }
+
+    fn fetched(&mut self, ino: u64) -> String {
+        let v = self.ok("fp.fetch", json!({"id": ino}));
+        let path = v["path"].as_str().unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        text
+    }
+}
+
+fn feed(store: &mut Store, docs: &[Value]) {
+    apply(store, PERSONAL_FEED, docs);
+}
+
+fn apply(store: &mut Store, feed: &str, docs: &[Value]) {
+    let page = json!({"last_seq": "9-z", "pending": 0, "results": docs}).to_string();
+    let page: ChangesPage = serde_json::from_str(&page).unwrap();
+    store.apply_page(feed, &page).unwrap();
+}
+
+#[test]
+fn lists_folders_and_tells_changes() {
+    let mut m = Mac::new();
+    assert_eq!(m.names(json!(1)), ["Docs", "Drives partagés"]);
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let a = &m.ok("fp.children", json!({"id": d1}))["items"][0];
+    assert_eq!(a["id"], f1);
+    assert_eq!(a["parent"], d1);
+    assert_eq!((&a["uploaded"], &a["size"]), (&json!(true), &json!(3)));
+    assert_eq!(a["content"], twake_core::util::md5_base64(b"one"));
+
+    let from = m.ok("fp.anchor", json!({}))["anchor"].clone();
+    m.server(&[
+        file_doc("f1", "2-b", "d1", "b.txt", "one", false),
+        file_doc("f2", "1-c", "d1", "c.txt", "see", false),
+    ]);
+    let c = m.ok("fp.changes", json!({"anchor": from}));
+    let items: HashMap<u64, String> = c["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["id"].as_u64().unwrap(), i["name"].to_string()))
+        .collect();
+    assert_eq!(items[&f1], "\"b.txt\"");
+    assert_eq!(items.len(), 2);
+    assert_ne!(c["anchor"], from);
+    let again = m.ok("fp.changes", json!({"anchor": c["anchor"]}));
+    assert_eq!(again["items"], json!([]));
+    assert_eq!(
+        m.code("fp.changes", json!({"anchor": "other.3"})),
+        code::ANCHOR_EXPIRED
+    );
+    assert_eq!(m.code("fp.item", json!({"id": 999})), code::NO_SUCH_ITEM);
+}
+
+#[test]
+fn pages_stand_on_their_own() {
+    let mut m = Mac::new();
+    let docs: Vec<Value> = (0..7)
+        .map(|i| file_doc(&format!("p{i}"), "1-a", "d1", &format!("p{i}"), "x", false))
+        .collect();
+    m.server(&docs);
+    let d1 = m.ino("d1");
+    let (mut seen, mut after) = (Vec::new(), json!(0));
+    while !after.is_null() {
+        let v = m.ok("fp.children", json!({"id": d1, "after": after, "limit": 3}));
+        seen.extend(v["items"].as_array().unwrap().clone());
+        after = v["next"].clone();
+    }
+    assert_eq!(seen.len(), 8);
+}
+
+#[test]
+fn a_new_file_is_queued_and_shown_at_once() {
+    let mut m = Mac::new();
+    let d1 = m.ino("d1");
+    let path = m.gives("hello");
+    let ask = json!({"template": "tpl-1", "parent": d1, "name": "e\u{301}te\u{301}.txt", "path": path,
+        "mtime": 1000.5, "used": 1200.0, "extra": {"tags": "AQI="}});
+    let item = m.ok("fp.create", ask)["item"].clone();
+    assert_eq!(item["name"], "été.txt", "sent in NFC (ADR 020)");
+    assert_eq!(
+        (&item["uploaded"], &item["state"]),
+        (&json!(false), &json!("pending"))
+    );
+    assert_eq!(
+        (&item["mtime"], &item["used"]),
+        (&json!(1000.5), &json!(1200.0))
+    );
+    assert_eq!(item["extra"], json!({"tags": "AQI="}));
+    assert_eq!(m.queue(), ["upload"]);
+    assert_eq!((m.exchange_files(), m.pending_files()), (0, 1));
+    let ino = item["id"].as_u64().unwrap();
+    assert_eq!(m.fetched(ino), "hello");
+
+    // The answer was lost: asked again, with the same content or with a newer one.
+    let path = m.gives("hello");
+    let again = json!({"template": "tpl-1", "parent": d1, "name": "été.txt", "path": path});
+    assert_eq!(m.ok("fp.create", again)["item"]["id"], ino);
+    let path = m.gives("hello again");
+    let again = json!({"template": "tpl-1", "parent": d1, "name": "été.txt", "path": path});
+    assert_eq!(m.ok("fp.create", again)["item"]["id"], ino);
+    assert_eq!(m.fetched(ino), "hello again");
+    assert_eq!(m.queue(), ["upload"]);
+    assert_eq!((m.exchange_files(), m.pending_files()), (0, 1));
+
+    // Files on their way are not swept away.
+    m.fs.changed(&m.store, &[]);
+    assert_eq!(m.pending_files(), 1);
+}
+
+#[test]
+fn what_stays_on_this_mac() {
+    let mut m = Mac::new();
+    for p in [
+        json!({"parent": 1, "name": ".DS_Store", "path": m.gives("x")}),
+        json!({"parent": 1, "name": "lien", "link": "/tmp"}),
+    ] {
+        assert_eq!(m.code("fp.create", p), code::EXCLUDED);
+    }
+    let f1 = m.ino("f1");
+    let rename = json!({"id": f1, "fields": ["name"], "parent": m.ino("d1"), "name": "a.tmp"});
+    assert_eq!(m.code("fp.modify", rename), code::EXCLUDED);
+    assert_eq!(m.queue(), Vec::<String>::new());
+    assert_eq!(m.exchange_files(), 0);
+}
+
+#[test]
+fn an_item_the_system_did_not_know_yet() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    // The same folder, the same content: the same item.
+    let folder = m.ok(
+        "fp.create",
+        json!({"parent": 1, "name": "Docs", "dir": true}),
+    );
+    assert_eq!(folder["item"]["id"], d1);
+    let same = json!({"parent": d1, "name": "a.txt", "path": m.gives("one")});
+    assert_eq!(m.ok("fp.create", same)["item"]["id"], f1);
+    let bare = json!({"parent": d1, "name": "a.txt", "may_exist": true});
+    assert_eq!(m.ok("fp.create", bare)["item"]["id"], f1);
+    let unknown = json!({"parent": d1, "name": "z.txt", "may_exist": true});
+    assert_eq!(m.ok("fp.create", unknown)["item"], Value::Null);
+    assert_eq!(m.queue(), Vec::<String>::new());
+    // Another content: both are kept.
+    let other = json!({"parent": d1, "name": "a.txt", "path": m.gives("two")});
+    assert_ne!(m.ok("fp.create", other)["item"]["id"], f1);
+    let (_plan, _) = m.store.plan("Alice").unwrap();
+    let names = m.names(json!(d1));
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0].starts_with("a (conflit"), "{names:?}");
+}
+
+#[test]
+fn nowhere_to_create() {
+    let mut m = Mac::new();
+    let d1 = m.ino("d1");
+    let drives = m.ino(SHARED_DRIVES_DIR_ID);
+    let p = json!({"parent": drives, "name": "x", "dir": true});
+    assert_eq!(m.code("fp.create", p), code::CANNOT_SYNCHRONIZE);
+    m.server(&[dir_doc("d1", "2-d", TRASH_DIR_ID, "Docs", true)]);
+    let p = json!({"parent": d1, "name": "x.txt", "path": m.gives("x")});
+    assert_eq!(m.code("fp.create", p), code::NO_SUCH_ITEM);
+    assert_eq!(m.exchange_files(), 0);
+}
+
+#[test]
+fn an_edit_is_queued_with_its_date() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let base = twake_core::util::md5_base64(b"one");
+    let p = json!({"id": f1, "fields": ["content"], "parent": d1, "name": "a.txt",
+        "path": m.gives("two"), "base": base, "mtime": 2000.25});
+    let item = m.ok("fp.modify", p)["item"].clone();
+    assert_eq!(
+        (&item["uploaded"], &item["mtime"]),
+        (&json!(false), &json!(2000.25))
+    );
+    assert_eq!(item["content"], twake_core::util::md5_base64(b"two"));
+    assert_eq!(m.queue(), ["upload"]);
+    assert_eq!(m.fetched(f1), "two");
+    // Saved again before it was sent: only the last content is.
+    let base = item["content"].clone();
+    let p = json!({"id": f1, "fields": ["content"], "parent": d1, "name": "a.txt",
+        "path": m.gives("three"), "base": base});
+    m.ok("fp.modify", p);
+    assert_eq!(m.queue(), ["upload"]);
+    assert_eq!((m.pending_files(), m.exchange_files()), (1, 0));
+    let (plan, _) = m.store.plan("Alice").unwrap();
+    assert!(!plan.changed(), "{plan:?}");
+}
+
+#[test]
+fn an_edit_made_on_an_older_version_keeps_both() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let base = twake_core::util::md5_base64(b"one");
+    m.server(&[file_doc("f1", "2-b", "d1", "a.txt", "server", false)]);
+    let p = json!({"id": f1, "fields": ["content"], "parent": d1, "name": "a.txt",
+        "path": m.gives("mine"), "base": base});
+    m.ok("fp.modify", p);
+    m.store.plan("Alice").unwrap();
+    let names = m.names(json!(d1));
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0].starts_with("a (conflit"), "{names:?}");
+    let v = m.ok("fp.children", json!({"id": d1}));
+    let copy = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] != f1)
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(m.fetched(copy), "mine");
+    let n = m.store.node_by_ino(f1).unwrap().unwrap();
+    assert_eq!(content_version(&n), twake_core::util::md5_base64(b"server"));
+}
+
+#[test]
+fn an_edit_wins_over_a_deletion_made_elsewhere() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let base = twake_core::util::md5_base64(b"one");
+    m.server(&[file_doc("f1", "2-b", TRASH_DIR_ID, "a.txt", "one", true)]);
+    let p = json!({"id": f1, "fields": ["content"], "parent": d1, "name": "a.txt",
+        "path": m.gives("mine"), "base": base});
+    let item = m.ok("fp.modify", p)["item"].clone();
+    assert_eq!(item["parent"], d1);
+    assert_eq!(m.fetched(f1), "mine");
+    assert_eq!(m.names(json!("trash")), Vec::<String>::new());
+    assert!(m.queue().contains(&"restore".to_owned()), "{:?}", m.queue());
+
+    // Its folder is gone too: « Récupérés ».
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    m.server(&[
+        dir_doc("d1", "2-d", TRASH_DIR_ID, "Docs", true),
+        file_doc("f1", "2-b", "d1", "a.txt", "one", true),
+    ]);
+    let p = json!({"id": f1, "fields": ["content"], "parent": d1, "name": "a.txt",
+        "path": m.gives("mine")});
+    let item = m.ok("fp.modify", p)["item"].clone();
+    let folder = item["parent"].as_u64().unwrap();
+    assert_eq!(
+        m.ok("fp.item", json!({"id": folder}))["item"]["name"],
+        "Récupérés"
+    );
+    assert_eq!(m.fetched(f1), "mine");
+}
+
+#[test]
+fn renames_and_moves() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let p = json!({"id": f1, "fields": ["name", "parent"], "parent": 1, "name": "b.txt"});
+    let item = m.ok("fp.modify", p)["item"].clone();
+    assert_eq!(
+        (&item["parent"], &item["name"]),
+        (&json!(1), &json!("b.txt"))
+    );
+    assert_eq!(m.queue(), ["move"]);
+    // Only the date changed on this Mac, and the item was moved elsewhere meanwhile: not moved back.
+    let p = json!({"id": f1, "fields": ["attrs"], "parent": d1, "name": "a.txt", "used": 5.0});
+    let item = m.ok("fp.modify", p)["item"].clone();
+    assert_eq!((&item["parent"], &item["used"]), (&json!(1), &json!(5.0)));
+    assert_eq!(m.queue(), ["move"]);
+    // The structure of the account stays as it is.
+    let drives = m.ino(SHARED_DRIVES_DIR_ID);
+    let p = json!({"id": drives, "fields": ["name"], "parent": 1, "name": "Autre"});
+    assert_eq!(m.ok("fp.modify", p)["item"]["name"], "Drives partagés");
+    let p = json!({"id": f1, "fields": ["parent"], "parent": drives, "name": "b.txt"});
+    assert_eq!(m.ok("fp.modify", p)["item"]["parent"], 1);
+    assert_eq!(m.queue(), ["move"]);
+}
+
+#[test]
+fn a_read_only_drive_stays_as_it_is() {
+    let mut m = Mac::new();
+    let (r1, r2, g2) = (m.ino("r1"), m.ino("r2"), m.ino("g2"));
+    let item = m.ok("fp.item", json!({"id": g2}))["item"].clone();
+    assert_eq!(item["read_only"], true);
+    assert_eq!(
+        m.ok("fp.item", json!({"id": r1}))["item"]["read_only"],
+        false
+    );
+    assert_eq!(m.ok("fp.item", json!({"id": r1}))["item"]["fixed"], true);
+    for p in [
+        json!({"id": g2, "fields": ["name"], "parent": r2, "name": "s.txt"}),
+        json!({"id": g2, "fields": ["parent"], "parent": 1, "name": "r.txt"}),
+        json!({"id": g2, "fields": ["parent"], "parent": "trash", "name": "r.txt"}),
+        json!({"id": r1, "fields": ["parent"], "parent": "trash", "name": "Équipe"}),
+    ] {
+        let before = m.ok("fp.item", json!({"id": p["id"]}));
+        assert_eq!(m.ok("fp.modify", p), before, "put back");
+    }
+    let p = json!({"parent": r2, "name": "x.txt", "path": m.gives("x")});
+    assert_eq!(m.code("fp.create", p), code::CANNOT_SYNCHRONIZE);
+    for id in [g2, r1] {
+        let p = json!({"id": id, "recursive": true});
+        assert_eq!(m.code("fp.delete", p), code::DELETION_REJECTED);
+    }
+    assert_eq!(m.queue(), Vec::<String>::new());
+    // An edit is never lost: taken, and the engine deals with the refusal of the server.
+    let p = json!({"id": g2, "fields": ["content"], "path": m.gives("mine")});
+    m.ok("fp.modify", p);
+    assert_eq!(m.fetched(g2), "mine");
+    assert_eq!(m.queue(), ["upload"]);
+}
+
+#[test]
+fn a_name_the_server_alone_can_hold() {
+    let mut m = Mac::new();
+    m.server(&[file_doc("f2", "1-a", "d1", "a/b.txt", "x", false)]);
+    let f2 = m.ino("f2");
+    let shown = m.ok("fp.item", json!({"id": f2}))["item"]["name"].clone();
+    assert_ne!(shown, "a/b.txt");
+    let p = json!({"id": f2, "fields": ["parent", "name"], "parent": 1, "name": shown});
+    m.ok("fp.modify", p);
+    assert_eq!(m.store.node_by_ino(f2).unwrap().unwrap().name, "a/b.txt");
+}
+
+#[test]
+fn the_trash() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    // To the trash.
+    let p = json!({"id": f1, "fields": ["parent"], "parent": "trash", "name": "a.txt"});
+    assert_eq!(m.ok("fp.modify", p)["item"]["parent"], "trash");
+    assert_eq!(m.names(json!("trash")), ["a.txt"]);
+    assert_eq!(m.names(json!(d1)), Vec::<String>::new());
+    assert_eq!(m.queue(), ["trash"]);
+    // Put back before it was sent: nothing to send.
+    let p = json!({"id": f1, "fields": ["parent"], "parent": d1, "name": "a.txt"});
+    assert_eq!(m.ok("fp.modify", p)["item"]["parent"], d1);
+    assert_eq!(m.queue(), Vec::<String>::new());
+    // Deleted at Twake, put back here: restored there.
+    m.server(&[file_doc("f1", "2-b", TRASH_DIR_ID, "a.txt", "one", true)]);
+    assert_eq!(m.names(json!("trash")), ["a.txt"]);
+    let p = json!({"id": f1, "fields": ["parent"], "parent": d1, "name": "a.txt"});
+    m.ok("fp.modify", p);
+    assert!(m.queue().contains(&"restore".to_owned()), "{:?}", m.queue());
+    assert_eq!(m.names(json!("trash")), Vec::<String>::new());
+}
+
+#[test]
+fn emptying_the_trash_deletes_nothing_at_twake() {
+    let mut m = Mac::new();
+    m.server(&[file_doc("f1", "2-b", TRASH_DIR_ID, "a.txt", "one", true)]);
+    let f1 = m.ino("f1");
+    m.ok("fp.delete", json!({"id": f1}));
+    assert_eq!(m.names(json!("trash")), Vec::<String>::new());
+    assert_eq!(m.queue(), Vec::<String>::new());
+    assert_eq!(m.code("fp.item", json!({"id": f1})), code::NO_SUCH_ITEM);
+    m.ok("fp.delete", json!({"id": f1}));
+    m.ok("fp.delete", json!({"id": 999}));
+}
+
+#[test]
+fn a_direct_deletion_goes_to_the_twake_trash() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    assert_eq!(m.code("fp.delete", json!({"id": d1})), code::NOT_EMPTY);
+    m.ok("fp.delete", json!({"id": f1}));
+    assert_eq!(m.queue(), ["trash"]);
+    assert_eq!(
+        m.names(json!("trash")),
+        Vec::<String>::new(),
+        "not in the Mac's trash"
+    );
+    // The folder too: one deletion for all, as `rm -r` on Linux.
+    m.ok("fp.delete", json!({"id": d1}));
+    assert_eq!(m.queue(), ["trash"]);
+    let drives = m.ino(SHARED_DRIVES_DIR_ID);
+    let p = json!({"id": drives, "recursive": true});
+    assert_eq!(m.code("fp.delete", p), code::DELETION_REJECTED);
+}
+
+#[test]
+fn a_file_never_sent_leaves_no_trace_unless_it_is_being_sent() {
+    let mut m = Mac::new();
+    let p = json!({"parent": 1, "name": "n.txt", "path": m.gives("n")});
+    let ino = m.ok("fp.create", p)["item"]["id"].as_u64().unwrap();
+    m.ok("fp.delete", json!({"id": ino}));
+    assert_eq!(m.queue(), Vec::<String>::new());
+    assert_eq!(m.pending_files(), 0);
+
+    let p = json!({"parent": 1, "name": "n.txt", "path": m.gives("n")});
+    let ino = m.ok("fp.create", p)["item"]["id"].as_u64().unwrap();
+    m.shared.inflight.lock().unwrap().insert(ino);
+    m.ok("fp.delete", json!({"id": ino}));
+    assert_eq!(m.queue(), ["upload", "trash"], "deleted there too");
+
+    // In the Mac's trash: in the Twake trash too, content included.
+    let p = json!({"parent": 1, "name": "o.txt", "path": m.gives("o")});
+    let ino = m.ok("fp.create", p)["item"]["id"].as_u64().unwrap();
+    let p = json!({"id": ino, "fields": ["parent"], "parent": "trash", "name": "o.txt"});
+    m.ok("fp.modify", p);
+    assert_eq!(m.names(json!("trash")), ["o.txt"]);
+    assert_eq!(m.fetched(ino), "o");
+}
+
+#[test]
+fn sent_contents_are_dropped() {
+    let mut m = Mac::new();
+    let p = json!({"parent": 1, "name": "n.txt", "path": m.gives("n")});
+    let ino = m.ok("fp.create", p)["item"]["id"].as_u64().unwrap();
+    let op = m.store.ops_of(ino).unwrap()[0].id;
+    m.store.op_done(op).unwrap();
+    m.fs.changed(&m.store, &[]);
+    assert_eq!(m.pending_files(), 0);
+}
+
+#[test]
+fn frees_the_least_recently_opened_first() {
+    let mut m = Mac::new();
+    m.server(&[
+        file_doc("f2", "1-a", "d1", "b.txt", "two", false),
+        file_doc("f3", "1-a", "d1", "c.txt", "three", false),
+    ]);
+    let (f1, f2, f3) = (m.ino("f1"), m.ino("f2"), m.ino("f3"));
+    let now = now_s();
+    let items = json!([
+        {"id": f1, "size": 400, "used": now - 10.0},
+        {"id": f2, "size": 400, "used": now - 500.0},
+        {"id": f3, "size": 400, "used": now - 90000.0},
+        {"id": 12345, "size": 400},
+    ]);
+    let set = |m: &Mac, v: Value| Settings::update(&m.store, &v).unwrap();
+    set(&m, json!({"cache_limit_bytes": 5000, "min_free_bytes": 0}));
+    assert_eq!(
+        m.ok("fp.evictable", json!({"items": items}))["evict"],
+        json!([])
+    );
+    set(&m, json!({"cache_limit_bytes": 500}));
+    assert_eq!(
+        m.ok("fp.evictable", json!({"items": items}))["evict"],
+        json!([f3, f2])
+    );
+    // Opened on this Mac since, as the extension was told.
+    let p = json!({"id": f3, "fields": ["attrs"], "used": now});
+    m.ok("fp.modify", p);
+    assert_eq!(
+        m.ok("fp.evictable", json!({"items": items}))["evict"],
+        json!([f2, f1])
+    );
+    // Neither what is kept offline (outside the limit), nor what was not sent.
+    m.store.set_pinned(f2, true).unwrap();
+    let p = json!({"id": f1, "fields": ["content"], "path": m.gives("new")});
+    m.ok("fp.modify", p);
+    assert_eq!(
+        m.ok("fp.evictable", json!({"items": items}))["evict"],
+        json!([f3])
+    );
+    set(
+        &m,
+        json!({"cache_limit_bytes": 5000, "evict_after_days": 1}),
+    );
+    let items = json!([{"id": f3, "size": 400, "used": 0}]);
+    assert_eq!(
+        m.ok("fp.evictable", json!({"items": items}))["evict"],
+        json!([])
+    );
+}
+
+#[test]
+fn a_content_without_the_server() {
+    let mut m = Mac::new();
+    let f1 = m.ino("f1");
+    assert_eq!(
+        m.code("fp.fetch", json!({"id": f1})),
+        code::SERVER_UNREACHABLE
+    );
+    assert_eq!(m.exchange_files(), 0);
+    let d1 = m.ino("d1");
+    assert_eq!(m.code("fp.fetch", json!({"id": d1})), code::NO_SUCH_ITEM);
+}
+
+#[test]
+fn only_files_of_the_exchange_folder() {
+    let mut m = Mac::new();
+    let mine = m.dir.join("twake.db");
+    let p = json!({"parent": 1, "name": "x", "path": mine.to_string_lossy()});
+    assert_eq!(m.code("fp.create", p), -32602);
+    assert!(mine.exists());
+}
+
+#[test]
+fn watchers_hear_about_changes() {
+    let mut m = Mac::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (fs, shared) = (m.fs.clone(), m.shared.clone());
+    let t = std::thread::spawn(move || {
+        let mut store = Store::open(&shared.db_path).unwrap();
+        let mut left = 2;
+        fs.call(&mut store, &shared, "fp.watch", &json!({}), &mut |v| {
+            tx.send(v).unwrap();
+            left -= 1;
+            left > 0
+        })
+        .unwrap();
+    });
+    let wait = Duration::from_secs(5);
+    let first = rx.recv_timeout(wait).unwrap();
+    m.server(&[file_doc("f2", "1-a", "d1", "b.txt", "two", false)]);
+    let second = rx.recv_timeout(wait).unwrap();
+    assert_ne!(first["anchor"], second["anchor"]);
+    assert_eq!(second["online"], true);
+    t.join().unwrap();
+}

@@ -1,0 +1,864 @@
+//! What the extension and the supervisor ask: methods `fp.*` of the local API.
+//!
+//! | Method | Parameters | Answer |
+//! |---|---|---|
+//! | `fp.item` | `id` | the item ([`crate::item::json`]) |
+//! | `fp.children` | `id` or `"trash"`, `after`, `limit` | `items`, `next` (null at the end) |
+//! | `fp.anchor` | | `anchor` |
+//! | `fp.changes` | `anchor`, `limit` | `items`, then `deleted`, `anchor`, `more` |
+//! | `fp.fetch` | `id` | `item`, `path` (a file of the exchange folder, given away); events `{done, total}` |
+//! | `fp.create` | `template`, `parent`, `name`, `dir`, `path`, attributes, `may_exist` | `item`, or null (nothing to match) |
+//! | `fp.modify` | `id`, `fields`, `parent`, `name`, `path`, `base`, attributes | `item` as it is now |
+//! | `fp.delete` | `id`, `recursive` | |
+//! | `fp.evictable` | `items` (`id`, `size`, `used`) | `evict`: the items to free, oldest first |
+//! | `fp.watch` | | events `{anchor, online}` until the caller leaves |
+//!
+//! Attributes: `mtime`, `used` (last opening), `exec`, `extra` (JSON object kept as is).
+//!
+//! The rule for a change that cannot be made (read-only item, structure of the account): the answer is the item as it is,
+//! and the system puts it back. A content is never lost that way: an edit is always taken, and the engine decides.
+
+use crate::item::{self, content_version, fixed};
+use crate::names::ignored;
+use serde_json::{Value, json};
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use twake_core::replica::{Anchor, LocalAttrs, Place};
+use twake_core::settings::{Settings, free_bytes};
+use twake_core::store::{Node, Store};
+use twake_core::transfer::{Counting, Direction, transfers};
+use twake_core::util::{Md5Writer, now_s};
+use twake_core::{Error, ROOT_DIR_ID, SHARED_DRIVES_DIR_ID, TRASH_DIR_ID, drive_of, recovery};
+use twake_service::engine::{Shared, Wake};
+use twake_service::rpc::{RpcError, err};
+use twake_service::vfs::Vfs;
+
+/// Error codes of the methods, besides those of the local API. The extension maps each to the error Apple defines.
+pub mod code {
+    pub const NO_SUCH_ITEM: i64 = -32004;
+    pub const SERVER_UNREACHABLE: i64 = -32003;
+    pub const EXCLUDED: i64 = -32020;
+    pub const DELETION_REJECTED: i64 = -32022;
+    pub const NOT_EMPTY: i64 = -32023;
+    pub const ANCHOR_EXPIRED: i64 = -32024;
+    pub const NOT_AUTHENTICATED: i64 = -32026;
+    pub const CANNOT_SYNCHRONIZE: i64 = -32027;
+    pub const CANCELLED: i64 = -32028;
+    pub const DISK_FULL: i64 = -32029;
+}
+
+/// A deletion waits this long before it is sent, to send one for a whole folder (`rm -r`), as on Linux.
+const TRASH_HOLD_S: f64 = 1.5;
+/// Attempts of a download cut in the middle, or refused by a server in trouble, as for the content cache.
+const DOWNLOAD_ATTEMPTS: u32 = 3;
+/// Exchange files older than this at start belong to nobody any more.
+const ABANDONED: Duration = Duration::from_secs(600);
+
+type Answer = Result<Value, RpcError>;
+type Event<'a> = &'a mut dyn FnMut(Value) -> bool;
+
+#[derive(Clone, PartialEq)]
+struct News {
+    anchor: String,
+    online: bool,
+}
+
+pub struct MacFs {
+    exchange: PathBuf,
+    pending: PathBuf,
+    /// Connection used after each engine cycle.
+    store: Mutex<Store>,
+    /// Held while a file enters the pending folder and its upload is queued: the sweep would take it for a sent one.
+    files: Mutex<()>,
+    anchor: Mutex<String>,
+    news: Condvar,
+    next: AtomicU64,
+}
+
+fn no_such(what: impl std::fmt::Display) -> RpcError {
+    err(code::NO_SUCH_ITEM, format!("no such item: {what}"))
+}
+
+/// Core error, with the codes the extension understands.
+fn fault(e: Error) -> RpcError {
+    let c = match &e {
+        Error::NotFound(_) => code::NO_SUCH_ITEM,
+        e if e.is_network() || e.is_unavailable() || matches!(e, Error::Interrupted(_)) => {
+            code::SERVER_UNREACHABLE
+        }
+        e if e.is_auth() => code::NOT_AUTHENTICATED,
+        e if e.is_disk_full() => code::DISK_FULL,
+        _ => -32000,
+    };
+    err(c, e.to_string())
+}
+
+fn ino_of(v: &Value) -> Result<u64, RpcError> {
+    v.as_u64()
+        .ok_or_else(|| err(-32602, format!("item number expected, got {v}")))
+}
+
+/// In the trash, on its own or with a folder.
+fn in_trash(store: &Store, n: &Node) -> Result<bool, RpcError> {
+    if n.trashed {
+        return Ok(true);
+    }
+    let above = store.ancestors(n).map_err(fault)?;
+    Ok(above.iter().any(|a| a.trashed || a.id == TRASH_DIR_ID))
+}
+
+/// Where a change puts an item.
+enum Target {
+    Folder(Box<Node>),
+    Trash,
+}
+
+fn target(store: &Store, v: &Value) -> Result<Target, RpcError> {
+    if v == "trash" {
+        return Ok(Target::Trash);
+    }
+    let ino = ino_of(v)?;
+    match store.node_by_ino(ino).map_err(fault)? {
+        Some(n) if n.is_dir() && !in_trash(store, &n)? => Ok(Target::Folder(Box::new(n))),
+        // The system then creates the folder again, and comes back.
+        _ => Err(no_such(format!("folder {ino}"))),
+    }
+}
+
+/// A folder where this account can put something.
+fn open_folder(store: &Store, n: &Node) -> Result<bool, RpcError> {
+    Ok(n.id != SHARED_DRIVES_DIR_ID && !store.is_read_only(n).map_err(fault)?)
+}
+
+fn answer(store: &Store, shared: &Shared, ino: u64) -> Result<Value, RpcError> {
+    let n = store
+        .node_by_ino(ino)
+        .map_err(fault)?
+        .ok_or_else(|| no_such(ino))?;
+    let place = store
+        .replica_place(&n)
+        .map_err(fault)?
+        .ok_or_else(|| no_such(ino))?;
+    item::json(store, shared, &n, place).map_err(fault)
+}
+
+/// Content received from the extension: a file of the exchange folder, now ours.
+struct Received {
+    path: PathBuf,
+    size: u64,
+    md5: String,
+}
+
+impl MacFs {
+    /// `store`: a connection of its own. The first pull must be done.
+    pub fn new(mut store: Store, pending: PathBuf, exchange: PathBuf) -> Result<Self, Error> {
+        std::fs::create_dir_all(&exchange)?;
+        for f in std::fs::read_dir(&exchange)?.filter_map(|f| f.ok()) {
+            let old = f
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > ABANDONED));
+            if old {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        store.replica_init()?;
+        let anchor = store.replica_anchor()?.to_string();
+        Ok(Self {
+            exchange: std::fs::canonicalize(exchange)?,
+            pending,
+            store: Mutex::new(store),
+            files: Mutex::new(()),
+            anchor: Mutex::new(anchor),
+            news: Condvar::new(),
+            next: AtomicU64::new(1),
+        })
+    }
+
+    fn number(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Deletes a file of the pending folder no queued upload needs any more.
+    fn discard(&self, store: &Store, path: &str) {
+        if !path.is_empty() && !store.path_referenced(path).unwrap_or(true) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// macOS keeps the contents: once sent, our copy is of no use.
+    fn sweep(&self, store: &Store) {
+        let _files = self.files.lock().unwrap();
+        let Ok(dir) = std::fs::read_dir(&self.pending) else {
+            return;
+        };
+        for f in dir.filter_map(|f| f.ok()) {
+            self.discard(store, &f.path().to_string_lossy());
+        }
+    }
+
+    fn receive(&self, p: &Value, event: Event) -> Result<Option<Received>, RpcError> {
+        let Some(path) = p["path"].as_str().map(PathBuf::from) else {
+            return Ok(None);
+        };
+        // The extension only gives files of the exchange folder: anything else is a bug, not to be moved away.
+        if path.parent() != Some(&*self.exchange)
+            && path
+                .parent()
+                .and_then(|d| std::fs::canonicalize(d).ok())
+                .as_deref()
+                != Some(&*self.exchange)
+        {
+            return Err(err(-32602, "path outside the exchange folder"));
+        }
+        let mut read = || -> Result<Received, Error> {
+            let mut from = File::open(&path)?;
+            let total = from.metadata()?.len();
+            let mut to = Md5Writer::new(std::io::sink());
+            let mut told = Instant::now();
+            let mut buf = vec![0; 1 << 20];
+            loop {
+                let n = std::io::Read::read(&mut from, &mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                to.write_all(&buf[..n])?;
+                if told.elapsed() > Duration::from_millis(500) {
+                    // The caller may be gone: its content is still the user's work, taken all the same.
+                    event(json!({"done": to.written, "total": total}));
+                    told = Instant::now();
+                }
+            }
+            let size = to.written;
+            Ok(Received {
+                path: path.clone(),
+                size,
+                md5: to.finish().1,
+            })
+        };
+        read().map(Some).map_err(fault)
+    }
+
+    /// `c` becomes the content of `n`, and is queued. `base`: version the edit was made on, when it is known.
+    fn take(
+        &self,
+        store: &mut Store,
+        n: &Node,
+        base: Option<&str>,
+        c: &Received,
+    ) -> Result<(), RpcError> {
+        let _files = self.files.lock().unwrap();
+        // The name the recovery of the pending folder knows (`recovery::reconcile_pending`).
+        let dest = self.pending.join(format!(
+            "{}-{}-{}",
+            n.ino,
+            self.number(),
+            std::process::id()
+        ));
+        std::fs::rename(&c.path, &dest).map_err(|e| fault(e.into()))?;
+        let to = dest.to_string_lossy().into_owned();
+        let queued = (|| {
+            match base {
+                Some(b) if !n.is_tmp() && b != content_version(n) => {
+                    store.set_local_content_from(n.ino, c.size, &c.md5, b)?
+                }
+                _ => store.set_local_content(n.ino, c.size, &c.md5)?,
+            }
+            let rev = (!n.is_tmp()).then_some(n.rev.as_str());
+            store.enqueue_upload(n.ino, rev, &to, &c.md5, c.size)
+        })();
+        match queued {
+            Ok(old) => {
+                if let Some(old) = old {
+                    self.discard(store, &old);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&dest); // the system still has the content, and tries again
+                Err(fault(e))
+            }
+        }
+    }
+
+    /// Keeps what this computer alone knows. Absent parameters leave what was there.
+    fn attributes(&self, store: &mut Store, ino: u64, p: &Value) -> Result<(), RpcError> {
+        let Some(n) = store.node_by_ino(ino).map_err(fault)? else {
+            return Ok(());
+        };
+        let mut a = store.replica_attrs(&n).map_err(fault)?;
+        if let Some(t) = p["mtime"].as_f64() {
+            a.mtime = Some(t);
+        }
+        if let Some(u) = p.get("used") {
+            a.last_used = u.as_f64();
+        }
+        if let Some(x) = p.get("extra") {
+            a.extra = x.is_object().then(|| x.to_string());
+        }
+        if a != LocalAttrs::default() {
+            store.replica_set_attrs(&n, &a).map_err(fault)?;
+        }
+        if let Some(x) = p["exec"].as_bool()
+            && !n.is_dir()
+            && x != n.executable
+        {
+            store.set_local_executable(ino, x).map_err(fault)?;
+        }
+        Ok(())
+    }
+
+    fn create(&self, store: &mut Store, shared: &Arc<Shared>, p: &Value, event: Event) -> Answer {
+        let content = self.receive(p, event)?;
+        let done = self.create_with(store, shared, p, content.as_ref());
+        if let Some(c) = &content {
+            let _ = std::fs::remove_file(&c.path); // not taken: nothing new in it
+        }
+        done
+    }
+
+    fn create_with(
+        &self,
+        store: &mut Store,
+        shared: &Arc<Shared>,
+        p: &Value,
+        content: Option<&Received>,
+    ) -> Answer {
+        let name = p["name"].as_str().ok_or_else(|| err(-32602, "name?"))?;
+        let name = &*twake_core::names::nfc(name);
+        let dir = p["dir"].as_bool().unwrap_or(false);
+        if ignored(name) || p["link"].is_string() {
+            return Err(err(code::EXCLUDED, format!("{name}: stays on this Mac")));
+        }
+        let template = p["template"].as_str().unwrap_or("");
+        // Asked again: the answer did not reach the system.
+        if !template.is_empty()
+            && let Some(n) = store.replica_created_for(template).map_err(fault)?
+        {
+            if let Some(c) = content
+                && n.md5.as_deref() != Some(&c.md5)
+            {
+                self.take(store, &n, None, c)?;
+                self.attributes(store, n.ino, p)?;
+                shared.wake_local();
+            }
+            return Ok(json!({"item": answer(store, shared, n.ino)?}));
+        }
+        // Created and thrown away before the system had time to tell: created at the root of the trash.
+        let (folder, trash) = match target(store, &p["parent"])? {
+            Target::Folder(f) => (*f, false),
+            Target::Trash => (
+                store
+                    .node_by_id(ROOT_DIR_ID)
+                    .map_err(fault)?
+                    .ok_or_else(|| no_such("root"))?,
+                true,
+            ),
+        };
+        if !open_folder(store, &folder)? {
+            return Err(err(
+                code::CANNOT_SYNCHRONIZE,
+                format!("{}: read-only folder", folder.name),
+            ));
+        }
+        // An item the system does not know yet has this name.
+        if !trash && let Some(n) = store.lookup_child(&folder.id, name).map_err(fault)? {
+            let same = match (dir, n.is_dir()) {
+                (true, true) => true, // the system merges the two folders
+                (false, false) => content.is_none_or(|c| n.md5.as_deref() == Some(&c.md5)),
+                _ => false,
+            };
+            if same {
+                self.attributes(store, n.ino, p)?;
+                return Ok(json!({"item": answer(store, shared, n.ino)?}));
+            }
+            // Otherwise two items have the same name for a moment: the planner keeps both (conflict copy).
+        }
+        if !dir && content.is_none() {
+            return Ok(json!({"item": null})); // found on disk without its content: nothing to match it with
+        }
+        let ino = if dir {
+            let n = store.create_local_dir(&folder.id, name).map_err(fault)?;
+            n.ino
+        } else {
+            let n = store.create_local_file(&folder.id, name).map_err(fault)?;
+            if let Some(c) = content
+                && let Err(e) = self.take(store, &n, None, c)
+            {
+                let _ = store.local_trash(n.ino, 0.0, false);
+                return Err(e);
+            }
+            n.ino
+        };
+        if !template.is_empty() {
+            store.replica_set_template(ino, template).map_err(fault)?;
+        }
+        self.attributes(store, ino, p)?;
+        if trash {
+            store.local_trash(ino, TRASH_HOLD_S, true).map_err(fault)?;
+        }
+        tracing::info!(ino, dir, "created on this Mac");
+        shared.wake_local();
+        Ok(json!({"item": answer(store, shared, ino)?}))
+    }
+
+    fn modify(&self, store: &mut Store, shared: &Arc<Shared>, p: &Value, event: Event) -> Answer {
+        let content = self.receive(p, event)?;
+        let done = self.modify_with(store, shared, p, content.as_ref());
+        if let Some(c) = &content {
+            let _ = std::fs::remove_file(&c.path);
+        }
+        done
+    }
+
+    fn modify_with(
+        &self,
+        store: &mut Store,
+        shared: &Arc<Shared>,
+        p: &Value,
+        content: Option<&Received>,
+    ) -> Answer {
+        let ino = ino_of(&p["id"])?;
+        let has = |f: &str| {
+            p["fields"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == f))
+        };
+        let read = |store: &Store| -> Result<Node, RpcError> {
+            store
+                .node_by_ino(ino)
+                .map_err(fault)?
+                .ok_or_else(|| no_such(ino))
+        };
+        let n = read(store)?;
+        let name = p["name"].as_str().unwrap_or(&n.name);
+        let name = twake_core::names::nfc(name).into_owned();
+        if has("name") && ignored(&name) {
+            return Err(err(code::EXCLUDED, format!("{name}: stays on this Mac")));
+        }
+        let to = (has("parent") || has("name")).then(|| target(store, &p["parent"]));
+        let to = match to {
+            // Its folder is gone: with a content to save, saved first (below), elsewhere if need be.
+            Some(Err(e)) if content.is_none() => return Err(e),
+            Some(Err(_)) => None,
+            Some(Ok(t)) => Some(t),
+            None => None,
+        };
+        let mut changed = false;
+
+        if let Some(c) = content {
+            if in_trash(store, &n)? && !matches!(p["parent"].as_str(), Some("trash")) {
+                // Deleted elsewhere while it was being edited here: the edit wins.
+                let folder = match target(store, &p["parent"]) {
+                    Ok(Target::Folder(f)) => f.id,
+                    _ => recovery::recovered_dir(store, None).map_err(fault)?,
+                };
+                self.back_from_trash(store, &n, &folder, &name)?;
+            }
+            let n = read(store)?;
+            if n.md5.as_deref() != Some(&c.md5) {
+                self.take(store, &n, p["base"].as_str(), c)?;
+                changed = true;
+            }
+        }
+
+        if let Some(to) = to {
+            let n = read(store)?;
+            let trashed = in_trash(store, &n)?;
+            let locked = fixed(&n) || (!trashed && store.is_read_only(&n).map_err(fault)?);
+            match to {
+                _ if locked => {} // put back by the answer
+                Target::Trash if trashed => {}
+                Target::Trash => {
+                    for path in store.local_trash(ino, TRASH_HOLD_S, true).map_err(fault)? {
+                        self.discard(store, &path);
+                    }
+                    tracing::info!(ino, "to the trash of this Mac");
+                    changed = true;
+                }
+                Target::Folder(f) if !open_folder(store, &f)? => {}
+                Target::Folder(f) if trashed => {
+                    self.back_from_trash(store, &n, &f.id, &name)?;
+                    changed = true;
+                }
+                Target::Folder(f) => {
+                    // A name shown as a substitute keeps the server's name when only moved.
+                    let keep = !has("name") || twake_core::names::local_name(&n.name) == name;
+                    let name = if keep { &n.name } else { &name };
+                    let parent = if has("parent") {
+                        Some(f.id.as_str())
+                    } else {
+                        n.parent_id.as_deref()
+                    };
+                    if let Some(parent) = parent
+                        && (n.parent_id.as_deref() != Some(parent) || n.name != *name)
+                    {
+                        store.local_move(ino, parent, name).map_err(fault)?;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        self.attributes(store, ino, p)?;
+        if changed || has("exec") {
+            shared.wake_local();
+        }
+        Ok(json!({"item": answer(store, shared, ino)?}))
+    }
+
+    /// Out of the trash: the item itself, or out of a folder that stays there.
+    fn back_from_trash(
+        &self,
+        store: &mut Store,
+        n: &Node,
+        parent: &str,
+        name: &str,
+    ) -> Result<(), RpcError> {
+        if !store.local_restore(n.ino, parent, name).map_err(fault)? {
+            store.local_move(n.ino, parent, name).map_err(fault)?;
+        }
+        tracing::info!(ino = n.ino, "taken out of the trash");
+        Ok(())
+    }
+
+    fn delete(&self, store: &mut Store, shared: &Arc<Shared>, p: &Value) -> Answer {
+        let ino = ino_of(&p["id"])?;
+        let Some(n) = store.node_by_ino(ino).map_err(fault)? else {
+            return Ok(json!({}));
+        };
+        if in_trash(store, &n)? {
+            store.replica_erase(ino).map_err(fault)?; // stays in the Twake trash (ADR 003)
+            return Ok(json!({}));
+        }
+        if fixed(&n) || store.is_read_only(&n).map_err(fault)? {
+            return Err(err(
+                code::DELETION_REJECTED,
+                format!("{}: cannot be deleted", n.name),
+            ));
+        }
+        if n.is_dir()
+            && !p["recursive"].as_bool().unwrap_or(false)
+            && !store.children(&n.id).map_err(fault)?.is_empty()
+        {
+            return Err(err(code::NOT_EMPTY, format!("{}: not empty", n.name)));
+        }
+        // Never sent, and not being sent: Twake never hears of it. The engine cannot start to send
+        // it before its content is gone.
+        let sending = shared.inflight.lock().unwrap();
+        let known = !n.is_tmp() || sending.contains(&ino);
+        for path in store.local_trash(ino, TRASH_HOLD_S, known).map_err(fault)? {
+            self.discard(store, &path);
+        }
+        drop(sending);
+        if known {
+            store.replica_erase(ino).map_err(fault)?; // deleted without going through the Mac's trash
+        }
+        tracing::info!(ino, "deleted on this Mac (to the Twake trash)");
+        shared.wake_local();
+        Ok(json!({}))
+    }
+
+    /// Waits for the engine to read a newer version of `n`, `None` if it does not come.
+    fn refreshed(&self, store: &Store, shared: &Shared, n: &Node) -> Result<Node, RpcError> {
+        shared.wake(Wake::Api);
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(100));
+            match store.node_by_ino(n.ino).map_err(fault)? {
+                None => return Err(no_such(n.ino)),
+                Some(now) if now.rev != n.rev || now.md5 != n.md5 => return Ok(now),
+                Some(_) => {}
+            }
+        }
+        Err(err(
+            code::SERVER_UNREACHABLE,
+            "the server has another version, not received yet",
+        ))
+    }
+
+    fn fetch(&self, store: &Store, shared: &Shared, p: &Value, event: Event) -> Answer {
+        let ino = ino_of(&p["id"])?;
+        let mut n = store
+            .node_by_ino(ino)
+            .map_err(fault)?
+            .filter(|n| !n.is_dir())
+            .ok_or_else(|| no_such(ino))?;
+        let to = self
+            .exchange
+            .join(format!("out-{}-{}", std::process::id(), self.number()));
+        let mut attempt = 1;
+        loop {
+            match self.content(store, shared, &n, &to, event) {
+                Ok(()) => {
+                    let place = store
+                        .replica_place(&n)
+                        .map_err(fault)?
+                        .ok_or_else(|| no_such(ino))?;
+                    let item = item::json(store, shared, &n, place).map_err(fault)?;
+                    return Ok(json!({"item": item, "path": to.to_string_lossy()}));
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&to);
+                    // Changed on the server since the last pull, or gone.
+                    if matches!(e, Error::Integrity { .. } | Error::NotFound(_)) && attempt == 1 {
+                        n = self.refreshed(store, shared, &n)?;
+                    } else if attempt < DOWNLOAD_ATTEMPTS
+                        && (e.is_unavailable() || matches!(e, Error::Interrupted(_)))
+                    {
+                        let wait = match e.retry_after() {
+                            Some(s) => Duration::from_secs(s.min(2)),
+                            None => Duration::from_millis(300 * u64::from(attempt)),
+                        };
+                        std::thread::sleep(wait);
+                    } else {
+                        if e.is_network() {
+                            let _ = store.log_activity(
+                                "offline_read",
+                                json!({"path": store.path_of(&n).unwrap_or_default(), "id": n.id,
+                                    "size": n.size, "message": "Fichier non disponible hors ligne"}),
+                            );
+                        }
+                        tracing::warn!(ino, "content not available: {e}");
+                        return Err(
+                            if matches!(&e, Error::Io(io) if io.kind() == std::io::ErrorKind::BrokenPipe)
+                            {
+                                err(code::CANCELLED, "cancelled")
+                            } else {
+                                fault(e)
+                            },
+                        );
+                    }
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    /// Writes the visible content of `n` into `to`.
+    fn content(
+        &self,
+        store: &Store,
+        shared: &Shared,
+        n: &Node,
+        to: &Path,
+        event: Event,
+    ) -> Result<(), Error> {
+        if n.size == 0 && !n.local_content {
+            File::create(to)?;
+            return Ok(());
+        }
+        if let Some(path) = store.local_content_path(n)?
+            && std::fs::copy(&path, to).is_ok()
+        {
+            return Ok(()); // an edit not sent yet (cloned: APFS)
+        }
+        let client = shared
+            .client
+            .as_deref()
+            .ok_or_else(|| Error::Network("no account".into()))?;
+        let transfer = transfers().start_for(Direction::Download, n.size, Some(n.ino));
+        let out = Told {
+            inner: File::create(to)?,
+            event,
+            done: 0,
+            total: n.size,
+            at: Instant::now(),
+        };
+        let out = Counting {
+            inner: out,
+            transfer: &transfer,
+        };
+        let d = client.download(drive_of(&n.feed), &n.id, out)?;
+        match &n.remote.md5 {
+            Some(expected) if *expected != d.md5 => Err(Error::Integrity {
+                expected: expected.clone(),
+                actual: d.md5,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Which of the downloaded `items` to free, to respect the Preferences: as the content cache does on Linux.
+    fn evictable(&self, store: &Store, p: &Value) -> Answer {
+        let s = Settings::load(store).map_err(fault)?;
+        let now = now_s();
+        let mut total: u64 = 0;
+        let mut can: Vec<(f64, u64, u64)> = Vec::new();
+        for i in p["items"].as_array().into_iter().flatten() {
+            let ino = ino_of(&i["id"])?;
+            let Some(n) = store.node_by_ino(ino).map_err(fault)? else {
+                continue;
+            };
+            if n.is_dir() {
+                continue;
+            }
+            let size = i["size"].as_u64().unwrap_or(n.size);
+            // Pinned contents do not count in the limit (`Settings::cache_limit_bytes`).
+            if store.is_pinned(&n).map_err(fault)? {
+                continue;
+            }
+            total += size;
+            if n.is_tmp() || n.local_content {
+                continue; // the only copy
+            }
+            let used = store.replica_attrs(&n).map_err(fault)?.last_used;
+            let used = used.unwrap_or(0.0).max(i["used"].as_f64().unwrap_or(0.0));
+            can.push((used, ino, size));
+        }
+        can.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut free = free_bytes(&self.pending).unwrap_or(u64::MAX);
+        let old = now - s.evict_after_days as f64 * 86400.0;
+        let mut evict = Vec::new();
+        for (used, ino, size) in can {
+            let stale = s.evict_after_days > 0 && used < old;
+            if !(stale || total > s.cache_limit_bytes || free < s.min_free_bytes) {
+                break;
+            }
+            total -= size;
+            free = free.saturating_add(size);
+            evict.push(ino);
+        }
+        Ok(json!({"evict": evict}))
+    }
+
+    /// Tells the caller what the system should look at, until it leaves.
+    fn watch(&self, shared: &Shared, event: Event) -> Answer {
+        let mut told: Option<News> = None;
+        let mut at = Instant::now();
+        loop {
+            let anchor = self.anchor.lock().unwrap();
+            let news = News {
+                anchor: anchor.clone(),
+                online: !shared.net.recently_offline(),
+            };
+            if told.as_ref() != Some(&news) || at.elapsed() > Duration::from_secs(20) {
+                drop(anchor);
+                if !event(json!({"anchor": news.anchor, "online": news.online})) {
+                    return Ok(json!({}));
+                }
+                told = Some(news);
+                at = Instant::now();
+                continue;
+            }
+            let _ = self
+                .news
+                .wait_timeout(anchor, Duration::from_millis(500))
+                .unwrap();
+        }
+    }
+}
+
+/// Tells the caller how far a download is, and stops it when the caller is gone.
+struct Told<'a, 'b> {
+    inner: File,
+    event: &'a mut (dyn FnMut(Value) -> bool + 'b),
+    done: u64,
+    total: u64,
+    at: Instant,
+}
+
+impl Write for Told<'_, '_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.done += n as u64;
+        if self.at.elapsed() > Duration::from_millis(100) {
+            self.at = Instant::now();
+            if !(self.event)(json!({"done": self.done, "total": self.total})) {
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Vfs for MacFs {
+    fn changed(&self, _store: &Store, _gone: &[u64]) {
+        let mut store = self.store.lock().unwrap();
+        match store.replica_refresh() {
+            Ok(a) => {
+                let a = a.to_string();
+                let mut anchor = self.anchor.lock().unwrap();
+                if *anchor != a {
+                    *anchor = a;
+                    self.news.notify_all();
+                }
+            }
+            Err(e) => tracing::error!("changes not told to the system: {e}"),
+        }
+        self.sweep(&store);
+    }
+
+    fn keeps_contents(&self) -> bool {
+        true
+    }
+
+    fn call(
+        &self,
+        store: &mut Store,
+        shared: &Arc<Shared>,
+        method: &str,
+        p: &Value,
+        event: &mut dyn FnMut(Value) -> bool,
+    ) -> Answer {
+        let limit = p["limit"].as_u64().unwrap_or(500).clamp(1, 5000) as usize;
+        match method {
+            "fp.item" => Ok(json!({"item": answer(store, shared, ino_of(&p["id"])?)?})),
+            "fp.children" => {
+                let place = match &p["id"] {
+                    v if v == "trash" => Place::Trash,
+                    v => Place::Folder(ino_of(v)?),
+                };
+                let after = p["after"].as_u64().unwrap_or(0);
+                let rows = store.replica_children(place, after, limit).map_err(fault)?;
+                let next = (rows.len() == limit).then(|| rows.last().map(|n| n.ino));
+                let items = rows
+                    .iter()
+                    .map(|n| item::json(store, shared, n, place))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(fault)?;
+                Ok(json!({"items": items, "next": next.flatten()}))
+            }
+            "fp.anchor" => {
+                Ok(json!({"anchor": store.replica_anchor().map_err(fault)?.to_string()}))
+            }
+            "fp.changes" => {
+                let from: Anchor = p["anchor"]
+                    .as_str()
+                    .unwrap_or("")
+                    .parse()
+                    .map_err(|_| err(code::ANCHOR_EXPIRED, "not an anchor"))?;
+                let c = store
+                    .replica_changes(&from, limit)
+                    .map_err(fault)?
+                    .ok_or_else(|| err(code::ANCHOR_EXPIRED, "anchor too old"))?;
+                let items = c
+                    .updated
+                    .iter()
+                    .map(|(n, place)| item::json(store, shared, n, *place))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(fault)?;
+                Ok(
+                    json!({"items": items, "deleted": c.deleted, "anchor": c.anchor.to_string(),
+                    "more": c.more}),
+                )
+            }
+            "fp.fetch" => self.fetch(store, shared, p, event),
+            "fp.create" => self.create(store, shared, p, event),
+            "fp.modify" => self.modify(store, shared, p, event),
+            "fp.delete" => self.delete(store, shared, p),
+            "fp.evictable" => self.evictable(store, p),
+            "fp.watch" => self.watch(shared, event),
+            _ => Err(err(-32601, format!("method not found: {method}"))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

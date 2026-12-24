@@ -3177,6 +3177,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "twake-vfs-macos"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+ "twake-core",
+ "twake-service",
+]
+
+[[package]]
 name = "twake-vfs-windows"
 version = "0.1.0"
 dependencies = [
