@@ -734,6 +734,29 @@ def dl05(t):
     t.same_tree()
 
 
+@scenario("EDGE-DL-06", "data-loss", "file changed on the server since the last pull, then read on demand: the new version, whole, not EIO (BUG-FUZZ-2)")
+def dl06(t):
+    # Four times: the kernel may still hold the old size when the read ends (a race with the
+    # engine's own invalidation after its pull); the whole content must come anyway.
+    for i in range(4):
+        name = f"f{i}.txt"
+        fid = API.create(t.id, name, "version 1")
+        SVC.kick(); SVC.settle()
+        t.check(xattr(t.p(name), "state") == "online", f"{name}: listed, never downloaded")
+        t.check(os.path.getsize(t.p(name)) == 9, f"{name}: the kernel knows the old size (stat)")
+        new = f"version 2 ({i}), plus longue que la première " * 50  # another size
+        API.put(fid, new)  # the service does not know (--poll 0, no realtime)
+        try:
+            got = rf(t.p(name))
+            t.check(got == new, f"{name}: the server's new version, whole ({len(got)} / {len(new)} characters)")
+        except OSError as e:
+            t.check(False, f"{name}: the server's new version (got {e})")
+        SVC.settle()
+        size = os.path.getsize(t.p(name))
+        t.check(size == len(new.encode()), f"{name}: size of the new version ({size} bytes)")
+    t.same_tree()
+
+
 # ----------------------------------------------------------------------------- types (risk: types)
 @scenario("EDGE-TY-01", "types", "file replaced locally by a folder of the same name")
 def ty01(t):
