@@ -32,6 +32,10 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
+# Reservations (docs/organisation.md § 3): refuse when another stream holds the VM.
+# shellcheck source=bin/lib/reservation.sh
+. bin/lib/reservation.sh
+res_guard windows || exit $?
 WIN=.tdesk-out/packages/windows
 [ -n "$VERSION" ] || VERSION="$(find "$WIN" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' 2>/dev/null | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)"
 [ -f "$WIN/$VERSION/build-info.json" ] || { echo "no Windows build $VERSION: bin/publish windows --run <CI run id>" >&2; exit 1; }
@@ -101,6 +105,8 @@ sys.exit(0 if any(n["path"] == "/Projets/Lancement 2027" and n["pinned"] and n["
 updated() { [ "$(app_version)" = "$UPDATE_TO" ]; }
 
 bin/vm-windows ssh 'echo ok' >/dev/null 2>&1 || { echo "Windows VM unreachable: bin/vm-windows up" >&2; exit 1; }
+# UI steps need tdesk's session on the console and unlocked (a closed RDP connection leaves it disconnected).
+tests/windows/unlock-session.sh || echo "warning: the Windows session is not active, UI steps may fail" >&2
 
 if [ "$PUBLISH" = 1 ]; then
   say "publish windows $VERSION on the test channel"

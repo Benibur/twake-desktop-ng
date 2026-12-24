@@ -1,0 +1,19 @@
+# Host-side runner of the VM dashboard (infra/vm-dashboard/README.md), installed by `bin/vm-dashboard install`
+# into ~/.config/systemd/user/. Runs as ben, no sudo.
+[Unit]
+Description=Twake Desktop NG - VM dashboard runner (status + whitelisted actions)
+After=docker.service
+
+[Service]
+Type=simple
+Environment=TDESK_VMDASH_REPO=@REPO@
+Environment=TDESK_VMDASH_STATE=@STATE@
+Environment=TDESK_STREAM=ben
+WorkingDirectory=@REPO@
+ExecStart=/bin/bash -c '. /etc/profile.d/devtools.sh; exec /usr/bin/python3 -I @REPO@/infra/vm-dashboard/runner.py'
+Restart=always
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=default.target

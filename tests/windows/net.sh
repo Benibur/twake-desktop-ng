@@ -7,6 +7,7 @@
 set -euo pipefail
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
 C=tdesk-vm-windows
+case "${1:-status}" in down|up) "$(dirname "$0")/../../bin/stream" vm check windows || exit $? ;; esac   # docs/organisation.md § 3
 rule=(FORWARD -i docker ! -o docker -m conntrack --ctstate NEW -m comment --comment tdesk-netcut -j DROP)
 est=(FORWARD -i docker ! -o docker -p tcp ! --sport 22 -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment tdesk-netcut-est -j DROP)
 case "${1:-status}" in

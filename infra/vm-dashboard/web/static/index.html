@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VM Twake Desktop</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>VM Twake Desktop</h1>
+    <span id="fresh" class="muted"></span>
+    <span class="spacer"></span>
+    <span id="me" class="muted"></span>
+  </header>
+  <p id="banner" class="banner" hidden></p>
+  <main id="vms" class="vms"></main>
+  <section class="history">
+    <h2>Dernières actions</h2>
+    <ol id="actions" class="actions"></ol>
+  </section>
+  <footer class="muted">
+    Réservations : 2 h sans renouvellement = périmée. « Forcer » agit une fois malgré la réservation d'un chantier, sans la lui prendre ;
+    pour la prendre : « Réserver pour moi ». Règles : docs/organisation.md § 3 et docs/acces-et-outils.md.
+  </footer>
+  <script src="app.js"></script>
+</body>
+</html>

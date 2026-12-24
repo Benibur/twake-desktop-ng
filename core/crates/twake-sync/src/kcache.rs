@@ -41,6 +41,20 @@ impl KernelCache {
         *self.notifier.lock().unwrap() = Some(n);
     }
 
+    /// Drops the kernel's attributes of `ino` (size, times), not its pages: safe from within a
+    /// request on that inode (a read in progress). The kernel asks again (getattr) when a read
+    /// goes past the end it knew (BUG-FUZZ-2: a file grown on the server).
+    pub fn invalidate_attrs(&self, ino: u64) {
+        if self.disabled.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(n) = self.notifier.lock().unwrap().as_ref()
+            && let Err(e) = n.inval_inode(fuser::INodeNo(ino), -1, 0)
+        {
+            tracing::debug!(ino, "inval_inode (attributes): {e}");
+        }
+    }
+
     pub fn set_watermark(&self, seq: i64) {
         self.watermark.store(seq.max(0) as u64, Ordering::Relaxed);
     }

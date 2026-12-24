@@ -632,6 +632,36 @@ def mv09(t):
     t.same_tree()
 
 
+def log_since(mark):
+    """Service log written since `mark` (a byte offset, from log_mark())."""
+    with open(SVC.log, "rb") as f:
+        f.seek(mark)
+        return f.read().decode(errors="replace")
+
+
+def log_mark():
+    return os.path.getsize(SVC.log)
+
+
+@scenario("EDGE-MV-10", "moves", "file moved locally while trashed on the server: restored, then moved in the same cycle (BUG-FUZZ-1)")
+def mv10(t):
+    wf(t.p("f.txt"), "à déplacer"); os.mkdir(t.p("D"))
+    SVC.settle()
+    fid, did = xattr(t.p("f.txt"), "id"), xattr(t.p("D"), "id")
+    SVC.pause()
+    os.rename(t.p("f.txt"), t.p("D", "f.txt"))
+    API.trash(fid)
+    mark = log_mark()
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    info = API.info(fid)
+    t.check(info and not info["trashed"] and info["dir_id"] == did, f"server: restored and moved into D ({info})")
+    t.check(rf(t.p("D", "f.txt")) == "à déplacer", "local: D/f.txt, content kept")
+    parked = [o for o in SVC.ops() if o.get("state") in ("conflict", "failed")]
+    t.check(not parked, f"no move parked as a conflict ({parked})")
+    t.check("412" not in log_since(mark), "the move carries the restored revision (no 412)")
+    t.same_tree()
+
+
 # --------------------------------------------------------------------- data loss (risk: data-loss)
 # Regression test of BUG-EDGE-4 (fixed 2026-12-16: the folder comes back with the server version, in place).
 @scenario("EDGE-DL-01", "data-loss", "folder deleted locally (rm -r) while a file inside is modified on the server")
@@ -701,6 +731,29 @@ def dl05(t):
     SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
     m = API.meta(t.r("x.txt"))
     t.check(m and API.content(m["id"]) == b"v3 finale", "server: the latest local version, out of the trash")
+    t.same_tree()
+
+
+@scenario("EDGE-DL-06", "data-loss", "file changed on the server since the last pull, then read on demand: the new version, whole, not EIO (BUG-FUZZ-2)")
+def dl06(t):
+    # Four times: the kernel may still hold the old size when the read ends (a race with the
+    # engine's own invalidation after its pull); the whole content must come anyway.
+    for i in range(4):
+        name = f"f{i}.txt"
+        fid = API.create(t.id, name, "version 1")
+        SVC.kick(); SVC.settle()
+        t.check(xattr(t.p(name), "state") == "online", f"{name}: listed, never downloaded")
+        t.check(os.path.getsize(t.p(name)) == 9, f"{name}: the kernel knows the old size (stat)")
+        new = f"version 2 ({i}), plus longue que la première " * 50  # another size
+        API.put(fid, new)  # the service does not know (--poll 0, no realtime)
+        try:
+            got = rf(t.p(name))
+            t.check(got == new, f"{name}: the server's new version, whole ({len(got)} / {len(new)} characters)")
+        except OSError as e:
+            t.check(False, f"{name}: the server's new version (got {e})")
+        SVC.settle()
+        size = os.path.getsize(t.p(name))
+        t.check(size == len(new.encode()), f"{name}: size of the new version ({size} bytes)")
     t.same_tree()
 
 

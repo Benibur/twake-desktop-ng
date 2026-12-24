@@ -13,6 +13,7 @@ while [ $# -gt 0 ]; do
   case "$1" in --no-build) build=0 ;; --token) token="$2"; shift ;; *) echo "unknown arg $1" >&2; exit 2 ;; esac
   shift
 done
+"$repo/bin/stream" vm check windows || exit $?   # reservations (docs/organisation.md § 3)
 KEY="$HOME/.config/tdesk/vm_ed25519"
 SCP=(scp -q -i "$KEY" -P 8236 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
 exe="$repo/core/target/x86_64-pc-windows-gnu/release/twake-vfs.exe"

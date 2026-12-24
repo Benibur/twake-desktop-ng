@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Twake Desktop NG — Windows 11 test VM (Windows 11 Enterprise evaluation, 90 days) via dockur/windows,
 # in rootless Docker with KVM (crun keep_original_groups). Data: ~/vm/windows (thin disk, ~25 GB used).
-# Usage: bin/vm-windows up | stop | status | logs | ssh [cmd…] | rdp
+# Usage: bin/vm-windows up | stop | status | logs | ssh [cmd…] | rdp | unlock | session | screenshot <file.png>
+#   unlock      re-attach tdesk's session to the VM console if an RDP connection left it disconnected / locked
+#               (tscon from a SYSTEM task, no password; tests/windows/unlock-session.sh); session: its state only
+#   screenshot  capture the VM screen (QEMU monitor of dockur, read-only)
 # Ports (127.0.0.1 only): RDP 8234, web viewer 8235, SSH 8236. Credentials: user tdesk, password `bin/vm user-password`.
+# Reservations: up, stop, ssh, unlock refuse when another stream holds the VM (see bin/vm, docs/organisation.md § 3).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
 CONF="$HOME/.config/tdesk"; ENV_FILE="$CONF/vm.env"; KEY="$CONF/vm_ed25519"; DATA="$HOME/vm/windows"; OEM="$HOME/vm/windows-oem"
 envval() { sed -n "s/^$1=//p" "$ENV_FILE"; }
+# shellcheck source=bin/lib/reservation.sh
+. bin/lib/reservation.sh
+case "${1:-help}" in up|stop|ssh|unlock) res_guard windows || exit $? ;; esac
 case "${1:-help}" in
   up)
     [ -f "$ENV_FILE" ] || { echo "Run 'bin/vm init' first." >&2; exit 1; }
@@ -29,5 +36,12 @@ case "${1:-help}" in
   logs) docker logs --tail 40 -f tdesk-vm-windows ;;
   ssh) shift; exec ssh -q -i "$KEY" -p 8236 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null tdesk@127.0.0.1 "$@" ;;
   rdp) echo "From Ben's PC: ssh -N -L 3394:127.0.0.1:8234 ben@<server>, then RDP to localhost:3394 (user tdesk)." ;;
-  *) sed -n '2,6p' "$0" ;;
+  unlock) exec tests/windows/unlock-session.sh ;;
+  session) exec tests/windows/unlock-session.sh --status ;;
+  screenshot)
+    out="${2:?file.png}"; tmp="/run/shm/tdesk-shot-$$.png"
+    docker exec tdesk-vm-windows sh -c "printf 'screendump $tmp -f png\n' | timeout 10 nc -U -q 2 /run/shm/monitor.sock >/dev/null; sleep 1" &&
+      docker exec tdesk-vm-windows cat "$tmp" > "$out.tmp" && docker exec tdesk-vm-windows rm -f "$tmp" &&
+      [ -s "$out.tmp" ] && mv -f "$out.tmp" "$out" && echo "$out" || { rm -f "$out.tmp"; echo "screenshot failed" >&2; exit 1; } ;;
+  *) sed -n '2,/^set -e/p' "$0" | grep '^#' ;;
 esac

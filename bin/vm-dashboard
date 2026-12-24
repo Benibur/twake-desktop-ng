@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Twake Desktop NG — « VM Twake Desktop » dashboard: https://vms.tdesk.dev.sonadresse.com (dev-hub, Authelia + TOTP).
+# Two parts (infra/vm-dashboard/README.md): a host-side runner (systemd --user unit tdesk-vmdash-runner, as ben, no
+# sudo: status checks + whitelisted actions through the repo scripts) and a web container (tdesk-vmdash, network
+# dev-hub_trusted, no Docker socket, no SSH key) that reads the status and writes action requests into a spool.
+# Usage: bin/vm-dashboard <command>
+#   install [--repo DIR]   install or update both parts; the runner uses the scripts of DIR (default: this checkout;
+#                          use the main checkout ~/dev/twake-desktop, whose .tdesk-out holds the packages to deploy)
+#   uninstall [--purge]    stop and remove both parts (--purge: also the state: status, logs, audit trail)
+#   restart                restart both parts
+#   status                 state of both parts, age of the status, last actions
+# State: ~/.local/state/tdesk-vmdash/{status,spool,logs} (TDESK_VMDASH_STATE).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
+STATE="${TDESK_VMDASH_STATE:-$HOME/.local/state/tdesk-vmdash}"
+UNIT=tdesk-vmdash-runner.service
+UNIT_DIR="$HOME/.config/systemd/user"
+export TDESK_VMDASH_STATE="$STATE"
+compose() { docker compose -f infra/vm-dashboard/compose.yml "$@"; }
+
+case "${1:-help}" in
+  install)
+    repo="$PWD"; [ "${2:-}" != --repo ] || repo="$(cd "${3:?DIR}" && pwd)"
+    [ -f "$repo/infra/vm-dashboard/runner.py" ] && [ -f "$repo/bin/lib/reservation.sh" ] || { echo "$repo has no VM dashboard (infra/vm-dashboard)" >&2; exit 1; }
+    docker network inspect dev-hub_trusted >/dev/null 2>&1 || { echo "network dev-hub_trusted missing: cd ~/dev/dev-hub && bin/dh reload" >&2; exit 1; }
+    mkdir -p "$STATE"/status/shots "$STATE"/spool "$STATE"/logs; chmod 711 "$STATE"; chmod 700 "$STATE/logs"
+    mkdir -p "$UNIT_DIR"
+    sed -e "s#@REPO@#$repo#g" -e "s#@STATE@#$STATE#g" infra/vm-dashboard/tdesk-vmdash-runner.service.in > "$UNIT_DIR/$UNIT"
+    systemctl --user daemon-reload
+    systemctl --user enable -q "$UNIT"; systemctl --user restart "$UNIT"
+    compose up -d --build --remove-orphans
+    echo "runner: $UNIT (scripts of $repo), web: container tdesk-vmdash; https://vms.tdesk.dev.sonadresse.com"
+    ;;
+  uninstall)
+    systemctl --user disable --now -q "$UNIT" 2>/dev/null || true
+    rm -f "$UNIT_DIR/$UNIT"; systemctl --user daemon-reload
+    compose down --rmi local 2>/dev/null || docker rm -f tdesk-vmdash >/dev/null 2>&1 || true
+    if [ "${2:-}" = --purge ]; then rm -rf "$STATE"; echo "state removed"; fi
+    echo "VM dashboard removed"
+    ;;
+  restart) systemctl --user restart "$UNIT"; docker restart tdesk-vmdash >/dev/null; echo restarted ;;
+  status)
+    echo "runner: $(systemctl --user is-active "$UNIT" 2>/dev/null || true) ($(systemctl --user show -p Environment --value "$UNIT" 2>/dev/null | tr ' ' '\n' | sed -n 's/^TDESK_VMDASH_REPO=//p'))"
+    echo "web:    $(docker inspect -f '{{.State.Status}} since {{.State.StartedAt}}' tdesk-vmdash 2>/dev/null || echo absent)"
+    if [ -f "$STATE/status/status.json" ]; then
+      python3 -I - "$STATE/status/status.json" "$STATE/status/actions.json" <<'PY'
+import json, sys, time
+s = json.load(open(sys.argv[1]))
+print(f"status: {int(time.time() - s['generated_at'])} s old (refresh took {s.get('took_s')} s)")
+for vm, v in s["vms"].items():
+    r = v.get("reservation"); app = v.get("app") or {}
+    print(f"  {vm:8} {v.get('container', {}).get('state', '?'):8} ssh={v.get('ssh')} offline={v.get('offline')} link={v.get('link')} "
+          f"app={app.get('version')} running={app.get('running')} reserved={r['owner'] + (' (stale)' if r['stale'] else '') if r else '-'}")
+try:
+    for a in json.load(open(sys.argv[2]))["actions"][:5]:
+        print(f"  {time.strftime('%F %H:%M', time.localtime(a['requested_at']))} {a['user']} {a['vm']} {a['action']} -> {a['state']} {a['message']}")
+except (OSError, ValueError, KeyError):
+    pass
+PY
+    else echo "status: none yet"; fi
+    ;;
+  *) sed -n '2,/^set -e/p' "$0" | grep '^#' ;;
+esac
