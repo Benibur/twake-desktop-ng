@@ -1,0 +1,162 @@
+// The items of the service (core/crates/twake-vfs-macos/src/item.rs) as macOS wants them, and the other way round.
+import FileProvider
+import Foundation
+import UniformTypeIdentifiers
+
+/// Where an item is: in a folder, or at the top of the trash.
+enum Place: Codable, Equatable {
+    case folder(UInt64)
+    case trash
+
+    static let root = Place.folder(1)
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let id = try? c.decode(UInt64.self) {
+            self = .folder(id)
+        } else if try c.decode(String.self) == "trash" {
+            self = .trash
+        } else {
+            throw DecodingError.dataCorruptedError(in: c, debugDescription: "neither a folder nor the trash")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .folder(let id): try c.encode(id)
+        case .trash: try c.encode("trash")
+        }
+    }
+
+    init(_ identifier: NSFileProviderItemIdentifier) throws {
+        switch identifier {
+        case .rootContainer: self = .root
+        case .trashContainer: self = .trash
+        default:
+            guard let id = UInt64(identifier.rawValue) else { throw Refusal(code: Refusal.noSuchItem, message: "not an item number") }
+            self = .folder(id)
+        }
+    }
+
+    var identifier: NSFileProviderItemIdentifier {
+        switch self {
+        case .root: .rootContainer
+        case .trash: .trashContainer
+        case .folder(let id): NSFileProviderItemIdentifier(String(id))
+        }
+    }
+}
+
+/// What only this Mac knows about an item. The service keeps it and gives it back as it came.
+struct Extra: Codable, Equatable {
+    var tags: Data?
+    var xattrs: [String: Data]?
+    var created: Double?
+    var hidden: Bool?
+    var hideExtension: Bool?
+    var type: UInt32?
+    var creator: UInt32?
+
+    init(_ item: NSFileProviderItem) {
+        tags = item.tagData ?? nil
+        if let x = item.extendedAttributes, !x.isEmpty { xattrs = x }
+        created = (item.creationDate ?? nil)?.timeIntervalSince1970
+        if let flags = item.fileSystemFlags {
+            if flags.contains(.hidden) { hidden = true }
+            if flags.contains(.pathExtensionHidden) { hideExtension = true }
+        }
+        if let t = item.typeAndCreator, t.type != 0 || t.creator != 0 { (type, creator) = (t.type, t.creator) }
+    }
+}
+
+struct FileItem: Decodable, Equatable {
+    let id: UInt64
+    let parent: Place
+    let name: String
+    let dir: Bool
+    let size: Int64
+    let mtime: Double
+    let exec: Bool
+    let content: String
+    let meta: String
+    let uploaded: Bool
+    let uploading: Bool
+    let readOnly: Bool
+    let fixed: Bool
+    let pinned: Bool
+    let used: Double?
+    let extra: Extra?
+
+    enum CodingKeys: String, CodingKey {
+        case id, parent, name, dir, size, mtime, exec, content, meta, uploaded, uploading, fixed, pinned, used, extra
+        case readOnly = "read_only"
+    }
+}
+
+final class Item: NSObject, NSFileProviderItem {
+    let file: FileItem
+
+    init(_ file: FileItem) { self.file = file }
+
+    private var place: Place { .folder(file.id) }
+    var itemIdentifier: NSFileProviderItemIdentifier { place.identifier }
+    var parentItemIdentifier: NSFileProviderItemIdentifier { place == .root ? .rootContainer : file.parent.identifier }
+    var filename: String { file.name.isEmpty ? "Twake Drive" : file.name }
+    var itemVersion: NSFileProviderItemVersion {
+        NSFileProviderItemVersion(contentVersion: Data(file.content.utf8), metadataVersion: Data(file.meta.utf8))
+    }
+
+    var contentType: UTType {
+        let ext = (file.name as NSString).pathExtension
+        if file.dir {
+            // Some documents are folders (`.pages`, `.key`…); any other dot in the name of a folder means nothing.
+            guard !ext.isEmpty, let t = UTType(filenameExtension: ext, conformingTo: .directory), t.conforms(to: .package) else { return .folder }
+            return t
+        }
+        return ext.isEmpty ? .data : UTType(filenameExtension: ext, conformingTo: .data) ?? .data
+    }
+
+    var capabilities: NSFileProviderItemCapabilities {
+        var c: NSFileProviderItemCapabilities = .allowsReading
+        if !file.readOnly { c.insert(file.dir ? .allowsAddingSubItems : .allowsWriting) }
+        if !file.readOnly && !file.fixed { c.formUnion([.allowsRenaming, .allowsReparenting, .allowsTrashing, .allowsDeleting]) }
+        return c
+    }
+
+    var fileSystemFlags: NSFileProviderFileSystemFlags {
+        var f: NSFileProviderFileSystemFlags = .userReadable
+        if !file.readOnly { f.insert(.userWritable) }
+        if file.dir || file.exec { f.insert(.userExecutable) }
+        if file.extra?.hidden == true { f.insert(.hidden) }
+        if file.extra?.hideExtension == true { f.insert(.pathExtensionHidden) }
+        return f
+    }
+
+    var documentSize: NSNumber? { file.dir ? nil : NSNumber(value: file.size) }
+    var contentModificationDate: Date? { Date(timeIntervalSince1970: file.mtime) }
+    var creationDate: Date? { Date(timeIntervalSince1970: file.extra?.created ?? file.mtime) }
+    var lastUsedDate: Date? { file.used.map(Date.init(timeIntervalSince1970:)) }
+    var tagData: Data? { file.extra?.tags }
+    var extendedAttributes: [String: Data] { file.extra?.xattrs ?? [:] }
+    var typeAndCreator: NSFileProviderTypeAndCreator {
+        NSFileProviderTypeAndCreator(type: file.extra?.type ?? 0, creator: file.extra?.creator ?? 0)
+    }
+
+    /// False while the service has not sent the content: macOS then never frees it.
+    var isUploaded: Bool { file.uploaded }
+    var isUploading: Bool { file.uploading }
+    var contentPolicy: NSFileProviderContentPolicy {
+        file.pinned ? .downloadEagerlyAndKeepDownloaded : place == .root ? .downloadLazily : .inherited
+    }
+}
+
+/// The trash itself. The service only knows what it holds.
+final class TrashItem: NSObject, NSFileProviderItem {
+    var itemIdentifier: NSFileProviderItemIdentifier { .trashContainer }
+    var parentItemIdentifier: NSFileProviderItemIdentifier { .trashContainer }
+    var filename: String { "Corbeille" }
+    var contentType: UTType { .folder }
+    var capabilities: NSFileProviderItemCapabilities { [.allowsReading, .allowsAddingSubItems] }
+    var itemVersion: NSFileProviderItemVersion { NSFileProviderItemVersion(contentVersion: Data("dir".utf8), metadataVersion: Data("1".utf8)) }
+}
