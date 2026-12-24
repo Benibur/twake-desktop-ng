@@ -204,6 +204,16 @@ pub fn set_readonly(path: &Path, on: bool) -> Result<bool> {
     Ok(true)
 }
 
+/// Free bytes for the user on the volume holding `path` (None when unknown).
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    let w = wide_path(path);
+    let mut free = 0u64;
+    // SAFETY: valid NUL-terminated path and output pointer.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free as *mut u64), None, None) }
+        .ok()?;
+    Some(free)
+}
+
 /// Deletes a file, read-only or not (the files of a read-only drive carry the attribute).
 pub fn remove_file(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {

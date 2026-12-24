@@ -201,7 +201,10 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
         o.insert("failed_ops".into(), json!(store.failed_ops().unwrap_or(0)));
         // Changes refused by a shared drive (read-only?), kept and tried again: one alert per
         // drive (`drives.refused`, « Envoyer maintenant / Annuler », P35).
-        o.insert("refused_ops".into(), json!(store.refused_ops().unwrap_or(0)));
+        o.insert(
+            "refused_ops".into(),
+            json!(store.refused_ops().unwrap_or(0)),
+        );
         o.insert(
             "drives_refused".into(),
             json!(store.refused_by_drive().unwrap_or_default()),
@@ -217,6 +220,10 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
             "cache_limit_bytes".into(),
             json!(store.cache_limit().unwrap_or(0)),
         );
+        // The content cache = the hydrated files (cache.rs).
+        let (cache_bytes, cache_files) = shared.hydrated.totals();
+        o.insert("cache_bytes".into(), json!(cache_bytes));
+        o.insert("cache_files".into(), json!(cache_files));
         let db_bytes = [
             shared.db_path.clone(),
             shared.db_path.with_extension("db-wal"),
@@ -559,7 +566,7 @@ fn cache_list(
         };
         v.push(
             json!({"id": n.id, "path": format!("/{}", it.rel), "size": n.size,
-            "last_open_at": null, "pinned": a & cf::ATTR_PINNED != 0}),
+            "last_open_at": shared.hydrated.last_use(it.ino), "pinned": a & cf::ATTR_PINNED != 0}),
         );
     }
     v.sort_by_key(|e| std::cmp::Reverse(e["size"].as_u64().unwrap_or(0)));
@@ -967,18 +974,17 @@ fn dispatch(
             shared.wake(Wake::Api);
             json!({"started": true})
         }
-        "settings.get" => json!({"cache_limit_bytes": store.cache_limit()?}),
+        "settings.get" => json!(twake_core::settings::Settings::load(store)?),
         "settings.set" => {
-            if let Some(v) = params.get("cache_limit_bytes") {
-                let limit = v
-                    .as_u64()
-                    .ok_or_else(|| err(-32602, "cache_limit_bytes: integer expected"))?;
-                store.set_setting("cache_limit_bytes", &limit.to_string())?;
-                // Windows manages the space of unpinned files itself (Storage Sense).
-                json!({"cache_limit_bytes": limit, "evicted_files": 0, "evicted_bytes": 0})
-            } else {
-                return Err(err(-32602, "known settings: cache_limit_bytes"));
-            }
+            let s = twake_core::settings::Settings::update(store, params)
+                .map_err(|e| err(-32602, e.to_string()))?;
+            s.apply_limits();
+            // The engine evicts (it owns the placeholders) right after this answer.
+            shared.request_eviction();
+            let mut v = json!(s);
+            v["evicted_files"] = json!(0);
+            v["evicted_bytes"] = json!(0);
+            v
         }
         "" => return Err(err(-32600, "invalid request: no method")),
         other => return Err(err(-32601, format!("method not found: {other}"))),

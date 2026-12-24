@@ -35,6 +35,8 @@ pub struct Provider {
     pub store: Mutex<Store>,
     /// Unix time of the last network failure (0: online).
     pub offline_since: Arc<AtomicI64>,
+    /// Hydrated files and their last use (cache eviction, `cache.rs`).
+    pub hydrated: Arc<super::cache::Hydrated>,
     cancelled: Mutex<HashSet<i64>>,
 }
 
@@ -53,12 +55,14 @@ impl Provider {
         client: Option<Arc<Client>>,
         store: Store,
         offline_since: Arc<AtomicI64>,
+        hydrated: Arc<super::cache::Hydrated>,
     ) {
         let _ = PROVIDER.set(Provider {
             root,
             client,
             store: Mutex::new(store),
             offline_since,
+            hydrated,
             cancelled: Mutex::new(HashSet::new()),
         });
     }
@@ -87,6 +91,10 @@ pub fn connect(root: &std::path::Path) -> anyhow::Result<CF_CONNECTION_KEY> {
         CF_CALLBACK_REGISTRATION {
             Type: CF_CALLBACK_TYPE_NOTIFY_RENAME,
             Callback: Some(on_notify_rename),
+        },
+        CF_CALLBACK_REGISTRATION {
+            Type: CF_CALLBACK_TYPE_NOTIFY_FILE_CLOSE_COMPLETION,
+            Callback: Some(on_close_completion),
         },
         CF_CALLBACK_REGISTRATION {
             Type: CF_CALLBACK_TYPE_NONE,
@@ -246,12 +254,17 @@ unsafe extern "system" fn on_fetch_data(
     };
     let started = std::time::Instant::now();
     match fetch(p, &t, ident, info.FileSize) {
-        Ok(bytes) => tracing::info!(
-            path,
-            bytes,
-            ms = started.elapsed().as_millis() as u64,
-            "hydrated (FETCH_DATA)"
-        ),
+        Ok(bytes) => {
+            if let Some(ino) = cf::parse_identity(ident) {
+                p.hydrated.touch(ino, bytes, now());
+            }
+            tracing::info!(
+                path,
+                bytes,
+                ms = started.elapsed().as_millis() as u64,
+                "hydrated (FETCH_DATA)"
+            )
+        }
         Err((status, msg)) => {
             tracing::warn!(path, "hydration failed: {msg}");
             t.fail(off, len, status);
@@ -497,5 +510,18 @@ unsafe extern "system" fn on_notify_rename(
             );
         }
         None => ack(info, CF_OPERATION_TYPE_ACK_RENAME, NTSTATUS(0)),
+    }
+}
+
+/// A placeholder opened for reading or writing was closed: its last use, for the eviction of
+/// the least recently used contents (the "last opened" of the Linux cache).
+unsafe extern "system" fn on_close_completion(
+    info: *const CF_CALLBACK_INFO,
+    _params: *const CF_CALLBACK_PARAMETERS,
+) {
+    // SAFETY: valid for the duration of the callback.
+    let info = unsafe { &*info };
+    if let (Some(p), Some(ino)) = (PROVIDER.get(), identity_ino(info)) {
+        p.hydrated.used(ino, now());
     }
 }

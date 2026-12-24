@@ -161,6 +161,10 @@ pub struct Shared {
     /// `ops.revert` done by the RPC server: (items whose local version is dropped, to place again
     /// as the server's; rows removed by the revert).
     reverted: Mutex<(Vec<u64>, Vec<u64>)>,
+    /// Hydrated files and their last use (content cache, `cache.rs`).
+    pub hydrated: Arc<super::cache::Hydrated>,
+    /// Run the eviction pass at the next cycle (settings changed).
+    evict_now: AtomicBool,
 }
 
 impl Shared {
@@ -169,8 +173,11 @@ impl Shared {
         db_path: PathBuf,
         local_path: PathBuf,
         offline_since: Arc<AtomicI64>,
+        hydrated: Arc<super::cache::Hydrated>,
     ) -> Self {
         Self {
+            hydrated,
+            evict_now: AtomicBool::new(false),
             root,
             db_path,
             local_path,
@@ -236,6 +243,12 @@ impl Shared {
         r.0.extend_from_slice(reset);
         r.1.extend_from_slice(gone);
         drop(r);
+        self.wake(Wake::Api);
+    }
+
+    /// The engine runs its cache eviction pass at once (settings changed).
+    pub fn request_eviction(&self) {
+        self.evict_now.store(true, Ordering::Relaxed);
         self.wake(Wake::Api);
     }
 
@@ -418,6 +431,8 @@ pub struct Engine {
     refused_paths: HashSet<String>,
     /// Rights of the sharings as last applied on disk (read-only attribute).
     rights: Vec<(String, bool)>,
+    /// Last eviction pass of the content cache.
+    last_evict: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -602,6 +617,9 @@ impl Engine {
         custom_states: bool,
         shared: Arc<Shared>,
     ) -> Self {
+        if let Ok(rows) = local.load_hydrated() {
+            shared.hydrated.load(rows);
+        }
         let applied_seq = local
             .meta_get("applied_seq")
             .ok()
@@ -630,6 +648,7 @@ impl Engine {
                 .unwrap_or_default(),
             refused_paths: HashSet::new(),
             rights: Vec::new(),
+            last_evict: None,
             root,
             client,
             store,
@@ -940,6 +959,7 @@ impl Engine {
         {
             if !is_dir {
                 cx.seen.insert(it.ino);
+                self.note_hydration(it.ino, attrs, e.size);
                 self.pin_checks(attrs, &abs, true, cx);
                 return Ok(());
             }
@@ -1020,6 +1040,7 @@ impl Engine {
                         if !ph.in_sync {
                             cx.modified.push((ino, abs.clone(), rel.clone()));
                         }
+                        self.note_hydration(ino, attrs, e.size);
                         self.pin_checks(attrs, &abs, ph.in_sync, cx);
                     }
                     return Ok(());
@@ -1148,6 +1169,104 @@ impl Engine {
             );
         }
         Ok(())
+    }
+
+    /// Hydrated or not, as a scan found it (content cache, `cache.rs`).
+    fn note_hydration(&self, ino: u64, attrs: u32, size: i64) {
+        if attrs & (cf::ATTR_RECALL_ON_DATA_ACCESS | cf::ATTR_OFFLINE) != 0 {
+            self.shared.hydrated.remove(ino);
+        } else {
+            self.shared.hydrated.seen(ino, size.max(0) as u64, now());
+        }
+    }
+
+    /// Automatic eviction of the content cache (see `cache.rs`): least recently used first,
+    /// while over `cache_limit_bytes` or under `min_free_bytes`, and what was not used for
+    /// `evict_after_days`. Returns (files, bytes) evicted.
+    pub fn evict_cache(&mut self) -> Result<(u64, u64)> {
+        let s = twake_core::settings::Settings::load(&self.store)?;
+        let (mut total, _) = self.shared.hydrated.totals();
+        let mut free = if s.min_free_bytes > 0 {
+            cf::free_bytes(&self.root)
+        } else {
+            None
+        };
+        let cutoff = (s.evict_after_days > 0).then(|| now() - (s.evict_after_days * 86_400) as i64);
+        let over = |total: u64, free: Option<u64>| {
+            (s.cache_limit_bytes > 0 && total > s.cache_limit_bytes)
+                || free.is_some_and(|f| f < s.min_free_bytes)
+        };
+        if !over(total, free) && cutoff.is_none() {
+            return Ok((0, 0));
+        }
+        let (locked, _) = self.shared.edit_locks.locked();
+        let (mut files, mut bytes) = (0u64, 0u64);
+        for (ino, u) in self.shared.hydrated.by_age() {
+            let old = cutoff.is_some_and(|c| u.at < c);
+            if !over(total, free) && !old {
+                if cutoff.is_none() {
+                    break;
+                }
+                continue;
+            }
+            let Some(it) = self.local.get(ino)?.filter(|i| !i.is_dir) else {
+                self.shared.hydrated.remove(ino);
+                total = total.saturating_sub(u.size);
+                continue;
+            };
+            let Some(node) = self.store.node_by_ino(ino)? else {
+                continue;
+            };
+            // A local change not sent, a document of the office editor: kept.
+            if it.dirty
+                || locked.contains(&node.id)
+                || self.store.keep_fresh_until(&node.id)?.is_some()
+                || self.store.is_pinned(&node)?
+            {
+                continue;
+            }
+            let abs = self.abs(&it.rel);
+            let Ok(md) = std::fs::symlink_metadata(&abs) else {
+                continue;
+            };
+            let a = md.file_attributes();
+            if a & (cf::ATTR_RECALL_ON_DATA_ACCESS | cf::ATTR_OFFLINE) != 0 {
+                // Dehydrated meanwhile (Explorer, Storage Sense).
+                self.shared.hydrated.remove(ino);
+                total = total.saturating_sub(u.size);
+                continue;
+            }
+            if a & cf::ATTR_PINNED != 0 {
+                continue;
+            }
+            match cf::placeholder_info(&abs) {
+                Ok(Some(ph)) if ph.in_sync && ph.ino == Some(ino) => {}
+                _ => continue,
+            }
+            match cf::dehydrate(&abs) {
+                Ok(()) => {
+                    self.shared.hydrated.remove(ino);
+                    self.record_stamp(ino, &abs)?;
+                    total = total.saturating_sub(u.size);
+                    free = free.map(|f| f + u.size);
+                    files += 1;
+                    bytes += u.size;
+                    tracing::debug!(path = it.rel, size = u.size, "cache: evicted");
+                }
+                // Open (exclusive handle refused): the next pass.
+                Err(e) => tracing::debug!(path = it.rel, "cache: not evicted now: {e:#}"),
+            }
+        }
+        if files > 0 {
+            tracing::info!(
+                files,
+                bytes,
+                limit = s.cache_limit_bytes,
+                left = total,
+                "cache: evicted least recently used contents"
+            );
+        }
+        Ok((files, bytes))
     }
 
     /// "Always keep on this device" / "Free up space" set by Explorer, not carried out yet.
@@ -2344,6 +2463,9 @@ impl Engine {
         let hydrated = attrs & (cf::ATTR_RECALL_ON_DATA_ACCESS | cf::ATTR_OFFLINE) == 0;
         match cf::update(&abs, node, hydrated) {
             Ok(()) => {
+                if hydrated {
+                    self.shared.hydrated.remove(node.ino);
+                }
                 self.local
                     .set_synced(node.ino, node.md5.as_deref(), &node.rev)?;
                 self.record_stamp(node.ino, &abs)?;
@@ -2573,6 +2695,8 @@ impl Engine {
         };
         let (mut pulled, mut pushed) = (0, 0);
         self.drive_retry = None;
+        // Bandwidth limits (settings), as in twake-sync.
+        twake_core::settings::Settings::load(&self.store)?.apply_limits();
         // Sharings: at startup, every minute, back online, and on a realtime event.
         let refresh = std::mem::take(&mut self.sharings_changed)
             || self.last_shares.is_none_or(|t| t.elapsed() >= SHARES_EVERY);
@@ -2951,6 +3075,23 @@ impl Engine {
             };
             if let Err(e) = self.finalize() {
                 tracing::error!("finalize: {e:#}");
+            }
+            // Content cache: automatic eviction, at most every minute; the map of hydrated files
+            // saved when it changed.
+            if self.shared.evict_now.swap(false, Ordering::Relaxed)
+                || self
+                    .last_evict
+                    .is_none_or(|t| t.elapsed() >= super::cache::EVICT_EVERY)
+            {
+                self.last_evict = Some(Instant::now());
+                if let Err(e) = self.evict_cache() {
+                    tracing::error!("cache eviction: {e:#}");
+                }
+                if let Some(rows) = self.shared.hydrated.take_changes()
+                    && let Err(e) = self.local.save_hydrated(&rows)
+                {
+                    tracing::error!("saving the hydrated files: {e:#}");
+                }
             }
             let mut pending = self.store.pending_ops().unwrap_or(0);
             // Drives that cannot be read: named in the status; the changes waiting for them do
