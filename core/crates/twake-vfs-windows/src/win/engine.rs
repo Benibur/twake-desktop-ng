@@ -684,7 +684,12 @@ impl Engine {
                 .and_then(|v| serde_json::from_str(&v).ok())
                 .unwrap_or_default(),
             refused_paths: HashSet::new(),
-            rights: Vec::new(),
+            rights: local
+                .meta_get("rights")
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or_default(),
             last_evict: None,
             root,
             client,
@@ -1657,7 +1662,15 @@ impl Engine {
             *retry = true;
             return Ok(false);
         }
-        if self.store.is_read_only(&node)? {
+        // A new change in a read-only place: kept in « Récupérés », the file back to the server
+        // version. One already queued before the drive turned read-only stays queued (refused,
+        // kept, « Envoyer maintenant / Annuler », P35, EDGE-SD-08), like on Linux.
+        if self.store.is_read_only(&node)? && self.store.pending_upload(ino)?.is_none() {
+            // Already recovered by twake-core (planner, « Annuler »), its disk copy waiting to
+            // be put back to the server version by the next application: not twice.
+            if self.shared.reverted.lock().unwrap().0.contains(&ino) {
+                return Ok(false);
+            }
             return self.recover_modified(&node, &item, abs, retry);
         }
         let (work, md5, size) = match self.snapshot(abs) {
@@ -1966,15 +1979,21 @@ impl Engine {
         if now == self.rights {
             return Ok(());
         }
-        let first = self.rights.is_empty();
+        // Changed since last time (kept in vfs.db: rights changed while the service was stopped
+        // count too), or new and read-only.
         let changed: Vec<String> = now
             .iter()
-            .filter(|(sid, ro)| {
-                (first && *ro) || self.rights.iter().any(|(s, r)| s == sid && r != ro)
-            })
+            .filter(
+                |(sid, ro)| match self.rights.iter().find(|(s, _)| s == sid) {
+                    Some((_, r)) => r != ro,
+                    None => *ro,
+                },
+            )
             .map(|(sid, _)| sid.clone())
             .collect();
         self.rights = now;
+        self.local
+            .meta_set("rights", &serde_json::to_string(&self.rights)?)?;
         if changed.is_empty() {
             return Ok(());
         }
@@ -2910,9 +2929,31 @@ impl Engine {
             // server name wins, restore…), as in twake-sync.
             // (Network reachable here: the public name is looked up once, then kept.)
             let who = self.who(&client);
+            // Edits held in a read-only place (refused, P35): the planner may recover them into
+            // « Récupérés » (changed on the server too); the file then goes back to the server
+            // version on disk, like after « Annuler » (not recovered a second time).
+            let mut held = Vec::new();
+            for op in self.store.ops(false)? {
+                if op.kind == "upload"
+                    && matches!(op.state.as_str(), "pending" | "refused" | "conflict")
+                    && let Some(n) = self.store.node_by_ino(op.ino)?
+                    && self.store.is_read_only(&n)?
+                {
+                    held.push(op.ino);
+                }
+            }
             let (plan, obsolete) = self.store.plan(&who)?;
             if plan.changed() {
                 tracing::info!(?plan, "planner");
+            }
+            let mut reset = Vec::new();
+            for ino in held {
+                if self.store.pending_upload(ino)?.is_none() {
+                    reset.push(ino);
+                }
+            }
+            if !reset.is_empty() {
+                self.shared.note_reverted(&reset, &[]);
             }
             for p in obsolete {
                 if !self.store.path_referenced(&p)? {
@@ -3129,9 +3170,19 @@ impl Engine {
     }
 
     fn write_status(&self, state: &str, extra: serde_json::Value) {
+        // Same fields as `twake-sync`'s status.json (the app reads either), plus the Windows ones.
+        let (cache_bytes, cache_files) = self.shared.hydrated.totals();
         let mut v = serde_json::json!({
             "state": state,
             "pending_ops": self.store.pending_ops().unwrap_or(0),
+            "failed_ops": self.store.failed_ops().unwrap_or(0),
+            "refused_ops": self.store.refused_ops().unwrap_or(0),
+            "drives_refused": self.store.refused_by_drive().unwrap_or_default(),
+            "conflicts": self.store.conflicts(true).map(|c| c.len()).unwrap_or(0),
+            "cache_bytes": cache_bytes,
+            "cache_files": cache_files,
+            "cache_limit_bytes": self.store.cache_limit().unwrap_or(0),
+            "paused": self.shared.paused.load(Ordering::Relaxed),
             "dirty_items": self.local.dirty().map(|d| d.len()).unwrap_or(0),
             "parked_ops": self.store.ops(false).map(|o| o.iter().filter(|o| o.state != "pending").count()).unwrap_or(0),
             "at": SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),

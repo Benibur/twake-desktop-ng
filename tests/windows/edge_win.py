@@ -720,6 +720,17 @@ def sd13w(t):
         "owner: the edit reached the drive's file (through the folder sharing)")
 
 
+def write_refused(path):
+    """Windows version of edge.write_refused: Cloud Files cannot refuse a creation; a new file in a read-only place
+    is moved by the service into « Récupérés/<drive> » (README « Limites connues »): « refused » = gone from there."""
+    try:
+        wf(path, "x")
+    except PermissionError:
+        return True
+    SVC.kick()
+    return bool(E.wait_for(lambda: not E.os.path.exists(path), 15))
+
+
 def nm04w(t):
     """EDGE-NM-04 on Windows: the same kinds of names, among those Windows allows (no ? " or tab, no space or dot
     at the end: names of the server that Windows refuses are core-names' business, ADR 020)."""
@@ -808,7 +819,7 @@ def setup(build=True):
     E.os = make_os(os)
     E.open = make_open(builtins.open)
     E.subprocess = make_subprocess(subprocess)
-    E.xattr, E.wf, E.rf, E.net, E.proxied = xattr, wf, rf, net, proxied
+    E.xattr, E.wf, E.rf, E.net, E.proxied, E.write_refused = xattr, wf, rf, net, proxied, write_refused
     E.DEFAULT_ROUTE = ""
     SVC = E.SVC = WinService()
     SVC.token = E.TOK
@@ -848,7 +859,13 @@ def save_log(sid, since):
     """The service's log lines since the scenario started, in $OUT/edge-win-<id>.log (diagnosis of a failure)."""
     try:
         start = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since - 2))
-        lines = [x for x in builtins.open(SVC.log).read().splitlines() if x[:19] >= start]
+        lines = []
+        for k in range(1, SVC.n + 1):  # every start of the service during the scenario
+            try:
+                text = VM.s.run(f"Get-Content -Raw -Encoding UTF8 {psq(VM.data + chr(92) + f'twake-vfs-{k}.log')}")
+            except RuntimeError:
+                continue
+            lines += [x for x in text.splitlines() if x[:19] >= start]
         with builtins.open(f"{OUT}/edge-win-{sid}.log", "w") as f:
             f.write("\n".join(lines) + "\n")
         print(f"  service log: {OUT}/edge-win-{sid}.log ({len(lines)} lines)")
@@ -897,7 +914,7 @@ def main():
             ok = all(c for c, _ in t.checks) and t.checks
             verdict = ("XPASS" if ok else "XFAIL") if s["xfail"] else ("PASS" if ok else "FAIL")
             dt = time.time() - t0
-            if not ok:
+            if not ok or os.environ.get("EDGE_VERBOSE"):
                 save_log(s["id"], t0)
             print(f"{verdict:5} {s['id']} {s['title']} ({dt:.1f} s)" + (f"  [{s['xfail']}]" if s["xfail"] else ""), flush=True)
             results.append({"id": s["id"], "risk": s["risk"], "title": s["title"], "verdict": verdict,
