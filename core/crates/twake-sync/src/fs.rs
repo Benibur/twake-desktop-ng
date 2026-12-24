@@ -424,6 +424,20 @@ impl TwakeFs {
         let t0 = std::time::Instant::now();
         let entry = match self.cache.download(client, node) {
             Ok(e) => e,
+            Err(Error::Integrity { expected, actual }) => {
+                // Changed on the server since the last pull (BUG-FUZZ-2): the reader gets the new
+                // version once a pull has brought its metadata (size, md5), not an I/O error.
+                tracing::info!(id = %node.id, name = %node.name, %expected, %actual,
+                    "changed on the server since the last pull: pulling, then downloading again");
+                match self.refreshed(node) {
+                    Some(fresh) => self.cache.download(client, &fresh).inspect_err(|e| {
+                        if e.is_network() {
+                            self.shared.net.set_offline();
+                        }
+                    })?,
+                    None => return Err(Error::Integrity { expected, actual }),
+                }
+            }
             Err(e) => {
                 if e.is_network() {
                     self.shared.net.set_offline();
@@ -445,6 +459,21 @@ impl TwakeFs {
             self.cache.evict(&store, limit)?;
         }
         Ok(f)
+    }
+
+    /// Wakes the engine up (pull) and waits, 10 s at most, for the server metadata of `node` to
+    /// change; returns the refreshed node (a file whose content is to be downloaded), or None.
+    fn refreshed(&self, node: &Node) -> Option<Node> {
+        self.shared.wake(crate::engine::Wake::Api);
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(100));
+            let n = self.store.lock().unwrap().node_by_ino(node.ino).ok().flatten()?;
+            if n.rev != node.rev || n.remote.md5 != node.remote.md5 {
+                return (!n.is_dir() && !n.local_content && n.size > 0).then_some(n);
+            }
+        }
+        None
     }
 
     /// Content already on the device: pending local edit, or valid cached server content.
