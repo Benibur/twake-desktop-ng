@@ -5,7 +5,7 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 ## Chantiers en cours
 
 - `points/apps-hors-ligne.md` — applications Twake hors ligne (spécification `specs/applications-hors-ligne.md`) : étape 1 (inventaire) faite, 9 questions ouvertes (Q1-Q9).
-- `points/index-plein-texte.md` — index local plein texte (`specs/index-plein-texte.md`) ; ouvert le 2026-12-23 ; questions ouvertes : Q9, Q10.
+- `points/index-plein-texte.md` — index local plein texte (`specs/index-plein-texte.md`) ; ouvert le 2026-12-23 ; aucune question ouverte.
 
 ## Historique
 

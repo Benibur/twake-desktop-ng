@@ -63,7 +63,7 @@ L'index local **complète** la recherche du serveur, il ne la remplace pas.
 | P3 | Taille de l'index ≤ environ 30 % du texte extrait ; plafond configurable ; aucun contenu brut copié. |
 | S1 | L'index ne quitte **jamais** le poste ; dossier de données de l'utilisateur en mode 700. |
 | S2 | L'extraction lit des fichiers non sûrs : processus séparé, limites de mémoire et de temps, aucun accès réseau ; un fichier qui fait planter l'extracteur est mis de côté. |
-| S3 | Fichiers chiffrés côté client : indexés seulement si le coffre est déverrouillé, et leur index est lui-même chiffré (ou exclu ; Q4). |
+| S3 | Fichiers chiffrés côté client (coffre) : indexés seulement si l'utilisateur l'active (option désactivée par défaut, avertissement : index en clair sur l'ordinateur), et seulement coffre déverrouillé ; pas d'index chiffré (ADR 033, 2026-12-24). |
 | S4 | Déconnexion du compte : index supprimé avec les données locales (ou archivé avec elles, décision 3.3). |
 
 ## 5. Architecture proposée
