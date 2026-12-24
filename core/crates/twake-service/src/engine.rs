@@ -251,8 +251,9 @@ impl Engine {
         let settings = twake_core::settings::Settings::load(store)?;
         settings.apply_limits();
         let who = self.who(store);
+        let cached = !self.shared.vfs.keeps_contents();
         let ctx = ops::Ctx {
-            cache: Some(&self.shared.cache),
+            cache: cached.then_some(&*self.shared.cache),
             parallel: self.parallel,
             inflight: Some(self.shared.inflight.clone()),
             who: who.clone(),
@@ -381,10 +382,12 @@ impl Engine {
                 serde_json::json!({"reason": "metered"}),
             )?;
         }
-        if !metered {
+        if cached && !metered {
             st.fetched = self.hydrate(store)?;
         }
-        self.shared.cache.evict_policy(store, &settings)?;
+        if cached {
+            self.shared.cache.evict_policy(store, &settings)?;
+        }
         Ok(st)
     }
 

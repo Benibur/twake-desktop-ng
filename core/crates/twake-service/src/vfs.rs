@@ -1,7 +1,10 @@
 //! What the engine and the local API ask of the virtual file system in front of them.
 
 use crate::engine::Shared;
+use crate::rpc::{RpcError, err};
+use serde_json::Value;
 use std::path::Path;
+use std::sync::Arc;
 use twake_core::Error;
 use twake_core::store::{Node, Store};
 
@@ -14,6 +17,25 @@ pub trait Vfs: Send + Sync {
     /// Figures of this file system, added to the answer of the `status` method.
     fn figures(&self) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::new()
+    }
+
+    /// True when the system keeps the contents of the files itself (macOS File Provider): the engine then keeps
+    /// nothing in the content cache, downloads nothing ahead and evicts nothing.
+    fn keeps_contents(&self) -> bool {
+        false
+    }
+
+    /// A method of the local API that belongs to this file system. `event` sends a notification to the caller before
+    /// the answer (progress, long polling); it returns false once the caller is gone.
+    fn call(
+        &self,
+        _store: &mut Store,
+        _shared: &Arc<Shared>,
+        method: &str,
+        _params: &Value,
+        _event: &mut dyn FnMut(Value) -> bool,
+    ) -> Result<Value, RpcError> {
+        Err(err(-32601, format!("method not found: {method}")))
     }
 }
 

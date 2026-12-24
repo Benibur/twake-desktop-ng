@@ -67,12 +67,13 @@ pub fn serve(path: &Path, shared: Arc<Shared>) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) struct RpcError {
-    code: i64,
-    message: String,
+#[derive(Debug)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
 }
 
-pub(crate) fn err(code: i64, message: impl Into<String>) -> RpcError {
+pub fn err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError {
         code,
         message: message.into(),
@@ -120,7 +121,11 @@ fn handle(conn: UnixStream, shared: &Arc<Shared>, conn_id: u64) -> std::io::Resu
             )?;
             return stream_events(&mut out, &store, shared, &params);
         }
-        let resp = match dispatch(&mut store, shared, conn_id, &method, &params) {
+        let mut event = |params: Value| {
+            let v = json!({"jsonrpc": "2.0", "method": "event", "params": params});
+            write_line(&mut out, &v).is_ok()
+        };
+        let resp = match dispatch(&mut store, shared, conn_id, &method, &params, &mut event) {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err(e) => {
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": e.code, "message": e.message}})
@@ -592,6 +597,7 @@ fn dispatch(
     conn_id: u64,
     method: &str,
     params: &Value,
+    event: &mut dyn FnMut(Value) -> bool,
 ) -> Result<Value, RpcError> {
     Ok(match method {
         "status" => status_value(store, shared),
@@ -838,7 +844,7 @@ fn dispatch(
             v
         }
         "" => return Err(err(-32600, "invalid request: no method")),
-        other => return Err(err(-32601, format!("method not found: {other}"))),
+        other => return shared.vfs.call(store, shared, other, params, event),
     })
 }
 
