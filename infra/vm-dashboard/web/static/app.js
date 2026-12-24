@@ -143,7 +143,8 @@ async function act (vm, action, st, spec, owner, opts) {
     const body = await res.json().catch(() => ({}))
     if (!res.ok) { alert(`Action refusée : ${body.error || res.status}`); return }
     pendingIds.add(body.id)
-    setTimeout(refresh, 1200)
+    // Poll faster while the action runs (most take 1-3 s), so the card updates as soon as the runner is done.
+    for (const ms of [800, 1800, 3000, 4500]) setTimeout(refresh, ms)
   } catch (e) {
     alert(`Échec de l'envoi : ${e.message}`)
   }
