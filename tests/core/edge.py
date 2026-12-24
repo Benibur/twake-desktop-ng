@@ -907,6 +907,34 @@ def dl07(t):
     t.same_tree()
 
 
+@scenario("EDGE-DL-08", "data-loss", "file saved again (rewritten, then appended to) while its previous version is being uploaded: the last version reaches the server, nothing left behind", tags=("net", "slow"))
+def dl08(t):
+    for mode in ("w", "a"):
+        name = f"envoi-{mode}.bin"
+        v1 = os.urandom(3 * 1024 * 1024)
+        tc("add", "dev", "eth0", "root", "tbf", "rate", "4mbit", "burst", "32kbit", "latency", "400ms")
+        try:
+            with open(t.p(name), "wb") as f:
+                f.write(v1)
+            t.check(wait_for(lambda: xattr(t.p(name), "state") == "syncing", 15), f"{name}: first version being uploaded")
+            time.sleep(1)
+            extra = f"version 2 ({mode})".encode() * 100
+            with open(t.p(name), "ab" if mode == "a" else "wb") as f:
+                f.write(extra)
+        finally:
+            tc_clear()
+        want = v1 + extra if mode == "a" else extra
+        SVC.kick()
+        t.check(SVC.settle(120), f"{name}: up to date")
+        m = API.meta(t.r(name))
+        got = API.content(m["id"]) if m else b""
+        t.check(got == want, f"{name}: the last version on the server ({len(got)} / {len(want)} bytes)")
+        t.check(open(t.p(name), "rb").read() == want, f"{name}: the last version locally")
+    t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
+    t.check(sorted(API.ls(t.rpath)) == ["envoi-a.bin", "envoi-w.bin"], f"no duplicate ({API.ls(t.rpath)})")
+    t.same_tree()
+
+
 # ----------------------------------------------------------------------------- types (risk: types)
 @scenario("EDGE-TY-01", "types", "file replaced locally by a folder of the same name")
 def ty01(t):
