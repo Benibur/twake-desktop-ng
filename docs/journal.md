@@ -1491,3 +1491,12 @@ Session reprise (branche `stream/index-plein-texte`). Réponses de Ben à Q1-Q5 
 ## 2026-12-24 — Préparation de deux sujets pour un contributeur
 
 À la demande de Ben (un collègue veut contribuer) : spécification `specs/interface-com-editeur.md` (ouvrir un document dans l'éditeur depuis une application locale : serveur COM sous Windows, contrat JSON-RPC commun, D-Bus et AppleScript ensuite) et guide `guides/portage-macos.md` (lot 10 : File Provider + twake-core par UniFFI, modèle Windows, ce qui reste à concevoir, CI `macos-latest`). Issues GitHub ouvertes pour les deux sujets.
+
+## 2026-12-24 — Multi-compte : spécification et ADR 034 proposés
+
+Chantier « multi-compte » ouvert (branche `stream/multi-compte`, worktree Paseo ; lien `~/dev/twake-desktop-wt/multi-compte`). But : plusieurs comptes Twake sur un même poste, chacun avec son dossier, son service, sa base, ses jetons et la connexion automatique à ses applications.
+
+- **Constat** : le moteur ne suppose pas un compte unique (`--data-dir`, `--cache-dir`, `--token-file` existent) ; ce qui le suppose : `account save` qui efface les éléments des autres espaces dans le coffre, l'unité `twake-sync.service` unique, `config.json` (`account`), la partition `persist:twake-apps`, l'éditeur Office (un compte, un montage), le lanceur et l'extension Nautilus (socket par défaut).
+- **Proposition** (ADR 034, `specs/multi-compte.md`) : un service par compte (unité modèle `twake-sync@<id>.service`), identifiant = hôte de l'espace, un élément du coffre par compte trouvé par l'attribut `instance` déjà écrit, une partition par compte, le compte d'un document = celui du dossier qui le contient ; une installation existante garde ses chemins, seule son unité change de nom. Windows décrit pour le chantier `windows`.
+- **Écarté** : un service multi-comptes (réécriture de l'API et du montage, un blocage emporte tous les comptes) ; déplacer les données du compte existant ; une partition commune (la session web d'un espace partirait vers l'autre).
+- Jeu `multi` dans `bin/stack` (espaces `perso` et `pro`, arbre « small »), créé. Questions Q1-Q12 dans `points/multi-compte.md` ; rien n'est codé avant les réponses.
