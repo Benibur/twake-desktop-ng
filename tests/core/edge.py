@@ -452,6 +452,54 @@ def proxied():
         SVC.kick(); SVC.settle(60)
 
 
+@contextlib.contextmanager
+def swapped(data, cache, start=True, **kw):
+    """Swaps the service for one with its own data and cache dirs (fresh: removed first, NOT created, so
+    that the service creates them), same mount point and account; then puts the usual one back."""
+    old = SVC.data, SVC.cache
+    SVC.stop()
+    subprocess.run(["rm", "-rf", data, cache])
+    SVC.data, SVC.cache = data, cache
+    try:
+        if start:
+            SVC.start(**kw)
+            wait_for(lambda: os.path.isdir(os.path.join(MNT, RUN)), 60)
+            SVC.kick(); SVC.settle(60)
+        yield SVC
+    finally:
+        SVC.stop()
+        SVC.data, SVC.cache = old
+        SVC.start()
+        SVC.kick(); SVC.settle(60)
+
+
+def tc(*args):
+    subprocess.run(["tc", "qdisc", *args], check=True)
+
+
+def tc_clear():
+    subprocess.run(["tc", "qdisc", "del", "dev", "eth0", "root"], capture_output=True)
+    subprocess.run(["tc", "qdisc", "del", "dev", "eth0", "ingress"], capture_output=True)
+
+
+def blackout():
+    """Nothing in, nothing out (a Wi-Fi gone without the link going down): drops every packet
+    both ways, the interface stays up."""
+    tc_clear()
+    tc("add", "dev", "eth0", "root", "netem", "loss", "100%")
+    tc("add", "dev", "eth0", "handle", "ffff:", "ingress")
+    subprocess.run(["tc", "filter", "add", "dev", "eth0", "parent", "ffff:", "protocol", "all", "u32", "match", "u32",
+                    "0", "0", "action", "drop"], check=True)
+
+
+def ingress_limit(rate):
+    """Slows DOWNLOADS (incoming traffic, policed: packets over the rate are dropped); the
+    qdiscs on "root" only shape what the container sends (uploads)."""
+    tc("add", "dev", "eth0", "handle", "ffff:", "ingress")
+    subprocess.run(["tc", "filter", "add", "dev", "eth0", "parent", "ffff:", "protocol", "all", "u32", "match", "u32",
+                    "0", "0", "police", "rate", rate, "burst", "64k", "drop", "flowid", ":1"], check=True)
+
+
 def wait_for(cond, timeout=20):
     t0 = time.time()
     while time.time() - t0 < timeout:
@@ -1037,6 +1085,39 @@ def cr02(t):
     t.check(queued >= 2, f"{queued} ops queued before the crash")
     t.check(API.ls(t.rpath) == ["N"] and API.ls(t.r("N")) == ["a2.txt", "n.txt"], "server: queue replayed after restart")
     t.same_tree()
+
+
+@scenario("EDGE-CR-04", "crash", "service killed (-9) in the middle of an on-demand download: no leftover in the cache, the next read is whole", tags=("restart", "net"))
+def cr04(t):
+    data = os.urandom(6 * 1024 * 1024)
+    fid = API.create(t.id, "gros.bin", data)
+    SVC.kick(); SVC.settle()
+    tmp_dir = os.path.join(SVC.cache, "tmp")
+    t.check(xattr(t.p("gros.bin"), "state") == "online", "not downloaded yet")
+    ingress_limit("4mbit")
+    res = {}
+
+    def reader():
+        try:
+            res["data"] = open(t.p("gros.bin"), "rb").read()
+        except OSError as e:
+            res["err"] = e
+    th = threading.Thread(target=reader, daemon=True)
+    try:
+        th.start()
+        t.check(wait_for(lambda: os.path.isdir(tmp_dir) and os.listdir(tmp_dir), 10), "download under way (cache/tmp)")
+        time.sleep(2)
+        SVC.kill9()
+    finally:
+        tc_clear()
+    th.join(30)
+    t.check("data" not in res or res["data"] == data, "the interrupted reader never got a partial content")
+    SVC.start(); SVC.kick(); SVC.settle()
+    left = os.listdir(tmp_dir) if os.path.isdir(tmp_dir) else []
+    t.check(not left, f"no leftover download in the cache after the restart ({len(left)} files)")
+    got = open(t.p("gros.bin"), "rb").read()
+    t.check(got == data, "next read: whole content (md5)")
+    t.check(API.info(fid)["md5"] == md5b64(data), "server untouched")
 
 
 # ---------------------------------------------------------------------- offline (risk: offline)
