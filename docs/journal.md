@@ -1510,6 +1510,10 @@ Premier bogue trouvé par les tests aléatoires du chantier « robustesse » (`p
 
 Deuxième bogue des tests aléatoires (`points/robustesse.md`) : la lecture à la demande d'un fichier modifié sur le serveur depuis la dernière relève renvoyait EIO (md5 différent). Le montage relève maintenant les changements et télécharge la nouvelle version (`fs.rs`, `refreshed`). Scénario EDGE-DL-06 : EIO sans la correction, nouvelle version entière avec. Pas de test unitaire : le chemin est celui du montage FUSE.
 
+## 2026-12-24 — Robustesse : BUG-FUZZ-3 (renommé puis supprimé, modifié ailleurs)
+
+Troisième bogue des tests aléatoires (`points/robustesse.md`) : un fichier renommé puis supprimé sur un poste pendant que l'autre poste le modifiait revenait sous le nom local, sans opération pour l'envoyer (base différente du serveur pour de bon). Correction dans le planificateur (`planner.rs`) : la version du serveur revient avec son nom et sa place. Test unitaire et scénario EDGE-DL-07, qui échouent tous deux sans la correction.
+
 ## 2026-12-24 — Multi-compte : spécification et ADR 034 proposés
 
 Chantier « multi-compte » ouvert (branche `stream/multi-compte`, worktree Paseo ; lien `~/dev/twake-desktop-wt/multi-compte`). But : plusieurs comptes Twake sur un même poste, chacun avec son dossier, son service, sa base, ses jetons et la connexion automatique à ses applications.
