@@ -1,0 +1,963 @@
+//! What a **replicated** file system needs from the store (macOS File Provider, ADR 035).
+//!
+//! FUSE and Cloud Files read the store at each access. macOS keeps its own copy of the tree: it lists a folder once,
+//! then only asks what changed since the last answer it got (its anchor). Hence:
+//!
+//! - a **log** (`replica_log`) with one row per item to tell the system about, the latest change winning. Deleted rows
+//!   enter it by trigger, in the transaction that deletes them: a deletion is told even after a restart. Changed rows
+//!   enter it at the end of an engine cycle ([`Store::replica_refresh`]), when the tree is consistent again;
+//! - where the system shows an item ([`Place`]): in its folder, or in the system's trash, which shows the Twake trash;
+//! - what only this computer knows about an item (`replica_items`): Finder tags, last opening, and « erased »: removed
+//!   from the system's trash while it stays in the Twake trash (nothing is ever deleted for good, ADR 003).
+//!
+//! The tables exist only once [`Store::replica_init`] was called: nothing changes on Linux and Windows.
+
+use crate::store::{
+    NODE_COLS, Node, Store, TMP_ID_PREFIX, bump_seq, hidden_sql, now_f, snapshot_base,
+};
+use crate::{Error, ROOT_DIR_ID, Result, SHARED_WITH_ME_DIR_ID, SHORTCUT_MIME, TRASH_DIR_ID};
+use rusqlite::{OptionalExtension, params};
+
+const TABLES: &str = r#"
+CREATE TABLE IF NOT EXISTS replica_log (
+  n    INTEGER PRIMARY KEY AUTOINCREMENT,   -- position: what the anchors point to
+  ino  INTEGER NOT NULL UNIQUE,
+  gone REAL                                 -- row deleted then (Unix seconds); NULL: changed
+);
+CREATE TABLE IF NOT EXISTS replica_items (
+  ino       INTEGER PRIMARY KEY,
+  template  TEXT UNIQUE,                    -- identifier the system used before the item had one
+  last_used REAL,
+  mtime     REAL,                           -- date this computer gives to the content `mtime_md5`
+  mtime_md5 TEXT,
+  extra     TEXT,                           -- JSON object only the system's side reads (Finder tags...)
+  erased    INTEGER NOT NULL DEFAULT 0
+);
+-- Rows the system is not told about for now: hidden ones (`hidden_sql`), or whose folder is not known yet.
+CREATE TABLE IF NOT EXISTS replica_withheld (ino INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS replica_row_gone AFTER DELETE ON nodes BEGIN
+  INSERT OR REPLACE INTO replica_log (ino, gone) VALUES (old.ino, unixepoch('subsec'));
+  DELETE FROM replica_items WHERE ino = old.ino;
+  DELETE FROM replica_withheld WHERE ino = old.ino;
+END;
+"#;
+
+/// Deletions are kept this long in the log; a system that asks from further back lists everything again.
+const KEEP_GONE_S: f64 = 30.0 * 86400.0;
+
+/// Base revision given to an edit made on a content the store no longer has: never one of the server's.
+const UNKNOWN_REV: &str = "0-unknown";
+
+/// Position of the system in the changes of the tree. `generation` names the database: rebuilt, it gives other numbers
+/// to the items, and nothing the system knows is valid any more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Anchor {
+    pub generation: String,
+    pub n: i64,
+}
+
+impl std::fmt::Display for Anchor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.generation, self.n)
+    }
+}
+
+impl std::str::FromStr for Anchor {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        s.split_once('.')
+            .and_then(|(g, n)| {
+                Some(Anchor {
+                    generation: g.to_owned(),
+                    n: n.parse().ok()?,
+                })
+            })
+            .ok_or_else(|| Error::Other(format!("not an anchor: {s:?}")))
+    }
+}
+
+/// Where the system shows an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// In folder `ino` (1: the root).
+    Folder(u64),
+    /// At the top of the system's trash.
+    Trash,
+}
+
+/// Changes since an anchor: to apply in this order (an item moved out of a folder deleted since keeps its content).
+#[derive(Debug)]
+pub struct Changes {
+    pub updated: Vec<(Node, Place)>,
+    pub deleted: Vec<u64>,
+    pub anchor: Anchor,
+    pub more: bool,
+}
+
+/// What only this computer knows about an item.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct LocalAttrs {
+    /// Last time the user opened it, as the system tells it (the disk limit goes by it).
+    pub last_used: Option<f64>,
+    /// Modification date of the visible content on this computer. The server has its own; giving it back to the system
+    /// would change the date of a file under the application that has just saved it.
+    pub mtime: Option<f64>,
+    /// JSON object the service only keeps: Finder tags, extended attributes...
+    pub extra: Option<String>,
+}
+
+/// SQL: row `a` was deleted on its own (it is at the top of the trash, wherever its folder is).
+fn deleted_sql(a: &str) -> String {
+    format!(
+        "(coalesce({a}.l_trashed, 0) = 1 OR ({a}.id LIKE '{TMP_ID_PREFIX}%' AND {a}.trashed = 1))"
+    )
+}
+
+impl Store {
+    /// Creates the tables of a replicated file system. To call once the first pull is done: the system discovers what
+    /// exists by listing the folders, the log only holds what changes afterwards.
+    pub fn replica_init(&mut self) -> Result<()> {
+        self.conn.execute_batch(TABLES)?;
+        if self.meta_get("replica_generation")?.is_none() {
+            let seq = self.local_seq()?;
+            let generation: String =
+                self.conn
+                    .query_row("SELECT lower(hex(randomblob(8)))", [], |r| r.get(0))?;
+            self.transaction(|tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('replica_generation', ?1), \
+                     ('replica_seq', ?2), ('replica_purged', '0')",
+                    params![generation, seq.to_string()],
+                )?;
+                withhold(tx, 0)?;
+                Ok(())
+            })?;
+        }
+        self.replica_refresh()?;
+        Ok(())
+    }
+
+    fn replica_number(&self, key: &str) -> Result<i64> {
+        Ok(self
+            .meta_get(key)?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0))
+    }
+
+    /// Current position.
+    pub fn replica_anchor(&self) -> Result<Anchor> {
+        Ok(Anchor {
+            generation: self.meta_get("replica_generation")?.unwrap_or_default(),
+            // The log is emptied of old deletions: its last number is kept by AUTOINCREMENT.
+            n: self
+                .conn
+                .query_row(
+                    "SELECT seq FROM sqlite_sequence WHERE name = 'replica_log'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0),
+        })
+    }
+
+    /// Enters in the log the rows changed since the last call. To call when the tree is consistent (end of an engine
+    /// cycle, not between two pages of a feed). Returns the position after it.
+    pub fn replica_refresh(&mut self) -> Result<Anchor> {
+        let last = self.replica_number("replica_seq")?;
+        let seq = self.local_seq()?;
+        if seq > last {
+            self.transaction(|tx| {
+                // Read again inside the transaction: another connection may have written meanwhile.
+                let seq: String =
+                    tx.query_row("SELECT value FROM meta WHERE key = 'local_seq'", [], |r| {
+                        r.get(0)
+                    })?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO replica_log (ino, gone) \
+                     SELECT ino, NULL FROM nodes WHERE local_seq > ?1 ORDER BY local_seq, ino",
+                    params![last],
+                )?;
+                withhold(tx, last)?;
+                // Restored, here or elsewhere: shown again, and in the trash the next time it goes there.
+                tx.execute(
+                    "UPDATE replica_items SET erased = 0 WHERE erased = 1 AND ino IN \
+                       (SELECT ino FROM nodes WHERE coalesce(l_trashed, trashed) = 0)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('replica_seq', ?1)",
+                    params![seq],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) SELECT 'replica_purged', max(n) \
+                     FROM replica_log WHERE gone < ?1 HAVING max(n) IS NOT NULL",
+                    params![now_f() - KEEP_GONE_S],
+                )?;
+                tx.execute(
+                    "DELETE FROM replica_log WHERE gone < ?1",
+                    params![now_f() - KEEP_GONE_S],
+                )?;
+                Ok(())
+            })?;
+        }
+        self.replica_anchor()
+    }
+
+    /// At most `limit` changes since `from`, or `None` when `from` is no longer valid (other database, or too old): the
+    /// system then lists everything again.
+    pub fn replica_changes(&self, from: &Anchor, limit: usize) -> Result<Option<Changes>> {
+        let now = self.replica_anchor()?;
+        if from.generation != now.generation
+            || from.n < self.replica_number("replica_purged")?
+            || from.n > now.n
+        {
+            return Ok(None);
+        }
+        let mut st = self.conn.prepare_cached(
+            "SELECT n, ino, gone IS NOT NULL FROM replica_log WHERE n > ?1 ORDER BY n LIMIT ?2",
+        )?;
+        let rows: Vec<(i64, i64, bool)> = st
+            .query_map(params![from.n, limit as i64 + 1], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let more = rows.len() > limit;
+        let mut out = Changes {
+            updated: Vec::new(),
+            deleted: Vec::new(),
+            anchor: from.clone(),
+            more,
+        };
+        for (n, ino, gone) in rows.into_iter().take(limit) {
+            out.anchor.n = n;
+            let ino = ino as u64;
+            let node = if gone { None } else { self.node_by_ino(ino)? };
+            match node {
+                Some(node) => match self.replica_place(&node)? {
+                    Some(place) => out.updated.push((node, place)),
+                    // The system's trash itself is not an item.
+                    None if node.id == TRASH_DIR_ID => {}
+                    None => out.deleted.push(ino),
+                },
+                None => out.deleted.push(ino),
+            }
+        }
+        if !more {
+            // What the log lost since (rows logged again) does not hold the anchor back.
+            out.anchor.n = now.n.max(out.anchor.n);
+        }
+        Ok(Some(out))
+    }
+
+    /// Where the system shows `n`, `None` when it does not.
+    pub fn replica_place(&self, n: &Node) -> Result<Option<Place>> {
+        if n.id == ROOT_DIR_ID {
+            return Ok(Some(Place::Folder(1)));
+        }
+        if n.id == TRASH_DIR_ID || self.replica_hidden(n)? {
+            return Ok(None);
+        }
+        let Some(pid) = n.parent_id.as_deref() else {
+            return Ok(None);
+        };
+        // Deleted here on its own (at the top of the trash wherever its folder is), or in the trash at Twake.
+        let deleted = n.local_trashed == Some(true) || (n.is_tmp() && n.trashed);
+        if deleted || pid == TRASH_DIR_ID {
+            return Ok((!self.replica_erased(n.ino)?).then_some(Place::Trash));
+        }
+        let Some(parent) = self.node_by_id(pid)? else {
+            return Ok(None); // its folder is not known yet: told when it is
+        };
+        if self.replica_any_erased()? {
+            let mut line = vec![n.ino, parent.ino];
+            line.extend(self.ancestors(&parent)?.iter().map(|a| a.ino));
+            for ino in line {
+                if self.replica_erased(ino)? {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(Place::Folder(parent.ino)))
+    }
+
+    /// At most `limit` items of `place` with a number above `after`, by number: a page stands on its own, whatever is
+    /// renamed meanwhile.
+    pub fn replica_children(&self, place: Place, after: u64, limit: usize) -> Result<Vec<Node>> {
+        let deleted = deleted_sql("a");
+        let (cond, parent) = match place {
+            Place::Folder(ino) => {
+                let folder = self
+                    .node_by_ino(ino)?
+                    .filter(Node::is_dir)
+                    .ok_or_else(|| Error::NotFound(format!("folder {ino}")))?;
+                (
+                    format!(
+                        "a.vis_parent = ?1 AND NOT {deleted} AND NOT {}",
+                        hidden_sql("a")
+                    ),
+                    folder.id,
+                )
+            }
+            Place::Trash => (
+                format!("(a.vis_parent = ?1 OR {deleted})"),
+                TRASH_DIR_ID.to_owned(),
+            ),
+        };
+        let sql = format!(
+            "SELECT {NODE_COLS} FROM nodes a WHERE {cond} AND a.ino > ?2 AND a.id != ?3 \
+               AND NOT EXISTS (SELECT 1 FROM replica_items i WHERE i.ino = a.ino AND i.erased = 1) \
+             ORDER BY a.ino LIMIT ?4"
+        );
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let rows = st.query_map(
+            params![parent, after as i64, TRASH_DIR_ID, limit as i64],
+            Node::from_row,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn replica_hidden(&self, n: &Node) -> Result<bool> {
+        let candidate = n.id == SHARED_WITH_ME_DIR_ID
+            || (n.mime.as_deref() == Some(SHORTCUT_MIME)
+                && n.parent_id.as_deref() == Some(ROOT_DIR_ID));
+        if !candidate {
+            return Ok(false);
+        }
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM nodes a WHERE a.ino = ?1 AND {})",
+            hidden_sql("a")
+        );
+        Ok(self
+            .conn
+            .prepare_cached(&sql)?
+            .query_row(params![n.ino as i64], |r| r.get(0))?)
+    }
+
+    fn replica_erased(&self, ino: u64) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM replica_items WHERE ino = ?1 AND erased = 1)",
+            )?
+            .query_row(params![ino as i64], |r| r.get(0))?)
+    }
+
+    fn replica_any_erased(&self) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM replica_items WHERE erased = 1)")?
+            .query_row([], |r| r.get(0))?)
+    }
+
+    /// The user removed `ino` from the system's trash (or deleted it without going through it): no longer shown here,
+    /// still in the Twake trash.
+    pub fn replica_erase(&self, ino: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO replica_items (ino, erased) VALUES (?1, 1) \
+             ON CONFLICT (ino) DO UPDATE SET erased = 1",
+            params![ino as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Item created for `template`, the identifier the system gives again when it repeats a creation whose answer it
+    /// did not get.
+    pub fn replica_created_for(&self, template: &str) -> Result<Option<Node>> {
+        let ino: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT ino FROM replica_items WHERE template = ?1",
+                params![template],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match ino {
+            Some(i) => self.node_by_ino(i as u64),
+            None => Ok(None),
+        }
+    }
+
+    pub fn replica_set_template(&self, ino: u64, template: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE replica_items SET template = NULL WHERE template = ?1",
+            params![template],
+        )?;
+        self.conn.execute(
+            "INSERT INTO replica_items (ino, template) VALUES (?1, ?2) \
+             ON CONFLICT (ino) DO UPDATE SET template = excluded.template",
+            params![ino as i64, template],
+        )?;
+        Ok(())
+    }
+
+    pub fn replica_attrs(&self, n: &Node) -> Result<LocalAttrs> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT last_used, CASE WHEN mtime_md5 IS ?2 THEN mtime END, extra \
+                 FROM replica_items WHERE ino = ?1",
+            )?
+            .query_row(params![n.ino as i64, n.md5], |r| {
+                Ok(LocalAttrs {
+                    last_used: r.get(0)?,
+                    mtime: r.get(1)?,
+                    extra: r.get(2)?,
+                })
+            })
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// `n` is the item with the content the date goes with.
+    pub fn replica_set_attrs(&self, n: &Node, a: &LocalAttrs) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO replica_items (ino, last_used, mtime, mtime_md5, extra) VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT (ino) DO UPDATE SET last_used = excluded.last_used, mtime = excluded.mtime, \
+               mtime_md5 = excluded.mtime_md5, extra = excluded.extra",
+            params![n.ino as i64, a.last_used, a.mtime, n.md5, a.extra],
+        )?;
+        Ok(())
+    }
+
+    /// Takes `ino` out of the trash, into `parent_id` under `name`. Its deletion is cancelled when the server does not
+    /// know it yet; otherwise the item is restored there, then moved if the server put it somewhere else.
+    /// Returns false when the item was not in the trash.
+    pub fn local_restore(&mut self, ino: u64, parent_id: &str, name: &str) -> Result<bool> {
+        let n = self
+            .node_by_ino(ino)?
+            .ok_or_else(|| Error::NotFound(format!("ino {ino}")))?;
+        if !n.trashed {
+            return Ok(false);
+        }
+        if n.is_tmp() || !n.remote.trashed {
+            self.transaction(|tx| {
+                tx.execute(
+                    "DELETE FROM ops WHERE ino = ?1 AND kind = 'trash' AND state != 'failed'",
+                    params![ino as i64],
+                )?;
+                Ok(())
+            })?;
+            self.untrash_local(ino)?;
+            let here = self
+                .node_by_ino(ino)?
+                .ok_or_else(|| Error::NotFound(format!("ino {ino}")))?;
+            if here.parent_id.as_deref() != Some(parent_id) || here.name != name {
+                self.local_move(ino, parent_id, name)?;
+            }
+            return Ok(true);
+        }
+        self.transaction(|tx| {
+            snapshot_base(tx, ino)?;
+            let seq = bump_seq(tx)?;
+            tx.execute(
+                "UPDATE nodes SET l_trashed = 0, l_parent_id = ?2, l_name = nullif(?3, name), \
+                 local_seq = ?4 WHERE ino = ?1",
+                params![ino as i64, parent_id, name, seq],
+            )?;
+            Ok(())
+        })?;
+        self.enqueue_restore(ino)?;
+        // Waits for the restore (`ops::prepare`), then does nothing if the server restored it at the right place.
+        self.local_move(ino, parent_id, name)?;
+        Ok(true)
+    }
+
+    /// [`Store::set_local_content`] for an edit made on content `base_md5`, which may not be the one the store has: the
+    /// server version arrived after the system showed the file. The planner then sees two versions and keeps both.
+    pub fn set_local_content_from(
+        &mut self,
+        ino: u64,
+        size: u64,
+        md5: &str,
+        base_md5: &str,
+    ) -> Result<()> {
+        self.transaction(|tx| {
+            snapshot_base(tx, ino)?;
+            tx.execute(
+                "UPDATE nodes SET b_rev = ?3, b_md5 = ?2 WHERE ino = ?1 AND b_rev IS NOT NULL \
+                   AND l_md5 IS NULL AND md5 IS NOT ?2",
+                params![ino as i64, base_md5, UNKNOWN_REV],
+            )?;
+            Ok(())
+        })?;
+        self.set_local_content(ino, size, md5)
+    }
+}
+
+/// Updates the list of the rows the system is not told about. A row that enters or leaves it is told about (as deleted,
+/// or as new): its own columns may not have changed.
+fn withhold(tx: &rusqlite::Transaction<'_>, since: i64) -> Result<()> {
+    let now = format!(
+        "SELECT a.ino FROM nodes a WHERE {} \
+         UNION SELECT a.ino FROM nodes a \
+           WHERE (a.local_seq > ?1 OR a.ino IN (SELECT ino FROM replica_withheld)) \
+             AND a.vis_parent IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id = a.vis_parent)",
+        hidden_sql("a")
+    );
+    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS replica_now (ino INTEGER PRIMARY KEY); DELETE FROM replica_now;")?;
+    tx.execute(&format!("INSERT INTO replica_now {now}"), params![since])?;
+    tx.execute(
+        "INSERT OR REPLACE INTO replica_log (ino, gone) SELECT ino, NULL FROM ( \
+           SELECT ino FROM replica_now EXCEPT SELECT ino FROM replica_withheld \
+           UNION SELECT * FROM (SELECT ino FROM replica_withheld EXCEPT SELECT ino FROM replica_now))",
+        [],
+    )?;
+    tx.execute("DELETE FROM replica_withheld", [])?;
+    tx.execute(
+        "INSERT INTO replica_withheld SELECT ino FROM replica_now",
+        [],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Share;
+    use crate::store::tests::{dir, doc, file, file_md5, initial, page};
+
+    /// `initial`: /Docs (d1) with a.txt (f1), and the trash.
+    fn store() -> Store {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.replica_init().unwrap();
+        s
+    }
+
+    fn apply(s: &mut Store, rows: &[String]) {
+        let last = 1000;
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"{last}-a","pending":0,"results":[{}]}}"#,
+                rows.join(",")
+            )),
+        )
+        .unwrap();
+        s.replica_refresh().unwrap();
+    }
+
+    fn gone(id: &str) -> String {
+        format!(r#"{{"id":"{id}","seq":"9-a","deleted":true}}"#)
+    }
+
+    /// A file in the trash, as the server's feed gives it.
+    fn trashed(id: &str, rev: &str, parent: &str, name: &str) -> String {
+        file(id, rev, parent, name, "9-a").replace(r#""trashed":false"#, r#""trashed":true"#)
+    }
+
+    fn ino(s: &Store, id: &str) -> u64 {
+        s.node_by_id(id).unwrap().unwrap().ino
+    }
+
+    /// Changes since `from`: (names of the updated items with their place, deleted numbers).
+    fn since(s: &Store, from: &Anchor) -> (Vec<(String, Place)>, Vec<u64>, Anchor) {
+        let c = s.replica_changes(from, 100).unwrap().expect("valid anchor");
+        assert!(!c.more);
+        (
+            c.updated.into_iter().map(|(n, p)| (n.name, p)).collect(),
+            c.deleted,
+            c.anchor,
+        )
+    }
+
+    fn names(s: &Store, place: Place) -> Vec<String> {
+        s.replica_children(place, 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|n| n.name)
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_is_listed_page_by_page() {
+        let mut s = store();
+        let rows: Vec<String> = (0..5)
+            .map(|i| {
+                file(
+                    &format!("p{i}"),
+                    "1-a",
+                    "d1",
+                    &format!("{}.txt", 9 - i),
+                    "9-a",
+                )
+            })
+            .collect();
+        apply(&mut s, &rows);
+        let d1 = ino(&s, "d1");
+        let mut seen = Vec::new();
+        let mut after = 0;
+        loop {
+            let p = s.replica_children(Place::Folder(d1), after, 2).unwrap();
+            let Some(last) = p.last() else { break };
+            after = last.ino;
+            seen.extend(p.into_iter().map(|n| n.name));
+        }
+        assert_eq!(seen, ["a.txt", "9.txt", "8.txt", "7.txt", "6.txt", "5.txt"]);
+        assert_eq!(
+            names(&s, Place::Folder(1)),
+            ["Docs"],
+            "no trash folder at the root"
+        );
+        assert!(matches!(
+            s.replica_children(Place::Folder(ino(&s, "f1")), 0, 9),
+            Err(Error::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn changes_since_an_anchor() {
+        let mut s = store();
+        let t0 = s.replica_anchor().unwrap();
+        assert_eq!(since(&s, &t0), (vec![], vec![], t0.clone()));
+        let (d1, f1) = (ino(&s, "d1"), ino(&s, "f1"));
+        apply(
+            &mut s,
+            &[
+                file("f2", "1-a", "d1", "b.txt", "6-a"),
+                dir("d1", "2-d", ROOT_DIR_ID, "Documents", "/Documents", "7-a"),
+                gone("f1"),
+            ],
+        );
+        let (updated, deleted, t1) = since(&s, &t0);
+        assert_eq!(
+            updated,
+            [
+                ("b.txt".into(), Place::Folder(d1)),
+                ("Documents".into(), Place::Folder(1))
+            ]
+        );
+        assert_eq!(deleted, [f1]);
+        assert_eq!(since(&s, &t1).0, []);
+        // Page by page, the same thing.
+        let (mut at, mut seen) = (t0, 0);
+        loop {
+            let c = s.replica_changes(&at, 1).unwrap().unwrap();
+            seen += c.updated.len() + c.deleted.len();
+            at = c.anchor;
+            if !c.more {
+                break;
+            }
+        }
+        assert_eq!((seen, at), (3, t1));
+    }
+
+    #[test]
+    fn a_deletion_is_told_after_a_restart() {
+        let tmp = std::env::temp_dir().join(format!("tdesk-replica-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = tmp.join("t.db");
+        let (t0, f1) = {
+            let mut s = Store::open(&db).unwrap();
+            initial(&mut s);
+            s.replica_init().unwrap();
+            let (t0, f1) = (s.replica_anchor().unwrap(), ino(&s, "f1"));
+            // The service is killed before the end of its cycle: `replica_refresh` is not called.
+            s.apply_page(
+                "personal",
+                &page(&format!(
+                    r#"{{"last_seq":"9-a","pending":0,"results":[{},{}]}}"#,
+                    gone("f1"),
+                    file("f2", "1-a", "d1", "b.txt", "8-a")
+                )),
+            )
+            .unwrap();
+            (t0, f1)
+        };
+        let mut s = Store::open(&db).unwrap();
+        s.replica_init().unwrap();
+        let (updated, deleted, _) = since(&s, &t0);
+        assert_eq!(updated.len(), 1);
+        assert_eq!(deleted, [f1]);
+        drop(s);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn an_old_or_foreign_anchor_has_expired() {
+        let mut s = store();
+        let t0 = s.replica_anchor().unwrap();
+        let other = store().replica_anchor().unwrap();
+        assert!(s.replica_changes(&other, 9).unwrap().is_none());
+        assert_eq!(t0.to_string().parse::<Anchor>().unwrap(), t0);
+        assert!("x".parse::<Anchor>().is_err());
+        apply(&mut s, &[gone("f1")]);
+        assert_eq!(since(&s, &t0).1.len(), 1);
+        // A month later, the deletion is forgotten.
+        s.conn
+            .execute(
+                "UPDATE replica_log SET gone = 1.0 WHERE gone IS NOT NULL",
+                [],
+            )
+            .unwrap();
+        apply(&mut s, &[file("f2", "1-a", "d1", "b.txt", "6-a")]);
+        assert!(s.replica_changes(&t0, 9).unwrap().is_none());
+        let t1 = s.replica_anchor().unwrap();
+        assert_eq!(since(&s, &t1).0, []);
+    }
+
+    /// A child told before its folder is not lost.
+    #[test]
+    fn an_item_waits_for_its_folder() {
+        let mut s = store();
+        let t0 = s.replica_anchor().unwrap();
+        apply(&mut s, &[file("f9", "1-a", "d9", "tôt.txt", "6-a")]);
+        let (updated, _, t1) = since(&s, &t0);
+        assert_eq!(updated, []);
+        apply(
+            &mut s,
+            &[dir("d9", "1-d", ROOT_DIR_ID, "Neuf", "/Neuf", "7-a")],
+        );
+        let d9 = ino(&s, "d9");
+        let (mut updated, deleted, _) = since(&s, &t1);
+        updated.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            updated,
+            [
+                ("Neuf".into(), Place::Folder(1)),
+                ("tôt.txt".into(), Place::Folder(d9))
+            ]
+        );
+        assert_eq!(deleted, [] as [u64; 0]);
+    }
+
+    /// The shortcut of a shared drive disappears when the drive itself is shown.
+    #[test]
+    fn a_row_hidden_afterwards_is_told_as_deleted() {
+        let mut s = store();
+        apply(
+            &mut s,
+            &[file("u1", "1-u", ROOT_DIR_ID, "Équipe.url", "6-a").replace(
+                r#""md5sum""#,
+                r#""mime":"application/internet-shortcut","md5sum""#,
+            )],
+        );
+        assert_eq!(names(&s, Place::Folder(1)), ["Docs", "Équipe.url"]);
+        let t0 = s.replica_anchor().unwrap();
+        s.upsert_share(&Share {
+            sharing_id: "s1".into(),
+            kind: "drive".into(),
+            root_id: "r1".into(),
+            name: "Équipe".into(),
+            read_only: false,
+            owner: None,
+            instance: None,
+        })
+        .unwrap();
+        s.ensure_shared_drives_dir().unwrap();
+        s.ensure_drive_root("s1", "r1", "Équipe").unwrap();
+        s.replica_refresh().unwrap();
+        let (_, deleted, _) = since(&s, &t0);
+        assert_eq!(deleted, [ino(&s, "u1")]);
+        assert!(!names(&s, Place::Folder(1)).contains(&"Équipe.url".to_owned()));
+    }
+
+    #[test]
+    fn the_trash_shows_what_twake_has_in_its_own() {
+        let mut s = store();
+        let t0 = s.replica_anchor().unwrap();
+        apply(
+            &mut s,
+            &[
+                dir(
+                    "d1",
+                    "2-d",
+                    TRASH_DIR_ID,
+                    "Docs",
+                    "/.cozy_trash/Docs",
+                    "6-a",
+                ),
+                trashed("f1", "2-f", "d1", "a.txt"),
+                trashed("f2", "1-f", TRASH_DIR_ID, "seul.txt"),
+            ],
+        );
+        let d1 = ino(&s, "d1");
+        assert_eq!(
+            since(&s, &t0).0,
+            [
+                ("Docs".into(), Place::Trash),
+                ("a.txt".into(), Place::Folder(d1)),
+                ("seul.txt".into(), Place::Trash)
+            ]
+        );
+        assert_eq!(names(&s, Place::Trash), ["Docs", "seul.txt"]);
+        assert_eq!(names(&s, Place::Folder(d1)), ["a.txt"]);
+        assert_eq!(names(&s, Place::Folder(1)), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn emptying_the_trash_erases_nothing_at_twake() {
+        let mut s = store();
+        apply(
+            &mut s,
+            &[
+                dir(
+                    "d1",
+                    "2-d",
+                    TRASH_DIR_ID,
+                    "Docs",
+                    "/.cozy_trash/Docs",
+                    "6-a",
+                ),
+                trashed("f1", "2-f", "d1", "a.txt"),
+            ],
+        );
+        let t0 = s.replica_anchor().unwrap();
+        s.replica_erase(ino(&s, "d1")).unwrap();
+        assert_eq!(names(&s, Place::Trash), [] as [&str; 0]);
+        assert_eq!(s.pending_ops().unwrap(), 0, "nothing to send");
+        // A change inside does not bring it back.
+        apply(&mut s, &[trashed("f1", "3-f", "d1", "b.txt")]);
+        let (updated, deleted, t1) = since(&s, &t0);
+        assert_eq!((updated, deleted), (vec![], vec![ino(&s, "f1")]));
+        // Restored from the web: it comes back, and goes to the trash again like any other.
+        apply(
+            &mut s,
+            &[
+                dir("d1", "3-d", ROOT_DIR_ID, "Docs", "/Docs", "7-a"),
+                file("f1", "4-f", "d1", "b.txt", "8-a"),
+            ],
+        );
+        assert_eq!(since(&s, &t1).0.len(), 2);
+        apply(
+            &mut s,
+            &[dir(
+                "d1",
+                "4-d",
+                TRASH_DIR_ID,
+                "Docs",
+                "/.cozy_trash/Docs",
+                "9-a",
+            )],
+        );
+        assert_eq!(names(&s, Place::Trash), ["Docs"]);
+    }
+
+    #[test]
+    fn deleted_here_then_put_back() {
+        let mut s = store();
+        let (d1, f1) = (ino(&s, "d1"), ino(&s, "f1"));
+        // Before the server knows: nothing is left to send.
+        s.local_trash(f1, 1.5, true).unwrap();
+        assert_eq!(names(&s, Place::Trash), ["a.txt"]);
+        assert_eq!(names(&s, Place::Folder(d1)), [] as [&str; 0]);
+        assert!(s.local_restore(f1, "d1", "a.txt").unwrap());
+        assert!(
+            !s.local_restore(f1, "d1", "a.txt").unwrap(),
+            "no longer in the trash"
+        );
+        assert_eq!(names(&s, Place::Folder(d1)), ["a.txt"]);
+        assert_eq!(s.pending_ops().unwrap(), 0);
+        assert!(s.node_by_ino(f1).unwrap().unwrap().base.is_none(), "clean");
+        // Somewhere else: a plain move.
+        s.local_trash(f1, 1.5, true).unwrap();
+        s.local_restore(f1, ROOT_DIR_ID, "c.txt").unwrap();
+        assert_eq!(names(&s, Place::Folder(1)), ["Docs", "c.txt"]);
+        let kinds: Vec<String> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, ["move"]);
+    }
+
+    #[test]
+    fn put_back_once_in_the_twake_trash() {
+        let mut s = store();
+        let (d1, f1) = (ino(&s, "d1"), ino(&s, "f1"));
+        apply(&mut s, &[trashed("f1", "2-f", TRASH_DIR_ID, "a.txt")]);
+        s.local_restore(f1, "d1", "a.txt").unwrap();
+        let n = s.node_by_ino(f1).unwrap().unwrap();
+        assert_eq!(s.replica_place(&n).unwrap(), Some(Place::Folder(d1)));
+        assert_eq!(names(&s, Place::Trash), [] as [&str; 0]);
+        let kinds: Vec<String> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, ["restore", "move"]);
+        // The server's answer, at the same place: only the move is left, with nothing to do.
+        s.adopt_remote(
+            f1,
+            &doc(r#"{"_id":"f1","_rev":"3-f","type":"file","name":"a.txt","dir_id":"d1","size":"3","md5sum":"x"}"#),
+        )
+        .unwrap();
+        let n = s.node_by_ino(f1).unwrap().unwrap();
+        assert!(!n.local_moved && n.local_trashed.is_none());
+    }
+
+    /// Never sent, then deleted: created, then trashed at Twake; put back, the creation is all that is left.
+    #[test]
+    fn a_new_file_goes_through_the_trash_too() {
+        let mut s = store();
+        let n = s.create_local_file("d1", "neuf.txt").unwrap();
+        s.set_local_content(n.ino, 3, "m").unwrap();
+        s.enqueue_upload(n.ino, None, "/p/1", "m", 3).unwrap();
+        s.local_trash(n.ino, 1.5, true).unwrap();
+        assert_eq!(names(&s, Place::Trash), ["neuf.txt"]);
+        s.local_restore(n.ino, "d1", "neuf.txt").unwrap();
+        assert_eq!(
+            names(&s, Place::Folder(ino(&s, "d1"))),
+            ["a.txt", "neuf.txt"]
+        );
+        let kinds: Vec<String> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, ["upload"]);
+    }
+
+    /// The system showed content "x"; the server version "y" arrived since; the user saved "z" over "x".
+    #[test]
+    fn an_edit_of_an_older_version_makes_a_conflict_copy() {
+        let mut s = store();
+        let f1 = ino(&s, "f1");
+        apply(&mut s, &[file_md5("f1", "2-f", "d1", "a.txt", "6-a", "y")]);
+        s.set_local_content_from(f1, 4, "z", "x").unwrap();
+        s.enqueue_upload(f1, Some("2-f"), "/p/1", "z", 4).unwrap();
+        let (st, _) = s.plan("Alice").unwrap();
+        assert_eq!(st.content_conflicts, 1);
+        let n = s.node_by_ino(f1).unwrap().unwrap();
+        assert_eq!(
+            n.md5.as_deref(),
+            Some("y"),
+            "the server version keeps the name"
+        );
+        let copy = names(&s, Place::Folder(ino(&s, "d1")));
+        assert!(
+            copy.iter().any(|n| n.contains("(conflit Alice")),
+            "{copy:?}"
+        );
+        // On the version the store has: a plain edit.
+        s.set_local_content_from(f1, 4, "w", "y").unwrap();
+        s.enqueue_upload(f1, Some("2-f"), "/p/2", "w", 4).unwrap();
+        assert_eq!(s.plan("Alice").unwrap().0.content_conflicts, 0);
+        assert_eq!(
+            s.pending_upload(f1).unwrap().unwrap().base_rev.as_deref(),
+            Some("2-f")
+        );
+    }
+
+    #[test]
+    fn what_only_this_computer_knows() {
+        let mut s = store();
+        let f1 = ino(&s, "f1");
+        let n = s.node_by_ino(f1).unwrap().unwrap();
+        assert_eq!(s.replica_attrs(&n).unwrap(), LocalAttrs::default());
+        let a = LocalAttrs {
+            last_used: Some(12.5),
+            mtime: Some(1000.25),
+            extra: Some(r#"{"tags":"AQI="}"#.into()),
+        };
+        s.replica_set_attrs(&n, &a).unwrap();
+        s.replica_set_template(f1, "tpl-1").unwrap();
+        assert_eq!(s.replica_attrs(&n).unwrap(), a);
+        assert_eq!(s.replica_created_for("tpl-1").unwrap().unwrap().ino, f1);
+        assert!(s.replica_created_for("tpl-2").unwrap().is_none());
+        assert_eq!(s.pending_ops().unwrap(), 0, "never sent");
+        // The date goes with the content it was given for.
+        apply(
+            &mut s,
+            &[file_md5("f1", "2-b", "d1", "a.txt", "6-a", "other")],
+        );
+        let n = s.node_by_ino(f1).unwrap().unwrap();
+        let b = s.replica_attrs(&n).unwrap();
+        assert_eq!(
+            (b.mtime, b.last_used, b.extra),
+            (None, a.last_used, a.extra)
+        );
+        apply(&mut s, &[gone("f1")]);
+        assert!(s.replica_created_for("tpl-1").unwrap().is_none());
+    }
+}
