@@ -5,7 +5,7 @@
 //   ssh -N -L 8248:127.0.0.1:9222 … & CDP_PORT=8248 TDESK_E2E_INSTANCE=winui.cozy.… node tests/e2e/vm-windows.mjs
 // Real network cuts: `bin/vm offline windows on|off` (firewall rule in the VM against the platform's addresses).
 // Platform side ("another client"): the stack's API with a token of winui (`bin/stack token winui`).
-// Scenarios (ONLY=rpc,office,switch,formats,lock,crash,apps,writes,revert; default: all, in this order):
+// Scenarios (ONLY=rpc,office,switch,formats,lock,crash,apps,writes,revert,search; default: all, in this order):
 //   rpc     twake-vfs API parity with twake-sync: tree.list / item.info fields, edit lock (lease, held server change,
 //           released with the connection, then applied), cache.keep_fresh (new server version hydrated at once)
 //   office  docx of the Twake Drive folder opened OFFLINE in the local editor (x2t shipped), saved; network back →
@@ -30,6 +30,10 @@
 //   revert  « Annuler la modification » (ops.revert, P46): changes the server refuses for good (a name of 400 bytes in
 //           UTF-8, allowed by NTFS: 422) — a local rename → name back on disk, server untouched; a new local file →
 //           moved into « Récupérés » on disk with its content; `revertible` in ops.list
+//   search  local full-text index of twake-vfs (ADR 028, 032): search.status (extraction in AppContainer + job), a
+//           hydrated txt and docx found by a word of their text (extracted in the AppContainer), a placeholder never
+//           hydrated not read (no recall), the launcher's « Dans le contenu » with the highlighted word, the Drive
+//           window offline answering POST /files/search from the index
 // Output: $OUT (default /tmp/tdesk-vm-windows): results.json, screenshots *.png. Exit code 1 if a check failed.
 import { chromium } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
@@ -41,7 +45,7 @@ const ROOT = path.resolve('..');
 const CDP = `http://127.0.0.1:${process.env.CDP_PORT || 8248}`;
 const INSTANCE = `https://${process.env.TDESK_E2E_INSTANCE || 'winui.cozy.tdesk.dev.sonadresse.com'}`;
 const OUT = process.env.OUT || '/tmp/tdesk-vm-windows';
-const ALL = ['rpc', 'office', 'switch', 'formats', 'lock', 'crash', 'apps', 'writes', 'revert'];
+const ALL = ['rpc', 'office', 'switch', 'formats', 'lock', 'crash', 'apps', 'writes', 'revert', 'search'];
 const ONLY = (process.env.ONLY || ALL.join(',')).split(',').filter(Boolean);
 fs.mkdirSync(OUT, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -965,7 +969,75 @@ async function scRevert() {
   check('aucune opération en échec à la fin', rpc('status').failed_ops === 0, JSON.stringify(rpc('status')).slice(0, 300));
 }
 
-const SC = { rpc: scRpc, office: scOffice, switch: scSwitch, formats: scFormats, lock: scLock, crash: scCrash, apps: scApps, writes: scWrites, revert: scRevert };
+// ================================================================ search (local full-text index of twake-vfs)
+async function scSearch() {
+  const st = rpc('search.status');
+  check('search.status : index disponible', st.available === true, JSON.stringify(st).slice(0, 300));
+  const sb = st.sandbox || {};
+  check('search.status : extraction confinée (AppContainer + job, sans réseau ni fichiers)',
+    sb.network && sb.filesystem && ['appcontainer', 'job'].every(m => (sb.mechanisms || []).includes(m)), JSON.stringify(sb));
+  // Words of their own (letters only: one token each), unknown to the rest of the space.
+  const w = s => `${s}${crypto.randomBytes(4).toString('hex').replace(/[0-9]/g, c => 'ghijklmnop'[c])}`;
+  const W = { txt: w('ornithorynque'), docx: w('quetzalcoatl'), cold: w('salamandre') };
+  const sd = await mkdir(dir.id, 'Recherche');
+  const txt = await upload(sd.id, 'Notes de réunion.txt', Buffer.from(`Compte rendu de la réunion.\n${'Une ligne sans intérêt particulier. '.repeat(40)}\nLe mot à trouver : ${W.txt}, loin dans le texte.\n`), 'text/plain');
+  const doc = await upload(sd.id, 'Rapport.docx', docxAppend(tpl, `Paragraphe ajouté : ${W.docx} dans un document Word.`), DOCX);
+  const cold = await upload(sd.id, 'Jamais ouvert.txt', Buffer.from(`Ce fichier reste un fantôme : ${W.cold}.\n`), 'text/plain');
+  check('dossier « Recherche » visible dans le Twake Drive de la VM', await waitFor(() => rpc('item.info', { path: `/${FOLDER}/Recherche/Jamais ouvert.txt` }).id === cold.id, 90000, 2000));
+  // Two of them hydrated by a read (as an application opening them); the third stays a placeholder.
+  ps(`foreach ($n in "Notes de réunion.txt","Rapport.docx") { [void][IO.File]::ReadAllBytes((${localPath(`/${FOLDER}/Recherche`)}) + "\\" + $n) }`);
+  const t0 = Date.now();
+  const hit = (q, id) => rpc('search.query', { q, limit: 20, snippet_chars: 150 }).items.find(i => i.id === id);
+  const h1 = await waitFor(() => hit(W.txt, txt.id), 120000, 3000);
+  const h2 = await waitFor(() => hit(W.docx, doc.id), 60000, 3000);
+  metrics.search_index_ms = Date.now() - t0;
+  check(`search.query : txt hydraté trouvé par un mot de son texte (${Math.round(metrics.search_index_ms / 1000)} s)`, h1 && h1.match === 'content'
+    && (h1.snippet || []).some(p => p.hl && p.text.toLowerCase() === W.txt), JSON.stringify(h1 ?? rpc('search.status')).slice(0, 400));
+  check('search.query : docx hydraté trouvé par son texte (extraction dans l\'AppContainer)', h2 && h2.match === 'content', JSON.stringify(h2 ?? rpc('search.status')).slice(0, 400));
+  check('fantôme jamais hydraté : ni lu ni rapatrié pour l\'index', !hit(W.cold, cold.id)
+    && ps(`(Get-Item -LiteralPath ((${localPath(`/${FOLDER}/Recherche`)}) + "\\Jamais ouvert.txt")).Attributes`).includes('Offline'),
+    ps(`(Get-Item -LiteralPath ((${localPath(`/${FOLDER}/Recherche`)}) + "\\Jamais ouvert.txt")).Attributes`).trim());
+  const st2 = rpc('search.status');
+  check('search.status : aucun échec d\'extraction pour ces fichiers', !(st2.failures || []).some(f => [txt.id, doc.id].includes(f.id)), JSON.stringify(st2.failures).slice(0, 300));
+
+  // Launcher: « Dans le contenu », the word highlighted in the list's snippet (focusSnippet: the word is far in the text).
+  await action({ type: 'open-launcher', source: 'main' });
+  const lp = await waitFor(() => pages().find(p => p.url().includes('view=launcher')), 15000, 300);
+  check('lanceur ouvert', lp);
+  if (lp) {
+    const input = lp.getByTestId('launcher-input');
+    await input.fill('');
+    await input.pressSequentially(W.txt, { delay: 25 });
+    const found = await waitFor(async () => (await lp.$$eval('[data-testid=launcher-item]', els => els.map(e => e.querySelector('.nm')?.textContent))).includes('Notes de réunion.txt'), 15000, 300);
+    const hl = await lp.$$eval('[data-testid=launcher-snippet] .m', els => els.map(e => e.textContent.toLowerCase())).catch(() => []);
+    const line = await lp.$$eval('.snipline', els => els.map(e => e.textContent)).catch(() => []);
+    check('lanceur : « Dans le contenu » trouve le txt, mot surligné', found && hl.includes(W.txt), `surlignés : ${hl.join(', ')}`);
+    check('lanceur : l\'extrait de la liste montre le mot (loin dans le paragraphe)', line.some(t => t.toLowerCase().includes(W.txt)), line.join(' | ').slice(0, 300));
+    await shot(lp, 'w20-lanceur-contenu');
+    await lp.keyboard.press('Escape').catch(() => {});
+  }
+
+  // Drive window offline: POST /files/search answered by the service's index (meta.highlights).
+  const { page: drive } = await drivePage();
+  if (drive) {
+    await waitFor(async () => !drive.url().includes('/auth/login') && (await drive.content()).includes(FOLDER), 60000, 1000);
+    offline(true);
+    check('service hors ligne', await waitFor(() => rpc('status').offline, 90000, 2000));
+    const r = await waitFor(async () => {
+      const x = await drive.evaluate(async ([inst, q]) => {
+        const res = await fetch(`${inst}/files/search?page[limit]=10`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q }) });
+        return { status: res.status, body: res.status === 200 ? await res.json() : await res.text() };
+      }, [INSTANCE, W.docx]);
+      return x.status === 200 ? x : null;
+    }, 60000, 3000);
+    const d0 = r?.body?.data?.find(d => d.id === doc.id);
+    check('Drive hors ligne : POST /files/search répondu par l\'index local, avec meta.highlights', d0 && Array.isArray(d0.meta?.highlights), JSON.stringify(r).slice(0, 400));
+    offline(false);
+    await goOnline();
+  }
+}
+
+const SC = { rpc: scRpc, office: scOffice, switch: scSwitch, formats: scFormats, lock: scLock, crash: scCrash, apps: scApps, writes: scWrites, revert: scRevert, search: scSearch };
 try {
   for (const name of ALL.filter(n => ONLY.includes(n))) {
     cur = name;
