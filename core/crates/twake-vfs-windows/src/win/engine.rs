@@ -76,6 +76,13 @@ pub const REMOVED_SETTLE: Duration = Duration::from_millis(300);
 const REMOVED_KEEP: Duration = Duration::from_secs(10);
 /// Files written less than this long ago are left for the next scan (copy in progress).
 const SETTLE: Duration = Duration::from_millis(1000);
+/// The remote cycle waits at most this long for local files being written (EDGE-DL-02: a file
+/// edited while the server trashes its folder is recorded as a local change first, as `twake-sync`
+/// records it at once, so that the planner restores the folder instead of the file becoming a
+/// new item).
+const SETTLE_WAIT_MAX: Duration = Duration::from_secs(5);
+/// Cycles that may leave nodes to apply again before the state says "up to date" anyway.
+const REVISIT_ROUNDS: u32 = 10;
 /// Safety net: the whole sync root is walked again this often (besides startup and lost
 /// notifications). Cheap (folder listings, no file opened for unchanged entries), but rare.
 const FULL_SCAN_EVERY: Duration = Duration::from_secs(30 * 60);
@@ -427,6 +434,14 @@ pub struct Engine {
     /// Nodes to apply again (creation, move or update that failed, original of a conflict
     /// copy…): an incremental application only sees nodes written since the last one.
     revisit: HashSet<u64>,
+    /// Consecutive cycles that left each node to apply again (`revisit`): tried again shortly,
+    /// the state not "up to date", a few times per node (a lasting clash waits).
+    revisit_rounds: HashMap<u64, u32>,
+    /// The last scan left files being written (less than [`SETTLE`] old) or deletions reported
+    /// by the watcher (less than [`REMOVED_SETTLE`] old) for the next one.
+    settling: bool,
+    /// Since when the remote cycle waits for such files (bounded, [`SETTLE_WAIT_MAX`]).
+    settling_since: Option<Instant>,
     /// Folders of « Récupérés » placed by `place_recovered`, filled breadth first after.
     new_local_dirs: Vec<(String, String)>,
     /// Last scan, for status.json: (kind, entries looked at, ms).
@@ -607,10 +622,12 @@ fn recently_written(md: &std::fs::Metadata) -> bool {
         .is_some_and(|d| d < SETTLE)
 }
 
-/// Same, from a FILETIME (100 ns since 1601) of a directory listing.
+/// Same, from a FILETIME (100 ns since 1601) of a directory listing. A date in the future
+/// (clock skew, file from another device: EDGE-MT-01) is not "being written": it would be
+/// left for the next scan forever.
 fn recently_written_ft(last_write: i64) -> bool {
     let now = cf::filetime(0) + now_100ns();
-    now - last_write < SETTLE.as_nanos() as i64 / 100
+    (0..SETTLE.as_nanos() as i64 / 100).contains(&(now - last_write))
 }
 
 fn now_100ns() -> i64 {
@@ -649,6 +666,9 @@ impl Engine {
             applied_seq,
             full_apply: false,
             revisit: HashSet::new(),
+            revisit_rounds: HashMap::new(),
+            settling: false,
+            settling_since: None,
             last_scan: ("none", 0, 0),
             last_items: None,
             new_local_dirs: Vec::new(),
@@ -734,6 +754,7 @@ impl Engine {
     pub fn scan(&mut self, work: Dirty) -> Result<bool> {
         let t = Instant::now();
         let full = work.full;
+        self.settling = false;
         self.local.begin()?;
         let r = self.scan_inner(work);
         let c = self.local.commit();
@@ -1105,6 +1126,7 @@ impl Engine {
         // « Récupérés/<name> » (Cloud Files cannot refuse a creation).
         if let Some(dir) = self.read_only_dir(dir_id)? {
             if !is_dir && recently_written_ft(e.last_write) {
+                self.settling = true;
                 cx.retry(&rel);
                 return Ok(());
             }
@@ -1153,6 +1175,7 @@ impl Engine {
             self.walk(&abs, &rel, &id, None, true, cx)?;
         } else {
             if recently_written_ft(e.last_write) {
+                self.settling = true;
                 cx.retry(&rel);
                 return Ok(());
             }
@@ -1295,6 +1318,32 @@ impl Engine {
             );
         }
         Ok((files, bytes))
+    }
+
+    /// A local deletion of `node` and, for a folder, of everything below it, deepest first,
+    /// as `rm -r` reaches `twake-sync` (the store collapses the ops into the folder's): when
+    /// the server modified a file inside meanwhile, the planner brings that file back with its
+    /// folders instead of trashing the server version (BUG-EDGE-4, EDGE-DL-01).
+    fn trash_local_tree(&mut self, node: &Node) -> Result<Vec<String>> {
+        let mut order = Vec::new();
+        let mut stack = vec![(node.clone(), false)];
+        while let Some((n, expanded)) = stack.pop() {
+            if n.is_dir() && !expanded {
+                stack.push((n.clone(), true));
+                for c in self.store.children(&n.id)? {
+                    if !c.trashed {
+                        stack.push((c, false));
+                    }
+                }
+            } else {
+                order.push(n.ino);
+            }
+        }
+        let mut obsolete = Vec::new();
+        for ino in order {
+            obsolete.extend(self.store.local_trash(ino, 0.0, false)?);
+        }
+        Ok(obsolete)
     }
 
     /// Copies of sent contents (`work\`, kept by `twake-core` in its cache table after an
@@ -1457,6 +1506,9 @@ impl Engine {
                 (None, None) => false,
             };
             if !due {
+                // A deletion reported by the watcher, settling: recorded before the server's
+                // changes are applied (EDGE-DL-01), like a file being written.
+                self.settling |= notified.is_some();
                 if cur.missing_since.is_none() {
                     self.local.set_missing(it.ino, Some(t))?;
                 }
@@ -1503,7 +1555,7 @@ impl Engine {
             if let Some(node) = self.store.node_by_ino(it.ino)?
                 && !node.trashed
             {
-                let obsolete = self.store.local_trash(it.ino, 0.0, false)?;
+                let obsolete = self.trash_local_tree(&node)?;
                 Self::remove_files(obsolete);
                 tracing::info!(
                     path = it.rel,
@@ -1544,6 +1596,7 @@ impl Engine {
             return Ok(false);
         }
         if std::fs::metadata(abs).is_ok_and(|m| recently_written(&m)) {
+            self.settling = true;
             *retry = true;
             return Ok(false);
         }
@@ -3037,6 +3090,9 @@ impl Engine {
         let t0 = Instant::now();
         let mut offline = false;
         let mut realtime_up = false;
+        // Server in trouble while pulling (5xx, 429): cycles tried again after a backoff.
+        let mut server_failures: u32 = 0;
+        let mut retry_cycle: Option<Duration> = None;
         let mut first = true;
         let mut last_quota: Option<Instant> = None;
         loop {
@@ -3079,9 +3135,25 @@ impl Engine {
             self.shared.scan_finished(scan_no);
             // Paused: local changes are still queued, nothing goes to or comes from the server.
             let paused = self.shared.paused.load(Ordering::Relaxed);
-            let net = if paused {
+            // Local files being written: recorded before the server's changes are applied, for
+            // a few seconds at most (SETTLE_WAIT_MAX).
+            let settling = self.settling
+                && self
+                    .settling_since
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    < SETTLE_WAIT_MAX;
+            if !self.settling {
+                self.settling_since = None;
+            }
+            let net = if paused || settling {
                 Ok((0, 0))
             } else {
+                // Seen by the app during a long cycle (a big upload), like `twake-sync`.
+                self.write_status(
+                    if offline { "offline" } else { "syncing" },
+                    serde_json::json!({}),
+                );
                 self.remote_cycle()
             };
             if paused || self.client.is_none() || net.is_err() {
@@ -3109,6 +3181,7 @@ impl Engine {
                     }
                     self.after_successful_cycle(first || pulled + pushed > 0, &mut last_quota);
                     first = false;
+                    server_failures = 0;
                     ("syncing", pulled, pushed)
                 }
                 Err(e) if e.is_network() => {
@@ -3132,9 +3205,19 @@ impl Engine {
                 }
                 Err(e) => {
                     tracing::error!("sync cycle failed: {e}");
-                    // auth_expired: the app shows "reconnect your account".
+                    // A server in trouble (5xx, 429 while pulling): tried again after a backoff
+                    // (Retry-After when given), like `twake-sync` (EDGE-ER-03).
+                    if e.is_unavailable() {
+                        let delay = ops::retry_delay(server_failures as i64, e.retry_after());
+                        server_failures = server_failures.saturating_add(1);
+                        retry_cycle = Some(Duration::from_secs_f64(delay));
+                    }
+                    // auth_expired: the app shows "reconnect your account"; server_unavailable:
+                    // retried automatically.
                     let kind = if e.is_auth() {
                         "auth_expired"
+                    } else if e.is_unavailable() {
+                        "server_unavailable"
                     } else {
                         "service"
                     };
@@ -3166,16 +3249,19 @@ impl Engine {
                 }
             }
             let mut pending = self.store.pending_ops().unwrap_or(0);
+            // Changes held after a server error (5xx, 429): never "up to date" while they wait
+            // (BUG-EDGE-5, EDGE-ER-01/02).
+            let (mut retrying, retry_at, last_error) =
+                self.store.retrying_ops().unwrap_or((0, None, None));
             // Drives that cannot be read: named in the status; the changes waiting for them do
             // not count for the rest (P49): « warning », not « pending », once all else is sent.
             let down = self.drives_down.current(&self.store);
             if !down.is_empty() {
                 let feeds: Vec<String> = down.iter().map(|d| drive_feed(&d.sharing_id)).collect();
-                pending = self
+                (pending, retrying) = self
                     .store
                     .pending_ops_outside(&feeds)
-                    .map(|p| p.0)
-                    .unwrap_or(pending);
+                    .unwrap_or((pending, retrying));
                 let names: Vec<String> = down
                     .iter()
                     .map(|d| format!("{} ({})", d.name, d.status))
@@ -3188,9 +3274,29 @@ impl Engine {
             }
             error["drives_unavailable"] =
                 serde_json::json!(down.iter().map(|d| d.json()).collect::<Vec<_>>());
+            // Nodes left to apply again (a name not free yet…): tried again shortly, a few times.
+            self.revisit_rounds
+                .retain(|ino, _| self.revisit.contains(ino));
+            let mut fresh_revisit = false;
+            for ino in &self.revisit {
+                let n = self.revisit_rounds.entry(*ino).or_insert(0);
+                *n = n.saturating_add(1);
+                fresh_revisit |= *n <= REVISIT_ROUNDS;
+            }
+            let retry = retry || settling || fresh_revisit;
             let state = match state {
                 "syncing" if pending == 0 && !retry && !down.is_empty() => "warning",
                 "syncing" if pending == 0 && !retry => "up_to_date",
+                "syncing" if retrying > 0 => {
+                    error["error_kind"] = serde_json::json!("server_unavailable");
+                    error["error"] = serde_json::json!(format!(
+                        "The server answered an error for {retrying} change(s), kept on this \
+                         device and retried automatically ({})",
+                        last_error.clone().unwrap_or_default()
+                    ));
+                    error["retry_at"] = serde_json::json!(retry_at);
+                    "error"
+                }
                 "syncing" => "pending",
                 s => s,
             };
@@ -3211,8 +3317,12 @@ impl Engine {
                 o.extend(e.clone());
             }
             self.write_status(state, extra);
-            let wait = if paused {
+            // Paused: local changes are still recorded (paths left for the next scan are looked
+            // at again shortly), nothing goes to the server.
+            let wait = if paused && !retry {
                 Duration::from_secs(3600)
+            } else if let Some(d) = retry_cycle.take() {
+                d
             } else if retry {
                 Duration::from_secs(1)
             } else if offline {
@@ -3386,5 +3496,7 @@ mod tests {
         assert_eq!(split_rel("c.txt"), ("", "c.txt"));
         assert!(!recently_written_ft(0));
         assert!(recently_written_ft(cf::filetime(0) + now_100ns()));
+        // Dated in the future (2100): not being written.
+        assert!(!recently_written_ft(cf::filetime(4_102_444_800)));
     }
 }

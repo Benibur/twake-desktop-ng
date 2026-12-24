@@ -19,7 +19,8 @@ version (links of « Drives partagés » are .lnk shortcuts, not symbolic links)
 
 Prerequisites: VM "windows" reserved and running, instances winedge + winedge2 (`bin/stack reset winedge`),
 twake-vfs.exe built (`tests/windows/svc.sh deploy` builds it; --no-build here reuses it).
-Usage: tests/windows/edge_win.py [--no-build]       (env EDGE_ONLY=EDGE-MV,EDGE-SD-05, EDGE_KEEP=1 as edge.py)
+Usage: tests/windows/edge_win.py [--no-build]       (env EDGE_ONLY=EDGE-MV,EDGE-SD-05, EDGE_KEEP=1 as edge.py;
+                                                    EDGE_VERBOSE=1: service log at debug level)
 Output: PASS/FAIL/XFAIL/XPASS/SKIP lines, $OUT/edge-win-results.json (OUT = /tmp/tdesk-test-$USER/winedge-run).
 Stops the other test service (svc.sh, same account and sync root id) and leaves the VM without the edge
 service, its sync root nor the firewall rule. Stdlib only, no secret printed.
@@ -71,6 +72,9 @@ public static class TdeskFs {
 }
 '@
 $global:H = @{}
+# twake-vfs.exe writes and reads UTF-8 (paths with accents in its JSON).
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$global:OutputEncoding = [Text.UTF8Encoding]::new($false)
 function J($v) { ConvertTo-Json -Compress -Depth 6 -InputObject $v }
 function Code($e) {
   $x = $e.Exception
@@ -85,7 +89,10 @@ function Kind($p) {
   if ([IO.Directory]::Exists($p)) { 'dir' } elseif ([IO.File]::Exists($p)) { 'file' } else { $null }
 }
 function Epoch($d) { ($d.ToUniversalTime() - [DateTime]'1970-01-01').TotalSeconds }
+function L($p) { if ($p -and $p.Length -ge 240 -and -not $p.StartsWith('\\?\')) { '\\?\' + $p } else { $p } }
 function F($op, $a, $b) {
+  $a = L $a
+  if ($op -eq 'rename') { $b = L $b }
   try {
     switch ($op) {
       'mkdir' {
@@ -105,7 +112,12 @@ function F($op, $a, $b) {
       'rmdir' { [IO.Directory]::Delete($a, $false); return J @{ ok = 1 } }
       'rmtree' {
         if (-not (Kind $a)) { return J @{ err = 2; msg = 'missing' } }
-        [IO.Directory]::Delete($a, $true); return J @{ ok = 1 } }
+        # Like rm -r. Not [IO.Directory]::Delete($a, $true): .NET Framework skips files that are reparse points
+        # (placeholders) and then finds the folder not empty.
+        $p = if ($a.StartsWith('\\?\')) { $a } else { '\\?\' + $a }
+        $o = cmd /c "rd /s /q `"$p`" 2>&1"
+        if (Kind $a) { return J @{ err = 145; msg = "rd: $o" } }
+        return J @{ ok = 1 } }
       'listdir' {
         $k = Kind $a
         if (-not $k) { return J @{ err = 3; msg = 'missing' } }
@@ -122,7 +134,7 @@ function F($op, $a, $b) {
         $stack = New-Object System.Collections.Stack
         if ([IO.Directory]::Exists($a)) { $stack.Push($a) }
         while ($stack.Count) {
-          $d = $stack.Pop()
+          $d = L $stack.Pop()
           $dirs = @([IO.Directory]::GetDirectories($d) | % { [IO.Path]::GetFileName($_) })
           $files = @([IO.Directory]::GetFiles($d) | % { [IO.Path]::GetFileName($_) })
           [void]$out.Add(@($d, $dirs, $files))
@@ -172,12 +184,16 @@ class Vm:
     def win(self, p):
         """Scenario path (MNT / VMDATA based) -> Windows path, or None when it is a server path."""
         p = str(p)
+        if p == VMDATA + "/pending" or p.startswith(VMDATA + "/pending/"):
+            p = VMDATA + "/work" + p[len(VMDATA + "/pending"):]  # queued contents: work\ on Windows
         for pre, base in ((MNT, self.root), (VMDATA, self.data)):
             if p == pre or p.startswith(pre + "/"):
                 return base + p[len(pre):].replace("/", "\\")
         return None
 
     def posix(self, w):
+        if w.startswith("\\\\?\\"):
+            w = w[4:]
         for pre, base in ((MNT, self.root), (VMDATA, self.data)):
             if w.lower() == base.lower() or w.lower().startswith(base.lower() + "\\"):
                 return pre + w[len(base):].replace("\\", "/")
@@ -372,8 +388,16 @@ def make_subprocess(real):
         if isinstance(args, list) and args and args[0] == "rm" and VM.win(args[-1]):
             VM.f("rmtree", VM.win(args[-1]), path=args[-1])
             return real.CompletedProcess(args, 0, b"", b"")
-        if isinstance(args, list) and args and args[0] in ("tc", "ip"):
-            # Throttling (EDGE-CR-01, OF-02) has no equivalent in the VM: the scenarios run at full speed.
+        if isinstance(args, list) and args[:1] == ["tc"]:
+            # Throttling (EDGE-CR-01, OF-02): a QoS policy on twake-vfs.exe's traffic in the VM.
+            VM.s.run("Remove-NetQosPolicy -Name TdeskEdge -PolicyStore ActiveStore -Confirm:$false -ErrorAction SilentlyContinue")
+            if "add" in args and "rate" in args:
+                rate = args[args.index("rate") + 1]
+                bits = int(float(rate.rstrip("mbit").rstrip("kbit")) * (1_000_000 if "mbit" in rate else 1000))
+                VM.s.run(f"New-NetQosPolicy -Name TdeskEdge -AppPathNameMatchCondition twake-vfs.exe "
+                         f"-ThrottleRateActionBitsPerSecond {bits} -PolicyStore ActiveStore | Out-Null")
+            return real.CompletedProcess(args, 0, "", "")
+        if isinstance(args, list) and args[:1] == ["ip"]:
             return real.CompletedProcess(args, 0, "", "")
         return real.run(args, *a, **k)
     shim.run = run
@@ -414,7 +438,7 @@ class WinService:
         self.started = True
         self.n += 1
         args = (f'--headless "{VM.exe}" --data-dir "{VM.data}" --root "{VM.root}" --token-file "{VM.data}\\token.json" '
-                f'--log-file "{VM.data}\\twake-vfs-{self.n}.log" run --poll 0 '
+                f'--log-file "{VM.data}\\twake-vfs-{self.n}.log" ' + ("-v " if os.environ.get("EDGE_VERBOSE") else "") + 'run --poll 0 '
                 + ("" if realtime else "--no-realtime ") + " ".join(extra))
         VM.s.run(f"""
 $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\\System32\\conhost.exe" -Argument {psq(args)} -WorkingDirectory {psq(VM.data)}
@@ -449,6 +473,10 @@ $n = 0; while ((Get-Process twake-vfs -ErrorAction SilentlyContinue | ? {{ $_.Pa
         return VM.s.run(f"@(Get-Process twake-vfs -ErrorAction SilentlyContinue | ? {{ $_.Path -eq {psq(VM.exe)} }}).Count").strip() not in ("", "0")
 
     def rpc(self, method, params=None):
+        params = dict(params or {})
+        for k in ("local_path", "path_local"):
+            if isinstance(params.get(k), str) and VM.win(params[k]):
+                params[k] = VM.win(params[k])  # scenarios give mount paths
         out = VM.s.run(
             f"$p = {psq(json.dumps(params or {}))}; $o = ($p | & {psq(VM.exe)} --data-dir {psq(VM.data)} --root {psq(VM.root)} "
             f"--token-file {psq(VM.data + chr(92) + 'token.json')} rpc {psq(method)} - 2>&1 | Out-String); "
@@ -499,11 +527,20 @@ $n = 0; while ((Get-Process twake-vfs -ErrorAction SilentlyContinue | ? {{ $_.Pa
     def resume(self):
         self.rpc("resume")
 
+    def scan_now(self):
+        """Linux records local changes at once; Windows at its next scan: one, finished before reading."""
+        try:
+            self.rpc("item.info", {"local_path": VM.root, "settle": True})
+        except RuntimeError:
+            pass
+
     def ops(self, all_=True):
+        self.scan_now()
         out = VM.vfs("ops", *(["--all"] if all_ else []))
         return [json.loads(x) for x in out.splitlines() if x.strip().startswith("{")]
 
     def dump(self):
+        self.scan_now()
         return json.loads(VM.vfs("dump"))["entries"]
 
     def activity(self, limit=50):
@@ -583,7 +620,7 @@ def unregister():
     except RuntimeError as e:
         print("  (unregister:", str(e).splitlines()[0][:200], ")")
     VM.s.run(f"""foreach ($p in @({psq(VM.root)}, {psq(VM.data)})) {{
-  if (Test-Path -LiteralPath $p) {{ cmd /c "attrib -R /S /D `"$p\\*`"" | Out-Null; Remove-Item -LiteralPath $p -Recurse -Force }}
+  if (Test-Path -LiteralPath $p) {{ cmd /c "attrib -R /S /D `"$p\\*`"" | Out-Null; cmd /c "rd /s /q `"\\\\?\\$p`"" | Out-Null }}
 }}""")
 
 
@@ -682,7 +719,23 @@ def sd13w(t):
         "owner: the edit reached the drive's file (through the folder sharing)")
 
 
-OVERRIDES.update({"EDGE-SD-12": sd12w, "EDGE-SD-13": sd13w})
+def nm04w(t):
+    """EDGE-NM-04 on Windows: the same kinds of names, among those Windows allows (no ? " or tab, no space or dot
+    at the end: names of the server that Windows refuses are core-names' business, ADR 020)."""
+    names = [" espace devant.txt", "espace dedans .txt", "100% #1 & =+;.txt", "📁 dossier ✓", "a'b c.txt",
+             "point.final", "[crochets] {accolades}.txt"]
+    for n in names:
+        if "dossier" in n:
+            E.os.mkdir(t.p(n))
+        else:
+            wf(t.p(n), n)
+    SVC.settle()
+    srv = E.API.ls(t.rpath)
+    t.check(srv == sorted(names), f"server: same names, byte for byte ({srv})")
+    t.same_tree()
+
+
+OVERRIDES.update({"EDGE-SD-12": sd12w, "EDGE-SD-13": sd13w, "EDGE-NM-04": nm04w})
 
 
 # ------------------------------------------------------------------------------------------ setup
@@ -773,6 +826,7 @@ def setup(build=True):
 def teardown(run_id):
     try:
         net(True)
+        VM.s.run("Remove-NetQosPolicy -Name TdeskEdge -PolicyStore ActiveStore -Confirm:$false -ErrorAction SilentlyContinue")
         SVC.stop()
         unregister()
         VM.s.run(f"Unregister-ScheduledTask -TaskName {WinService.TASK} -Confirm:$false -ErrorAction SilentlyContinue")
