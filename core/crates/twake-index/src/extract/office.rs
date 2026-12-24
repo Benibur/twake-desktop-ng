@@ -197,10 +197,15 @@ fn xlsx(
     };
     let mut sheets: Vec<String> = names
         .iter()
-        .filter(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml"))
+        .filter(|n| {
+            // `sheet1.xml`, also `Sheet2.xml` (some producers); not `_rels/…`.
+            n.strip_prefix("xl/worksheets/")
+                .is_some_and(|f| !f.contains('/') && f.ends_with(".xml"))
+        })
         .cloned()
         .collect();
     sheets.sort_by_key(|n| (part_number(n), n.clone()));
+    let before = out.text.len();
     for part in sheets {
         if out.full() || *budget == 0 {
             break;
@@ -210,6 +215,16 @@ fn xlsx(
         };
         sheet_text(&data, &shared, out).map_err(|e| format!("{part}: {e}"))?;
         out.newline();
+    }
+    // No cell text (no sheet, or sheets that do not refer to their strings): the strings.
+    if out.text[before..].trim().is_empty() {
+        for t in &shared {
+            if out.full() {
+                break;
+            }
+            out.push(t);
+            out.newline();
+        }
     }
     Ok(())
 }
@@ -483,6 +498,35 @@ pub(crate) mod tests {
         .unwrap();
         let lines: Vec<&str> = t.lines().map(str::trim).collect();
         assert_eq!(lines, ["Budget R&D", "Total 2026 42.5 note suite calculé"]);
+    }
+
+    #[test]
+    fn xlsx_capitalised_sheet_names_and_strings_without_cells() {
+        let ss = r#"<sst><si><t>Libellé</t></si></sst>"#;
+        let sheet = r#"<worksheet><sheetData><row><c t="s"><v>0</v></c><c><v>7</v></c></row></sheetData></worksheet>"#;
+        let t = run(
+            "c.xlsx",
+            Format::Xlsx,
+            &[
+                ("xl/sharedStrings.xml", ss),
+                ("xl/worksheets/Sheet2.xml", sheet),
+            ],
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(t, "Libellé 7");
+        let empty = r#"<worksheet><sheetData/></worksheet>"#;
+        let t = run(
+            "d.xlsx",
+            Format::Xlsx,
+            &[
+                ("xl/sharedStrings.xml", ss),
+                ("xl/worksheets/sheet1.xml", empty),
+            ],
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(t, "Libellé");
     }
 
     #[test]

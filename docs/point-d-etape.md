@@ -6,7 +6,7 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 
 - `points/apps-hors-ligne.md` — applications Twake hors ligne (spécification `specs/applications-hors-ligne.md`) : étape 1 (inventaire) faite, 9 questions ouvertes (Q1-Q9).
 - `points/vm-tableau-de-bord.md` — réservations des VM appliquées par les scripts et tableau de bord https://vms.tdesk.dev.sonadresse.com ; ouvert le 2026-12-24 ; 2 questions (Q1-Q2).
-- `points/index-plein-texte.md` — index local plein texte (`specs/index-plein-texte.md`) ; ouvert le 2026-12-23 ; aucune question ouverte.
+- `points/index-plein-texte.md` — index local plein texte (`specs/index-plein-texte.md`) ; ouvert le 2026-12-23 ; 2 questions ouvertes (Q11-Q12).
 
 ## Historique
 

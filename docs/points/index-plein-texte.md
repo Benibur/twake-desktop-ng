@@ -75,3 +75,33 @@ _Fichier de décisions entre Ben et la session du chantier « index-plein-texte 
   - *Décisions* : renommer les 28 ADR (`docs/decisions/NNN-titre.md` → `AAAA-MM-JJ-titre.md`, date de chaque décision lue dans le fichier ou dans git) et mettre à jour toutes les références (code, docs, `docs/index.html`, `CLAUDE.md`, `organisation.md`, `CONTRIBUTING.md`). Les chantiers ouverts ajoutent aussi des ADR (032 ici ; 029-031 dans « coffre-chiffre ») : faire le renommage pendant qu'ils sont ouverts leur créerait des conflits.
   - *Recommandation* : un petit chantier à part, lancé quand les PR ouvertes sont fusionnées (ou en prévenant les sessions en cours) ; il renomme tout d'un coup, met à jour les règles, et laisse dans `docs/decisions/` une table de correspondance ancien numéro → nouveau nom (les anciens numéros sont cités dans le journal et les messages de commit). En attendant, je continue avec les règles du projet pour ne pas mélanger les deux.
   - <u>**Réponse**</u> : on, on fera ça en effet en fin de projet, met le dans la todo globale (pas de ce chantier)
+
+## 6. Mesures sur de vrais documents et questions du 4e passage (2026-12-24)
+
+- Ce qui a été fait depuis le 3e passage : Q9 (ADR 033) et Q10 (`docs/todo.md`) appliquées ; extrait de la liste du lanceur qui montre le mot cherché ; onglet Préférences › Recherche (pause, taille, dossiers exclus, reconstruction) ; Windows : profil AppContainer retiré à la désinstallation, test automatique de la recherche dans la VM (13/13) ; mesures sur un corpus de vrais documents et corrections (ci-dessous). Tout est sur la branche de la PR #9, CI verte : elle attend toujours ta relecture.
+- **Corpus** : 4 170 fichiers, 2,4 Go, hors du dépôt (`~/.cache/tdesk-corpus`) : livres Gutenberg, pages Wikipédia, 313 articles arXiv, 859 fichiers de data.gouv.fr (PDF dont des scans de photocopieurs, tableurs, docx), 600 courriels de listes Apache, fichiers de test de Apache POI, Tika et pdf.js, conversions LibreOffice, et 55 fichiers piégés (bombe zip, PDF chiffrés, fichiers tronqués). Manque : de vraies présentations pptx.
+- **Problèmes trouvés et corrigés** :
+  - extraits trop lents : 0,4 s en médiane et jusqu'à 1,6 s pour 50 résultats, car chaque extrait relisait tout le texte du document (jusqu'à 2 Mo). Maintenant le mot est cherché par fenêtres de 64 Ko : 10 extraits en 26 ms (médiane) et 42 ms (95e centile), au lieu de 64 et 344 ms ; la fenêtre Drive hors ligne ne demande plus d'extraits que pour la page affichée ;
+  - lecteur HTML qui plantait sur 8 % des pages (un caractère accentué juste après un `&`), et texte parasite des attributs dans les pages Wikipédia : corrigé, les 17 pages en échec sont lues ;
+  - tableurs xlsx : les nombres et les dates n'étaient jamais indexés (60 % des cellules) et le texte ne suivait pas l'ordre des lignes. Maintenant les feuilles sont lues ligne par ligne, cellule par cellule : 69 classeurs vides deviennent indexés, et le texte indexé des xlsx passe de 28 à 70 Mo ;
+  - docx : en-têtes et pieds de page lus, zones de texte comptées une seule fois ; pptx : texte des SmartArt ; odt/ods/odp : sans les modifications suivies (texte supprimé, auteur, date) ni le numéro des notes collé au mot, avec les en-têtes et pieds de page ;
+  - PDF : mots coupés en fin de ligne recollés (« probabi- lité » ; présent dans 48 % des PDF) ;
+  - document Office protégé par mot de passe : l'erreur le dit ; fichier vide : « vide » et non « en échec ».
+  - L'index existant est reconstruit une fois (changement de `FORMAT`) pour profiter de ces corrections ; le texte des fichiers déjà sortis du cache est perdu jusqu'à leur prochain téléchargement.
+- **Ce qui va bien** : bombes zip et fichiers piégés refusés ; aucun fichier n'a dépassé le délai de 10 s (le pire : un PDF arXiv en 6 s) ; mémoire de l'indexeur entre 90 et 130 Mo, pic à 324 Mo ; processus fils à 38 Mo en médiane, 480 Mo au plus ; accents, ligatures et casse bien gérés.
+- **Restent ouverts** (pas corrigés, à reprendre plus tard ou selon tes réponses) : le lecteur PDF plante sur 5 % des articles arXiv (polices Type3, encodages asiatiques) ; 4 PDF de scanners avec une couche de reconnaissance de texte sortent vides ; PDF de Ghostscript aux mots collés ; dans une recherche d'expression, l'extrait surligne chaque mot isolément ; un préfixe court (« co ») n'est étendu qu'aux 64 premiers mots par ordre alphabétique.
+
+- **Q11** — Taille de l'index. Sur de vrais documents, l'index pèse 64 % du texte extrait (197 Mo pour 308 Mo de texte) ; l'objectif P3 de la spécification était 30 % environ (mesuré à 16 % sur le jeu généré, trop répétitif). La moitié est le texte gardé pour les extraits (31 % du texte, compressé), un quart les positions des mots (26 %, nécessaires aux recherches d'expression « entre guillemets » et à la proximité).
+  - Option A : accepter environ 60 % et corriger l'objectif P3. Pour 10 Go de documents bureautiques, cela fait de l'ordre de 0,5 à 1 Go d'index (plafond réglable, 2 Go par défaut).
+  - Option B : compresser plus fort le texte gardé (zstd plus élevé, blocs plus grands) : gain attendu de 15 à 25 % sur cette partie, extraits un peu plus lents (à mesurer).
+  - Option C : ne plus garder le texte des gros fichiers au-delà des premiers 256 Ko : les extraits d'un mot trouvé plus loin seraient moins précis.
+  - Option D : renoncer aux positions (plus de recherche d'expression exacte) : gain d'un quart, à déconseiller.
+  - *Recommandation* : A + B (mesurer B avant de l'adopter).
+  - <u>**Réponse**</u> :
+
+- **Q12** — Lecteur PDF. `pdf-extract` (Rust) donne un bon texte pour Word, LibreOffice et Adobe, mais plante sur 5 % des articles scientifiques et sur des PDF exotiques, et colle les mots des PDF de Ghostscript.
+  - Option A : garder `pdf-extract` et contourner : lecture page par page pour ne perdre que la page qui plante, recollage des mots par l'espacement des caractères. Travail moyen, gain partiel.
+  - Option B : passer à MuPDF (C, licence AGPL comme Twake Desktop NG) dans le processus fils isolé : c'est le lecteur de référence (celui de SumatraPDF), robuste et rapide ; il ajoute environ 5 Mo au paquet et du code C à compiler pour les trois systèmes.
+  - Option C : pdfium (le lecteur de Chrome, BSD) : aussi robuste, mais une bibliothèque de 5 à 10 Mo à livrer par système, sans paquet Rust officiel.
+  - *Recommandation* : B, l'isolement du processus fils couvre le risque du code C ; à valider sur le corpus avant d'adopter.
+  - <u>**Réponse**</u> :
