@@ -212,13 +212,21 @@ l'Explorateur (`StorageProviderStatusUISource`, Windows 11 22H2+), les commandes
   alors le parcours complet suivant (30 min au plus).
 - Conflits : copie de conflit du planificateur depuis le 2026-12-15 (voir plus haut) ; une opération refusée
   deux fois de suite reste mise de côté (`parked_ops`, état « Conflit ») et n'est jamais purgée. Résolution par
-  l'application (`conflicts.resolve`) : code de `twake-core` ; « garder les deux » vérifié dans la VM, « la mienne » et « celle du serveur » non.
+  l'application (`conflicts.resolve`) : code de `twake-core` ; « garder les deux », « la mienne » et « celle du
+  serveur » vérifiés dans la VM (2026-12-24), y compris « la mienne » quand la copie de conflit n'est plus sur le
+  poste (elle est relue depuis son fichier, hydraté au besoin).
 - Tests unitaires : `cargo test --no-run --target x86_64-pc-windows-gnu -p twake-core -p twake-vfs-windows`, puis
   les exécutables copiés et lancés dans la VM (62 + 2 tests, 2026-12-15) ; pas de wine sur le serveur.
 - Hors ligne, chaque cycle attend le délai de connexion de `twake-core` (8 s par adresse) : les changements
   locaux faits hors ligne sont mis en file avec quelques secondes de retard, et le rejeu peut attendre la fin
   d'un cycle en cours (jusqu'à 30 s mesurées).
-- Pas d'éviction automatique ; les contenus envoyés restent dans `work\` (comme le cache de `twake-core`).
+- Éviction automatique (2026-12-24) : les fichiers fantômes hydratés les moins récemment utilisés sont
+  déshydratés au-delà de `cache_limit_bytes` ou sous `min_free_bytes` (réglages de `twake-core`), et ceux non
+  ouverts depuis `evict_after_days` ; jamais les fichiers épinglés (« Toujours conserver sur cet appareil »), ni
+  ceux en cours d'envoi, d'édition ou marqués « garder à jour ». La « dernière utilisation » vient de nos
+  hydratations et des fermetures de fichier signalées par Cloud Files (`NOTIFY_FILE_CLOSE_COMPLETION`) : une
+  lecture par un programme qui garde le fichier ouvert compte à sa fermeture. Les copies des contenus envoyés
+  (`work\`) partent quelques minutes après l'envoi confirmé, sauf celles des éléments épinglés.
 - États personnalisés : posés et retirés pendant que le service tourne ; ceux d'une session précédente ne sont
   pas nettoyés au démarrage.
 - Pilotage d'un vrai éditeur graphique non automatisé : l'ouverture d'un fichier fantôme par le Bloc-notes
@@ -227,4 +235,11 @@ l'Explorateur (`StorageProviderStatusUISource`, Windows 11 22H2+), les commandes
   Word dans la VM ; WordPad n'existe plus sous Windows 11 24H2+.
 - PowerShell 5.1 ne gère pas les chemins de plus de 260 caractères sans préfixe `\\?\` (les tests
   l'utilisent) ; l'Explorateur et le service, si.
-- Un seul compte, un seul flux (Drive personnel), jeton fourni par fichier.
+- Un seul compte par session Windows (le multi-compte n'est pas fait). Le compte est lu dans le Gestionnaire
+  d'identifiants (produit) ; `--token-file` ne sert qu'au prototype et aux tests (`tests/windows/svc.sh`).
+- Drives partagés (2026-12-24, ADR 019, 021, 027) : un flux par drive, « Drives partagés » à la racine, drives
+  imbriqués montrés à leur place avec un raccourci `.lnk` dans « Drives partagés » (l'Explorateur le suit, pas le
+  système de fichiers : pas de lien symbolique, qui demande un privilège). Lecture seule : Cloud Files ne sait pas
+  refuser une création ni une écriture, seulement une suppression ou un renommage (refusés). Les fichiers d'un
+  drive en lecture seule portent l'attribut lecture seule ; ce qui y est créé ou modifié quand même part dans
+  « Récupérés/<drive> » et le fichier revient à la version du serveur.

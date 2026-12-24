@@ -6,8 +6,9 @@
 //! - "Always keep on this device" is the pin state of the placeholder itself (what Explorer
 //!   sets too): `pin` / `unpin` / `cache.evict` set it, the engine hydrates or dehydrates;
 //!   `tree.list` and `cache.list` read the placeholders' attributes;
-//! - the content cache is the hydrated placeholders; Windows (Storage Sense) may dehydrate
-//!   unpinned files, `cache_limit_bytes` is kept as a setting only;
+//! - the content cache is the hydrated placeholders; the engine dehydrates the least recently
+//!   used ones by the settings of `twake-core` (`cache_limit_bytes`, `min_free_bytes`,
+//!   `evict_after_days`: `cache.rs`), and Windows (Storage Sense) may dehydrate unpinned files;
 //! - `item.info {path | local_path | id}`: server id, revision and sync state of an item (the
 //!   Linux mount gives them as extended attributes; Windows has none): used by the office
 //!   editor to open a document of `C:\Users\<u>\Twake Drive`, and by the Drive window offline
