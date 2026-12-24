@@ -430,11 +430,17 @@ impl TwakeFs {
                 tracing::info!(id = %node.id, name = %node.name, %expected, %actual,
                     "changed on the server since the last pull: pulling, then downloading again");
                 match self.refreshed(node) {
-                    Some(fresh) => self.cache.download(client, &fresh).inspect_err(|e| {
-                        if e.is_network() {
-                            self.shared.net.set_offline();
-                        }
-                    })?,
+                    Some(fresh) => {
+                        let e = self.cache.download(client, &fresh).inspect_err(|e| {
+                            if e.is_network() {
+                                self.shared.net.set_offline();
+                            }
+                        })?;
+                        // The kernel may still hold the old size: this read stops there, the
+                        // next one asks for the attributes again and gets the rest.
+                        self.shared.kernel.invalidate_attrs(node.ino);
+                        e
+                    }
                     None => return Err(Error::Integrity { expected, actual }),
                 }
             }
