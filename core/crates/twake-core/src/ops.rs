@@ -1057,6 +1057,19 @@ fn apply(
     res: Result<FileDoc>,
     alone: bool,
 ) -> Result<Outcome> {
+    // The row may stand for another item by now: a rename-over made while this request was in
+    // flight gave it the identity of its target. The answer is about the item the request was
+    // sent for: applied to the row, it would give it that identity back, and the content meant
+    // for the target would then be sent over it (BUG-FUZZ-6). The changes feed brings the
+    // server state of that item instead.
+    if let (Req::Move { id, .. } | Req::Meta { id, .. } | Req::UploadUpdate { id, .. }, Ok(_)) =
+        (req, &res)
+        && !store.node_by_ino(op.ino)?.is_some_and(|n| n.id == *id)
+    {
+        tracing::warn!(op = op.id, kind = %op.kind, id = %id,
+            "item replaced while its request was in flight: answer not applied to its row");
+        return Ok(Outcome::Done);
+    }
     match (req, res) {
         // ---------------------------------------------------------------- uploads
         (Req::UploadNew { md5, .. } | Req::UploadUpdate { md5, .. }, Ok(doc)) => {
@@ -1811,6 +1824,55 @@ mod tests {
             "{log:?}"
         );
         drop((engine, fs));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// BUG-FUZZ-6 (fuzz, seed 23899): a rename-over made while the move of its source is in
+    /// flight. The answer to the move is not applied to the row, which now carries the target's
+    /// identity: it took back the moved item's identity, and the content meant for the target
+    /// was then sent over that item, erasing another computer's version of it.
+    #[test]
+    fn answer_for_an_item_replaced_meanwhile_is_not_applied_to_its_row() {
+        use crate::store::tests::{file, initial, page};
+        let dir = std::env::temp_dir().join(format!("twake-ops-replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        let mut engine = Store::open(&db).unwrap();
+        initial(&mut engine);
+        engine
+            .apply_page(
+                "personal",
+                &page(&format!(
+                    r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                    file("f2", "1-g", "d1", "b.txt", "6-a")
+                )),
+            )
+            .unwrap();
+        let (x, y) = (
+            engine.node_by_id("f1").unwrap().unwrap().ino,
+            engine.node_by_id("f2").unwrap().unwrap().ino,
+        );
+        engine.local_move(y, "d1", "c.txt").unwrap();
+        let content = dir.join("c");
+        std::fs::write(&content, b"old").unwrap();
+        let (db2, cp) = (db.clone(), content.to_string_lossy().into_owned());
+        let (base, log) = testserver::start(Arc::new(move |_| {
+            // The file system replaces a.txt with c.txt while the move is in flight.
+            let mut fs = Store::open(&db2).unwrap();
+            fs.replace_target(y, x, Some((cp.as_str(), "m-old", 3)))
+                .unwrap();
+            (200, file_json("f2", "2-g", "c.txt", 3, "x"))
+        }));
+        run_pending(&client(base), &mut engine, &Ctx::default()).unwrap();
+        assert_eq!(log.lock().unwrap().len(), 1, "the move only");
+        let n = engine.node_by_ino(y).unwrap().unwrap();
+        assert_eq!(n.id, "f1", "the row keeps the target's identity");
+        let up = engine
+            .pending_upload(y)
+            .unwrap()
+            .expect("new version of the target");
+        assert_eq!(up.base_rev.as_deref(), Some("1-f"), "based on the target");
+        drop(engine);
         std::fs::remove_dir_all(dir).ok();
     }
 
