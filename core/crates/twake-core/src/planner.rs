@@ -1188,10 +1188,23 @@ mod tests {
         .unwrap();
         let (st, _) = s.plan("C").unwrap();
         assert_eq!(st.redownloads, 1);
-        assert!(s.resolve("/Docs/b.txt").unwrap().is_none(), "not under the local name");
-        let n = s.resolve("/Docs/a.txt").unwrap().expect("back under the server name");
-        assert!(n.base.is_none() && n.md5.as_deref() == Some("new"), "clean: {n:?}");
-        assert!(s.ops(true).unwrap().is_empty(), "{:?}", s.ops(true).unwrap());
+        assert!(
+            s.resolve("/Docs/b.txt").unwrap().is_none(),
+            "not under the local name"
+        );
+        let n = s
+            .resolve("/Docs/a.txt")
+            .unwrap()
+            .expect("back under the server name");
+        assert!(
+            n.base.is_none() && n.md5.as_deref() == Some("new"),
+            "clean: {n:?}"
+        );
+        assert!(
+            s.ops(true).unwrap().is_empty(),
+            "{:?}",
+            s.ops(true).unwrap()
+        );
     }
 
     #[test]
