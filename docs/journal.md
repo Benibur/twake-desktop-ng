@@ -1487,6 +1487,41 @@ Session reprise (branche `stream/index-plein-texte`). Réponses de Ben à Q1-Q5 
 - **Règle** : les résultats locaux d'abord (instantanés, hors ligne compris) ; puis les fichiers que le serveur trouve **par leur texte** et qui ne sont ni dans les résultats par nom ni dans « Dans le contenu » ; un fichier que le service connaît garde son état local (`item.info`), le serveur apporte l'extrait. Une requête par pause de frappe (350 ms), 4 s au plus, rien hors ligne.
 - **Vérifié** : tests unitaires ; `bin/e2e launcher` mock + réel (53 vérifications) avec une réponse du serveur enregistrée au format de cozy-stack (la pile de test n'a pas OpenSearch : en réel elle répond 503 et rien n'est ajouté). **Pas vérifié** : contre une vraie recherche du serveur (Q6).
 
+
+## 2026-12-24 — Préparation de deux sujets pour un contributeur
+
+À la demande de Ben (un collègue veut contribuer) : spécification `specs/interface-com-editeur.md` (ouvrir un document dans l'éditeur depuis une application locale : serveur COM sous Windows, contrat JSON-RPC commun, D-Bus et AppleScript ensuite) et guide `guides/portage-macos.md` (lot 10 : File Provider + twake-core par UniFFI, modèle Windows, ce qui reste à concevoir, CI `macos-latest`). Issues GitHub ouvertes pour les deux sujets.
+
+## 2026-12-24 — Réservations des VM appliquées, tableau de bord des VM
+
+Demande de Ben : des réservations fiables et un tableau de bord web des VM avec des boutons.
+
+- **Réservations** : jusqu'ici une simple convention (un fichier par VM, que les scripts ne lisaient pas). Désormais `bin/vm`, `bin/vm-windows`, `bin/deploy-*` et les outils de test Windows refusent (code 3) une VM tenue par un autre chantier ; l'appelant est `TDESK_STREAM` ou la branche `stream/<nom>` du worktree ; les commandes du détenteur renouvellent la réservation ; 2 h sans renouvellement = périmée, reprenable. Pourquoi 2 h : un agent qui travaille lance des commandes bien plus souvent ; une session abandonnée ne bloque plus une VM toute la journée. Les fichiers à l'ancien format (écrits par les worktrees pas encore à jour) ne sont **jamais** périmés : sans date de renouvellement, les déclarer périmés aurait permis de prendre la VM d'un chantier actif (vu le jour même : le chantier `windows` a réservé la VM Windows avec l'ancien `bin/stream` pendant ce travail).
+- **Session Windows** : rattachée à l'écran automatiquement avant les étapes d'interface (`tests/windows/unlock-session.sh`, `tscon` par une tâche SYSTEM) ; vérifié par une vraie déconnexion (`tsdiscon`).
+- **Tableau de bord** https://vms.tdesk.dev.sonadresse.com : deux parties pour que le service web ne puisse que déposer une demande (nom d'action fixe + VM) ; un runner systemd utilisateur, sans sudo, l'exécute par les scripts du dépôt sous le nom `ben`. Choix de sécurité : pas de socket Docker ni de clé SSH dans le conteneur ; réseau Docker interne `dev-hub_trusted` partagé avec Caddy seul, parce que sur `dev-hub_default` les VM de test et les piles pourraient appeler le service directement en forgeant `Remote-User` ; actions réservées à `ben`, lecture seule pour les autres comptes du groupe `tdesk`.
+- **Impasse** : QEMU ne renvoie pas l'état de la carte réseau (`info network` n'affiche rien après `set_link`) ; `bin/vm net` l'enregistre dans `~/vm/run/<vm>/link`, effacé au démarrage.
+- **Pas vérifié** : déployer, arrêter / démarrer, redémarrer l'application depuis le tableau de bord (VM tenues par d'autres chantiers ou action non demandée).
+
+## 2026-12-24 — Robustesse : BUG-FUZZ-1 (déplacement après une restauration)
+
+Premier bogue trouvé par les tests aléatoires du chantier « robustesse » (`points/robustesse.md`) : un déplacement local d'un fichier mis à la corbeille sur le serveur partait avec une révision périmée après la restauration faite dans le même cycle, recevait 412 trois fois et restait « en conflit », l'arbre du poste différent du serveur pour de bon. Correction dans `ops.rs` (opérations relues avant préparation, essais remis à zéro par la restauration) ; test unitaire qui échoue sans la correction ; scénario EDGE-MV-10 (échoue sans la correction : 412 reçu). Vérifié : `cargo test -p twake-core` (124), EDGE-MV-* et EDGE-DL-* sur l'instance `robust`.
+
+## 2026-12-24 — Robustesse : BUG-FUZZ-2 (lecture d'un fichier modifié sur le serveur)
+
+Deuxième bogue des tests aléatoires (`points/robustesse.md`) : la lecture à la demande d'un fichier modifié sur le serveur depuis la dernière relève renvoyait EIO (md5 différent). Le montage relève maintenant les changements et télécharge la nouvelle version (`fs.rs`, `refreshed`). Scénario EDGE-DL-06 : EIO sans la correction, nouvelle version entière avec. Pas de test unitaire : le chemin est celui du montage FUSE.
+
+## 2026-12-24 — Robustesse : BUG-FUZZ-3 (renommé puis supprimé, modifié ailleurs)
+
+Troisième bogue des tests aléatoires (`points/robustesse.md`) : un fichier renommé puis supprimé sur un poste pendant que l'autre poste le modifiait revenait sous le nom local, sans opération pour l'envoyer (base différente du serveur pour de bon). Correction dans le planificateur (`planner.rs`) : la version du serveur revient avec son nom et sa place. Test unitaire et scénario EDGE-DL-07, qui échouent tous deux sans la correction.
+
+## 2026-12-24 — Robustesse : BUG-EDGE-9 (téléchargement à la demande et erreur serveur)
+
+Manque du catalogue comblé par le chantier « robustesse » (`points/robustesse.md`) : erreur serveur pendant un téléchargement à la demande. Nouveau scénario EDGE-ER-04 (503 injecté, puis réponse coupée à mi-chemin par le mandataire de pannes, règle `cut`). Il a montré que la lecture échouait (EIO) dès la première erreur, et qu'une réponse coupée faisait passer le montage « hors ligne » une dizaine de secondes. Correction dans `cache.rs` (deux nouveaux essais sur 5xx, 429 et réponse coupée, pas sur serveur injoignable) et `api.rs` / `error.rs` (`Error::Interrupted`). Vérifié : tests unitaires (3 nouveaux), EDGE-ER-* sur l'instance `robust` ; EDGE-ER-04 échoue sans la correction.
+
+## 2026-12-24 — Robustesse : BUG-EDGE-10 (téléchargement interrompu par un arrêt brutal)
+
+Chantier « robustesse » (`points/robustesse.md`) : nouveau scénario EDGE-CR-04, service tué pendant un téléchargement à la demande (débit entrant limité par `tc` police, la mise en forme « root » ne ralentit que les envois). Le lecteur ne reçoit jamais de contenu partiel, mais le fichier partiel restait dans `cache/tmp` pour toujours. Correction dans `cache.rs` : au démarrage, suppression des téléchargements dont le processus est mort (pid dans le nom). Vérifié : test unitaire, EDGE-CR-* sur l'instance `robust` ; EDGE-CR-04 échoue sans la correction.
+
 ## 2026-12-23 — Index plein texte : processus d'extraction coupé du réseau (PR de sécurité, attend Ben)
 
 Réponses de Ben à Q1-Q5 pas encore écrites : le code suit les recommandations (déjà en place) ; la PR de coupure réseau était de toute façon la suite demandée. Branche `stream/index-plein-texte-isolement` (depuis `main`), **non fusionnée sans la relecture de Ben** (sécurité). Décision : ADR 032 (029-031 sont pris par la PR « coffre-chiffre »).

@@ -30,8 +30,11 @@ See `docs/journal.md` (history) and `README.md` / `CONTRIBUTING.md`.
 - **Ben's decisions**: each stream has `docs/points/<name>.md` (from `docs/points/_modele.md`), indexed in
   `docs/point-d-etape.md`. Format: bullet lists, no tables, no hard line breaks inside paragraphs/bullets.
 - **Shared resources**: heavy tests under `flock /tmp/tdesk-e2e.lock` (bin/test does it); VMs reserved with
-  `bin/stream vm reserve|release <vm> <name>` (one stream at a time; never `bin/vm start`, use `resume`); each stream
-  uses its own test instances, no `bin/stack reset` of others' datasets.
+  `bin/stream vm reserve|release <vm> <name>` (one stream at a time; never `bin/vm start`, use `resume`). The VM
+  scripts refuse (exit 3) a VM held by another stream; caller = `TDESK_STREAM` or the worktree's `stream/<name>`;
+  the holder's commands renew it, 2 h without renewal = stale (takeable). Ben reserves as `ben`, from the dashboard
+  https://vms.tdesk.dev.sonadresse.com (`infra/vm-dashboard/`, `bin/vm-dashboard`). Each stream uses its own test
+  instances, no `bin/stack reset` of others' datasets.
 - Commit explicit paths only (no `git add -A`); commit messages in English with the Co-Authored-By trailer.
 
 The "Twake Drive NG" UX exploration (new Drive web interface) moved to its own repo `~/dev/twake-drive-ng`; its
@@ -63,6 +66,7 @@ history here is kept in branch `archive/drive-web-maquette` (not on `main`).
 ## Ports (ben range 8200-8299, loopback only)
 8201 shared Chrome noVNC, 8202 shared Chrome CDP (Docs4Twake infra, used by Ben: don't hijack),
 8240 androidbf, 8270 Paseo, 8280 Docs4Twake proxy — all taken.
+8292 = VM dashboard unit tests (`bin/test tools`, transient; the dashboard itself publishes no port).
 8210 = mockup static server (`python3 -m http.server 8210 --bind 127.0.0.1` in `maquette/`).
 Public (behind Authelia, see `~/dev/dev-hub`): `https://maquette.tdesk.dev.sonadresse.com` (served
 by dev-hub's Caddy from `maquette/` directly). Cozy test stack under `*.cozy.tdesk.dev.sonadresse.com` (`bin/stack`, see `docs/acces-et-outils.md`).

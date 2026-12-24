@@ -371,6 +371,18 @@ class FaultProxy:
                     hs = [(k, v) for k, v in r.getheaders() if k.lower() not in skip]
                 finally:
                     conn.close()
+                if rule and rule.get("cut"):  # the answer announces everything, then stops halfway
+                    self.send_response(r.status)
+                    for k, v in hs:
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data[:len(data) // 2])
+                    self.wfile.flush()
+                    self.close_connection = True
+                    with contextlib.suppress(OSError):
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    return
                 if rule:  # done by the server, but the answer is lost
                     return self._reply(rule["status"], eh, err)
                 self._reply(r.status, hs, data)
@@ -381,6 +393,12 @@ class FaultProxy:
         self.srv.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.srv.server_port}"
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def cut(self, method, contains, times=1):
+        """The next `times` answers to `method` requests containing `contains` are cut halfway."""
+        with self.lock:
+            self.rules.append({"method": method, "contains": contains, "status": 200, "times": times,
+                               "retry_after": None, "forward": True, "cut": True})
 
     def fail(self, method, contains, status, times=1, retry_after=None, forward=False):
         """The next `times` requests `method` whose target contains `contains` get `status`;
@@ -432,6 +450,54 @@ def proxied():
         SVC.data, SVC.cache = data, cache
         SVC.start(token=token)
         SVC.kick(); SVC.settle(60)
+
+
+@contextlib.contextmanager
+def swapped(data, cache, start=True, **kw):
+    """Swaps the service for one with its own data and cache dirs (fresh: removed first, NOT created, so
+    that the service creates them), same mount point and account; then puts the usual one back."""
+    old = SVC.data, SVC.cache
+    SVC.stop()
+    subprocess.run(["rm", "-rf", data, cache])
+    SVC.data, SVC.cache = data, cache
+    try:
+        if start:
+            SVC.start(**kw)
+            wait_for(lambda: os.path.isdir(os.path.join(MNT, RUN)), 60)
+            SVC.kick(); SVC.settle(60)
+        yield SVC
+    finally:
+        SVC.stop()
+        SVC.data, SVC.cache = old
+        SVC.start()
+        SVC.kick(); SVC.settle(60)
+
+
+def tc(*args):
+    subprocess.run(["tc", "qdisc", *args], check=True)
+
+
+def tc_clear():
+    subprocess.run(["tc", "qdisc", "del", "dev", "eth0", "root"], capture_output=True)
+    subprocess.run(["tc", "qdisc", "del", "dev", "eth0", "ingress"], capture_output=True)
+
+
+def blackout():
+    """Nothing in, nothing out (a Wi-Fi gone without the link going down): drops every packet
+    both ways, the interface stays up."""
+    tc_clear()
+    tc("add", "dev", "eth0", "root", "netem", "loss", "100%")
+    tc("add", "dev", "eth0", "handle", "ffff:", "ingress")
+    subprocess.run(["tc", "filter", "add", "dev", "eth0", "parent", "ffff:", "protocol", "all", "u32", "match", "u32",
+                    "0", "0", "action", "drop"], check=True)
+
+
+def ingress_limit(rate):
+    """Slows DOWNLOADS (incoming traffic, policed: packets over the rate are dropped); the
+    qdiscs on "root" only shape what the container sends (uploads)."""
+    tc("add", "dev", "eth0", "handle", "ffff:", "ingress")
+    subprocess.run(["tc", "filter", "add", "dev", "eth0", "parent", "ffff:", "protocol", "all", "u32", "match", "u32",
+                    "0", "0", "police", "rate", rate, "burst", "64k", "drop", "flowid", ":1"], check=True)
 
 
 def wait_for(cond, timeout=20):
@@ -632,6 +698,36 @@ def mv09(t):
     t.same_tree()
 
 
+def log_since(mark):
+    """Service log written since `mark` (a byte offset, from log_mark())."""
+    with open(SVC.log, "rb") as f:
+        f.seek(mark)
+        return f.read().decode(errors="replace")
+
+
+def log_mark():
+    return os.path.getsize(SVC.log)
+
+
+@scenario("EDGE-MV-10", "moves", "file moved locally while trashed on the server: restored, then moved in the same cycle (BUG-FUZZ-1)")
+def mv10(t):
+    wf(t.p("f.txt"), "à déplacer"); os.mkdir(t.p("D"))
+    SVC.settle()
+    fid, did = xattr(t.p("f.txt"), "id"), xattr(t.p("D"), "id")
+    SVC.pause()
+    os.rename(t.p("f.txt"), t.p("D", "f.txt"))
+    API.trash(fid)
+    mark = log_mark()
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    info = API.info(fid)
+    t.check(info and not info["trashed"] and info["dir_id"] == did, f"server: restored and moved into D ({info})")
+    t.check(rf(t.p("D", "f.txt")) == "à déplacer", "local: D/f.txt, content kept")
+    parked = [o for o in SVC.ops() if o.get("state") in ("conflict", "failed")]
+    t.check(not parked, f"no move parked as a conflict ({parked})")
+    t.check("412" not in log_since(mark), "the move carries the restored revision (no 412)")
+    t.same_tree()
+
+
 # --------------------------------------------------------------------- data loss (risk: data-loss)
 # Regression test of BUG-EDGE-4 (fixed 2026-12-16: the folder comes back with the server version, in place).
 @scenario("EDGE-DL-01", "data-loss", "folder deleted locally (rm -r) while a file inside is modified on the server")
@@ -701,6 +797,45 @@ def dl05(t):
     SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
     m = API.meta(t.r("x.txt"))
     t.check(m and API.content(m["id"]) == b"v3 finale", "server: the latest local version, out of the trash")
+    t.same_tree()
+
+
+@scenario("EDGE-DL-06", "data-loss", "file changed on the server since the last pull, then read on demand: the new version, whole, not EIO (BUG-FUZZ-2)")
+def dl06(t):
+    # Four times: the kernel may still hold the old size when the read ends (a race with the
+    # engine's own invalidation after its pull); the whole content must come anyway.
+    for i in range(4):
+        name = f"f{i}.txt"
+        fid = API.create(t.id, name, "version 1")
+        SVC.kick(); SVC.settle()
+        t.check(xattr(t.p(name), "state") == "online", f"{name}: listed, never downloaded")
+        t.check(os.path.getsize(t.p(name)) == 9, f"{name}: the kernel knows the old size (stat)")
+        new = f"version 2 ({i}), plus longue que la première " * 50  # another size
+        API.put(fid, new)  # the service does not know (--poll 0, no realtime)
+        try:
+            got = rf(t.p(name))
+            t.check(got == new, f"{name}: the server's new version, whole ({len(got)} / {len(new)} characters)")
+        except OSError as e:
+            t.check(False, f"{name}: the server's new version (got {e})")
+        SVC.settle()
+        size = os.path.getsize(t.p(name))
+        t.check(size == len(new.encode()), f"{name}: size of the new version ({size} bytes)")
+    t.same_tree()
+
+
+@scenario("EDGE-DL-07", "data-loss", "file renamed then deleted locally while modified on the server: comes back under the server's name (BUG-FUZZ-3)")
+def dl07(t):
+    wf(t.p("a.txt"), "v1"); SVC.settle()
+    fid = xattr(t.p("a.txt"), "id")
+    SVC.pause()
+    os.rename(t.p("a.txt"), t.p("b.txt"))
+    os.unlink(t.p("b.txt"))
+    API.put(fid, "v2 du serveur")
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    t.check(sorted(os.listdir(t.local)) == ["a.txt"], f"local: a.txt is back ({sorted(os.listdir(t.local))})")
+    t.check(os.path.exists(t.p("a.txt")) and rf(t.p("a.txt")) == "v2 du serveur", "local: the server version")
+    t.check(API.ls(t.rpath) == ["a.txt"] and API.info(fid)["name"] == "a.txt", "server: unchanged name, not trashed")
+    t.check(not SVC.ops(), "nothing left in the queue")
     t.same_tree()
 
 
@@ -884,6 +1019,34 @@ def er03(t):
         t.same_tree()
 
 
+@scenario("EDGE-ER-04", "errors", "server error (503) and an answer cut halfway during on-demand downloads: retried, the reader gets the whole content, never a partial one", tags=("restart",))
+def er04(t):
+    data = os.urandom(3 * 1024 * 1024)
+    with proxied() as P:
+        f1 = API.create(t.id, "a.bin", data)
+        f2 = API.create(t.id, "b.bin", data[::-1])
+        SVC.kick(); SVC.settle()
+        for name, fid, inject, want in (("a.bin", f1, lambda f: P.fail("GET", "/files/download/" + f, 503, retry_after=1), data),
+                                        ("b.bin", f2, lambda f: P.cut("GET", "/files/download/" + f), data[::-1])):
+            t.check(xattr(t.p(name), "state") == "online", f"{name}: not downloaded yet")
+            inject(fid)
+            t0 = time.time()
+            try:
+                got = open(t.p(name), "rb").read()
+                t.check(got == want, f"{name}: whole content at the first read despite the {'503' if name == 'a.bin' else 'cut answer'} ({time.time() - t0:.1f} s)")
+            except OSError as e:
+                t.check(False, f"{name}: read retried after a transient error (got {e} after {time.time() - t0:.1f} s)")
+            t.check(P.injected, f"{name}: the fault was injected ({P.injected})")
+            t.check(not SVC.status().get("offline"), f"{name}: not reported offline (the server answered)")
+            P.clear()
+            try:
+                t.check(open(t.p(name), "rb").read() == want, f"{name}: next read whole")
+            except OSError as e:
+                t.check(False, f"{name}: next read whole (got {e}: mount still « offline » after a cut answer?)")
+        tmp_dir = os.path.join(SVC.cache, "tmp")
+        t.check(not (os.path.isdir(tmp_dir) and os.listdir(tmp_dir)), "no partial download left in the cache")
+
+
 # ---------------------------------------------------------------- crashes and restarts (risk: crash)
 @scenario("EDGE-CR-01", "crash", "service killed (-9) in the middle of an upload, then restarted", tags=("restart", "net"))
 def cr01(t):
@@ -922,6 +1085,39 @@ def cr02(t):
     t.check(queued >= 2, f"{queued} ops queued before the crash")
     t.check(API.ls(t.rpath) == ["N"] and API.ls(t.r("N")) == ["a2.txt", "n.txt"], "server: queue replayed after restart")
     t.same_tree()
+
+
+@scenario("EDGE-CR-04", "crash", "service killed (-9) in the middle of an on-demand download: no leftover in the cache, the next read is whole", tags=("restart", "net"))
+def cr04(t):
+    data = os.urandom(6 * 1024 * 1024)
+    fid = API.create(t.id, "gros.bin", data)
+    SVC.kick(); SVC.settle()
+    tmp_dir = os.path.join(SVC.cache, "tmp")
+    t.check(xattr(t.p("gros.bin"), "state") == "online", "not downloaded yet")
+    ingress_limit("4mbit")
+    res = {}
+
+    def reader():
+        try:
+            res["data"] = open(t.p("gros.bin"), "rb").read()
+        except OSError as e:
+            res["err"] = e
+    th = threading.Thread(target=reader, daemon=True)
+    try:
+        th.start()
+        t.check(wait_for(lambda: os.path.isdir(tmp_dir) and os.listdir(tmp_dir), 10), "download under way (cache/tmp)")
+        time.sleep(2)
+        SVC.kill9()
+    finally:
+        tc_clear()
+    th.join(30)
+    t.check("data" not in res or res["data"] == data, "the interrupted reader never got a partial content")
+    SVC.start(); SVC.kick(); SVC.settle()
+    left = os.listdir(tmp_dir) if os.path.isdir(tmp_dir) else []
+    t.check(not left, f"no leftover download in the cache after the restart ({len(left)} files)")
+    got = open(t.p("gros.bin"), "rb").read()
+    t.check(got == data, "next read: whole content (md5)")
+    t.check(API.info(fid)["md5"] == md5b64(data), "server untouched")
 
 
 # ---------------------------------------------------------------------- offline (risk: offline)

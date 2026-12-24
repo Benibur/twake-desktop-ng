@@ -1,6 +1,6 @@
 # Accès et outils (aide-mémoire)
 
-_Mise à jour : 2026-12-23. Aide-mémoire **du mainteneur** (serveur, VM, sites derrière Authelia) ; pour contribuer
+_Mise à jour : 2026-12-24. Aide-mémoire **du mainteneur** (serveur, VM, sites derrière Authelia) ; pour contribuer
 ailleurs, voir `CONTRIBUTING.md`. Le dépôt est public : **aucun mot de passe ici**, seulement la commande qui
 l'affiche, à lancer sur le serveur dans `~/dev/twake-desktop` (ou à demander à Claude). Les secrets sont
 dans `~/.config/tdesk/` (hors dépôt)._
@@ -10,6 +10,7 @@ dans `~/.config/tdesk/` (hors dépôt)._
 | Adresse | Contenu |
 |---|---|
 | https://dev.sonadresse.com | Page d'accueil de tous les services |
+| https://vms.tdesk.dev.sonadresse.com | **Tableau de bord des VM** : état, réservations, captures, boutons d'action |
 | https://docs.tdesk.dev.sonadresse.com | Cette documentation |
 | https://maquette.tdesk.dev.sonadresse.com | Maquette (`?os=win\|mac\|linux`) |
 | https://builds.tdesk.dev.sonadresse.com | Paquets de test (deb, rpm, AppImage, installateur Windows) |
@@ -44,6 +45,19 @@ dans `~/.config/tdesk/` (hors dépôt)._
 | Fedora 45 | fedora.tdesk… | `bin/vm ssh fedora` (8232) | 8233 | `tdesk` |
 | Windows 11 (évaluation) | windows.tdesk… | `bin/vm-windows ssh` (8236) | 8234 | `tdesk` |
 
+### Tableau de bord des VM
+
+- https://vms.tdesk.dev.sonadresse.com (lien sur la page d'accueil du hub). Pour chaque VM : conteneur en marche ou non, SSH, plateforme Twake coupée ou non, carte réseau, version installée de Twake Desktop NG, application et service lancés, session Windows, réservation (qui, depuis, dernier renouvellement, périmée), capture récente et lien vers l'écran web, dernières actions avec leur journal.
+- Boutons : réserver pour moi / libérer / forcer la libération ; couper Twake / rétablir ; débrancher / rebrancher la carte réseau ; déverrouiller la session Windows ; redémarrer l'application ; déployer la dernière version (Linux : dernier paquet construit ; Windows : dernière CI verte de `main`, sans assistant) ; démarrer en gardant l'état / arrêter ; capture. Les actions longues ou destructrices demandent confirmation ; sur une VM réservée par un chantier : « réservée par X depuis … : forcer ? » (forcer = agir une fois sans lui prendre la réservation).
+- Toi seul peux agir (les autres comptes du groupe `tdesk` le voient en lecture seule). Conception, sécurité, installation : `infra/vm-dashboard/README.md` ; `bin/vm-dashboard status` sur le serveur.
+
+### Réservations (rappel, détail dans `organisation.md` § 3)
+
+- Une VM réservée par un chantier est refusée aux autres par tous les scripts (`bin/vm`, `bin/vm-windows`, `bin/deploy-*`, tests Windows) ; l'appelant est `TDESK_STREAM`, ou le chantier du worktree. 2 h sans renouvellement = réservation périmée, reprenable. `bin/stream vm status` ou le tableau de bord disent qui tient quoi.
+- **Ton RDP et les chantiers** : sous Linux, le RDP partage le bureau de la session `tdesk` (ce que tu fais se voit et peut gêner un test d'interface en cours, mais rien ne casse). Sous **Windows**, ouvrir une connexion RDP **détache la session de l'écran de la VM** ; à la fermeture elle reste déconnectée puis verrouillée et les tests d'interface d'un chantier échouent. Les scripts de test la rattachent désormais d'eux-mêmes (`tests/windows/unlock-session.sh`, appelé par `bin/deploy-windows`, `tests/windows/deploy-dev.sh`, `run_tests.py`) ; sinon, bouton « Déverrouiller la session » du tableau de bord ou `bin/vm-windows unlock`. Avant une longue session RDP sur une VM, la réserver pour toi.
+
+### Connexion
+
 - Mot de passe de session des VM : `bin/vm user-password` ; mot de passe RDP des VM Linux :
   `bin/vm rdp-password`.
 - RDP depuis ton PC : le plus simple est **Remmina avec son tunnel SSH intégré**, sans tunnel à ouvrir à la main.
@@ -76,8 +90,9 @@ dans `~/.config/tdesk/` (hors dépôt)._
   (Ubuntu, Fedora). SSH et RDP sont coupés aussi, mais **l'écran web reste utilisable** (il ne passe pas par le
   réseau de la VM).
 - **Session Windows déconnectée et verrouillée** (après une connexion RDP fermée : les tests d'interface échouent,
-  « accès refusé ») : la rattacher à l'écran de la VM sans mot de passe, par une tâche SYSTEM :
-  `bin/vm-windows ssh 'schtasks /create /tn TdeskTscon /ru SYSTEM /sc once /st 23:59 /tr "tscon 1 /dest:console" /f; schtasks /run /tn TdeskTscon; Start-Sleep 5; schtasks /delete /tn TdeskTscon /f'`.
+  « accès refusé ») : la rattacher à l'écran de la VM sans mot de passe, par une tâche SYSTEM qui lance
+  `tscon <id> /dest:console` : `bin/vm-windows unlock` (état seul : `bin/vm-windows session`), ou le bouton du tableau
+  de bord. Fait automatiquement avant les étapes d'interface des scripts de test Windows.
 - Installer la dernière version de l'application : `bin/deploy-vms` (Linux), `bin/deploy-windows`.
 
 ## Construire, tester, publier

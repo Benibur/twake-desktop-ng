@@ -6,6 +6,7 @@ user would (files, renames, attrib +P/-P +U, editors' "atomic saves"), and check
 against the server API (an independent client: JSON:API listing, like tests/core/walk_server.py).
 Network cut: tests/windows/net.sh (iptables in the VM container). Screenshots: tests/windows/shot.sh.
 
+Reservation: the VM must not be held by another stream (`bin/stream vm reserve windows <stream>`).
 Prerequisites: `bin/stack reset win`, `bin/stack token win > ~/.config/tdesk/win-token.json`,
 `tests/windows/deploy.sh`, provider started (scheduled task TwakeVfs).
 Usage: python3 -I tests/windows/run_tests.py [--token FILE] [--shots DIR] [--only a,b] [--keep]
@@ -569,6 +570,13 @@ def main():
     ap.add_argument("--only", type=lambda s: set(s.split(",")), default=None)
     ap.add_argument("--keep", action="store_true", help="keep the test directory")
     args = ap.parse_args()
+    # Reservations (docs/organisation.md § 3): refuse when another stream holds the VM (exit 3 + reason).
+    rc = subprocess.run([os.path.join(REPO, "bin/stream"), "vm", "check", "windows"]).returncode
+    if rc != 0:
+        sys.exit(rc)
+    # UI scenarios (Explorer, screenshots) need tdesk's session on the console, unlocked.
+    if subprocess.run([os.path.join(HERE, "unlock-session.sh")]).returncode != 0:
+        print("warning: the Windows session is not active, UI steps may fail", file=sys.stderr)
     if args.shots:
         os.makedirs(args.shots, exist_ok=True)
     api = Api(args.token)

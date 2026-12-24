@@ -1,7 +1,7 @@
 # Infrastructure de test (Twake Desktop NG)
 
 ## Stack Twake de test (`infra/stack/`)
-cozy-stack + CouchDB + serveur OnlyOffice + Mailpit, en Docker rootless. Sur le serveur du mainteneur, publiés par
+cozy-stack + CouchDB + serveur OnlyOffice + Mailpit + OpenSearch (recherche de fichiers du serveur, réseau interne seulement), en Docker rootless. Sur le serveur du mainteneur, publiés par
 [dev-hub](https://dev.sonadresse.com) (`compose.dev-hub.yml`, ajouté par `bin/stack` quand le réseau
 `dev-hub_default` existe) :
 
@@ -17,6 +17,7 @@ bin/stack up | down | ps | logs [service]
 bin/stack reset [small]     # recrée alice, bob, claire et charge le jeu de données
 bin/stack reset win         # instance dédiée win (VM Windows, lot 4) avec le jeu small ; les autres intactes
 bin/stack reset ui          # instance dédiée ui (tests de l'interface, lot 6 : assistant OAuth) avec le jeu small
+bin/stack reset search      # instance dédiée search : recherche du serveur activée (noms et texte des fichiers), jeu small
 bin/stack passwords         # adresses et mots de passe des instances
 bin/stack token alice       # client OAuth + jeton pour les tests automatiques (JSON)
 bin/stack account ui        # compte complet (secret du client, jeton de rafraîchissement) au format du coffre

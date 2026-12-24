@@ -6,6 +6,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 script="$1"; timeout="${2:-120}"
 KEY="$HOME/.config/tdesk/vm_ed25519"
+"$here/../../bin/stream" vm check windows || exit $?   # reservations (docs/organisation.md § 3)
 id="sess-$(date +%s%N)"
 scp -q -i "$KEY" -P 8236 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$script" "tdesk@127.0.0.1:AppData/Local/Temp/$id.ps1"
 "$here/winps" <<EOF

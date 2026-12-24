@@ -379,7 +379,12 @@ impl Client {
         let url = format!("{}/download/{}", self.files_base(drive), id);
         let mut resp = Self::check(self.send(self.http.get(url).timeout(TRANSFER_TIMEOUT))?)?;
         let mut w = Md5Writer::new(out);
-        resp.copy_to(&mut w)?;
+        // The server answered: a failure from here on is a cut answer, not "offline" (a
+        // disk error while writing stays an I/O error).
+        resp.copy_to(&mut w).map_err(|e| match Error::from(e) {
+            Error::Network(m) => Error::Interrupted(m),
+            other => other,
+        })?;
         let size = w.written;
         let (mut out, md5) = w.finish();
         out.flush()?;

@@ -15,6 +15,11 @@ log:
 registries:
   default:
     - https://apps-registry.cozycloud.cc/
+# Server-side file search (OpenSearch service of compose.yml); per instance: `cozy-stack search enable <domain>`.
+search:
+  opensearch:
+    url: http://opensearch:9200
+    index_prefix: tdesk
 mail:
   host: mailpit
   port: 1025

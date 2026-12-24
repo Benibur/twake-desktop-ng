@@ -29,6 +29,7 @@ rust-unit|fast|0|cargo test (twake-core, twake-sync) in tdesk-rust:22.04
 rust-clippy|fast|0|cargo clippy -D warnings (Linux) in tdesk-rust:22.04
 rust-fmt|fast|0|cargo fmt --check (rustfmt) in tdesk-rust:22.04
 app-unit|fast|0|app: tsc typecheck + Vitest unit tests
+tools|fast|0|VM reservations (tests/tools/reservations.sh, temp dir) + VM dashboard unit tests (port 8292)
 core|core|1|tests/core/run.sh: read (alice), write, tree, conflicts, cache, sharing (claire, bob)
 core-names|core|1|ONLY=names: Unicode, case, Windows-only names (claire)
 core-recovery|core|1|ONLY=recovery: crash leftovers, Récupérés (claire)
@@ -64,7 +65,9 @@ run_suite() {
       # drives,names,nm,recovery,revoke,sharing}-in-container.sh, tests/demo/vm-flow.sh, tests/nautilus/run.sh,
       # tests/perf/windows.sh, tests/windows/net.sh, app/packaging/linux/*.tpl, prototypes/ (old warnings to clean).
       docker run --rm -v "$ROOT:/mnt" -w /mnt koalaman/shellcheck:stable -S warning bin/build bin/deploy-vms \
-        bin/deploy-windows bin/e2e bin/publish bin/stack bin/stream bin/test bin/vm bin/vm-windows infra/datasets/large/load.sh \
+        bin/deploy-windows bin/e2e bin/lib/reservation.sh bin/publish bin/stack bin/stream bin/test bin/vm bin/vm-dashboard \
+        bin/vm-windows infra/vm-dashboard/deploy-windows-latest.sh infra/vm-dashboard/probe-linux.sh \
+        infra/vm-dashboard/restart-app-linux.sh infra/vm-dashboard/resume-if-stopped.sh infra/datasets/large/load.sh \
         infra/datasets/sharing/load.sh infra/datasets/small/load.sh infra/e2e/session.sh infra/fonts/build.sh \
         infra/vm/session/setup-rdp.sh infra/x2t-wasm/build.sh tests/core/edge-in-container.sh \
         tests/core/editlock-in-container.sh tests/core/in-container.sh tests/core/inval-in-container.sh \
@@ -72,7 +75,8 @@ run_suite() {
         tests/core/write-in-container.sh tests/demo/install-ubuntu-app.sh tests/demo/install-ubuntu.sh \
         tests/demo/vm-check-package.sh tests/demo/vm-install-package.sh tests/nautilus/start.sh \
         tests/packaging/check-feed.sh tests/packaging/vm-smoke.sh tests/perf/run.sh tests/windows/deploy-dev.sh \
-        tests/windows/deploy.sh tests/windows/insession.sh tests/windows/shot.sh tests/windows/winps || return 1
+        tests/tools/reservations.sh tests/windows/deploy.sh tests/windows/insession.sh tests/windows/shot.sh \
+        tests/windows/unlock-session.sh tests/windows/winps || return 1
       # Syntax only (compile() writes no __pycache__ into the tree).
       python3 -c 'import glob; [compile(open(f, encoding="utf-8").read(), f, "exec") for f in glob.glob("tests/**/*.py", recursive=True) + glob.glob("app/tests/**/*.py", recursive=True)]' || return 1
       git ls-files -z '*.json' | python3 -c "import json,sys; [json.load(open(f)) for f in sys.stdin.read().split('\\0') if f]" || return 1
@@ -81,6 +85,7 @@ run_suite() {
         python3 -c "import yaml,glob; [yaml.safe_load(open(f)) for f in glob.glob('infra/**/*.y*ml', recursive=True) + glob.glob('.github/**/*.y*ml', recursive=True)]"
       else echo "note: python3-yaml missing, YAML not checked"; fi
       ;;
+    tools) tests/tools/reservations.sh && python3 -I -m unittest discover -s infra/vm-dashboard/tests ;;
     rust-unit) rust cargo test --locked ;;
     rust-clippy) rust cargo clippy --release --locked -p twake-core -p twake-index -p twake-sync --tests -- -D warnings ;;
     rust-fmt) rust cargo fmt --all -- --check ;;

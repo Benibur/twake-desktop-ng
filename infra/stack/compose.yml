@@ -1,4 +1,4 @@
-# Twake test platform for Twake Desktop NG (cozy-stack + CouchDB + OnlyOffice + Mailpit). Run it with bin/stack.
+# Twake test platform for Twake Desktop NG (cozy-stack + CouchDB + OnlyOffice + Mailpit + OpenSearch). Run it with bin/stack.
 # Names: https://<instance>.<TDESK_STACK_DOMAIN> (instances, flat app subdomains) and
 # https://onlyoffice.<TDESK_STACK_DOMAIN> (OnlyOffice, protected by JWT); TLS is terminated in front of the stack.
 # This file publishes nothing: the maintainer's server adds compose.dev-hub.yml (dev-hub's Caddy, public names,
@@ -20,7 +20,7 @@ services:
   stack:
     image: cozy/cozy-stack:latest
     restart: unless-stopped
-    depends_on: [couchdb]
+    depends_on: [couchdb, opensearch]
     environment:
       COUCHDB_USER: cozy
       COUCHDB_PASSWORD: ${COUCHDB_PASSWORD}
@@ -48,6 +48,20 @@ services:
       - onlyoffice-data:/var/www/onlyoffice/Data
       - onlyoffice-logs:/var/log/onlyoffice
 
+  # Server-side file search (`POST /files/search`, names and text of the files; cozy-stack `search` config). Only on
+  # the stack's internal network, never published; no security plugin (test data only), as cozy-stack's own CI.
+  # Search is turned on per instance (`bin/stack reset search`): the other instances are not indexed.
+  opensearch:
+    image: opensearchproject/opensearch:2.17.1
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - opensearch:/usr/share/opensearch/data
+
   mailpit:
     image: axllent/mailpit:latest
     restart: unless-stopped
@@ -60,3 +74,4 @@ volumes:
   stack-etc:
   onlyoffice-data:
   onlyoffice-logs:
+  opensearch:
