@@ -371,6 +371,18 @@ class FaultProxy:
                     hs = [(k, v) for k, v in r.getheaders() if k.lower() not in skip]
                 finally:
                     conn.close()
+                if rule and rule.get("cut"):  # the answer announces everything, then stops halfway
+                    self.send_response(r.status)
+                    for k, v in hs:
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data[:len(data) // 2])
+                    self.wfile.flush()
+                    self.close_connection = True
+                    with contextlib.suppress(OSError):
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    return
                 if rule:  # done by the server, but the answer is lost
                     return self._reply(rule["status"], eh, err)
                 self._reply(r.status, hs, data)
@@ -381,6 +393,12 @@ class FaultProxy:
         self.srv.daemon_threads = True
         self.url = f"http://127.0.0.1:{self.srv.server_port}"
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def cut(self, method, contains, times=1):
+        """The next `times` answers to `method` requests containing `contains` are cut halfway."""
+        with self.lock:
+            self.rules.append({"method": method, "contains": contains, "status": 200, "times": times,
+                               "retry_after": None, "forward": True, "cut": True})
 
     def fail(self, method, contains, status, times=1, retry_after=None, forward=False):
         """The next `times` requests `method` whose target contains `contains` get `status`;
@@ -951,6 +969,34 @@ def er03(t):
         t.check(SVC.settle(30), f"up to date without any local action ({time.time() - t0:.1f} s, {len(px.injected)} errors)")
         t.check(os.path.exists(t.p("du serveur.txt")), "local: the server's file arrived")
         t.same_tree()
+
+
+@scenario("EDGE-ER-04", "errors", "server error (503) and an answer cut halfway during on-demand downloads: retried, the reader gets the whole content, never a partial one", tags=("restart",))
+def er04(t):
+    data = os.urandom(3 * 1024 * 1024)
+    with proxied() as P:
+        f1 = API.create(t.id, "a.bin", data)
+        f2 = API.create(t.id, "b.bin", data[::-1])
+        SVC.kick(); SVC.settle()
+        for name, fid, inject, want in (("a.bin", f1, lambda f: P.fail("GET", "/files/download/" + f, 503, retry_after=1), data),
+                                        ("b.bin", f2, lambda f: P.cut("GET", "/files/download/" + f), data[::-1])):
+            t.check(xattr(t.p(name), "state") == "online", f"{name}: not downloaded yet")
+            inject(fid)
+            t0 = time.time()
+            try:
+                got = open(t.p(name), "rb").read()
+                t.check(got == want, f"{name}: whole content at the first read despite the {'503' if name == 'a.bin' else 'cut answer'} ({time.time() - t0:.1f} s)")
+            except OSError as e:
+                t.check(False, f"{name}: read retried after a transient error (got {e} after {time.time() - t0:.1f} s)")
+            t.check(P.injected, f"{name}: the fault was injected ({P.injected})")
+            t.check(not SVC.status().get("offline"), f"{name}: not reported offline (the server answered)")
+            P.clear()
+            try:
+                t.check(open(t.p(name), "rb").read() == want, f"{name}: next read whole")
+            except OSError as e:
+                t.check(False, f"{name}: next read whole (got {e}: mount still « offline » after a cut answer?)")
+        tmp_dir = os.path.join(SVC.cache, "tmp")
+        t.check(not (os.path.isdir(tmp_dir) and os.listdir(tmp_dir)), "no partial download left in the cache")
 
 
 # ---------------------------------------------------------------- crashes and restarts (risk: crash)

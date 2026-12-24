@@ -17,6 +17,9 @@ pub enum Error {
         retry_after: Option<u64>,
         body: String,
     },
+    /// The server answered, but the body stopped in the middle (connection cut): not "offline".
+    #[error("answer cut in the middle: {0}")]
+    Interrupted(String),
     #[error("integrity error: expected md5 {expected}, got {actual}")]
     Integrity { expected: String, actual: String },
     #[error("not found: {0}")]
