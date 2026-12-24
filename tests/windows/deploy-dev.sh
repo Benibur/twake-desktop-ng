@@ -21,6 +21,7 @@ for a in "$@"; do
     *) echo "unknown option $a" >&2; exit 2 ;;
   esac
 done
+bin/stream vm check windows || exit $?   # reservations (docs/organisation.md § 3)
 KEY="$HOME/.config/tdesk/vm_ed25519"
 PS=tests/windows/winps
 X2T_VERSION="$(sed -n "s/.*version: '\([^']*\)'.*/\1/p" app/src/office/x2t.ts | head -1)"
@@ -70,6 +71,7 @@ Remove-Item -Recurse -Force "\$env:TEMP\\tdesk-dev"
 Get-ChildItem "\$r", "\$r\\bin", "\$r\\x2t" | Select FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String -Width 200
 EOF
 if [ "$START" = 1 ]; then
+  tests/windows/unlock-session.sh || echo "warning: the Windows session is not active" >&2
   # Like bin/deploy-windows start_app: the scheduled task's action IS the app (an SSH session has no desktop).
   $PS >/dev/null <<EOF
 \$action = New-ScheduledTaskAction -Execute (Join-Path \$env:USERPROFILE "$REL\\twake-desktop-ng.exe") -Argument '--remote-debugging-port=9222'
