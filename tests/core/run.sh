@@ -21,7 +21,8 @@
 #        ONLY=edge                 sync edge cases (tests/core/edge.py, scenarios EDGE-*, docs/tests/catalogue.md),
 #                                  dedicated empty instance "edge" (bin/stack reset edge); EDGE_ONLY=<id prefixes>,
 #                                  EDGE_KEEP=1 keeps the run folder on the server; EDGE-SD-*: shared drives owned
-#                                  by instance "edge2", created and removed by tests/core/edge_drives.py
+#                                  by instance "edge2", created and removed by tests/core/edge_drives.py;
+#                                  EDGE_INSTANCE=robust runs it against robust / robust2 (another stream's instances)
 #        SIZE_MB=<n>              size of the bigfile test (default 2048; use a disk-backed outdir, not tmpfs)
 #        TRIALS=<n>                trials of the inval measurement (default 10)
 # Lot 5: conflicts-in-container.sh (planner rules, pending folder, rm -r, resolution via the API),
@@ -60,15 +61,16 @@ if [ "${ONLY:-}" = keyring ]; then   # token handoff through the Secret Service 
   exit $?
 fi
 if [ "${ONLY:-}" = edge ]; then   # own instance: two accounts for the service (one gets revoked), one for the helper
-  bin/stack account edge > "$OUT/token-edge.json" || { echo "instance edge missing: run 'bin/stack reset edge'" >&2; exit 2; }
-  bin/stack account edge > "$OUT/token-edge2.json"
+  EI="${EDGE_INSTANCE:-edge}"; export EDGE_INSTANCE="$EI"
+  bin/stack account "$EI" > "$OUT/token-edge.json" || { echo "instance $EI missing: run 'bin/stack reset $EI'" >&2; exit 2; }
+  bin/stack account "$EI" > "$OUT/token-edge2.json"
   # Allowed to watch io.cozy.sharings in realtime (P6 b, EDGE-SD-09).
-  bin/stack account edge io.cozy.files io.cozy.settings:GET io.cozy.apps:GET io.cozy.sharings:GET > "$OUT/token-edge-full.json"
-  bin/stack token edge io.cozy.files > "$OUT/token-edge-api.json"
+  bin/stack account "$EI" io.cozy.files io.cozy.settings:GET io.cozy.apps:GET io.cozy.sharings:GET > "$OUT/token-edge-full.json"
+  bin/stack token "$EI" io.cozy.files > "$OUT/token-edge-api.json"
   # Shared drives owned by edge2, shared with edge (EDGE-SD-*): fresh for each run, removed after.
-  if bin/stack token edge2 io.cozy.files > "$OUT/token-edge-owner.json" 2>/dev/null \
+  if [ "${EDGE_NO_DRIVES:-0}" != 1 ] && bin/stack token "${EI}2" io.cozy.files > "$OUT/token-edge-owner.json" 2>/dev/null \
     && python3 -I tests/core/edge_drives.py setup "$OUT"; then :
-  else echo "SKIP  EDGE-SD-* drives: instance edge2 missing or setup failed (bin/stack reset edge)"; rm -f "$OUT/edge-drives.json"; fi
+  else echo "SKIP  EDGE-SD-* drives: instance ${EI}2 missing, setup failed or EDGE_NO_DRIVES=1 (bin/stack reset $EI)"; rm -f "$OUT/edge-drives.json"; fi
   rc=0; run /tests/edge-in-container.sh || rc=$?
   [ ! -f "$OUT/edge-drives.json" ] || python3 -I tests/core/edge_drives.py cleanup "$OUT" || true
   exit $rc
