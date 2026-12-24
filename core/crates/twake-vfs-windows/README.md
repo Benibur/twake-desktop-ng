@@ -178,7 +178,7 @@ utilisable pour `run_tests.py` ; `bin/deploy-windows` le retire avant d'installe
 
 ## Cas particuliers (2026-12-24)
 
-`tests/windows/edge_win.py` rejoue les scénarios `EDGE-*` de `tests/core/edge.py` contre ce service, dans la VM, avec un service de test à côté de l'application installée (comptes `winedge` / `winedge2`) : 47 réussis sur 47 applicables (DK-01/02, MT-02/03 sans objet sous Windows). Détail, bogues trouvés et corrigés : `docs/tests/catalogue.md` § 2 bis et § 4 ter.
+`tests/windows/edge_win.py` rejoue les scénarios `EDGE-*` de `tests/core/edge.py` contre ce service, dans la VM, avec un service de test à côté de l'application installée (comptes `winedge` / `winedge2`) : 54 réussis sur 54 applicables (DK-01/02, MT-02/03 sans objet sous Windows). Détail, bogues trouvés et corrigés : `docs/tests/catalogue.md` § 2 bis et § 4 ter.
 
 ## Résultats (2026-12-14, VM Windows 11 Entreprise évaluation, build 26300, instance `win`, jeu `small`)
 

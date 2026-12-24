@@ -67,7 +67,7 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 | Premier lancement | assistant réel piloté par CDP, compte dans le trousseau, service systemd, emblèmes | `tests/demo/vm-flow.sh` (`app/tests/e2e/vm-wizard.mjs`) | VM Ubuntu | 5 min |
 | Nautilus | emblèmes et menu contextuel de l'extension | `tests/nautilus/run.sh` | conteneur Nautilus 46 | 3 min |
 | VFS Windows | 9 scénarios Cloud Files : arbre initial, hydratation, épingler / libérer, changements locaux et distants, hors ligne + rejeu, conflit, corbeille (`results.json`) | `tests/windows/run_tests.py` (après `tests/windows/deploy.sh`) | VM Windows 11 | 10 min |
-| Cas particuliers sous Windows | les scénarios `EDGE-*` de `tests/core/edge.py` rejoués contre `twake-vfs` (§ 2 bis) : 47 sur 51 (DK-01/02, MT-02/03 sans objet), SD-12/13 et NM-04 en version Windows | `tests/windows/edge_win.py [--no-build]` (`EDGE_ONLY=…`, `EDGE_VERBOSE=1`) | VM Windows 11 + instances `winedge` / `winedge2` | 12 min |
+| Cas particuliers sous Windows | les scénarios `EDGE-*` de `tests/core/edge.py` rejoués contre `twake-vfs` (§ 2 bis) : 54 sur 58 (DK-01/02, MT-02/03 sans objet), SD-12/13, NM-04 et CR-04 en version Windows | `tests/windows/edge_win.py [--no-build]` (`EDGE_ONLY=…`, `EDGE_VERBOSE=1`) | VM Windows 11 + instances `winedge` / `winedge2` | 12 min |
 | Appli Windows installée | parité de l'API, verrou, Office hors ligne + conflit, applications et Drive hors ligne (48) ; avec les fumées : 62 | `bin/deploy-windows --checks` (`app/tests/e2e/vm-windows.mjs`) | VM Windows 11 | 15 min |
 | CI GitHub | lint, témoin, appli (typecheck, Vitest, build, e2e simulé), paquets Linux, installateur Windows (clippy MSVC) | push sur `main` ou `ci/**` | GitHub | 15 min |
 
@@ -166,9 +166,9 @@ Ajouté le 2026-12-24 (chantier « windows », § 6 point 3). Le code des scéna
 - comptes `winedge` (membre) et `winedge2` (propriétaire des drives, `tests/core/edge_drives.py` avec `EDGE_MEMBER=winedge`) ;
 - journal du service de chaque scénario dans `/tmp/tdesk-test-$USER/winedge-run/edge-win-<id>.log` (en cas d'échec, ou toujours avec `EDGE_VERBOSE=1`).
 
-Sans objet sous Windows : EDGE-DK-01/02 (tmpfs limité du conteneur Linux ; sous Windows le contenu est dans les fichiers fantômes, éviction testée par `run_tests.py`), EDGE-MT-02 (pas de bit exécutable sur NTFS), EDGE-MT-03 (liens symboliques réservés aux administrateurs). Versions Windows : EDGE-SD-12/13 (raccourcis `.lnk` au lieu de liens symboliques ; un raccourci supprimé revient), EDGE-NM-04 (noms que Windows accepte).
+Sans objet sous Windows : EDGE-DK-01/02 (tmpfs limité du conteneur Linux ; sous Windows le contenu est dans les fichiers fantômes, éviction testée par `run_tests.py`), EDGE-MT-02 (pas de bit exécutable sur NTFS), EDGE-MT-03 (liens symboliques réservés aux administrateurs). Versions Windows : EDGE-SD-12/13 (raccourcis `.lnk` au lieu de liens symboliques ; un raccourci supprimé revient), EDGE-NM-04 (noms que Windows accepte), EDGE-CR-04 (pas de `cache/tmp` : le téléchargement va droit dans le fichier fantôme, et la stratégie QoS ne freine que ce que la VM envoie ; le téléchargement est ralenti par le mandataire, règle `slow` ajoutée à `FaultProxy`, et lu par un autre processus de la VM).
 
-Résultat du 2026-12-24 : **47 réussis sur 47 applicables**, après correction de 13 bogues du service Windows (§ 4 ter).
+Résultat du 2026-12-24 : **54 réussis sur 54 applicables** (dont les 7 scénarios ajoutés à `edge.py` le même jour par le chantier « robustesse »), après correction de 15 bogues du service Windows (§ 4 ter).
 
 ## 3. Matrice des risques
 
@@ -352,6 +352,8 @@ Premier passage : 21 réussis, 26 échecs. Les échecs venaient pour moitié du 
 - **EDGE-SD-04** (H3) : fichier téléchargé déplacé hors d'un drive hors ligne, puis drive retiré : contenu introuvable pour `twake-core`. Copié là où il le cherche.
 - **EDGE-SD-06** (H5) : élément retiré du disque alors que son déplacement vers un drive d'une autre instance attendait encore d'être repris.
 - **EDGE-SD-08** (P35) : modifications en attente dans un drive passé en lecture seule rangées tout de suite dans « Récupérés » au lieu d'être gardées (envoyer / annuler) ; droits oubliés au redémarrage (attribut lecture seule jamais retiré si le drive repassait en écriture service arrêté).
+- **EDGE-DL-06** : fichier lu à la demande après un changement sur le serveur pas encore tiré : « L'opération de cloud a échoué » (taille et md5 du fichier fantôme périmés). L'hydratation repart avec la taille actuelle (`CF_OPERATION_TYPE_RESTART_HYDRATION`) et le nouveau contenu.
+- **EDGE-DL-07** (perte côté serveur) : fichier supprimé localement pendant que sa nouvelle version était tirée (délai de grâce des suppressions) : la suppression partait avec la révision du serveur et mettait la nouvelle version à la corbeille. La version du serveur revient désormais (supprimé contre modifié).
 - **EDGE-SD-11** : dossier d'un drive retiré gardé pour toujours car il contenait des changements locaux, déjà rangés dans « Récupérés » par `twake-core` ; ce que le service n'avait pas encore vu y va aussi, puis le dossier part.
 - Copies des contenus envoyés (`work\`) jamais effacées (disque qui grossit) : effacées quelques minutes après l'envoi confirmé.
 - `status.json` sans les champs de `twake-sync` (`failed_ops`, `refused_ops`, `drives_refused`, `conflicts`, chiffres du cache, `paused`).
@@ -434,6 +436,6 @@ du disque côté Linux) ou notre modèle (identité = identifiant serveur).
 1. ~~Trier les bogues de la § 4~~ (fait le 2026-12-16 : tous corrigés).
 2. Banc d'injection de pannes HTTP : fait pour les envois et le flux (mandataire Python, EDGE-ER-02/03) ; reste :
    téléchargements à la demande, réponse coupée, latence.
-3. ~~Rejouer les scénarios `EDGE-*` contre le VFS Windows~~ (fait le 2026-12-24 : `tests/windows/edge_win.py`, § 2 bis, 13 bogues corrigés § 4 ter).
+3. ~~Rejouer les scénarios `EDGE-*` contre le VFS Windows~~ (fait le 2026-12-24 : `tests/windows/edge_win.py`, § 2 bis, 15 bogues corrigés § 4 ter).
 4. Combler les « non couvert » de la § 5 par lots de 5-10 scénarios.
 5. Ajouter `bin/test core-edge` à une exécution nocturne sur le serveur (rapport publié derrière dev-hub).
