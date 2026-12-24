@@ -176,6 +176,10 @@ utilisable pour `run_tests.py` ; `bin/deploy-windows` le retire avant d'installe
   un fichier était occupé). `status.json` : `state` (`up_to_date`, `pending`, `offline`), `pending_ops`,
   `dirty_items`, `parked_ops`, `started_at`…
 
+## Cas particuliers (2026-12-24)
+
+`tests/windows/edge_win.py` rejoue les scénarios `EDGE-*` de `tests/core/edge.py` contre ce service, dans la VM, avec un service de test à côté de l'application installée (comptes `winedge` / `winedge2`) : 47 réussis sur 47 applicables (DK-01/02, MT-02/03 sans objet sous Windows). Détail, bogues trouvés et corrigés : `docs/tests/catalogue.md` § 2 bis et § 4 ter.
+
 ## Résultats (2026-12-14, VM Windows 11 Entreprise évaluation, build 26300, instance `win`, jeu `small`)
 
 `tests/windows/run_tests.py` : chaque scénario est vérifié contre l'API du serveur (parcours indépendant

@@ -504,10 +504,13 @@ $n = 0; while ((Get-Process twake-vfs -ErrorAction SilentlyContinue | ? {{ $_.Pa
         (changes recorded at once), a cycle running when the change is made can end « up to date » without it:
         item.info's `settle` makes the engine scan again and answers once that scan is over."""
         end = time.time() + timeout
-        try:
-            self.rpc("item.info", {"local_path": VM.root, "settle": True})
-        except RuntimeError:
-            pass
+        # Two scans: the first may start before the watcher has delivered the notification of a change just made
+        # (the scan looks at notified paths; seen once in EDGE-MV-01, first scenario of a run).
+        for _ in range(2):
+            try:
+                self.rpc("item.info", {"local_path": VM.root, "settle": True})
+            except RuntimeError:
+                pass
         t0 = vm_now()
         while time.time() < end:
             s = self.status()
