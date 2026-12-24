@@ -527,7 +527,7 @@ fn run_batch(
     for ((op, req), res) in sends.into_iter().zip(results) {
         match res {
             Err(e) if e.is_network() => {
-                store.op_error(op.id, "pending", &e.to_string())?;
+                store.op_net_error(op.id, &e.to_string())?;
                 if net_err.is_none() {
                     *net_err = Some(e);
                 }
@@ -1914,6 +1914,36 @@ mod tests {
     /// BUG-EDGE-5: a 5xx keeps the op pending and visible, held for a backoff (the server's
     /// Retry-After wins), logged once in the activity; the local content stays readable;
     /// sent once the server answers again.
+    /// BUG-FUZZ-4 (fuzz, seed 31): attempts that never reached the server do not pile up. The
+    /// first server error after an outage waits a few seconds (it waited more than ten minutes:
+    /// every offline cycle counted as an attempt), and the op is still known as tried.
+    #[test]
+    fn network_failures_do_not_pile_up_attempts() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port(); // bound then freed: nothing listens there
+        let down = client(format!("http://127.0.0.1:{port}"));
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-net-{}", std::process::id()));
+        new_local_file(&mut s, &dir);
+        for _ in 0..8 {
+            let _ = run_pending(&down, &mut s, &Ctx::default());
+        }
+        let op = s.ops(true).unwrap()[0].clone();
+        assert_eq!(
+            (op.state.as_str(), op.attempts),
+            ("pending", 1),
+            "tried, counted once"
+        );
+        let (base, _log) = testserver::start(Arc::new(|_| (503, b"{}".to_vec())));
+        let st = run_pending(&client(base), &mut s, &Ctx::default()).unwrap();
+        assert_eq!(st.retrying, 1);
+        let wait = s.ops(true).unwrap()[0].not_before - now_f();
+        assert!(wait < 6.0, "short wait after an outage: {wait} s");
+    }
+
     #[test]
     fn server_error_is_retried_later_and_content_stays_readable() {
         let fail = Arc::new(Mutex::new(2u32));
