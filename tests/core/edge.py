@@ -757,6 +757,22 @@ def dl06(t):
     t.same_tree()
 
 
+@scenario("EDGE-DL-07", "data-loss", "file renamed then deleted locally while modified on the server: comes back under the server's name (BUG-FUZZ-3)")
+def dl07(t):
+    wf(t.p("a.txt"), "v1"); SVC.settle()
+    fid = xattr(t.p("a.txt"), "id")
+    SVC.pause()
+    os.rename(t.p("a.txt"), t.p("b.txt"))
+    os.unlink(t.p("b.txt"))
+    API.put(fid, "v2 du serveur")
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    t.check(sorted(os.listdir(t.local)) == ["a.txt"], f"local: a.txt is back ({sorted(os.listdir(t.local))})")
+    t.check(os.path.exists(t.p("a.txt")) and rf(t.p("a.txt")) == "v2 du serveur", "local: the server version")
+    t.check(API.ls(t.rpath) == ["a.txt"] and API.info(fid)["name"] == "a.txt", "server: unchanged name, not trashed")
+    t.check(not SVC.ops(), "nothing left in the queue")
+    t.same_tree()
+
+
 # ----------------------------------------------------------------------------- types (risk: types)
 @scenario("EDGE-TY-01", "types", "file replaced locally by a folder of the same name")
 def ty01(t):
