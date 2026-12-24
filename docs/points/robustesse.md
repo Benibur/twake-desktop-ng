@@ -12,10 +12,23 @@ _Fichier de décisions entre Ben et la session du chantier « robustesse » (cr�
 
 ## 2. Ce qui a été fait
 
-- 2026-12-24 : chantier ouvert, lecture du catalogue, des conventions et du moteur.
+- 2026-12-24 : chantier ouvert, lecture du catalogue, des conventions et du moteur. Instances `robust` et `robust2` ajoutées à `bin/stack` ; la suite `edge.py` tourne sur n'importe quelle instance (`EDGE_INSTANCE`).
+- 2026-12-24 : tests aléatoires `tests/core/fuzz.py` (deux postes montés + un client API comme Drive web, actions en même temps des deux côtés, coupures, arrêts brutaux, erreurs et réponses coupées injectées ; oracle « aucun contenu perdu » par jetons uniques ; graines reproductibles, réduction automatique ddmin, rapport `report.html`, autotest de l'oracle). Trois bogues trouvés dès les premières graines, chacun corrigé dans sa PR avec un test unitaire et un scénario `EDGE-*` : BUG-FUZZ-1 (déplacement après restauration mis de côté en conflit, PR #21, fusionnée), BUG-FUZZ-2 (EIO à la lecture d'un fichier modifié sur le serveur, PR #22), BUG-FUZZ-3 (fichier renommé puis supprimé qui revenait sous le nom local, PR #24).
+- 2026-12-24 : manques du catalogue comblés par des scénarios : EDGE-CR-03 (arrêt pendant la synchro initiale), EDGE-ER-04 (503 et réponse coupée pendant un téléchargement à la demande), EDGE-SD-14 (dossier partagé retiré avec des modifications en attente), EDGE-OF-03 (réseau lent avec pertes, `tc netem`), EDGE-OF-04 (réseau figé dans les deux sens pendant un transfert), EDGE-SE-01 (droits des dossiers de données), EDGE-CR-04 (arrêt pendant un téléchargement), EDGE-TR-03 (longue durée : descripteurs et mémoire). Trois bogues trouvés, corrigés chacun dans sa PR : BUG-EDGE-9 (téléchargement non réessayé, montage cru hors ligne après une réponse coupée, PR #25), BUG-EDGE-10 (téléchargement partiel jamais nettoyé après un arrêt brutal, PR #26), BUG-EDGE-11 (base, contenus en attente et cache lisibles par les autres comptes du poste : PR de sécurité #27, attend ta revue).
+- 2026-12-24 : `bin/test core-fuzz` (court, dans `bin/test core`), `core-fuzz-long` (nuit) et `core-soak` (30 min de longue durée), hors `all` pour les deux derniers.
+- Pas fait : mise à jour interrompue (Q2) ; rejeu Windows (chantier « windows »).
 
 ## 3. Questions pour Ben
 
-- **Q1** — _question_
-  - *Recommandation* : _…_
+- **Q1** — Exécution de nuit : où et comment la lancer, et où publier le rapport ? Il faut une tâche planifiée sur le serveur partagé (≈ 3 h de `core-fuzz-long` puis 30 min de `core-soak`, 2 à 3 cœurs, sous le verrou des tests lourds) et un rapport HTML consultable.
+  - *Recommandation* : un minuteur systemd utilisateur (`~/.config/systemd/user`, 2 h du matin, rien de privilégié) qui lance `bin/test core-fuzz-long core-soak` depuis un worktree propre de `main` à jour, et copie `report.html` (sans les jetons) dans un dossier servi en lecture seule par le Caddy de dev-hub : `https://tests.tdesk.dev.sonadresse.com`, derrière Authelia, entrée dans la page du hub. Les échecs restent dans le rapport, que la session du chantier lit à chaque reprise (chaque échec devient un scénario `EDGE-*` et une PR).
+  - <u>**Réponse**</u> :
+- **Q2** — Mise à jour interrompue : comment la tester ? Constat à la lecture d'electron-updater : le téléchargement va dans un fichier temporaire vérifié (sha512) avant l'installation, donc une coupure du réseau ou un arrêt pendant le téléchargement est sans danger ; le risque est à l'installation sous Linux (AppImage, `AppImageUpdater.doInstall`, electron-updater 6.8.11) : l'ancien fichier est supprimé (`unlinkSync`) **avant** que le nouveau soit mis à sa place (`mv -f` depuis `~/.cache/…-updater/pending`) ; un arrêt entre les deux, un `mv` qui échoue (copie entre deux systèmes de fichiers et disque plein) ou un chemin d'installeur absent (la fonction renvoie `false` après la suppression) laisse le poste **sans application**. Les VM sont tenues par d'autres chantiers.
+  - *Recommandation* : (a) un test Vitest de notre câblage (téléchargement coupé ou somme fausse : rien n'est installé, l'ancienne version reste) ; (b) un correctif d'electron-updater par `pnpm patch` (renommage atomique par-dessus l'ancien fichier, sans suppression préalable), proposé aussi en amont ; (c) un vrai test d'interruption en VM plus tard, quand une VM se libère.
+  - <u>**Réponse**</u> :
+- **Q3** — PR de sécurité #27, BUG-EDGE-11 (droits des dossiers de données : umask 077, dossiers existants fermés en 700) : elle attend ta revue (décision A), je ne la fusionne pas.
+  - *Recommandation* : la relire et la fusionner ; elle ne change rien sous Windows.
+  - <u>**Réponse**</u> :
+- **Q4** — Arrêt pendant la synchro initiale (EDGE-CR-03) : au redémarrage, le montage s'ouvre tout de suite avec l'arbre partiel déjà reçu, état « synchronisation en cours », et le reste arrive en arrière-plan ; rien n'est perdu ni en double. Mais rien ne dit à l'utilisateur que l'arbre est incomplet.
+  - *Recommandation* : garder ce comportement, et ajouter plus tard un indicateur explicite « première synchronisation en cours » dans l'état du service (et le panneau), dans une petite PR séparée si tu le veux.
   - <u>**Réponse**</u> :

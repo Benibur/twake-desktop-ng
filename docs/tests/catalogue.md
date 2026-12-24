@@ -4,13 +4,15 @@ _Créé le 2026-12-16 (demande de Ben : « des batteries de tests bien document�
 couvrir les risques de régression et explorer tous les cas particuliers »). Conventions (nommage, étiquettes, où
 ajouter un test, `bin/test`) : [conventions.md](conventions.md). À tenir à jour à chaque test ajouté ou bogue trouvé._
 
-**En bref.** 20 suites, de quelques secondes (tests unitaires) à 45 minutes (tout `bin/test all`), plus les suites
-des VM. Le moteur de synchro a maintenant une batterie de **cas particuliers** (`tests/core/edge.py`, 37 scénarios
-`EDGE-*`, instance jetable `edge`) : elle a trouvé **8 bogues** (§ 4), **tous corrigés** (BUG-EDGE-1 à 7 le 2026-12-16,
-BUG-EDGE-8 le 2026-12-23), chacun avec son scénario devenu test de non-régression et des tests
-unitaires. Les erreurs serveur (5xx, 429) ont maintenant un banc d'injection (mandataire Python dans le conteneur,
-EDGE-ER-02/03). Les manques les plus risqués restants : arrêt pendant la synchro initiale, gros arbres côté Windows,
-cas Windows/macOS insensibles à la casse, notes Twake, partage de *dossier* retiré, mises à jour interrompues (§ 3).
+**En bref.** 23 suites, de quelques secondes (tests unitaires) à 45 minutes (tout `bin/test all`), plus les suites
+des VM et l'exécution de nuit. Le moteur de synchro a une batterie de **cas particuliers** (`tests/core/edge.py`, 62
+scénarios `EDGE-*`, instances jetables `edge` ou `robust`) et, depuis le 2026-12-24, des **tests aléatoires dirigés par
+un modèle** (`tests/core/fuzz.py`, § 2 bis : deux postes et Drive web en même temps, pannes et arrêts brutaux,
+invariant « aucun contenu perdu », réduction automatique des cas). Ensemble ils ont trouvé **14 bogues** (§ 4 :
+BUG-EDGE-1 à 11, BUG-FUZZ-1 à 3), chacun corrigé avec son scénario devenu test de non-régression et, quand le chemin
+le permet, un test unitaire. Les erreurs serveur (5xx, 429, réponses coupées ou perdues) ont un banc d'injection
+(mandataire Python dans le conteneur). Les manques les plus risqués restants : gros arbres côté Windows, cas
+Windows/macOS insensibles à la casse, notes Twake, mises à jour interrompues, aucun jeton dans les journaux (§ 3).
 
 ## 1. Les suites
 
@@ -43,6 +45,10 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 | `core-drives` | déplacements entre Drive personnel et drives partagés (ADR 019, 26) | `ONLY=drives …` | 1 min | jeu `sharing` (`bob`, `alice`) |
 | **`core-edge`** | **cas particuliers de synchro `EDGE-*`** (§ 2) : 49 scénarios dont 12 de drives partagés `EDGE-SD-*` (2026-12-22), échecs connus marqués | `ONLY=edge [EDGE_ONLY=EDGE-MV] tests/core/run.sh <dossier>` | 3-5 min | instance **`edge`**, vide, réservée, et **`edge2`** propriétaire des drives (`bin/stack reset edge`) |
 | `core-keyring` (hors `all`) | compte dans le Secret Service, rafraîchissement du jeton ; deux comptes côte à côte (ADR 034 : `--instance`, refus sans, deux montages, rafraîchissement de l'un sans toucher l'autre) | `ONLY=keyring …` | 7 min (compilation comprise) | `ui`, `perso` |
+| **`core-fuzz`** | **tests aléatoires dirigés par un modèle** (§ 2 bis) : deux postes et Drive web en même temps, pannes, invariants « aucun contenu perdu », réduction automatique | `ONLY=fuzz FUZZ_PROFILE=short tests/core/run.sh <dossier>` | 5-9 min | instance **`robust`**, vide, réservée (`bin/stack reset robust`) |
+| `core-fuzz-long` (hors `all`, nuit) | idem, profil long, rapport `fuzz/report.html` | `ONLY=fuzz FUZZ_PROFILE=long …` | 3 h + réduction | `robust` |
+| `core-soak` (hors `all`) | EDGE-TR-03 pendant `EDGE_SOAK_S` (1 800 s) : descripteurs et mémoire stables | `bin/test core-soak` | 30 min | `robust` |
+| `core-keyring` (hors `all`) | compte dans le Secret Service, rafraîchissement du jeton | `ONLY=keyring …` | 30 s | `ui` |
 | `core-bigfile` (hors `all`) | envoi en flux de 2 Gio, mémoire bornée, progression (9) | `ONLY=bigfile SIZE_MB=2048 …` (dossier sur disque) | 3-5 min | `claire` |
 | `core-revoke` (hors `all`, **destructif**) | drive retiré avec des modifications non envoyées → « Récupérés » (9) | `ONLY=revoke …` puis `bin/stack reset sharing` | 1 min | jeu `sharing` |
 | (mesures) | 100 000 éléments : synchro initiale, redémarrage, 50 000 changements hors ligne des deux côtés, délai temps réel (`bench_large.py`, `latency.py`, résultats `results-large.json`) | `python3 tests/core/bench_large.py` | 15-30 min | instance `large` |
@@ -130,8 +136,11 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-CR-01 | plantages | service tué (-9) au milieu d'un envoi de 6 Mo (réseau bridé), redémarré | ✅ |
 | EDGE-CR-02 | plantages | service tué (-9) avec une file de changements d'arborescence, redémarré | ✅ |
 | EDGE-CR-04 | plantages | service tué (-9) au milieu d'un téléchargement à la demande (débit entrant bridé) : le lecteur ne reçoit jamais un contenu partiel, rien ne reste dans `cache/tmp` après le redémarrage, lecture suivante entière | ✅ (BUG-EDGE-10 corrigé) |
+| EDGE-CR-03 | plantages | service tué (-9) pendant la synchro initiale (flux des changements lu page par page, 12 dossiers × 15 fichiers), redémarré : arbre complet, rien en double ; le montage s'ouvre tout de suite avec l'arbre déjà reçu et le reste arrive en arrière-plan (question Q4 du chantier) | ✅ (2026-12-24) |
 | EDGE-OF-01 | hors ligne | dossier renommé hors ligne pendant que le serveur y ajoute un fichier | ✅ |
 | EDGE-OF-02 | hors ligne | réseau qui coupe trois fois pendant un envoi | ✅ (a révélé BUG-EDGE-7, corrigé) |
+| EDGE-OF-03 | hors ligne | réseau lent avec pertes (`tc netem` : 150 ms ± 50, 5 % de pertes, 8 Mbit/s, et débit entrant limité) : 4 Mo envoyés et 4 Mo reçus, entiers, une seule fois | ✅ (2026-12-24, ≈ 100 s) |
+| EDGE-OF-04 | hors ligne | réseau figé dans les deux sens 45 s (tous les paquets perdus, lien toujours « up », comme un Wi-Fi perdu) pendant un envoi et une lecture à la demande : la lecture rend la main (erreur, jamais un contenu partiel) au lieu de rester bloquée, l'envoi et la lecture aboutissent après | ✅ (2026-12-24 : la lecture rend la main en ≈ 37 s) |
 | EDGE-DK-01 | disque | cache plein : la lecture échoue proprement (EIO immédiat), le service tient, repart une fois la place libérée | ✅ |
 | EDGE-DK-02 | disque | disque des données (en attente d'envoi, base) plein : écriture refusée avec **ENOSPC**, base intègre, repart ensuite | ✅ |
 | EDGE-MT-01 | horloge | fichier daté de 2100 et de 1970 (décalage d'horloge) : envoyé normalement | ✅ |
@@ -140,6 +149,7 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-SE-01 | sécurité | service démarré avec un umask 022 sur des dossiers de données et de cache neufs : dossiers en 700, fichiers en 600 (base, contenus en attente d'envoi, cache), socket de l'API en 600 | ✅ (BUG-EDGE-11 corrigé) |
 | EDGE-TR-01 | gros arbres | arborescence de 60 niveaux créée localement | ✅ (3 s) |
 | EDGE-TR-02 | gros arbres | 1 000 fichiers écrits dans un dossier puis `rm -r` ; les 1 000 fichiers listés dans le montage | ✅ (≈ 15 s d'envoi, `rm -r` = 1 opération ; a révélé BUG-EDGE-8, corrigé) |
+| EDGE-TR-03 | gros arbres | longue durée (`EDGE_SOAK_S`, 90 s par défaut, 1 800 s dans `bin/test core-soak`) : modifications, lectures, renommages, suppressions et changements serveur en boucle ; descripteurs ouverts et mémoire du service stables | ✅ (2026-12-24, 90 s : 24 descripteurs stables, mémoire de 26 à 44 Mo) |
 | EDGE-AU-01 | jetons | appareil déconnecté sur la plateforme (client OAuth révoqué) avec des changements non envoyés : état `auth_expired`, rien de perdu, tout part après reconnexion | ✅ |
 | EDGE-SD-01 | drives | dossier (avec fichiers et sous-dossier) rangé par son propriétaire dans un drive : les fichiers arrivent chez le membre (listage par la route du drive, H1) | ✅ (2026-12-22) |
 | EDGE-SD-02 | drives | fichier épinglé déplacé du drive A au drive B (même propriétaire) par un autre client : même inode, toujours épinglé, rien de retéléchargé (H2) | ✅ (2026-12-22) |
@@ -155,6 +165,29 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-SD-11 | drives | dossier créé (avec un fichier) et renommage faits hors ligne dans un drive, puis membre retiré : activité `drive_changes_dropped` nommant le dossier et « a.txt → b.txt », fichier dans « Récupérés/Drive Retiré 2 » (P51) | ✅ (2026-12-22) |
 | EDGE-SD-12 | drives | drive dans un drive (P50, ADR 027) : montré une seule fois dans le drive englobant, lien symbolique relatif dans « Drives partagés » (même inode par les deux chemins, un seul contenu en cache), modification par le lien et déplacement vers le drive englobant envoyés, ajout du propriétaire vu, lien absent du serveur et non supprimable / renommable (`EACCES`) ; puis `edge` quitte le drive englobant : le drive intérieur prend sa place sous « Drives partagés » avec les mêmes lignes (inode, épinglage, cache), local == serveur, modification envoyée par ses propres routes | ✅ (2026-12-23) |
 | EDGE-SD-13 | drives | drive dans un dossier partagé avec nous (P50) : montré une seule fois, dans le dossier (copie reconnue par `XorID`), lien `../Dossier partagé …/Sous-drive` dans « Drives partagés », RPC `drives.links`, modification par le lien arrivée chez le propriétaire (par le partage du dossier) | ✅ (2026-12-23) |
+| EDGE-SD-14 | perte de données | dossier partagé avec nous (partage synchronisé, pas un drive) dont le propriétaire nous retire, avec trois modifications en attente (fichier modifié, fichier et sous-dossier créés) : tout reste sur notre instance (copie du dossier ou « Récupérés »), rien en échec, activité `share_removed`, local == serveur | ✅ (2026-12-24 ; partages relus chaque minute) |
+
+## 2 bis. Tests aléatoires dirigés par un modèle : `tests/core/fuzz.py`
+
+_Ajouté le 2026-12-24 (chantier « robustesse », `points/robustesse.md`)._ Les scénarios `EDGE-*` vérifient des cas qu'on a pensé à écrire ; le fuzz cherche ceux qu'on n'a pas imaginés. Un **cas** est tiré d'une graine : un petit arbre de départ, puis des tours où trois acteurs agissent **en même temps** sur le même dossier : deux services `twake-sync` (deux postes du même utilisateur, chacun son client OAuth et son montage, pilotés par le montage comme un utilisateur : créer, réécrire, ajouter, enregistrement atomique, renommer, changer la casse, déplacer, supprimer, `mkdir`, dossier renommé / déplacé / `rm -r`, lectures qui téléchargent ; noms non ASCII, NFC et NFD) et la plateforme par l'API des fichiers, comme Drive web (créer, PUT, renommer, déplacer, corbeille, suppression définitive, dossiers). Pendant ce temps, un **plan de pannes** perturbe chaque service par son propre mandataire (`ChaosProxy` : coupure, 5xx / 429, réponse perdue après exécution, téléchargement tronqué, lenteur) et par des arrêts brutaux (-9) suivis d'un redémarrage.
+
+Après chaque tour, tout est rétabli, le fuzz attend la stabilisation, puis vérifie les invariants :
+- I1 arbre : base de chaque service == son montage == serveur, et les deux postes identiques ;
+- I2 contenu : **aucun contenu perdu** : chaque écriture porte un jeton unique, qui doit se trouver sur le serveur, dans une copie de conflit ou dans « Récupérés », sauf si un acteur qui l'avait **vu** l'a remplacé ou supprimé ;
+- I3 doublons : un jeton dans plusieurs fichiers seulement si les autres sont des copies de conflit ou des récupérés ; pas de « nom (2) » que personne n'a demandé, pas de reste `.twake-swap` ;
+- I4 file : files des deux services vides (rien en attente, en échec ou refusé) ;
+- I5 santé : services vivants, aucune panique, aucune erreur inattendue renvoyée à une opération locale ;
+- I6 vivacité : stabilisation en moins de `FUZZ_SETTLE` secondes (180).
+
+Un cas qui échoue est enregistré (`case.json`), puis **réduit automatiquement** (delta debugging sur ses actions et ses pannes, services et dossier neufs à chaque essai) en `minimal.json` et une recette lisible (`recipe.txt`) qui sert à écrire le scénario `EDGE-*` de non-régression ; le cas réduit est rejoué plusieurs fois et son taux de reproduction indiqué (même graine = mêmes actions et même plan ; l'entrelacement des fils, lui, ne se rejoue pas à l'identique). L'oracle est vérifié à chaque exécution courte : un autotest détruit un contenu dans le dos du modèle et doit voir un échec « content ».
+
+Lancer (instance vide **`robust`**, `bin/stack reset robust`) :
+- `bin/test core-fuzz` (dans `bin/test core`) : profil court, ≈ 4 min de cas (3 tours, 10 actions par acteur, une panne par service et par tour) puis réduction (5 min au plus) ;
+- `bin/test core-fuzz-long` (hors `all`, pour la nuit) : profil long, 3 h de cas plus gros (6 tours, 25 actions, 3 pannes) ;
+- à la main : `ONLY=fuzz FUZZ_PROFILE=short|long [FUZZ_SEED=n] [FUZZ_BUDGET=s] tests/core/run.sh <dossier>` ; rejouer un cas : `FUZZ_REPLAY=<dossier>/fuzz/<cas>/minimal.json`.
+- Rapport : `<dossier>/fuzz/report.html` (un tableau par cas : graine, verdict, invariants violés, recette réduite, journaux) et `report.json`.
+
+Bogues trouvés (§ 4) : BUG-FUZZ-1 (EDGE-MV-10), BUG-FUZZ-2 (EDGE-DL-06), BUG-FUZZ-3 (EDGE-DL-07), dès les graines 1 et 2.
 
 ## 2 bis. Les mêmes cas particuliers sous Windows : `tests/windows/edge_win.py`
 
@@ -186,8 +219,10 @@ priorité).
   (`ops.rs::server_error_is_retried_later_and_content_stays_readable`, `permanent_error_is_visible_and_content_kept`,
   EDGE-ER-01/02/03), `rm -r` vs modification serveur (`planner.rs::rm_r_of_a_folder_keeps_the_remotely_modified_file`,
   EDGE-DL-01).
-- Manques : erreur serveur pendant un **téléchargement** à la demande (5xx → EIO immédiat, pas de nouvel essai) ;
-  réponse coupée au milieu d'un corps ; quota dépassé (413) en vrai (`quota_exceeded` n'est testé que côté interface) ;
+- Couvert aussi (2026-12-24) : erreur serveur et réponse coupée pendant un téléchargement à la demande (EDGE-ER-04,
+  BUG-EDGE-9 corrigé), dossier partagé retiré avec des modifications en attente (EDGE-SD-14), tests aléatoires
+  « aucun contenu perdu » entre deux postes et Drive web (§ 2 bis).
+- Manques : quota dépassé (413) en vrai (`quota_exceeded` n'est testé que côté interface) ;
   fichier modifié pendant son envoi (le md5 vérifié avant envoi est testé en unitaire seulement).
 
 ### Conflits
@@ -216,14 +251,17 @@ priorité).
 ### Hors ligne / en ligne
 - Couvert : coupures franches (`write`, `tree`, `cache`, EDGE-OF-01/02), NetworkManager (`core-nm`), « Wi-Fi d'hôtel »
   (`bin/vm offline`, VM), Office (`e2e-office` offline/switch), Drive hors ligne (`e2e-apps`).
-- Manques : réseau lent ou avec pertes pendant un gros transfert (`tc netem` prévu, utilisé seulement par EDGE-CR-01
-  et OF-02) ; portail captif (le serveur répond du HTML) ; mise en veille / réveil du poste (VM seulement, manuel) ;
+- Couvert aussi (2026-12-24) : réseau lent avec pertes (EDGE-OF-03), réseau figé sans coupure du lien (EDGE-OF-04),
+  coupures et réponses perdues au hasard dans les tests aléatoires (§ 2 bis).
+- Manques : portail captif (le serveur répond du HTML) ; mise en veille / réveil du poste (VM seulement, manuel) ;
   retour du réseau pendant une résolution de conflit.
 
 ### Plantages et redémarrages
 - Couvert : `recovery.rs` (2), `core-recovery` (14), EDGE-CR-01/02, journal anti-plantage Office (`e2e-office` crash),
   service relancé par l'appli (`oauth.test.ts` spawn, `windows.test.ts`).
-- Manques : ⚠ arrêt **pendant la synchro initiale** (reprise de la pagination) ; arrêt pendant l'application d'une
+- Couvert aussi (2026-12-24) : arrêt pendant la synchro initiale (EDGE-CR-03), pendant un téléchargement (EDGE-CR-04,
+  BUG-EDGE-10 corrigé), arrêts au hasard dans les tests aléatoires (§ 2 bis).
+- Manques : arrêt pendant l'application d'une
   page du flux (transaction SQLite) ; base SQLite corrompue ou d'un ancien schéma (migration testée :
   `store.rs::migrates_a_v2_database`, corruption non) ; plantage de l'appli pendant que le service écrit.
 
@@ -234,15 +272,16 @@ priorité).
   déplacement, drive injoignable, déplacement entre instances repris, drives de même nom, droits passés en lecture
   seule avec des modifications en attente ; partages gardés en local et droits vus par le temps réel, compte de
   portée réduite, changements hors ligne emportés par un drive retiré).
-- Manques : ⚠ **dossier partagé** (pas drive) retiré avec des modifications en attente ; propriétaire qui supprime
+- Couvert aussi (2026-12-24) : dossier partagé (pas drive) retiré avec des modifications en attente (EDGE-SD-14).
+- Manques : propriétaire qui supprime
   le drive (et non retire le membre) ; conflit dans un drive entre deux membres (bob et alice) ;
   drive dont la racine est un fichier (B1) ; coût des flux de drives d'organisation (M4).
 
 ### Gros arbres, performances
 - Couvert : mesures 100 000 éléments (`bench_large.py`), envoi de 2 Gio (`core-bigfile`), EDGE-TR-01/02, cache du
   noyau (`core-inval`).
-- Manques : 100 000 éléments sous Windows (placeholders) ; mémoire et descripteurs sur une longue durée (fuites) ;
-  10 000 fichiers dans un même dossier (listage FUSE, `ls` paginé) ; `git clone` ou `rsync` dans le montage (prévu par
+- Couvert aussi (2026-12-24) : mémoire et descripteurs sur une longue durée (EDGE-TR-03, `bin/test core-soak`).
+- Manques : 100 000 éléments sous Windows (placeholders) ; 10 000 fichiers dans un même dossier (listage FUSE, `ls` paginé) ; `git clone` ou `rsync` dans le montage (prévu par
   l'environnement de test § 5.4, pas automatisé).
 
 ### Recherche : index plein texte (ADR 028)
@@ -440,5 +479,10 @@ du disque côté Linux) ou notre modèle (identité = identifiant serveur).
 2. Banc d'injection de pannes HTTP : fait pour les envois et le flux (mandataire Python, EDGE-ER-02/03) ; reste :
    téléchargements à la demande, réponse coupée, latence.
 3. ~~Rejouer les scénarios `EDGE-*` contre le VFS Windows~~ (fait le 2026-12-24 : `tests/windows/edge_win.py`, § 2 bis, 15 bogues corrigés § 4 ter).
+   latence (réponses coupées et téléchargements à la demande : faits le 2026-12-24, EDGE-ER-04).
+3. Rejouer les scénarios `EDGE-*` contre le VFS Windows (même aide `Api`, pilotage par SSH dans la VM).
 4. Combler les « non couvert » de la § 5 par lots de 5-10 scénarios.
-5. Ajouter `bin/test core-edge` à une exécution nocturne sur le serveur (rapport publié derrière dev-hub).
+5. Ajouter `bin/test core-edge` à une exécution nocturne sur le serveur (rapport publié derrière dev-hub) : prévu
+   avec `core-fuzz-long` et `core-soak` (question Q1 de `points/robustesse.md`).
+6. Tests aléatoires (§ 2 bis) : les rejouer contre le VFS Windows (chantier « windows ») ; ajouter les drives
+   partagés, les éditions Office et les dossiers épinglés aux actions du générateur.
