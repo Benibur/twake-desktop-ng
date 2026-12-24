@@ -187,7 +187,8 @@ async function multiAccounts() {
     sh('import', ['-window', 'root', '-crop', `${b.width}x${b.height + 24}+${b.x}+${Math.max(0, b.y - 24)}`, '+repage', path.join(SHOTS, file)]);
   };
   try {
-    const up = await waitFor(async () => (await hook('accounts')).every(v => v.connected && v.status?.state === 'up_to_date'), 30000);
+    // (the test hooks exist once the app is ready: evaluate throws before)
+    const up = await waitFor(async () => { const v = await hook('accounts').catch(() => null); return v?.length === 2 && v.every(x => x.connected && x.status?.state === 'up_to_date'); }, 30000);
     const views = await hook('accounts');
     check('Plusieurs comptes : l\'application suit les deux services, à jour', up && views.length === 2, views.map(v => `${v.label}:${v.status?.state}`).join(', '));
     check('Plusieurs comptes : chaque compte voit son propre service (instance dans status)', accs.every(a => views.find(v => v.id === a.id)?.status?.instance?.replace(/\/$/, '') === a.t.instance.replace(/\/$/, '')),

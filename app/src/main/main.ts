@@ -409,6 +409,8 @@ function pickAccount(title: string, then: (r: AccountRuntime) => unknown, sender
   if (TEST) { lastPick = { title, accounts: list.map(r => r.id), then }; return; }
   menu.popup(win ? { window: win } : {});
 }
+/** Tests: the application windows of the last account removed (their partition is checked empty after sign-out). */
+let lastAppWindows: AppWindows | undefined;
 /** Tests: the last account menu shown (instead of a native popup). */
 let lastPick: { title: string; accounts: string[]; then: (r: AccountRuntime) => unknown } | undefined;
 
@@ -628,6 +630,8 @@ async function pendingOf(r: AccountRuntime): Promise<number> {
   try { return (await r.client.call('status')).pending_ops ?? 0; } catch { return r.hub.status?.pending_ops ?? 0; }
 }
 const waitingRemoval = new Set<string>();
+/** Accounts being removed: their application windows still end their web session (accountUrl). */
+const removing = new Set<string>();
 
 /** « Retirer ce compte » / « Déconnecter cet appareil » (Q5, Q16): `sent` waits for the pending changes first, then
  *  removes the account by itself and says so. */
@@ -647,24 +651,22 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
     return { waiting: true };
   }
   const acc = r.config;
+  // Local part first (service, secret store, configuration, files): an app closed during the network part (revocation,
+  // end of the web session, up to ~20 s) must not leave the account half removed — e.g. a database of the old space
+  // in the historical slot, which the service of the next account there would refuse.
   // The service stops first: it must not refresh the token being revoked.
   if (r.service) await r.service.uninstall().catch(e => log('service-error', { account: r.id, error: String(e) }));
   const sec = await r.secrets.load().catch(e => { log('secrets-error', { account: r.id, error: String(e) }); return null; });
-  if (sec) {
-    try { await revokeClient(acc.url, sec.client_id, sec.registration_access_token); log('oauth-revoked', { url: acc.url }); }
-    catch (e) { log('oauth-revoke-failed', { error: String(e) }); }
-  }
   await r.secrets.clear().catch(e => log('secrets-error', { account: r.id, error: String(e) }));
-  // Web session of the application windows (kept since the wizard, ADR 018): ended on the server with the application
-  // token of a Twake page (P47), then the partition is emptied.
-  const webSession = await r.appWindows?.signOut().catch(e => { log('apps-signout-error', { error: String(e) }); return 'error'; });
-  r.forgetApps();
+  removing.add(r.id);
   await r.stop();
   runtimes.delete(r.id);
+  if (!runtimes.size) lastAppWindows = r.appWindows;
   config.removeAccount(r.id);
   // Its database, cache and empty folder (ADR 034, Q5); the historical slot's directories hold other things too
   // (the accounts/ of the others): only its own files there.
-  if (MANAGED && process.platform === 'linux') {
+  const local = MANAGED && process.platform === 'linux';
+  if (local) {
     const p = r.paths;
     if (acc.legacy) {
       for (const f of ['twake.db', 'twake.db-wal', 'twake.db-shm', 'pending', 'index', 'twake-sync.sock']) fs.rmSync(path.join(p.dataDir, f), { recursive: true, force: true });
@@ -672,7 +674,6 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
     } else {
       fs.rmSync(p.dataDir, { recursive: true, force: true });
       fs.rmSync(p.cacheDir, { recursive: true, force: true });
-      fs.rmSync(p.appsDir, { recursive: true, force: true });
     }
     try { fs.rmdirSync(acc.mountPoint); } catch { /* not empty or already gone: left */ }
   }
@@ -687,14 +688,42 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
     for (const [id, args] of windowArgs) if (args.account === r.id) windowArgs.set(id, { ...args, account: primary()!.id });
   }
   broadcastState();
+  // Network part: the device is removed from the account's connected devices, then the web session of the
+  // application windows (kept since the wizard, ADR 018) is ended on the server with the application token of a
+  // Twake page (P47), and the partition emptied.
+  if (sec) {
+    try { await revokeClient(acc.url, sec.client_id, sec.registration_access_token); log('oauth-revoked', { url: acc.url }); }
+    catch (e) { log('oauth-revoke-failed', { error: String(e) }); }
+  }
+  const webSession = await r.appWindows?.signOut().catch(e => { log('apps-signout-error', { error: String(e) }); return 'error'; });
+  r.forgetApps();
+  if (local && !acc.legacy) fs.rmSync(r.paths.appsDir, { recursive: true, force: true });
+  removing.delete(r.id);
   return { webSession };
+}
+
+/** A new account takes the historical slot, which no account holds: a database left there (removal interrupted by an
+ *  older version, config.json lost) belongs to no account and its service would refuse the new space. Moved aside
+ *  (`orphaned-<date>/`), never deleted: it may hold changes that were never sent. */
+function setAsideOrphanedSlot(a: AccountConfig) {
+  if (!MANAGED || process.platform !== 'linux') return;
+  const dir = accountPaths(a, HOME, USER_DATA).dataDir;
+  const names = ['twake.db', 'twake.db-wal', 'twake.db-shm', 'pending', 'index'].filter(f => fs.existsSync(path.join(dir, f)));
+  if (!names.length) return;
+  const aside = path.join(dir, `orphaned-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  try {
+    fs.mkdirSync(aside, { recursive: true, mode: 0o700 });
+    for (const f of names) fs.renameSync(path.join(dir, f), path.join(aside, f));
+    fs.rmSync(path.join(dir, 'twake-sync.sock'), { force: true });
+    log('legacy-slot-orphan-moved', { account: a.id, to: aside, files: names });
+  } catch (e) { log('legacy-slot-orphan-failed', { error: String(e) }); }
 }
 
 // ---------------------------------------------------------------- application windows (lot 8, one set per account)
 function attachAppWindows(r: AccountRuntime) {
   if (r.appWindows) return;
   r.appWindows = new AppWindows({
-    accountUrl: () => runtimes.get(r.id)?.config.url ?? null, userData: r.paths.appsDir, distMain: __dirname,
+    accountUrl: () => (runtimes.has(r.id) || removing.has(r.id) ? r.config.url : null), userData: r.paths.appsDir, distMain: __dirname,
     partition: r.paths.partition, appIdSuffix: r.config.legacy ? undefined : r.id,
     rpc: (method, params) => r.client.call(method, params as never), serviceConnected: () => r.client.connected, apiFetch: (p, i) => r.deviceFetch(p, i),
     mountPoint: () => (r.config.legacy && process.env.TDESK_MOUNT_POINT) || r.config.mountPoint,
@@ -820,6 +849,7 @@ async function finishAuth(res: { code: string } | { error: string }) {
     });
     const check = await checkAddress(flow.url);
     const entry = newAccount({ url: flow.url, name: check.name, clientId: flow.client.client_id, deviceName: flow.client.client_name }, config.accounts(), HOME);
+    if (entry.legacy) setAsideOrphanedSlot(entry);
     config.putAccount(entry);
     const r = createRuntime(entry);
     attachAppWindows(r);
@@ -1179,7 +1209,7 @@ app.whenReady().then(async () => {
       userData: USER_DATA,
       office: office?.testHooks(),
       // (a getter: the primary account may come later, from the wizard)
-      get apps() { return primary()?.appWindows?.testHooks(); },
+      get apps() { return (primary()?.appWindows ?? lastAppWindows)?.testHooks(); },
       appsOf: (account: string) => runtimes.get(account)?.appWindows?.testHooks(),
       openApp: (slug: string, url?: string, account?: string) => { const r = byId(account); if (r) openApp(r, slug, url); return !!r; },
       // « Accueil » (P37) and « Déconnecter cet appareil » (P47: how the web session was ended).

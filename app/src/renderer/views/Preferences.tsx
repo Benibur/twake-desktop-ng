@@ -217,7 +217,7 @@ function AccountList({ state }: { state: UiState }) {
           </div>
         ))}
       </div>
-      <div className="row"><Button variant="secondary" label="Ajouter un compte Twake…" onClick={() => void twake().action({ type: 'add-account' })} data-testid="account-add" />
+      <div className="row"><Button variant="secondary" label="Ajouter un compte…" onClick={() => void twake().action({ type: 'add-account' })} data-testid="account-add" />
         {accounts.length > 1 && <span className="small muted">Le premier compte est le compte principal : « Ouvrir Twake » et le lanceur l'utilisent par défaut.</span>}</div>
     </>
   );

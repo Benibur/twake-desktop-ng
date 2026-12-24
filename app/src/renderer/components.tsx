@@ -131,7 +131,7 @@ export function AccountChips({ accounts, current, kinds, onSelect, onAdd }: {
           <AccountBadge label={a.label} color={a.color} />{a.label}<span className={`acc-dot ${DOT[kinds[a.id]] ?? 'busy'}`} />
         </button>
       ))}
-      <button className="acc-chip add" onClick={onAdd} data-testid="chip-add">＋ Ajouter</button>
+      <button className="acc-chip add" onClick={onAdd} data-testid="chip-add">+ Ajouter</button>
     </div>
   );
 }

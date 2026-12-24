@@ -832,7 +832,7 @@ async function testMulti() {
     await sleep(1500);
     const wb = await app.evaluate(({ BaseWindow }, id) => { const w = BaseWindow.fromId(id); w.focus(); w.moveTop(); return w.getBounds(); }, dw.id);
     await sleep(500);
-    try { sh('import', ['-window', 'root', '-crop', `${Math.min(wb.width, 1000)}x${Math.min(wb.height, 360) + 24}+${wb.x}+${Math.max(0, wb.y - 24)}`, '+repage', path.join(SHOTS, '14-comptes-fenetre-drive-bande.png')]); } catch { /* best effort */ }
+    try { sh('import', ['-window', 'root', '-crop', `${Math.min(wb.width, 1280)}x${Math.min(wb.height, 300) + 24}+${wb.x}+${Math.max(0, wb.y - 24)}`, '+repage', path.join(SHOTS, '14-comptes-fenetre-drive-bande.png')]); } catch { /* best effort */ }
     await app.evaluate((_e, x) => globalThis.__tdesk.appsOf(x).close('drive'), PRO_ID).catch(() => {});
     await prefs.getByRole('button', { name: 'Monter Travail' }).click();
     await sleep(500);
@@ -944,7 +944,8 @@ async function testMultiFlow() {
     await prefs.getByTestId('logout-confirm').click();
     check('Retrait de Pro : son service s\'arrête', await waitFor(() => !alive(kept[1]), 20000));
     check('Retrait de Pro : son élément du coffre est effacé', await waitFor(async () => (await hook(app, 'storedAccountAt', [`https://${PRO}`])) === null, 20000));
-    check('Retrait de Pro : sa base et son cache sont supprimés', !fs.existsSync(`${home}/.local/share/twake-desktop/accounts/${PRO_ID}`) && !fs.existsSync(`${home}/.cache/twake-desktop/accounts/${PRO_ID}`));
+    // (after the end of its web session on the server, up to ~20 s, P47)
+    check('Retrait de Pro : sa base et son cache sont supprimés', await waitFor(() => !fs.existsSync(`${home}/.local/share/twake-desktop/accounts/${PRO_ID}`) && !fs.existsSync(`${home}/.cache/twake-desktop/accounts/${PRO_ID}`), 40000));
     check('Perso n\'est pas touché (service, montage, coffre)', alive(kept[0]) && listed(mnt.perso).includes('Projets') && (await hook(app, 'storedAccount', [PERSO_ID]))?.instance === `https://${PERSO}`);
     await hook(app, 'removeAccount', [PERSO_ID, 'now']);
     check('Retrait de Perso : service arrêté, coffre vide, assistant', await waitFor(async () => !alive(kept[0]) && (await hook(app, 'storedAccountAt', [`https://${PERSO}`])) === null, 20000) && !!(await page(app, 'wizard', 10000)));
