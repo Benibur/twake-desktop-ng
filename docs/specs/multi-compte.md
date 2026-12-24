@@ -1,6 +1,8 @@
 # Spécification — Plusieurs comptes Twake sur un même poste
 
-_Version 0.1 — 2026-12-24 — Statut : **proposée** (chantier `multi-compte`, décisions dans `points/multi-compte.md`, décision structurante dans l'ADR 034). Rien n'est codé avant les réponses de Ben aux questions Q1 à Q12._
+_Version 0.2 — 2026-12-24 — Statut : **validée par Ben (Q1 à Q12)**, maquette à valider (`maquette/multi-compte.html`, Q13 à Q17 de `points/multi-compte.md`) avant l'implémentation. Décision structurante : ADR 034 (accepté)._
+
+**Changements de la v0.2** : une **couleur** par compte en plus du libellé (proposée par la maquette, Q14) ; barre des fenêtres d'applications en deux variantes (Q13, § 7.5) ; une application présente dans plusieurs comptes = une ligne du lanceur avec une puce par compte (Q15) ; « Attendre l'envoi » retire le compte tout seul après les envois (Q16) ; pas de relecture de Ben pour la PR du coffre (Q12).
 
 ## 1. But
 
@@ -79,7 +81,7 @@ _Version 0.1 — 2026-12-24 — Statut : **proposée** (chantier `multi-compte`,
 ### 7.5 Fenêtres des applications (Q9, ADR 025)
 
 - **Une partition de session par compte** : `persist:twake-apps` pour le compte d'une installation antérieure (ses cookies et ses copies hors ligne restent), `persist:twake-apps-<id>` pour les autres. Codes de session, prélecture de Drive et de l'Accueil, Drive hors ligne et fin de session à la déconnexion (P47) : par compte, avec le service et le jeton de ce compte.
-- Une fenêtre par application **et par compte** ; titre « Twake Drive — Perso » quand il y a plusieurs comptes ; Windows : identifiant d'application `app.twake.desktop.ng.<id>.<application>` (fenêtres groupées par compte dans la barre des tâches).
+- Une fenêtre par application **et par compte** ; titre « Twake Drive — Perso · ben.twake.app » quand il y a plusieurs comptes ; le compte se voit dans le haut de la fenêtre : bande à la couleur du compte sous la barre du système (variante A), ou barre dessinée par l'application avec boutons natifs sous Windows et macOS (variante B, `titleBarOverlay`) — Q13 ; Windows : identifiant d'application `app.twake.desktop.ng.<id>.<application>` (fenêtres groupées par compte dans la barre des tâches).
 - Liens : un lien vers une application d'un espace connecté ouvre la fenêtre de ce compte ; vers un espace non connecté, le navigateur (comme aujourd'hui).
 - « Ouvrir Twake » / Accueil : celui du compte choisi (menu par compte, panneau filtré) ; au démarrage par l'utilisateur, l'Accueil du **compte principal** (le premier, ordre modifiable dans Préférences › Comptes).
 

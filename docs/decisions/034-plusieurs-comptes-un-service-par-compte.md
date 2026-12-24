@@ -1,6 +1,6 @@
 # 034 — Plusieurs comptes Twake : un service, un dossier, une partition et un élément du coffre par compte
 
-_Date : 2026-12-24 — Statut : **proposé** (chantier `multi-compte`, questions Q1 à Q12 de `points/multi-compte.md`). Précise les ADR 015, 018, 024 et 025. Spécification : `specs/multi-compte.md`._
+_Date : 2026-12-24 — Statut : **accepté par Ben le 2026-12-24** (Q1 à Q12 de `points/multi-compte.md` ; barre des fenêtres d'applications : Q13 ouverte). Précise les ADR 015, 018, 024 et 025. Spécification : `specs/multi-compte.md`._
 
 ## Contexte
 Ben veut brancher plusieurs comptes Twake sur un même poste (personnel et professionnel, plusieurs espaces). Jusqu'ici
@@ -24,6 +24,7 @@ lui, est déjà paramétré par ses dossiers de données et de cache et par la s
 - **Fenêtres d'applications** : une partition par compte (`persist:twake-apps` conservée pour le compte existant,
   `persist:twake-apps-<id>` pour les autres) ; codes de session (ADR 025) faits avec le jeton du compte de la fenêtre.
 - **Éditeur Office** : le compte d'un document est celui du dossier Twake Drive qui le contient.
+- **Identité visible** : un libellé et une couleur par compte, partout où il faut distinguer les comptes (maquette `multi-compte.html`, Q14).
 
 ## Windows (à réaliser par le chantier `windows`, qui possède `twake-vfs-windows` et la VM)
 Ce que le service Windows devra faire pour suivre ce modèle (rien n'est changé ici dans `twake-vfs-windows`) :
