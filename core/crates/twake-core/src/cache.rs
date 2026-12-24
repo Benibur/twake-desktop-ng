@@ -29,9 +29,56 @@ pub struct ContentCache {
     inflight: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
+/// Removes the downloads a dead process left in `tmp` (killed in the middle: they were never
+/// cleaned, BUG-EDGE-10). Temp files are named `<id>.<pid>.<n>`: a file of a live process
+/// (another command of the same user, this process) is kept. Without a way to ask whether a
+/// process lives (not Unix), only files older than a day go.
+fn sweep_abandoned(tmp: &Path) {
+    let Ok(entries) = fs::read_dir(tmp) else {
+        return;
+    };
+    let me = std::process::id();
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let pid = name.rsplit('.').nth(1).and_then(|p| p.parse::<u32>().ok());
+        let abandoned = match pid {
+            Some(p) if p == me => false,
+            Some(p) => !process_alive(p, &e),
+            None => false,
+        };
+        if abandoned && fs::remove_file(e.path()).is_ok() {
+            tracing::info!(file = %name, "abandoned download removed from the cache");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32, _e: &fs::DirEntry) -> bool {
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return true; // never a process group
+    }
+    // SAFETY: signal 0 only checks that the process exists.
+    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    alive || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(unix))]
+fn process_alive(_pid: u32, e: &fs::DirEntry) -> bool {
+    let age = e
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok());
+    !age.is_some_and(|a| a > std::time::Duration::from_secs(24 * 3600))
+}
+
 impl ContentCache {
     pub fn new(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir.join("tmp"))?;
+        sweep_abandoned(&dir.join("tmp"));
         Ok(Self {
             dir: dir.to_owned(),
             counter: AtomicU64::new(0),
@@ -397,6 +444,21 @@ mod tests {
             t0.elapsed() < Duration::from_millis(250),
             "no wait before failing"
         );
+
+    /// BUG-EDGE-10 (EDGE-CR-04): the downloads of a killed process are removed at the next
+    /// start; those of a live process (this one) are kept.
+    #[test]
+    fn downloads_left_by_a_dead_process_are_removed() {
+        let dir = test_dir("sweep");
+        fs::create_dir_all(dir.join("tmp")).unwrap();
+        let dead = dir.join("tmp").join("f1.9999999.0"); // above any pid_max
+        let mine = dir.join("tmp").join(format!("f2.{}.0", std::process::id()));
+        let odd = dir.join("tmp").join("notes");
+        for p in [&dead, &mine, &odd] {
+            fs::write(p, b"partial").unwrap();
+        }
+        ContentCache::new(&dir).unwrap();
+        assert!(!dead.exists() && mine.exists() && odd.exists());
         fs::remove_dir_all(dir).ok();
     }
 
