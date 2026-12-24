@@ -52,6 +52,7 @@ pub fn same_instance(a: &str, b: &str) -> bool {
     account_id(a) == account_id(b)
 }
 
+#[cfg(target_os = "linux")]
 const SEVERAL: &str = "several accounts in the secret store: pass --instance <address of the space> (or TWAKE_INSTANCE)";
 
 /// The OAuth account of this device: Twake space + registered client + tokens.
