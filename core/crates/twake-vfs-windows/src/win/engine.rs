@@ -118,6 +118,23 @@ impl Dirty {
     pub fn is_empty(&self) -> bool {
         !self.full && self.paths.is_empty()
     }
+
+    /// `from` (and what is below it) was moved to `to` by the engine: paths waiting for a scan
+    /// follow it (a file left for the next scan in a folder moved by the server, EDGE-MV-03).
+    pub fn move_prefix(&mut self, from: &str, to: &str) {
+        let low = from.to_lowercase();
+        let moved: Vec<String> = self
+            .paths
+            .keys()
+            .filter(|k| **k == low || k.starts_with(&format!("{low}/")))
+            .cloned()
+            .collect();
+        for k in moved {
+            if let Some((p, deep)) = self.paths.remove(&k) {
+                self.add(&format!("{to}{}", &p[from.len().min(p.len())..]), deep);
+            }
+        }
+    }
 }
 
 /// Why the engine wakes up.
@@ -985,6 +1002,17 @@ impl Engine {
         } else {
             None
         };
+        // A regular file at an item's old path was taken for a new version of it ("replaced"),
+        // but the item's own placeholder is here: renamed or moved, then a new file was made
+        // under the old name (EDGE-MV-05). The placeholder keeps the item; the file at the old
+        // path is a new item, looked at again by the next scan.
+        if let Some(i) = ph.as_ref().and_then(|p| p.ino)
+            && let Some(k) = cx.replaced.iter().position(|r| r.0 == i)
+        {
+            let (_, _, old_rel) = cx.replaced.remove(k);
+            cx.seen.remove(&i);
+            cx.retry(&old_rel);
+        }
         let mut relabel = false;
         if let Some(ph) = &ph
             && let Some(ino) = ph.ino.filter(|i| !cx.seen.contains(i))
@@ -1267,6 +1295,45 @@ impl Engine {
             );
         }
         Ok((files, bytes))
+    }
+
+    /// Copies of sent contents (`work\`, kept by `twake-core` in its cache table after an
+    /// upload, as on Linux where the cache serves reads): on Windows the content is in the
+    /// placeholder, so the copy goes once the item is in sync here with that content, and a few
+    /// minutes old (an upload just confirmed may still be needed by a conflict being planned).
+    /// Pinned items' copies stay (the store's eviction candidates leave them out). Returns the
+    /// number of copies removed.
+    pub fn drop_upload_copies(&mut self) -> Result<u64> {
+        let mut n = 0;
+        for e in self
+            .store
+            .cache_eviction_candidates_before(now() - 300, 256)?
+        {
+            let keep = match self.store.node_by_id(&e.id)? {
+                Some(node) => {
+                    self.store.pending_upload(node.ino)?.is_some()
+                        || !self.local.get(node.ino)?.is_some_and(|it| {
+                            !it.dirty && it.md5.as_deref() == Some(e.md5.as_str())
+                        })
+                }
+                None => false,
+            };
+            if keep {
+                continue;
+            }
+            self.store.cache_remove(&e.id)?;
+            if Path::new(&e.path).starts_with(&self.work_dir) {
+                let _ = std::fs::remove_file(&e.path);
+            }
+            n += 1;
+        }
+        if n > 0 {
+            tracing::info!(
+                copies = n,
+                "copies of sent contents removed (content in the placeholders)"
+            );
+        }
+        Ok(n)
     }
 
     /// "Always keep on this device" / "Free up space" set by Explorer, not carried out yet.
@@ -2205,6 +2272,8 @@ impl Engine {
                         match std::fs::rename(&from, &to) {
                             Ok(()) => {
                                 self.local.move_prefix(&it.rel, rel)?;
+                                self.retry_paths.move_prefix(&it.rel, rel);
+                                self.shared.dirty.lock().unwrap().move_prefix(&it.rel, rel);
                                 *changed = true;
                                 tracing::info!(
                                     from = it.rel,
@@ -3087,6 +3156,9 @@ impl Engine {
                 if let Err(e) = self.evict_cache() {
                     tracing::error!("cache eviction: {e:#}");
                 }
+                if let Err(e) = self.drop_upload_copies() {
+                    tracing::error!("copies of sent contents: {e:#}");
+                }
                 if let Some(rows) = self.shared.hydrated.take_changes()
                     && let Err(e) = self.local.save_hydrated(&rows)
                 {
@@ -3199,6 +3271,25 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dirty_paths_follow_a_move() {
+        let mut d = super::Dirty::default();
+        d.add("A/P/f.txt", false);
+        d.add("A/PX/g.txt", false);
+        d.add("A/P", true);
+        d.move_prefix("A/p", "A/Q/P");
+        let mut got: Vec<_> = d.paths.values().cloned().collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ("A/PX/g.txt".to_owned(), false),
+                ("A/Q/P".to_owned(), true),
+                ("A/Q/P/f.txt".to_owned(), false)
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -3223,6 +3314,7 @@ mod tests {
             PathBuf::new(),
             PathBuf::new(),
             Arc::new(AtomicI64::new(0)),
+            Arc::default(),
         );
         assert!(s.removed_ago("Projets/a.txt").is_none());
         s.note_removed(["Projets\\Vieux".to_string()]);
@@ -3239,6 +3331,7 @@ mod tests {
             PathBuf::new(),
             PathBuf::new(),
             Arc::new(AtomicI64::new(0)),
+            Arc::default(),
         );
         let ch = |p: &str, removed| super::super::watcher::Change {
             path: p.into(),

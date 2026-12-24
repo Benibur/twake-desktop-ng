@@ -789,6 +789,18 @@ def teardown(run_id):
                        env=dict(os.environ, EDGE_MEMBER=MEMBER), capture_output=True)
 
 
+def save_log(sid, since):
+    """The service's log lines since the scenario started, in $OUT/edge-win-<id>.log (diagnosis of a failure)."""
+    try:
+        start = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since - 2))
+        lines = [x for x in builtins.open(SVC.log).read().splitlines() if x[:19] >= start]
+        with builtins.open(f"{OUT}/edge-win-{sid}.log", "w") as f:
+            f.write("\n".join(lines) + "\n")
+        print(f"  service log: {OUT}/edge-win-{sid}.log ({len(lines)} lines)")
+    except Exception as e:  # noqa: BLE001
+        print("  service log not saved:", e)
+
+
 def main():
     run_id = setup(build="--no-build" not in sys.argv)
     only = [x for x in os.environ.get("EDGE_ONLY", "").split(",") if x]
@@ -830,6 +842,8 @@ def main():
             ok = all(c for c, _ in t.checks) and t.checks
             verdict = ("XPASS" if ok else "XFAIL") if s["xfail"] else ("PASS" if ok else "FAIL")
             dt = time.time() - t0
+            if not ok:
+                save_log(s["id"], t0)
             print(f"{verdict:5} {s['id']} {s['title']} ({dt:.1f} s)" + (f"  [{s['xfail']}]" if s["xfail"] else ""), flush=True)
             results.append({"id": s["id"], "risk": s["risk"], "title": s["title"], "verdict": verdict,
                             "seconds": round(dt, 1), "xfail": s["xfail"], "failed_checks": [w for c, w in t.checks if not c]})
