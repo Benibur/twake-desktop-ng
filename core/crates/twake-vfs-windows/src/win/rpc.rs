@@ -544,6 +544,57 @@ fn tree_list(
     Ok(json!(out))
 }
 
+/// « Keep mine » on Windows: twake-core takes the content of the conflict copy from its pending
+/// upload or its content cache; once the copy is sent, Windows has it only as the copy's file in
+/// the sync root (hydrated first if it was evicted). That file is copied into `pending` and lent
+/// to twake-core as a cache entry for the resolution. Returns (copy id, lent file) to remove
+/// after it, None when twake-core has the content already.
+fn lend_copy_content(
+    store: &Store,
+    local: &LocalDb,
+    shared: &Shared,
+    id: i64,
+    pending: &Path,
+) -> Result<Option<(String, PathBuf)>, RpcError> {
+    let c = store
+        .conflict(id)?
+        .ok_or_else(|| err(-32004, format!("no conflict {id}")))?;
+    let copy = store
+        .node_by_ino(c.copy_ino)?
+        .ok_or_else(|| err(-32000, "conflict copy is gone"))?;
+    if store.local_content_path(&copy)?.is_some() {
+        return Ok(None);
+    }
+    let abs = local_abs(store, local, shared, &copy)?;
+    if !attrs(&abs).is_some_and(hydrated) {
+        cf::hydrate(&abs).map_err(|e| {
+            err(
+                -32003,
+                format!("content of the conflict copy not on this device: {e:#}"),
+            )
+        })?;
+    }
+    std::fs::create_dir_all(pending).map_err(|e| err(-32000, e.to_string()))?;
+    let dst = pending.join(format!("copy-{id}-{}", std::process::id()));
+    std::fs::copy(&abs, &dst).map_err(|e| err(-32000, format!("conflict copy: {e}")))?;
+    let (md5, size) = super::engine::file_md5(&dst).map_err(|e| err(-32000, e.to_string()))?;
+    if copy.remote.md5.as_deref() != Some(md5.as_str()) {
+        let _ = std::fs::remove_file(&dst);
+        return Err(err(
+            -32000,
+            "the conflict copy was changed on this device: wait until it is sent",
+        ));
+    }
+    store.cache_put(&twake_core::store::CacheEntry {
+        id: copy.id.clone(),
+        rev: copy.rev.clone(),
+        md5,
+        size,
+        path: dst.to_string_lossy().into_owned(),
+    })?;
+    Ok(Some((copy.id, dst)))
+}
+
 /// Hydrated files, biggest first (`cache.list`).
 fn cache_list(
     store: &Store,
@@ -816,7 +867,18 @@ fn dispatch(
                 .map_err(|e: twake_core::Error| err(-32602, e.to_string()))?;
             let pending = shared.db_path.with_file_name("pending");
             let mut store = Store::open(&shared.db_path)?;
-            store.resolve_conflict(id, choice, &pending)?;
+            // « Keep mine » needs the content of the conflict copy (already sent, usually).
+            let lent = if choice == Resolution::Mine {
+                lend_copy_content(&store, local, shared, id, &pending)?
+            } else {
+                None
+            };
+            let r = store.resolve_conflict(id, choice, &pending);
+            if let Some((copy_id, path)) = lent {
+                store.cache_remove(&copy_id)?;
+                let _ = std::fs::remove_file(path);
+            }
+            r?;
             // Written by this connection: the engine compares the whole tree once.
             shared.request_full_apply();
             shared.wake(Wake::Api);
