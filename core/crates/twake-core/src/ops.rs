@@ -2219,7 +2219,10 @@ mod tests {
         initial(&mut s);
         // Trashed on the server (seen by the last pull), moved locally to the root meanwhile.
         s.transaction(|tx| {
-            tx.execute("UPDATE nodes SET trashed = 1, rev = '2-f' WHERE id = 'f1'", [])?;
+            tx.execute(
+                "UPDATE nodes SET trashed = 1, rev = '2-f' WHERE id = 'f1'",
+                [],
+            )?;
             Ok(())
         })
         .unwrap();
@@ -2229,9 +2232,15 @@ mod tests {
         let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
         let sent = log.lock().unwrap().clone();
         assert_eq!(st.done, 2, "restored then moved in one cycle: {sent:?}");
-        assert!(s.ops(false).unwrap().is_empty(), "nothing left, nothing parked");
+        assert!(
+            s.ops(false).unwrap().is_empty(),
+            "nothing left, nothing parked"
+        );
         let n = s.node_by_ino(f).unwrap().unwrap();
-        assert_eq!((n.rev.as_str(), n.parent_id.as_deref()), ("4-f", Some(ROOT_DIR_ID)));
+        assert_eq!(
+            (n.rev.as_str(), n.parent_id.as_deref()),
+            ("4-f", Some(ROOT_DIR_ID))
+        );
     }
 
     /// BUG-EDGE-1 (EDGE-MT-02): `chmod +x` is sent (PATCH executable with If-Match), then the
