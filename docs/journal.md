@@ -1505,3 +1505,7 @@ Demande de Ben : des réservations fiables et un tableau de bord web des VM avec
 ## 2026-12-24 — Robustesse : BUG-FUZZ-1 (déplacement après une restauration)
 
 Premier bogue trouvé par les tests aléatoires du chantier « robustesse » (`points/robustesse.md`) : un déplacement local d'un fichier mis à la corbeille sur le serveur partait avec une révision périmée après la restauration faite dans le même cycle, recevait 412 trois fois et restait « en conflit », l'arbre du poste différent du serveur pour de bon. Correction dans `ops.rs` (opérations relues avant préparation, essais remis à zéro par la restauration) ; test unitaire qui échoue sans la correction ; scénario EDGE-MV-10 (échoue sans la correction : 412 reçu). Vérifié : `cargo test -p twake-core` (124), EDGE-MV-* et EDGE-DL-* sur l'instance `robust`.
+
+## 2026-12-24 — Robustesse : BUG-FUZZ-2 (lecture d'un fichier modifié sur le serveur)
+
+Deuxième bogue des tests aléatoires (`points/robustesse.md`) : la lecture à la demande d'un fichier modifié sur le serveur depuis la dernière relève renvoyait EIO (md5 différent). Le montage relève maintenant les changements et télécharge la nouvelle version (`fs.rs`, `refreshed`). Scénario EDGE-DL-06 : EIO sans la correction, nouvelle version entière avec. Pas de test unitaire : le chemin est celui du montage FUSE.
