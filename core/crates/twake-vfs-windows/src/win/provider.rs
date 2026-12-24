@@ -184,6 +184,40 @@ impl Transfer {
         }
     }
 
+    /// The content changed on the server since the placeholder was made (other size): the
+    /// hydration starts again with the new size, then the new content is transferred
+    /// (EDGE-DL-06, BUG-FUZZ-2 on Linux).
+    fn restart(&self, ident: &[u8], size: i64) -> windows::core::Result<()> {
+        let info = CF_OPERATION_INFO {
+            StructSize: std::mem::size_of::<CF_OPERATION_INFO>() as u32,
+            Type: CF_OPERATION_TYPE_RESTART_HYDRATION,
+            ConnectionKey: self.key,
+            TransferKey: self.transfer_key,
+            CorrelationVector: std::ptr::null(),
+            SyncStatus: std::ptr::null(),
+            RequestKey: self.request_key,
+        };
+        // Basic information left to zero: dates and attributes unchanged.
+        let meta = CF_FS_METADATA {
+            FileSize: size,
+            ..Default::default()
+        };
+        let mut params = CF_OPERATION_PARAMETERS {
+            ParamSize: (std::mem::offset_of!(CF_OPERATION_PARAMETERS, Anonymous)
+                + std::mem::size_of::<CF_OPERATION_PARAMETERS_0_3>()) as u32,
+            Anonymous: CF_OPERATION_PARAMETERS_0 {
+                RestartHydration: CF_OPERATION_PARAMETERS_0_3 {
+                    Flags: CF_OPERATION_RESTART_HYDRATION_FLAG_NONE,
+                    FsMetadata: &meta,
+                    FileIdentity: ident.as_ptr() as *const _,
+                    FileIdentityLength: ident.len() as u32,
+                },
+            },
+        };
+        // SAFETY: structures fully initialized; `meta` and `ident` outlive the call.
+        unsafe { CfExecute(&info, &mut params) }
+    }
+
     fn progress(&self, total: i64, done: i64) {
         // SAFETY: keys from the callback info.
         unsafe {
@@ -199,6 +233,8 @@ struct TransferWriter<'a> {
     total: i64,
     offset: i64,
     buf: Vec<u8>,
+    /// The stream went past `total` (content changed on the server).
+    larger: bool,
 }
 
 impl Write for TransferWriter<'_> {
@@ -213,6 +249,11 @@ impl Write for TransferWriter<'_> {
             return Err(std::io::Error::other("hydration cancelled"));
         }
         self.buf.extend_from_slice(data);
+        // More than the placeholder holds: the content changed on the server since.
+        if self.offset + self.buf.len() as i64 > self.total {
+            self.larger = true;
+            return Err(std::io::Error::other("content larger than the placeholder"));
+        }
         while self.buf.len() >= CHUNK {
             self.t
                 .send(self.offset, &self.buf[..CHUNK], NTSTATUS(0))
@@ -296,22 +337,88 @@ fn fetch(p: &Provider, t: &Transfer, ident: &[u8], size: i64) -> Result<u64, (NT
             "offline (recent network failure)".into(),
         ));
     }
+    let drive = twake_core::drive_of(&node.feed);
+    match transfer(p, t, client, drive, &node.id, size, node.md5.as_deref()) {
+        Err(Stale(why)) => {
+            // Changed on the server since the last pull: hydrated with the current content
+            // (its size given to Cloud Files first), the engine's next pull updates the rest.
+            let doc = client
+                .file_meta(drive, &node.id)
+                .and_then(|m| m.into_doc())
+                .map_err(|e| unsuccessful(format!("{why}; reading the new version: {e}")))?;
+            let new_size = doc.size.unwrap_or(0) as i64;
+            t.restart(ident, new_size)
+                .map_err(|e| unsuccessful(format!("{why}; restarting the hydration: {e}")))?;
+            tracing::info!(
+                id = node.id,
+                old = size,
+                new = new_size,
+                "{why}: new version fetched"
+            );
+            match transfer(
+                p,
+                t,
+                client,
+                drive,
+                &node.id,
+                new_size,
+                doc.md5sum.as_deref(),
+            ) {
+                Err(Stale(why)) => Err(unsuccessful(format!("changed again: {why}"))),
+                Err(Failed(e)) => Err(e),
+                Ok(n) => Ok(n),
+            }
+        }
+        Err(Failed(e)) => Err(e),
+        Ok(n) => Ok(n),
+    }
+}
+
+/// Why a transfer did not finish.
+enum TransferError {
+    /// The server has another version than the placeholder: start again with it.
+    Stale(String),
+    Failed((NTSTATUS, String)),
+}
+use TransferError::{Failed, Stale};
+
+/// Downloads `id` into the placeholder being hydrated (`size` bytes, content `md5` expected).
+fn transfer(
+    p: &Provider,
+    t: &Transfer,
+    client: &Client,
+    drive: Option<&str>,
+    id: &str,
+    size: i64,
+    md5: Option<&str>,
+) -> Result<u64, TransferError> {
+    let unsuccessful = |m: String| Failed((STATUS_CLOUD_FILE_UNSUCCESSFUL, m));
     let mut w = TransferWriter {
         t,
         p,
         total: size,
         offset: 0,
         buf: Vec::with_capacity(CHUNK),
+        larger: false,
     };
-    let res = client.download(twake_core::drive_of(&node.feed), &node.id, &mut w);
+    let res = client.download(drive, id, &mut w);
+    if w.larger {
+        return Err(Stale("larger on the server than the placeholder".into()));
+    }
     match res {
         Ok(d) => {
-            if let Some(expected) = &node.md5
-                && &d.md5 != expected
+            if let Some(expected) = md5
+                && d.md5 != expected
             {
-                return Err(unsuccessful(format!(
+                return Err(Stale(format!(
                     "md5 mismatch: expected {expected}, got {}",
                     d.md5
+                )));
+            }
+            if w.offset + w.buf.len() as i64 != size {
+                return Err(Stale(format!(
+                    "size mismatch: expected {size}, got {}",
+                    w.offset + w.buf.len() as i64
                 )));
             }
             let rest = std::mem::take(&mut w.buf);
@@ -322,12 +429,15 @@ fn fetch(p: &Provider, t: &Transfer, ident: &[u8], size: i64) -> Result<u64, (NT
             Ok(d.size)
         }
         Err(e) if p.cancelled.lock().unwrap().contains(&t.transfer_key) => {
-            Err((STATUS_CLOUD_FILE_REQUEST_CANCELED, e.to_string()))
+            Err(Failed((STATUS_CLOUD_FILE_REQUEST_CANCELED, e.to_string())))
         }
         // Network failure before any byte reached the file: the server is unreachable.
         Err(e) if e.is_network() && w.offset == 0 => {
             p.offline_since.store(now(), Ordering::Relaxed);
-            Err((STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE, e.to_string()))
+            Err(Failed((
+                STATUS_CLOUD_FILE_NETWORK_UNAVAILABLE,
+                e.to_string(),
+            )))
         }
         Err(e) => Err(unsuccessful(e.to_string())),
     }

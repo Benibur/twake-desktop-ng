@@ -752,7 +752,43 @@ def nm04w(t):
     t.same_tree()
 
 
-OVERRIDES.update({"EDGE-SD-12": sd12w, "EDGE-SD-13": sd13w, "EDGE-NM-04": nm04w})
+def cr04w(t):
+    """EDGE-CR-04 on Windows: no cache/tmp (the download goes straight into the placeholder) and the QoS policy
+    only slows what the VM sends: the download trickles through the fault proxy, a reader in another process of
+    the VM reads the file, the service is killed meanwhile. The reader gets an error or the whole content; after
+    the restart the next read is whole."""
+    data = os.urandom(6 * 1024 * 1024)
+    with proxied() as P:
+        fid = E.API.create(t.id, "gros.bin", data)
+        SVC.kick(); SVC.settle()
+        p = VM.win(t.p("gros.bin"))
+        t.check(E.xattr(t.p("gros.bin"), "state") == "online", "not downloaded yet")
+        P.slow("GET", "/files/download/" + fid, 512 * 1024)
+        out = VM.data + "\\cr04-reader.txt"
+        script = VM.data + "\\cr04-reader.ps1"
+        VM.s.run(f"""Remove-Item -Force -ErrorAction SilentlyContinue {psq(out)}
+Set-Content -Encoding UTF8 {psq(script)} @'
+try {{ $b = [IO.File]::ReadAllBytes({psq(p)}); $m = [Convert]::ToBase64String([Security.Cryptography.MD5]::Create().ComputeHash($b)); Set-Content {psq(out)} ("ok " + $m) }}
+catch {{ Set-Content {psq(out)} ("err " + $_.Exception.Message) }}
+'@
+Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',{psq(script)} | Out-Null""")
+        t.check(E.wait_for(lambda: P.injected, 15), "download under way (slowed by the proxy)")
+        time.sleep(3)
+        SVC.kill9()
+        res = ""
+        if E.wait_for(lambda: VM.s.run(f"Test-Path {psq(out)}").strip() == "True", 60):
+            res = VM.s.run(f"Get-Content -Raw {psq(out)}").strip()
+        t.check(res.startswith("err") or res == "ok " + E.md5b64(data),
+                f"the interrupted reader never got a partial content ({res[:80]!r})")
+        P.clear()
+        SVC.start(); SVC.kick(); SVC.settle()
+        with E.open(t.p("gros.bin"), "rb") as f:
+            got = f.read()
+        t.check(got == data, f"next read: whole content (md5, {len(got)} bytes)")
+        t.check(E.API.info(fid)["md5"] == E.md5b64(data), "server untouched")
+
+
+OVERRIDES.update({"EDGE-SD-12": sd12w, "EDGE-SD-13": sd13w, "EDGE-NM-04": nm04w, "EDGE-CR-04": cr04w})
 
 
 # ------------------------------------------------------------------------------------------ setup

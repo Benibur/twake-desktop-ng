@@ -1614,6 +1614,27 @@ impl Engine {
                 cx.changed = true;
                 continue;
             }
+            // A file whose content changed on the server since it was last in sync here (pulled
+            // during the grace period, while it was already gone from the disk): deleted vs
+            // modified, the server's version comes back, as the planner decides when it sees
+            // both (EDGE-DL-07). Recorded now, the deletion would trash the new version.
+            if let Some(node) = self.store.node_by_ino(it.ino)?
+                && !node.trashed
+                && !node.is_dir()
+                && !cur.dirty
+                && cur.md5.is_some()
+                && node.md5.is_some()
+                && node.md5 != cur.md5
+            {
+                tracing::info!(
+                    path = it.rel,
+                    "deleted locally, changed on the server meanwhile: the server version comes back"
+                );
+                self.local.remove_tree(it.ino, &it.rel)?;
+                self.revisit.insert(it.ino);
+                cx.changed = true;
+                continue;
+            }
             if let Some(node) = self.store.node_by_ino(it.ino)?
                 && !node.trashed
             {
