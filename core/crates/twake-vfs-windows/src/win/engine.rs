@@ -1346,6 +1346,59 @@ impl Engine {
         Ok(obsolete)
     }
 
+    /// A local move of `ino` into `parent_id` crosses spaces (out of a shared drive, into
+    /// another one or the personal drive).
+    fn crosses_feeds(&self, ino: u64, parent_id: &str) -> Result<bool> {
+        let (Some(n), Some(p)) = (
+            self.store.node_by_ino(ino)?,
+            self.store.node_by_id(parent_id)?,
+        ) else {
+            return Ok(false);
+        };
+        Ok(n.feed != p.feed && p.id != SHARED_DRIVES_DIR_ID)
+    }
+
+    /// Contents on this device of what was moved across spaces, copied where `twake-core`
+    /// looks for them (its cache table, files in `work\`): if the drive is removed before the
+    /// move is sent, the files are kept here as new items from those copies (H3, EDGE-SD-04;
+    /// on Linux the content cache holds them). Only hydrated files; the copies go once the
+    /// items are in sync again (`drop_upload_copies`).
+    fn keep_moved_contents(&mut self, ino: u64, abs: &Path) -> Result<()> {
+        let mut stack = vec![(ino, abs.to_owned())];
+        while let Some((ino, path)) = stack.pop() {
+            let Some(n) = self.store.node_by_ino(ino)? else {
+                continue;
+            };
+            if n.is_dir() {
+                for c in self.store.children(&n.id)? {
+                    stack.push((c.ino, path.join(&c.name)));
+                }
+                continue;
+            }
+            let hydrated = std::fs::metadata(&path).is_ok_and(|m| {
+                m.file_attributes() & (cf::ATTR_RECALL_ON_DATA_ACCESS | cf::ATTR_OFFLINE) == 0
+            });
+            if n.is_tmp() || !hydrated || self.store.pending_upload(ino)?.is_some() {
+                continue;
+            }
+            match self.snapshot(&path) {
+                Ok((work, md5, size)) if Some(&md5) == n.md5.as_ref() => {
+                    let old = self.store.cache_put(&twake_core::store::CacheEntry {
+                        id: n.id.clone(),
+                        rev: n.rev.clone(),
+                        md5,
+                        size,
+                        path: work,
+                    })?;
+                    Self::remove_files(old);
+                }
+                Ok((work, ..)) => Self::remove_files([work]),
+                Err(e) => tracing::debug!(path = %path.display(), "content not copied: {e}"),
+            }
+        }
+        Ok(())
+    }
+
     /// Copies of sent contents (`work\`, kept by `twake-core` in its cache table after an
     /// upload, as on Linux where the cache serves reads): on Windows the content is in the
     /// placeholder, so the copy goes once the item is in sync here with that content, and a few
@@ -1436,10 +1489,14 @@ impl Engine {
                     }
                 }
             } else {
+                let cross = self.crosses_feeds(ino, &parent_id)?;
                 self.store.local_move(ino, &parent_id, &name)?;
                 self.local.set_rel(ino, &rel)?;
                 self.local.set_dirty(ino, true)?;
                 tracing::info!(path = rel, "moved/renamed locally");
+                if cross {
+                    self.keep_moved_contents(ino, &abs)?;
+                }
             }
             cx.changed = true;
         }
@@ -2519,6 +2576,13 @@ impl Engine {
             Some(n) => !self.reachable(&n)?,
         };
         if !gone {
+            return Ok(false);
+        }
+        // A change of ours still queued for it (a move to another instance's drive whose answer
+        // was lost: the server already made the new item, the store adopts it when the move is
+        // retried, H5, EDGE-SD-06): the file stays until the queue is done.
+        if self.store.has_pending_ops(it.ino)? {
+            self.revisit.insert(it.ino);
             return Ok(false);
         }
         let abs = self.abs(&it.rel);

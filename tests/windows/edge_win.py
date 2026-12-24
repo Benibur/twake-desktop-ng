@@ -605,6 +605,7 @@ def proxied():
     finally:
         E.PROXY.clear()
         SVC.stop()
+        print("  proxied service log:", SVC.log)  # copied before its folder goes
         unregister()
         VM.set_service("TwakeEdge", "Twake Edge")
         SVC.start(token=token)
