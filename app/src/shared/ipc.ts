@@ -4,7 +4,7 @@ import type { Conflict, MethodName, ParamsOf, ResultOf, ServiceEvent, SyncStatus
 // 'main': the main window ("Synchronisation et activité": state, shortcuts, Twake apps, activity), always reopenable.
 // 'launcher': the launcher of the global shortcut (frameless, created hidden at start, src/main/launcher.ts).
 export type ViewName = 'main' | 'wizard' | 'panel' | 'activity' | 'preferences' | 'conflict' | 'launcher';
-export type PrefsTab = 'offline' | 'cache' | 'net' | 'account' | 'launcher' | 'adv';
+export type PrefsTab = 'offline' | 'cache' | 'net' | 'account' | 'launcher' | 'index' | 'adv';
 
 export interface Account {
   url: string;

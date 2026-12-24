@@ -576,3 +576,58 @@ fn a_content_not_downloaded_is_skipped_then_indexed_once_it_is() {
     );
     h.stop();
 }
+
+#[test]
+fn an_excluded_folder_is_not_indexed_and_leaves_the_index() {
+    let data = tmp("exclude");
+    let cache = data.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let mut store = Store::open(&data.join("twake.db")).unwrap();
+    apply(
+        &mut store,
+        &[
+            format!(
+                r#"{{"id":"{ROOT}","seq":"1-a","doc":{{"_id":"{ROOT}","_rev":"1-r","type":"directory","path":"/"}}}}"#
+            ),
+            r#"{"id":"d1","seq":"2-a","doc":{"_id":"d1","_rev":"1-d","type":"directory","name":"Perso","dir_id":"io.cozy.files.root-dir","path":"/Perso"}}"#.into(),
+            r#"{"id":"d2","seq":"3-a","doc":{"_id":"d2","_rev":"1-d","type":"directory","name":"Sante","dir_id":"d1","path":"/Perso/Sante"}}"#.into(),
+            file("x1", "1-a", "d2", "ordonnance.txt", 4, "m-x1", false),
+            file("k1", "1-a", ROOT, "notes.txt", 5, "m-k1", false),
+        ],
+    );
+    put(
+        &store,
+        &cache,
+        "x1",
+        "m-x1",
+        b"Ordonnance du docteur, traitement confidentiel.",
+    );
+    put(
+        &store,
+        &cache,
+        "k1",
+        "m-k1",
+        b"Notes de travail, rien de confidentiel.",
+    );
+    let h = spawn(&data);
+    settle(&h, "both indexed", |h| {
+        h.status.lock().unwrap().documents == 2
+    });
+    // Excluding a parent folder: the file below it leaves the index.
+    twake_core::settings::Settings::update(&store, &serde_json::json!({"index_exclude": ["d1"]}))
+        .unwrap();
+    settle(&h, "excluded file dropped", |h| {
+        h.status.lock().unwrap().documents == 1
+    });
+    assert_eq!(
+        found(&store, &h, "confidentiel"),
+        vec![("notes.txt".into(), true)]
+    );
+    // And it comes back once the folder is no longer excluded.
+    twake_core::settings::Settings::update(&store, &serde_json::json!({"index_exclude": []}))
+        .unwrap();
+    settle(&h, "indexed again", |h| {
+        h.status.lock().unwrap().documents == 2
+    });
+    h.stop();
+}

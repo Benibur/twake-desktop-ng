@@ -915,18 +915,19 @@ fn dispatch(
             shared.wake(Wake::Api);
             json!({"started": true})
         }
-        "settings.get" => json!({"cache_limit_bytes": store.cache_limit()?}),
+        "settings.get" => json!(twake_core::settings::Settings::load(store)?),
         "settings.set" => {
-            if let Some(v) = params.get("cache_limit_bytes") {
-                let limit = v
-                    .as_u64()
-                    .ok_or_else(|| err(-32602, "cache_limit_bytes: integer expected"))?;
-                store.set_setting("cache_limit_bytes", &limit.to_string())?;
-                // Windows manages the space of unpinned files itself (Storage Sense).
-                json!({"cache_limit_bytes": limit, "evicted_files": 0, "evicted_bytes": 0})
-            } else {
-                return Err(err(-32602, "known settings: cache_limit_bytes"));
+            // Same settings as twake-sync; Windows manages the space of unpinned files itself
+            // (Storage Sense): `cache_limit_bytes` is kept as a setting only, nothing evicted.
+            let s = twake_core::settings::Settings::update(store, params)
+                .map_err(|e| err(-32602, e.to_string()))?;
+            if let Some(ix) = shared.index.get() {
+                ix.wake(); // index_enabled, index_limit_bytes, index_exclude
             }
+            let mut v = json!(s);
+            v["evicted_files"] = json!(0);
+            v["evicted_bytes"] = json!(0);
+            v
         }
         "" => return Err(err(-32600, "invalid request: no method")),
         other => return Err(err(-32601, format!("method not found: {other}"))),

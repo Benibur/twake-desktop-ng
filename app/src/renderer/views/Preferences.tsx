@@ -1,6 +1,6 @@
-// Preferences window: Hors ligne, Cache et espace disque, Réseau, Compte, Avancé (maquette/preferences.html).
+// Preferences window: Hors ligne, Cache et espace disque, Réseau, Compte, Lanceur, Recherche, Avancé (maquette/preferences.html).
 import React, { useEffect, useState } from 'react';
-import { Icon, Offline, Database, Online, Account as AccountIcon, BugReport, Magnifier } from '@linagora/twake-icons';
+import { Icon, Offline, Database, Online, Account as AccountIcon, BugReport, Magnifier, TextInfo } from '@linagora/twake-icons';
 import Button from 'cozy-ui/transpiled/react/Buttons';
 import Switch from 'cozy-ui/transpiled/react/Switch';
 import Slider from 'cozy-ui/transpiled/react/Slider';
@@ -8,6 +8,7 @@ import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import ConfirmDialog from 'cozy-ui/transpiled/react/CozyDialogs/ConfirmDialog';
 import type { DiskInfo, NetCheck, PrefsTab, UiConfig, UiState } from '../../shared/ipc';
 import { LauncherTab } from './LauncherPrefs';
+import { IndexTab } from './IndexPrefs';
 import { deviceName, formatBytes, formatRelative, statusView } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
 import { FileIcon } from '../fileIcon';
@@ -20,6 +21,7 @@ const TABS: { id: PrefsTab; label: string; icon: React.ComponentType<React.SVGAt
   { id: 'net', label: 'Réseau', icon: Online },
   { id: 'account', label: 'Compte', icon: AccountIcon },
   { id: 'launcher', label: 'Lanceur', icon: Magnifier },
+  { id: 'index', label: 'Recherche', icon: TextInfo },
   { id: 'adv', label: 'Avancé', icon: BugReport },
 ];
 
@@ -38,6 +40,7 @@ export function Preferences({ state }: { state: UiState }) {
         {tab === 'net' && <NetTab state={state} set={set} />}
         {tab === 'account' && <AccountTab state={state} set={set} />}
         {tab === 'launcher' && <LauncherTab state={state} />}
+        {tab === 'index' && <IndexTab />}
         {tab === 'adv' && <AdvancedTab state={state} set={set} />}
       </section>
     </div>

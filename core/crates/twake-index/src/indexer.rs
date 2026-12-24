@@ -295,8 +295,14 @@ impl Worker {
         self.settings = twake_core::settings::Settings::load(store)?;
         let limit = self.settings.index_limit_bytes;
         let done = self.state.all()?;
-        let known = store.file_inos()?;
-        let local = self.cfg.contents.candidates(store)?;
+        let mut known = store.file_inos()?;
+        let mut local = self.cfg.contents.candidates(store)?;
+        if !self.settings.index_exclude.is_empty() {
+            // Excluded folders: their files are neither indexed nor kept (dropped as unknown).
+            let ex = store.file_ids_under(&self.settings.index_exclude)?;
+            known.retain(|id, _| !ex.contains(id));
+            local.retain(|l| !ex.contains(&l.id));
+        }
         let mut p = plan(local, &known, &done, now(), self.cfg.reindex_delay);
         self.keep_present(&mut p.index);
         let index = self.h.index.clone();
