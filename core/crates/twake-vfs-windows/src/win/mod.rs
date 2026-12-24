@@ -1,6 +1,8 @@
 //! Windows adapter: CLI, wiring of the provider (callbacks), engine, watcher and realtime.
 
+mod cache;
 mod cf;
+mod drives;
 mod engine;
 mod local;
 mod pipe;
@@ -227,7 +229,13 @@ pub fn main() -> Result<()> {
             no_custom_states,
             wait_account,
         } => {
-            if !pipe::single_instance()? {
+            // One service per session and data folder: the product's (default folder), and a
+            // test service with its own --data-dir next to it (tests/windows/drives.sh).
+            let scope = cli
+                .data_dir
+                .as_ref()
+                .map(|d| d.to_string_lossy().to_lowercase());
+            if !pipe::single_instance(scope.as_deref())? {
                 tracing::warn!("already running in this session: exiting");
                 bail!("twake-vfs run is already running in this session");
             }
@@ -517,10 +525,13 @@ fn run(
         );
     }
     let offline_since = Arc::new(AtomicI64::new(0));
+    let hydrated = Arc::new(cache::Hydrated::default());
     provider::Provider::install(
+        root.to_owned(),
         client.clone(),
         Store::open(&db_path)?,
         offline_since.clone(),
+        hydrated.clone(),
     );
     let key = provider::connect(root).context("CfConnectSyncRoot")?;
     tracing::info!(
@@ -534,6 +545,7 @@ fn run(
         db_path.clone(),
         data_dir.join("vfs.db"),
         offline_since.clone(),
+        hydrated,
     ));
     shared.set_sender(tx.clone());
     let pipe_name = {
@@ -559,8 +571,10 @@ fn run(
         let tx = tx.clone();
         let instance = cl.base_url().to_owned();
         std::thread::spawn(move || {
-            twake_core::realtime::run(
+            // Also the sharings: a drive added, removed or whose rights changed is seen at once.
+            twake_core::realtime::run_with(
                 &instance,
+                &[twake_core::mirror::SHARINGS],
                 || cl.access_token(),
                 |sig| tx.send(engine::Wake::Realtime(sig)).is_ok(),
             )

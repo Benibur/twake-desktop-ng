@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS items (
 );
 CREATE INDEX IF NOT EXISTS items_rel ON items (rel COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- Hydrated files and their last use (content cache eviction, cache.rs).
+CREATE TABLE IF NOT EXISTS hydrated (ino INTEGER PRIMARY KEY, size INTEGER NOT NULL, used_at INTEGER NOT NULL);
 "#;
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
@@ -286,6 +288,38 @@ impl LocalDb {
             params![ino as i64, md5, rev],
         )?;
         Ok(())
+    }
+
+    /// Hydrated files saved by [`LocalDb::save_hydrated`].
+    pub fn load_hydrated(&self) -> Result<Vec<(u64, super::cache::Use)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT ino, size, used_at FROM hydrated")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)? as u64,
+                super::cache::Use {
+                    size: r.get::<_, i64>(1)? as u64,
+                    at: r.get(2)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Replaces the saved hydrated files (one transaction).
+    pub fn save_hydrated(&self, rows: &[(u64, super::cache::Use)]) -> Result<()> {
+        self.begin()?;
+        self.conn.execute("DELETE FROM hydrated", [])?;
+        {
+            let mut st = self
+                .conn
+                .prepare_cached("INSERT INTO hydrated (ino, size, used_at) VALUES (?1, ?2, ?3)")?;
+            for (ino, u) in rows {
+                st.execute(params![*ino as i64, u.size as i64, u.at])?;
+            }
+        }
+        self.commit()
     }
 
     pub fn remove(&self, ino: u64) -> Result<()> {

@@ -391,6 +391,20 @@ class FaultProxy:
                     with contextlib.suppress(OSError):
                         self.connection.shutdown(socket.SHUT_RDWR)
                     return
+                if rule and rule.get("rate"):  # the answer trickles at `rate` bytes/s (a slow link)
+                    self.send_response(r.status)
+                    for k, v in hs:
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    step = 64 * 1024
+                    with contextlib.suppress(OSError):  # the client may go away (killed) meanwhile
+                        for i in range(0, len(data), step):
+                            self.wfile.write(data[i:i + step])
+                            self.wfile.flush()
+                            time.sleep(step / rule["rate"])
+                    self.close_connection = True
+                    return
                 if rule:  # done by the server, but the answer is lost
                     return self._reply(rule["status"], eh, err)
                 self._reply(r.status, hs, data)
@@ -407,6 +421,12 @@ class FaultProxy:
         with self.lock:
             self.rules.append({"method": method, "contains": contains, "status": 200, "times": times,
                                "retry_after": None, "forward": True, "cut": True})
+
+    def slow(self, method, contains, rate, times=1):
+        """The next `times` answers to `method` requests containing `contains` trickle at `rate` bytes/s."""
+        with self.lock:
+            self.rules.append({"method": method, "contains": contains, "status": 200, "times": times,
+                               "retry_after": None, "forward": True, "rate": rate})
 
     def delay(self, method, contains, seconds, times=1):
         """The next `times` requests `method` containing `contains` are held `seconds`, then forwarded."""

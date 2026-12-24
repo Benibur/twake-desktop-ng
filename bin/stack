@@ -13,6 +13,9 @@
 #                           tests/core/edge.py: throwaway, never shared with another suite) and "edge2"
 #                           (owner of the shared drives that tests/core/edge_drives.py shares with edge at
 #                           each run); `reset edge2` recreates edge2 only
+#   reset winedge           same for the Windows service (stream windows): EMPTY "winedge" (account of the test
+#                           service in the Windows VM, tests/windows/edge_win.py) and "winedge2" (owner of its
+#                           shared drives, EDGE_MEMBER=winedge tests/core/edge_drives.py)
 #   reset win | ui | winui  only (re)create the dedicated instance "win" (Windows VM tests, lot 4), "ui"
 #                           (Electron UI e2e tests, lot 6: OAuth wizard) or "winui" (Windows product: installed
 #                           app, OAuth wizard in the Windows VM) and load the full "small" tree into
@@ -59,7 +62,7 @@ esac
 IFS=: read -r -a _extra <<<"${TDESK_STACK_COMPOSE:-}"
 for f in "${_extra[@]}"; do [ -z "$f" ] || COMPOSE+=(-f "$f"); done
 INSTANCES=(alice bob claire)
-EXTRA_INSTANCES=(large win ui winui edge edge2 apps search perso pro)  # created on demand by `reset <name>`, never by a plain `reset`
+EXTRA_INSTANCES=(large win ui winui edge edge2 winedge winedge2 apps search perso pro)  # created on demand by `reset <name>`, never by a plain `reset`
 dc() { docker compose "${COMPOSE[@]}" --env-file "$ENV_FILE" "$@"; }
 rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
 need_env() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/stack init' first." >&2; exit 1; }; }
@@ -110,12 +113,12 @@ case "$cmd" in
   reset)
     need_env
     dataset="${1:-small}"
-    case "$dataset" in win|ui|winui|edge|edge2|apps|search|multi|perso|pro) dedicated=1;; *) dedicated=0;; esac
+    case "$dataset" in win|ui|winui|edge|edge2|winedge|winedge2|apps|search|multi|perso|pro) dedicated=1;; *) dedicated=0;; esac
     if [ "$dedicated" = 1 ]; then
       # Dedicated instance for the Windows VM (lot 4) or the UI tests (lot 6): only this one is
       # destroyed and recreated (edge: edge and edge2, the owner of the drives shared with edge).
       wait_stack
-      names="$dataset"; [ "$dataset" != edge ] || names="edge edge2"; [ "$dataset" != multi ] || names="perso pro"
+      names="$dataset"; [ "$dataset" != edge ] || names="edge edge2"; [ "$dataset" != winedge ] || names="winedge winedge2"; [ "$dataset" != multi ] || names="perso pro"
       for n in $names; do
         ensure_password "$n"
         d="$n.$DOMAIN_SUFFIX"
@@ -134,7 +137,7 @@ case "$cmd" in
         fi
         echo "instance $d recreated"
       done
-      case "$dataset" in edge|edge2) exit 0;; esac   # empty: the edge-case suite creates what it needs
+      case "$dataset" in edge|edge2|winedge|winedge2) exit 0;; esac   # empty: the edge-case suites create what they need
       for n in $names; do
         cli files import --domain "$n.$DOMAIN_SUFFIX" --from /datasets/small/tree --to /
         echo "dataset small loaded into $n.$DOMAIN_SUFFIX"

@@ -290,6 +290,15 @@ synchronisé **ou** si son empreinte n'a pas changé depuis qu'il l'était.
 Mise à jour depuis une version antérieure : la base locale n'a pas encore d'empreintes ; le premier parcours complet
 ouvre chaque entrée une fois (≈ 20 s sur `large`), les suivants non.
 
+### Windows : contrôle après le chantier « windows » (2026-12-24)
+
+Drives partagés, éviction du cache et corrections des cas particuliers ajoutés au moteur : mêmes mesures (`tests/perf/windows.sh`, service de la branche déployé par `tests/windows/deploy-dev.sh`), et, pour faire la part de l'environnement, le service de `main` mesuré **dans les mêmes conditions** juste avant ou après (exécutable échangé dans l'application installée). Le serveur était plus chargé que le 2026-12-22 (charge ≈ 6 à 10 : deux autres VM actives) ; le script garde maintenant le journal du service de (a) et (b) (`a-service.log`, `b-service.log`).
+
+- (a) synchro initiale : branche **52,3 à 55,8 s** (5 passages, un à 64,8 s sous forte charge), `main` **50,4 à 52,2 s** (4 passages) ; seuil 60 s ✅. Les deux sont plus lents que le 2026-12-22 (39,6 s) : arbre lu en 13 s (11,3 s), fichiers fantômes en 36 s (26,4 s), à code égal.
+- (b) redémarrage : branche 4,1 à 9,2 s, `main` 4,1 à 7,5 s dans les mêmes conditions (parcours complet du démarrage 5,0 s contre 3,7 s, 1,8 s le 2026-12-22) ; seuil 5 s tenu par moments seulement, **par les deux versions** : écart dans le bruit du jour, à remesurer serveur calme.
+- (c) 1 000 changements : **28,2 s** (30,1 s sous forte charge), arbre local identique au serveur (0 écart) ; seuil 30 s ✅.
+- (d) création sur le serveur → disque **0,39 s** (médiane), renommage 0,71 s, corbeille 0,74 s ; suppression locale → corbeille Twake 0,63 à 0,72 s ; enregistrements d'éditeur toujours des nouvelles versions ; seuil 2 s ✅.
+
 ## Pas mesuré, limites
 
 - **Windows** : latence réseau ajoutée (Linux : 50 ms) ; les mesures Windows sont sans latence. Le redémarrage (b)

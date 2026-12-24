@@ -6,8 +6,9 @@
 //! - "Always keep on this device" is the pin state of the placeholder itself (what Explorer
 //!   sets too): `pin` / `unpin` / `cache.evict` set it, the engine hydrates or dehydrates;
 //!   `tree.list` and `cache.list` read the placeholders' attributes;
-//! - the content cache is the hydrated placeholders; Windows (Storage Sense) may dehydrate
-//!   unpinned files, `cache_limit_bytes` is kept as a setting only;
+//! - the content cache is the hydrated placeholders; the engine dehydrates the least recently
+//!   used ones by the settings of `twake-core` (`cache_limit_bytes`, `min_free_bytes`,
+//!   `evict_after_days`: `cache.rs`), and Windows (Storage Sense) may dehydrate unpinned files;
 //! - `item.info {path | local_path | id}`: server id, revision and sync state of an item (the
 //!   Linux mount gives them as extended attributes; Windows has none): used by the office
 //!   editor to open a document of `C:\Users\<u>\Twake Drive`, and by the Drive window offline
@@ -199,6 +200,16 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
         o.insert("conflicts".into(), json!(open));
         // Among them, ops refused for good (`failed`, `sync_error` in the activity): `ops.retry`.
         o.insert("failed_ops".into(), json!(store.failed_ops().unwrap_or(0)));
+        // Changes refused by a shared drive (read-only?), kept and tried again: one alert per
+        // drive (`drives.refused`, « Envoyer maintenant / Annuler », P35).
+        o.insert(
+            "refused_ops".into(),
+            json!(store.refused_ops().unwrap_or(0)),
+        );
+        o.insert(
+            "drives_refused".into(),
+            json!(store.refused_by_drive().unwrap_or_default()),
+        );
         o.insert("edit_locks".into(), json!(shared.edit_locks.len()));
         o.insert("paused".into(), json!(paused));
         let offline = shared.offline_since.load(Ordering::Relaxed) != 0;
@@ -210,6 +221,10 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
             "cache_limit_bytes".into(),
             json!(store.cache_limit().unwrap_or(0)),
         );
+        // The content cache = the hydrated files (cache.rs).
+        let (cache_bytes, cache_files) = shared.hydrated.totals();
+        o.insert("cache_bytes".into(), json!(cache_bytes));
+        o.insert("cache_files".into(), json!(cache_files));
         let db_bytes = [
             shared.db_path.clone(),
             shared.db_path.with_extension("db-wal"),
@@ -530,6 +545,57 @@ fn tree_list(
     Ok(json!(out))
 }
 
+/// « Keep mine » on Windows: twake-core takes the content of the conflict copy from its pending
+/// upload or its content cache; once the copy is sent, Windows has it only as the copy's file in
+/// the sync root (hydrated first if it was evicted). That file is copied into `pending` and lent
+/// to twake-core as a cache entry for the resolution. Returns (copy id, lent file) to remove
+/// after it, None when twake-core has the content already.
+fn lend_copy_content(
+    store: &Store,
+    local: &LocalDb,
+    shared: &Shared,
+    id: i64,
+    pending: &Path,
+) -> Result<Option<(String, PathBuf)>, RpcError> {
+    let c = store
+        .conflict(id)?
+        .ok_or_else(|| err(-32004, format!("no conflict {id}")))?;
+    let copy = store
+        .node_by_ino(c.copy_ino)?
+        .ok_or_else(|| err(-32000, "conflict copy is gone"))?;
+    if store.local_content_path(&copy)?.is_some() {
+        return Ok(None);
+    }
+    let abs = local_abs(store, local, shared, &copy)?;
+    if !attrs(&abs).is_some_and(hydrated) {
+        cf::hydrate(&abs).map_err(|e| {
+            err(
+                -32003,
+                format!("content of the conflict copy not on this device: {e:#}"),
+            )
+        })?;
+    }
+    std::fs::create_dir_all(pending).map_err(|e| err(-32000, e.to_string()))?;
+    let dst = pending.join(format!("copy-{id}-{}", std::process::id()));
+    std::fs::copy(&abs, &dst).map_err(|e| err(-32000, format!("conflict copy: {e}")))?;
+    let (md5, size) = super::engine::file_md5(&dst).map_err(|e| err(-32000, e.to_string()))?;
+    if copy.remote.md5.as_deref() != Some(md5.as_str()) {
+        let _ = std::fs::remove_file(&dst);
+        return Err(err(
+            -32000,
+            "the conflict copy was changed on this device: wait until it is sent",
+        ));
+    }
+    store.cache_put(&twake_core::store::CacheEntry {
+        id: copy.id.clone(),
+        rev: copy.rev.clone(),
+        md5,
+        size,
+        path: dst.to_string_lossy().into_owned(),
+    })?;
+    Ok(Some((copy.id, dst)))
+}
+
 /// Hydrated files, biggest first (`cache.list`).
 fn cache_list(
     store: &Store,
@@ -552,7 +618,7 @@ fn cache_list(
         };
         v.push(
             json!({"id": n.id, "path": format!("/{}", it.rel), "size": n.size,
-            "last_open_at": null, "pinned": a & cf::ATTR_PINNED != 0}),
+            "last_open_at": shared.hydrated.last_use(it.ino), "pinned": a & cf::ATTR_PINNED != 0}),
         );
     }
     v.sort_by_key(|e| std::cmp::Reverse(e["size"].as_u64().unwrap_or(0)));
@@ -700,6 +766,83 @@ fn dispatch(
             shared.note_reverted(&reset, &r.gone);
             json!({"reverted": r.id, "recovered_path": r.recovered_path, "kind": r.kind})
         }
+        // Writes refused by a shared drive (P35): one entry per drive, for the alert
+        // « Envoyer maintenant / Annuler ».
+        "drives.refused" => json!(store.refused_by_drive()?),
+        // « Envoyer maintenant »: the refused changes of the drive are tried again now.
+        "drives.refused.send" => {
+            let sid = params["sharing_id"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"sharing_id\""))?;
+            let n = store.requeue_refused(Some(sid))?;
+            if n > 0 {
+                shared.wake(Wake::Api);
+            }
+            json!({"retried": n})
+        }
+        // « Annuler »: given up; contents kept in « Récupérés/<drive> », items back to the
+        // server version (on disk: local versions dropped, local creations removed).
+        "drives.refused.cancel" => {
+            let sid = params["sharing_id"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"sharing_id\""))?;
+            let mut store = Store::open(&shared.db_path)?;
+            let feed = twake_core::drive_feed(sid);
+            let (mut reset, mut gone) = (Vec::new(), Vec::new());
+            for op in store.due_refused_ops(f64::INFINITY)? {
+                let Some(n) = store.node_by_ino(op.ino)? else {
+                    continue;
+                };
+                if n.feed != feed {
+                    continue;
+                }
+                match op.kind.as_str() {
+                    _ if n.is_tmp() => gone.push(n.ino),
+                    "upload" => reset.push(n.ino),
+                    _ => {}
+                }
+            }
+            let (changes, recovered) = twake_core::recovery::cancel_refused(&mut store, sid)?;
+            shared.note_reverted(&reset, &gone);
+            json!({"cancelled": changes, "recovered": recovered})
+        }
+        // Shared drives shown inside another drive or a shared folder (P50): the shortcuts of
+        // « Drives partagés ». `target_path`: null while the target is not visible.
+        "drives.links" => {
+            let mut out = Vec::new();
+            for l in store.drive_links()? {
+                let target = store.link_target_path(&l)?;
+                out.push(json!({
+                    "sharing_id": l.sharing_id, "name": l.name,
+                    "path": format!("/{}/{}", twake_core::SHARED_DRIVES_DIR_NAME, l.name),
+                    "shortcut": shared.abs(&format!("{}/{}.lnk", twake_core::SHARED_DRIVES_DIR_NAME, l.name)),
+                    "target_id": l.target_id, "target_path": target, "enclosure": l.enclosure,
+                }));
+            }
+            json!(out)
+        }
+        // Sharings kept locally (P6 b): Drive's « Partagés avec moi / par moi » offline.
+        "sharings.list" => {
+            let filter: twake_core::sharings::Filter = params["filter"]
+                .as_str()
+                .unwrap_or("all")
+                .parse()
+                .map_err(|e: twake_core::Error| err(-32602, e.to_string()))?;
+            let st = twake_core::mirror::state(store, twake_core::mirror::SHARINGS)?;
+            json!({"sharings": twake_core::sharings::list(store, filter)?,
+                "synced_at": st.as_ref().and_then(|s| s.synced_at),
+                "status": st.as_ref().map_or("never", |s| s.status.as_str())})
+        }
+        "sharings.get" => {
+            let id = params["id"]
+                .as_str()
+                .ok_or_else(|| err(-32602, "expected \"id\""))?;
+            match twake_core::sharings::get(store, id)? {
+                Some(s) => json!({"sharing": s}),
+                None => return Err(err(-32004, format!("unknown sharing {id}"))),
+            }
+        }
+        "mirror.status" => json!(twake_core::mirror::states(store)?),
         "conflicts.list" => {
             let all = params["all"].as_bool().unwrap_or(false);
             let mut v = Vec::new();
@@ -725,7 +868,18 @@ fn dispatch(
                 .map_err(|e: twake_core::Error| err(-32602, e.to_string()))?;
             let pending = shared.db_path.with_file_name("pending");
             let mut store = Store::open(&shared.db_path)?;
-            store.resolve_conflict(id, choice, &pending)?;
+            // « Keep mine » needs the content of the conflict copy (already sent, usually).
+            let lent = if choice == Resolution::Mine {
+                lend_copy_content(&store, local, shared, id, &pending)?
+            } else {
+                None
+            };
+            let r = store.resolve_conflict(id, choice, &pending);
+            if let Some((copy_id, path)) = lent {
+                store.cache_remove(&copy_id)?;
+                let _ = std::fs::remove_file(path);
+            }
+            r?;
             // Written by this connection: the engine compares the whole tree once.
             shared.request_full_apply();
             shared.wake(Wake::Api);
@@ -883,18 +1037,17 @@ fn dispatch(
             shared.wake(Wake::Api);
             json!({"started": true})
         }
-        "settings.get" => json!({"cache_limit_bytes": store.cache_limit()?}),
+        "settings.get" => json!(twake_core::settings::Settings::load(store)?),
         "settings.set" => {
-            if let Some(v) = params.get("cache_limit_bytes") {
-                let limit = v
-                    .as_u64()
-                    .ok_or_else(|| err(-32602, "cache_limit_bytes: integer expected"))?;
-                store.set_setting("cache_limit_bytes", &limit.to_string())?;
-                // Windows manages the space of unpinned files itself (Storage Sense).
-                json!({"cache_limit_bytes": limit, "evicted_files": 0, "evicted_bytes": 0})
-            } else {
-                return Err(err(-32602, "known settings: cache_limit_bytes"));
-            }
+            let s = twake_core::settings::Settings::update(store, params)
+                .map_err(|e| err(-32602, e.to_string()))?;
+            s.apply_limits();
+            // The engine evicts (it owns the placeholders) right after this answer.
+            shared.request_eviction();
+            let mut v = json!(s);
+            v["evicted_files"] = json!(0);
+            v["evicted_bytes"] = json!(0);
+            v
         }
         "" => return Err(err(-32600, "invalid request: no method")),
         other => return Err(err(-32601, format!("method not found: {other}"))),

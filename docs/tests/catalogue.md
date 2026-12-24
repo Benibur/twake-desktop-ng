@@ -67,6 +67,7 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 | Premier lancement | assistant réel piloté par CDP, compte dans le trousseau, service systemd, emblèmes | `tests/demo/vm-flow.sh` (`app/tests/e2e/vm-wizard.mjs`) | VM Ubuntu | 5 min |
 | Nautilus | emblèmes et menu contextuel de l'extension | `tests/nautilus/run.sh` | conteneur Nautilus 46 | 3 min |
 | VFS Windows | 9 scénarios Cloud Files : arbre initial, hydratation, épingler / libérer, changements locaux et distants, hors ligne + rejeu, conflit, corbeille (`results.json`) | `tests/windows/run_tests.py` (après `tests/windows/deploy.sh`) | VM Windows 11 | 10 min |
+| Cas particuliers sous Windows | les scénarios `EDGE-*` de `tests/core/edge.py` rejoués contre `twake-vfs` (§ 2 bis) : 54 sur 58 (DK-01/02, MT-02/03 sans objet), SD-12/13, NM-04 et CR-04 en version Windows | `tests/windows/edge_win.py [--no-build]` (`EDGE_ONLY=…`, `EDGE_VERBOSE=1`) | VM Windows 11 + instances `winedge` / `winedge2` | 12 min |
 | Appli Windows installée | parité de l'API, verrou, Office hors ligne + conflit, applications et Drive hors ligne (48) ; avec les fumées : 62 | `bin/deploy-windows --checks` (`app/tests/e2e/vm-windows.mjs`) | VM Windows 11 | 15 min |
 | CI GitHub | lint, témoin, appli (typecheck, Vitest, build, e2e simulé), paquets Linux, installateur Windows (clippy MSVC) | push sur `main` ou `ci/**` | GitHub | 15 min |
 
@@ -153,6 +154,21 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-SD-11 | drives | dossier créé (avec un fichier) et renommage faits hors ligne dans un drive, puis membre retiré : activité `drive_changes_dropped` nommant le dossier et « a.txt → b.txt », fichier dans « Récupérés/Drive Retiré 2 » (P51) | ✅ (2026-12-22) |
 | EDGE-SD-12 | drives | drive dans un drive (P50, ADR 027) : montré une seule fois dans le drive englobant, lien symbolique relatif dans « Drives partagés » (même inode par les deux chemins, un seul contenu en cache), modification par le lien et déplacement vers le drive englobant envoyés, ajout du propriétaire vu, lien absent du serveur et non supprimable / renommable (`EACCES`) ; puis `edge` quitte le drive englobant : le drive intérieur prend sa place sous « Drives partagés » avec les mêmes lignes (inode, épinglage, cache), local == serveur, modification envoyée par ses propres routes | ✅ (2026-12-23) |
 | EDGE-SD-13 | drives | drive dans un dossier partagé avec nous (P50) : montré une seule fois, dans le dossier (copie reconnue par `XorID`), lien `../Dossier partagé …/Sous-drive` dans « Drives partagés », RPC `drives.links`, modification par le lien arrivée chez le propriétaire (par le partage du dossier) | ✅ (2026-12-23) |
+
+## 2 bis. Les mêmes cas particuliers sous Windows : `tests/windows/edge_win.py`
+
+Ajouté le 2026-12-24 (chantier « windows », § 6 point 3). Le code des scénarios est celui de `edge.py` : `edge_win.py` le charge et remplace ses primitives par des équivalents Windows, pilotés depuis le serveur par **une seule** connexion SSH vers un exécuteur PowerShell persistant dans la VM (`tests/windows/winsession.py`, ~14 ms par appel au lieu de 1,6 s par `winps`) :
+
+- opérations de fichiers sous le montage → la racine de synchro de test `%USERPROFILE%\Twake Edge` (renommage par `MoveFileExW`, `rm -r` par `rd /s /q` car `Directory.Delete` saute les fichiers fantômes, chemins longs en `\\?\`) ;
+- le service → un `twake-vfs.exe` à part (tâche planifiée `TwakeVfsEdge`, dossier `%LOCALAPPDATA%\TwakeEdge`, `--poll 0 --no-realtime` comme sous Linux), sans toucher à l'application installée ni à `winui` ; `settle` attend deux balayages locaux finis (Windows voit les changements au balayage suivant, Linux sur le moment) puis un état « à jour » écrit après ;
+- attribut `id` → `item.info` ; `st_ino` → l'identité du fichier fantôme ; coupure réseau → règle de pare-feu dans la VM ; `tc` → stratégie QoS sur `twake-vfs.exe` ;
+- le mandataire de pannes reste sur le serveur, joint par la VM via un tunnel SSH inverse ;
+- comptes `winedge` (membre) et `winedge2` (propriétaire des drives, `tests/core/edge_drives.py` avec `EDGE_MEMBER=winedge`) ;
+- journal du service de chaque scénario dans `/tmp/tdesk-test-$USER/winedge-run/edge-win-<id>.log` (en cas d'échec, ou toujours avec `EDGE_VERBOSE=1`).
+
+Sans objet sous Windows : EDGE-DK-01/02 (tmpfs limité du conteneur Linux ; sous Windows le contenu est dans les fichiers fantômes, éviction testée par `run_tests.py`), EDGE-MT-02 (pas de bit exécutable sur NTFS), EDGE-MT-03 (liens symboliques réservés aux administrateurs). Versions Windows : EDGE-SD-12/13 (raccourcis `.lnk` au lieu de liens symboliques ; un raccourci supprimé revient), EDGE-NM-04 (noms que Windows accepte), EDGE-CR-04 (pas de `cache/tmp` : le téléchargement va droit dans le fichier fantôme, et la stratégie QoS ne freine que ce que la VM envoie ; le téléchargement est ralenti par le mandataire, règle `slow` ajoutée à `FaultProxy`, et lu par un autre processus de la VM).
+
+Résultat du 2026-12-24 : **54 réussis sur 54 applicables** (dont les 7 scénarios ajoutés à `edge.py` le même jour par le chantier « robustesse »), après correction de 15 bogues du service Windows (§ 4 ter).
 
 ## 3. Matrice des risques
 
@@ -267,8 +283,8 @@ priorité).
 ### Spécificités Windows
 - Couvert : `run_tests.py` (9 scénarios Cloud Files), `vm-windows.mjs` (48), `windows.test.ts` (11),
   `engine.rs::names`, `rpc.rs::drive_paths`, clippy MSVC en CI.
-- Manques : ⚠ cas particuliers de la § 2 rejoués sous Windows (le VFS a sa propre détection des changements locaux :
-  surveillance + identifiant NTFS) ; collisions de casse ; chemins longs ; fichiers verrouillés par une autre
+- Couvert aussi (2026-12-24) : cas particuliers de la § 2 rejoués sous Windows (`edge_win.py`, § 2 bis), dont chemins longs (EDGE-TR-01), renommage de casse (EDGE-NM-01), drives partagés (EDGE-SD-*).
+- Manques : collisions de casse (deux noms qui ne diffèrent que par la casse sur le serveur) ; fichiers verrouillés par une autre
   application (Word, antivirus) ; déplacement dans l'Explorateur d'un fichier en cours d'hydratation ; veille.
 
 ### Disque, horloge
@@ -321,6 +337,26 @@ Autres constats, non marqués comme bogues :
   EDGE-ER-01 ne s'appuie plus sur cette limite (2026-12-22).
 - Le seuil d'espace libre du cache (1 Go) éviction le cache en continu sur un petit disque (constaté avec un tmpfs de
   256 Mo) : à rendre proportionnel ou à documenter.
+
+## 4 ter. Bogues du service Windows trouvés par `edge_win.py` (2026-12-24, tous corrigés)
+
+Premier passage : 21 réussis, 26 échecs. Les échecs venaient pour moitié du banc (chemins longs, encodage, `rm -r`, attente d'un balayage) et pour moitié du service ; corrections dans la PR du chantier « windows », chaque scénario devenu test de non-régression :
+
+- **EDGE-MV-05/06** (perte côté serveur) : fichier renommé puis nouveau fichier créé sous l'ancien nom (ce que font les éditeurs) : le nouveau était pris pour une nouvelle version de l'original, le fichier renommé devenait un nouvel élément, et le cycle suivant mettait le nouveau à la corbeille sur le serveur. Le fichier fantôme retrouvé ailleurs garde l'élément ; celui de l'ancien chemin est nouveau.
+- **EDGE-MV-03** : fichier en cours d'écriture dans un dossier déplacé par le serveur : perdu de vue jusqu'au balayage complet suivant. Les chemins en attente suivent les déplacements (`Dirty::move_prefix`, test `dirty_paths_follow_a_move`).
+- **EDGE-DL-01/02** : écritures de moins d'une seconde et suppressions tout juste signalées appliquées après les changements du serveur ; dossier supprimé envoyé élément par élément. Désormais enregistrées avant (cycle distant reporté de 5 s au plus) ; dossier supprimé mis à la corbeille du plus profond au plus haut, le planificateur ramène le fichier modifié sur le serveur.
+- **EDGE-ER-01/02/03** : erreurs 5xx / 429 sans état « erreur » ni délai croissant ; maintenant comme `twake-sync` (`server_unavailable`, `retry_at`, `Retry-After`).
+- **EDGE-TY-02** : éléments à réappliquer (nom pas encore libre) laissés jusqu'au réveil suivant, état « à jour » : réessayés quelques fois tout de suite, état « en attente ».
+- **EDGE-MT-01** : fichier daté dans le futur considéré « en cours d'écriture » pour toujours (jamais envoyé).
+- **EDGE-CR-01** : état « synchronisation » absent pendant un long cycle (gros envoi).
+- **EDGE-SD-04** (H3) : fichier téléchargé déplacé hors d'un drive hors ligne, puis drive retiré : contenu introuvable pour `twake-core`. Copié là où il le cherche.
+- **EDGE-SD-06** (H5) : élément retiré du disque alors que son déplacement vers un drive d'une autre instance attendait encore d'être repris.
+- **EDGE-SD-08** (P35) : modifications en attente dans un drive passé en lecture seule rangées tout de suite dans « Récupérés » au lieu d'être gardées (envoyer / annuler) ; droits oubliés au redémarrage (attribut lecture seule jamais retiré si le drive repassait en écriture service arrêté).
+- **EDGE-DL-06** : fichier lu à la demande après un changement sur le serveur pas encore tiré : « L'opération de cloud a échoué » (taille et md5 du fichier fantôme périmés). L'hydratation repart avec la taille actuelle (`CF_OPERATION_TYPE_RESTART_HYDRATION`) et le nouveau contenu.
+- **EDGE-DL-07** (perte côté serveur) : fichier supprimé localement pendant que sa nouvelle version était tirée (délai de grâce des suppressions) : la suppression partait avec la révision du serveur et mettait la nouvelle version à la corbeille. La version du serveur revient désormais (supprimé contre modifié).
+- **EDGE-SD-11** : dossier d'un drive retiré gardé pour toujours car il contenait des changements locaux, déjà rangés dans « Récupérés » par `twake-core` ; ce que le service n'avait pas encore vu y va aussi, puis le dossier part.
+- Copies des contenus envoyés (`work\`) jamais effacées (disque qui grossit) : effacées quelques minutes après l'envoi confirmé.
+- `status.json` sans les champs de `twake-sync` (`failed_ops`, `refused_ops`, `drives_refused`, `conflicts`, chiffres du cache, `paused`).
 
 ## 4 bis. Tests instables à fiabiliser
 
@@ -400,6 +436,6 @@ du disque côté Linux) ou notre modèle (identité = identifiant serveur).
 1. ~~Trier les bogues de la § 4~~ (fait le 2026-12-16 : tous corrigés).
 2. Banc d'injection de pannes HTTP : fait pour les envois et le flux (mandataire Python, EDGE-ER-02/03) ; reste :
    téléchargements à la demande, réponse coupée, latence.
-3. Rejouer les scénarios `EDGE-*` contre le VFS Windows (même aide `Api`, pilotage par SSH dans la VM).
+3. ~~Rejouer les scénarios `EDGE-*` contre le VFS Windows~~ (fait le 2026-12-24 : `tests/windows/edge_win.py`, § 2 bis, 15 bogues corrigés § 4 ter).
 4. Combler les « non couvert » de la § 5 par lots de 5-10 scénarios.
 5. Ajouter `bin/test core-edge` à une exécution nocturne sur le serveur (rapport publié derrière dev-hub).
