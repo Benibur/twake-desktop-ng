@@ -1,6 +1,6 @@
-//! Sync engine of the mount: one thread pulls the changes feeds (personal drive and shared
+//! Sync engine: one thread pulls the changes feeds (personal drive and shared
 //! drives), runs the planner, executes the offline queue (file ops 4 at a time), downloads
-//! pinned contents and enforces the cache limit. Woken by FUSE (local change), the realtime
+//! pinned contents and enforces the cache limit. Woken by the VFS (local change), the realtime
 //! WebSocket, the network watcher, the JSON-RPC API, or its timer.
 //!
 //! Office editor integration (ADR 016): **edit locks** (`edit.begin` / `edit.end`, a lease
@@ -8,6 +8,7 @@
 //! file open in the local editor; **keep fresh** marks (`cache.keep_fresh`) make the engine
 //! download at once the new versions of recently edited documents (Document Server saves).
 
+use crate::vfs::Vfs;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +24,7 @@ use twake_core::{drive_feed, drive_of, ops, sync};
 /// Why the engine thread wakes up.
 #[derive(Debug, Clone, Copy)]
 pub enum Wake {
-    /// A local change was queued (FUSE).
+    /// A local change was queued (VFS).
     Local,
     Realtime(twake_core::realtime::Signal),
     Net(NetEvent),
@@ -31,7 +32,7 @@ pub enum Wake {
     Api,
 }
 
-/// State shared by the FUSE threads, the engine and the JSON-RPC server.
+/// State shared by the virtual file system, the engine and the JSON-RPC server.
 pub struct Shared {
     pub net: NetState,
     /// Inodes being sent right now (xattr "syncing").
@@ -48,8 +49,8 @@ pub struct Shared {
     pub figures: Mutex<serde_json::Value>,
     /// Incremented at each pause/resume: a timed pause only resumes its own pause.
     pub pause_gen: std::sync::atomic::AtomicU64,
-    /// Kernel cache invalidation (FUSE notifications).
-    pub kernel: crate::kcache::KernelCache,
+    /// Told what changed in the store after each engine cycle.
+    pub vfs: Arc<dyn Vfs>,
     /// Background prefetch held because the connection is metered.
     pub prefetch_suspended: AtomicBool,
     /// Edit locks of the office editor (server id -> lease).
@@ -70,6 +71,7 @@ impl Shared {
         pending_dir: PathBuf,
         cache: Arc<ContentCache>,
         client: Option<Arc<Client>>,
+        vfs: Arc<dyn Vfs>,
     ) -> Self {
         Self {
             net: NetState::default(),
@@ -82,7 +84,7 @@ impl Shared {
             client,
             figures: Mutex::new(serde_json::json!({})),
             pause_gen: Default::default(),
-            kernel: Default::default(),
+            vfs,
             prefetch_suspended: AtomicBool::new(false),
             edit_locks: EditLocks::default(),
             mountpoint: Mutex::new(None),
@@ -637,7 +639,7 @@ impl Engine {
                     || last_shares.elapsed() > Duration::from_secs(60);
                 let result = self.cycle(&mut store, refresh);
                 let gone = store.take_gone();
-                self.shared.kernel.invalidate(&store, &gone);
+                self.shared.vfs.changed(&store, &gone);
                 match result {
                     Ok(st) => {
                         if refresh {

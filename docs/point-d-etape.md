@@ -10,6 +10,7 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 - `points/index-plein-texte.md` — index local plein texte (`specs/index-plein-texte.md`) ; ouvert le 2026-12-23 ; 5 questions ouvertes (Q1-Q5).
 - `points/multi-compte.md` — plusieurs comptes Twake sur un même poste (`specs/multi-compte.md`, ADR 034) ; ouvert le 2026-12-24 ; Q1-Q17 répondues, maquette validée ; implémenté sous Linux et dans l'application (PR #18), Windows au chantier `windows`.
 - `points/macos.md` — version macOS (lot 10, `guides/portage-macos.md`) ; ouvert le 2026-12-24 ; faisabilité démontrée par un prototype dans le Finder, conception proposée (ADR 035) ; 4 questions ouvertes (Q1-Q4).
+- `points/service-commun.md` — moteur et API locale du service Linux dans une bibliothèque, pour servir aussi au service macOS ; ouvert le 2026-12-24 ; 1 question ouverte (Q1).
 
 ## Historique
 
