@@ -13,7 +13,41 @@ export interface Account {
   deviceName: string;
 }
 
+/** One Twake account of this computer (ADR 034, docs/specs/multi-compte.md), kept in config.json. */
+export interface AccountConfig extends Account {
+  /** Host of the space in lowercase (`ben.twake.app`): names of its unit, folders and secret store item. */
+  id: string;
+  /** Short name shown wherever the accounts must be told apart (« Perso », « Linagora »). */
+  label: string;
+  /** Colour of its pastille (Q14). */
+  color: string;
+  mountPoint: string;
+  offlineMode: 'on_demand' | 'keep_all';
+  /** Holds the paths of an install made before ADR 034 (~/.local/share/twake-desktop, partition persist:twake-apps). */
+  legacy: boolean;
+  /** The re-authorization for the automatic sign-in of the applications was offered once (ADR 025). */
+  autoLoginOffered?: boolean;
+}
+
+/** What the windows know of each account (no secret). */
+export interface AccountView {
+  id: string;
+  url: string;
+  label: string;
+  color: string;
+  mountPoint: string;
+  primary: boolean;
+  status: SyncStatus | null;
+  connected: boolean;
+  conflicts: number;
+  autoLogin?: AutoLoginState;
+}
+
 export interface UiConfig {
+  /** Every account, the primary one first (« Accueil » at start, actions without an account). */
+  accounts: AccountConfig[];
+  // The four fields below are those of the window's account (state sent to a window; setConfig on them changes
+  // that account): the views written for one account keep working unchanged.
   account: Account | null;
   mountPoint: string;
   offlineMode: 'on_demand' | 'keep_all';
@@ -56,10 +90,18 @@ export interface UiState {
   /** Window arguments (e.g. preferences tab, conflict id, wizard `mode: reauth`). */
   args: Record<string, string>;
   autoLogin?: AutoLoginState;
+  /** Every account (ADR 034), the primary one first. */
+  accounts?: AccountView[];
+  /** The window's account (`id`), 'all' for the merged views of the panel, null before any account. */
+  accountId?: string | null;
 }
 
 /** A Twake application installed on the user's space (GET /apps/), for the launcher of the main window. */
-export interface TwakeApp { slug: string; name: string; url: string; icon?: string }
+export interface TwakeApp {
+  slug: string; name: string; url: string; icon?: string;
+  /** Several accounts (ADR 034, Q15): the accounts that have this application, the primary one first. */
+  accounts?: { id: string; label: string; color: string }[];
+}
 export interface AppsList { apps: TwakeApp[]; error?: string }
 
 export interface SystemChecks { fuse: boolean; fileManager: string | null; trayHost: boolean }
@@ -67,22 +109,34 @@ export interface AddressCheck { ok: boolean; url?: string; name?: string; error?
 export interface DiskInfo { path: string; free: number; total: number }
 export interface NetCheck { reachable: boolean; latencyMs?: number; host: string }
 
-export type UiAction =
+export type UiAction = (
   | { type: 'open-drive' } | { type: 'apps' } | { type: 'open-twake' }
   | { type: 'open-prefs'; tab?: PrefsTab } | { type: 'open-conflicts'; id?: number } | { type: 'open-activity' }
   | { type: 'close' } | { type: 'restart-service' } | { type: 'open-logs' } | { type: 'diagnostic' }
   | { type: 'open-path'; path: string } | { type: 'open-url'; url: string } | { type: 'logout' } | { type: 'quit' }
   | { type: 'open-main' } | { type: 'open-home' } | { type: 'open-app'; slug: string }
-  | { type: 'open-launcher'; source?: 'main' | 'panel' } | { type: 'reauthorize' };
+  | { type: 'open-launcher'; source?: 'main' | 'panel' } | { type: 'reauthorize' }
+  // Several accounts (ADR 034): the window's account ('all': merged views), the wizard in "add" mode, removal (Q5,
+  // Q16: `when: 'sent'` waits for the pending changes), label / colour, order (the first one is the primary account).
+  | { type: 'select-account'; id: string } | { type: 'add-account' }
+  | { type: 'remove-account'; id: string; when?: 'now' | 'sent' }
+  | { type: 'set-account'; id: string; label?: string; color?: string }
+  | { type: 'move-account'; id: string; to: number })
+  // Target account of the action (default: the window's account, then the primary one).
+  & { account?: string };
 
 /** What the launcher asks the main process to open (src/main/launcher.ts). */
-export type LauncherRun =
+export type LauncherRun = (
   | { type: 'open'; kind: 'file' | 'folder'; path: string; localPath?: string | null }
   | { type: 'reveal'; path: string; localPath?: string | null }
   | { type: 'drive-web'; dirId?: string | null }
   | { type: 'app'; slug: string; browser?: boolean }
   | { type: 'command'; id: string }
-  | { type: 'new-document'; dir: string; ext: 'docx' | 'xlsx' | 'pptx'; name: string };
+  | { type: 'new-document'; dir: string; ext: 'docx' | 'xlsx' | 'pptx'; name: string }
+) & {
+  /** Several accounts (ADR 034): the account of the item (default: the primary one). */
+  account?: string;
+};
 
 /** How the launcher's global shortcut works in this session (Preferences › Lanceur). */
 export interface LauncherShortcut {
@@ -121,7 +175,8 @@ export type RpcReply<T> = { ok: true; result: T } | { ok: false; error: { code?:
 /** API exposed by the preload script as `window.twake`. */
 export interface TwakeBridge {
   view: ViewName;
-  rpc<M extends MethodName>(method: M, params?: ParamsOf<M>): Promise<ResultOf<M>>;
+  /** `account`: the service of that account; default the window's account ('all': merged lists). */
+  rpc<M extends MethodName>(method: M, params?: ParamsOf<M>, account?: string): Promise<ResultOf<M>>;
   onEvent(cb: (e: ServiceEvent) => void): () => void;
   onState(cb: (s: Partial<UiState>) => void): () => void;
   getState(): Promise<UiState>;
@@ -158,10 +213,24 @@ export interface TwakeBridge {
     systemChecks(): Promise<SystemChecks>;
     chooseFolder(current: string): Promise<string | null>;
     /** Installs and starts the sync service on this mount point (before the offline step). */
-    startService(mountPoint: string): Promise<{ ok: boolean; mode?: string; error?: string }>;
+    startService(mountPoint: string, label?: string): Promise<{ ok: boolean; mode?: string; error?: string }>;
+    /** The account being set up (added account: label and folder proposed, the others' to avoid). */
+    account(): Promise<WizardAccount | null>;
     finish(choices:{ mountPoint: string; offlineMode: UiConfig['offlineMode']; pinned: string[]; launchAtLogin: boolean }): Promise<void>;
     onEvent(cb: (e: WizardEvent) => void): () => void;
   };
+}
+
+/** Account being set up in the wizard (ADR 034, « Libellé et dossier »). */
+export interface WizardAccount {
+  id: string;
+  label: string;
+  color: string;
+  mountPoint: string;
+  /** No other account on this computer. */
+  first: boolean;
+  others: { label: string; url: string }[];
+  proposedLabel: string;
 }
 
 export const IPC = {
@@ -182,6 +251,7 @@ export const IPC = {
   wizFolder: 'tdesk:wiz-folder',
   wizStartService: 'tdesk:wiz-start-service',
   wizFinish: 'tdesk:wiz-finish',
+  wizAccount: 'tdesk:wiz-account',
   wizEvent: 'tdesk:wiz-event',
   launcherShow: 'tdesk:launcher-show',
   launcherHidden: 'tdesk:launcher-hidden',

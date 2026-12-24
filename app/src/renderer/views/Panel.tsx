@@ -8,7 +8,7 @@ import Button from 'cozy-ui/transpiled/react/Buttons';
 import type { UiState } from '../../shared/ipc';
 import type { Banner } from '../../shared/present';
 import { describeActivity, describeOp, quotaLine, statusView, formatBytes } from '../../shared/present';
-import { BannerBox, Empty, PauseGlyph, PlayGlyph, RowItem, StatusHeader, Wordmark } from '../components';
+import { AccountBadge, AccountChips, BannerBox, Empty, PauseGlyph, PlayGlyph, RowItem, StatusHeader, Wordmark } from '../components';
 import { FileIcon } from '../fileIcon';
 import { AppsLauncher } from '../AppsLauncher';
 import { RefusedChanges } from '../RefusedChanges';
@@ -36,10 +36,22 @@ function LauncherEntry({ platform }: { platform: string }) {
 export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activity' | 'main' }) {
   const [tab, setTab] = useState<Tab>('activity');
   const now = useNow();
-  const { status, connected, conflicts } = state;
-  const view = statusView(status, connected, conflicts, now);
-  const activity = useRpc('activity', { limit: 50 }, [connected]);
-  const ops = useRpc('ops.list', undefined, [connected]);
+  const { status, conflicts } = state;
+  const view = statusView(status, state.connected, conflicts, now);
+  // « Tous »: the lists of the accounts whose service answers.
+  const connected = state.connected || (state.accountId === 'all' && (state.accounts ?? []).some(a => a.connected));
+  // Several accounts (ADR 034): « Tous » (merged lists, each row tagged with its account) or one account.
+  const accounts = state.accounts ?? [];
+  const multi = accounts.length > 1;
+  const current = state.accountId ?? 'all';
+  const byId = new Map(accounts.map(a => [a.id, a]));
+  const activity = useRpc('activity', { limit: 50 }, [connected, current]);
+  const ops = useRpc('ops.list', undefined, [connected, current]);
+  /** In « Tous »: the account of a row, shown before its details. */
+  const tagged = <T extends { meta: string }>(row: T, account?: string): T => {
+    const a = multi && current === 'all' && account ? byId.get(account) : undefined;
+    return a ? { ...row, meta: `${a.label} · ${row.meta}` } : row;
+  };
   const onBanner = (id: NonNullable<Banner['action']>['id']) => {
     if (id === 'resume') void twake().rpc('resume');
     else if (id === 'conflicts') void twake().action({ type: 'open-conflicts' });
@@ -49,12 +61,19 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
     // Changes refused by the server (P26): listed in the main window.
     else if (id === 'refused') { if (mode === 'main') document.querySelector('[data-testid="refused-changes"]')?.scrollIntoView({ behavior: 'smooth' }); else void twake().action({ type: 'open-main' }); }
   };
-  const running = (ops.data ?? []).filter(o => o.state === 'running').map(o => describeOp(o));
-  const acts = (activity.data ?? []).map(e => describeActivity(e, now));
-  const pending = (ops.data ?? []).map(o => describeOp(o, !!status?.paused));
+  type Tagged = { account?: string };
+  const running = (ops.data ?? []).filter(o => o.state === 'running').map(o => ({ row: tagged(describeOp(o), (o as Tagged).account), account: (o as Tagged).account }));
+  const acts = (activity.data ?? []).map(e => ({ row: tagged(describeActivity(e, now), (e as Tagged).account), account: (e as Tagged).account }));
+  const pending = (ops.data ?? []).map(o => tagged(describeOp(o, !!status?.paused), (o as Tagged).account));
   const quota = quotaLine(status);
   const initial = (state.config.account?.name ?? state.config.account?.url.replace(/^https?:\/\//, '') ?? '?').charAt(0).toUpperCase();
-  const openRow = (p?: string) => p && void twake().action({ type: 'open-path', path: p });
+  const openRow = (p?: string, account?: string) => p && void twake().action({ type: 'open-path', path: p, ...(account ? { account } : {}) });
+  const kinds = Object.fromEntries(accounts.map(a => [a.id, statusView(a.status, a.connected, [], now).kind]));
+  const one = multi && current !== 'all' ? byId.get(current) : undefined;
+  const chips = multi && (
+    <AccountChips accounts={accounts} current={current} kinds={kinds}
+      onSelect={id => void twake().action({ type: 'select-account', id })} onAdd={() => void twake().action({ type: 'add-account' })} />
+  );
 
   const host = state.config.account?.url.replace(/^https?:\/\//, '');
   const pauseButton = status?.paused
@@ -67,10 +86,13 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
         <div className="m-top">
           <Wordmark size={26} />
           <span className="grow" />
-          {state.config.account && <span className="m-account" title={state.config.account.url}><span className="avatar">{initial}</span><span className="small">{host}</span></span>}
+          {one ? <span className="m-account" title={one.url}><AccountBadge label={one.label} color={one.color} size={26} /><span className="small">{one.label} · {one.url.replace(/^https?:\/\//, '')}</span></span>
+            : multi ? <span className="m-account" data-testid="main-accounts">{accounts.map(a => <span key={a.id} title={`${a.label} — ${a.url}`}><AccountBadge label={a.label} color={a.color} size={22} /></span>)}<span className="small">{accounts.length} comptes</span></span>
+            : state.config.account && <span className="m-account" title={state.config.account.url}><span className="avatar">{initial}</span><span className="small">{host}</span></span>}
         </div>
       )}
-      <StatusHeader view={view} right={mode === 'panel' && state.config.account ? <span className="avatar" title={state.config.account.url}>{initial}</span> : undefined} />
+      <StatusHeader view={view} right={mode === 'panel' && !multi && state.config.account ? <span className="avatar" title={state.config.account.url}>{initial}</span> : undefined} />
+      {chips}
       <BannerBox banner={view.banner} onAction={onBanner} />
       {mode === 'main' && (
         <>
@@ -94,16 +116,16 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
         {!connected && <Empty icon={false} text="Le service de synchronisation ne répond pas." />}
         {connected && tab === 'activity' && (running.length + acts.length === 0
           ? <Empty text="Aucune activité récente" />
-          : [...running.map((r, i) => <RowItem key={`r${i}`} row={r} onClick={() => openRow(r.path)} />),
-            ...acts.map((r, i) => <RowItem key={i} row={r} onClick={() => openRow(r.path)} />)])}
+          : [...running.map((r, i) => <RowItem key={`r${i}`} row={r.row} onClick={() => openRow(r.row.path, r.account)} />),
+            ...acts.map((r, i) => <RowItem key={i} row={r.row} onClick={() => openRow(r.row.path, r.account)} />)])}
         {connected && tab === 'pending' && (pending.length === 0 ? <Empty text="Aucune modification en attente d'envoi" /> : pending.map((r, i) => <RowItem key={i} row={r} />))}
-        {connected && tab === 'conflicts' && (conflicts.length === 0 ? <Empty text="Aucun conflit" /> : conflicts.map(c => (
-          <div className="act" key={c.id}>
+        {connected && tab === 'conflicts' && (conflicts.length === 0 ? <Empty text="Aucun conflit" /> : conflicts.map(c => { const acc = (c as { account?: string }).account; return (
+          <div className="act" key={`${acc ?? ''}${c.id}`}>
             <FileIcon name={c.orig_name} />
-            <div className="txt"><div className="nm">{c.orig_name}</div><div className="meta">{c.kind === 'deleted_remote' ? 'Modifié ici, supprimé sur le serveur' : 'Modifié ici et sur le serveur'}</div></div>
-            <Button size="small" label="Résoudre…" onClick={() => void twake().action({ type: 'open-conflicts', id: c.id })} />
+            <div className="txt"><div className="nm">{c.orig_name}</div><div className="meta">{tagged({ meta: c.kind === 'deleted_remote' ? 'Modifié ici, supprimé sur le serveur' : 'Modifié ici et sur le serveur' }, acc).meta}</div></div>
+            <Button size="small" label="Résoudre…" onClick={() => void twake().action({ type: 'open-conflicts', id: c.id, ...(acc ? { account: acc } : {}) })} />
           </div>
-        )))}
+        ); }))}
       </div>
       {mode === 'panel' && (
         <>

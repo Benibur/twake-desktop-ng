@@ -21,10 +21,10 @@ const EMAIL = `${INSTANCE.split('.')[0]}@example.invalid`;
 
 /** The host helper (tests/e2e/mailpit.mjs serve): the 6-digit code mailed by cozy-stack to confirm the full scope. */
 let rpcN = 0;
-async function mailCode(since) {
+async function mailCode(since, email = EMAIL) {
   const dir = path.join(OUT, 'rpc');
   const n = `${Date.now()}-${++rpcN}`;
-  fs.writeFileSync(path.join(dir, `${n}.req.json.tmp`), JSON.stringify({ op: 'flagshipCode', args: { email: EMAIL, since } }));
+  fs.writeFileSync(path.join(dir, `${n}.req.json.tmp`), JSON.stringify({ op: 'flagshipCode', args: { email, since } }));
   fs.renameSync(path.join(dir, `${n}.req.json.tmp`), path.join(dir, `${n}.req.json`));
   const res = path.join(dir, `${n}.res.json`);
   for (let i = 0; i < 400 && !fs.existsSync(res); i++) await sleep(200);
@@ -134,7 +134,7 @@ async function renderMenu(app, layout, sub) {
 /** OAuth in the wizard's embedded view: Twake login page (password of "ui"), the e-mail code that confirms the full
  *  scope (ADR 025, read in Mailpit by the host helper), consent, back to the location step (or `doneTestId`).
  *  `shots`: screenshot name prefix (or null). */
-async function authorize(app, wiz, shots, { doneTestId = 'location-step', label = 'Autorisation accordée, jetons obtenus (étape Emplacement)' } = {}) {
+async function authorize(app, wiz, shots, { doneTestId = 'location-step', label = 'Autorisation accordée, jetons obtenus (étape Emplacement)', password = PASSWORD, email = EMAIL } = {}) {
   let login;
   for (let i = 0; i < 100 && !login; i++) {
     login = app.context().pages().find(p => p.url().includes('/auth/login'));
@@ -145,7 +145,7 @@ async function authorize(app, wiz, shots, { doneTestId = 'location-step', label 
   await sleep(500);
   if (shots) await shot(app, 'wizard', `${shots}-autorisation-connexion.png`);
   const since = Date.now();
-  await login.locator('#password').fill(PASSWORD);
+  await login.locator('#password').fill(password);
   await login.locator('#login-submit').click();
   // Full scope (`*`) for a client not certified: cozy-stack mails a 6-digit code and asks for it on its page.
   let confirm;
@@ -157,7 +157,7 @@ async function authorize(app, wiz, shots, { doneTestId = 'location-step', label 
   check('Portée complète : page de saisie du code reçu par e-mail', !!confirm);
   await wiz.getByTestId('auth-email-code-hint').waitFor({ timeout: 10000 }).catch(() => {});
   check('L\'assistant explique l\'étape du code reçu par e-mail', await wiz.getByTestId('auth-email-code-hint').isVisible().catch(() => false));
-  const code = await mailCode(since);
+  const code = await mailCode(since, email);
   check('Code à 6 chiffres lu dans Mailpit', /^\d{6}$/.test(code));
   await confirm.locator('#code-input').fill(code);
   if (shots) await shot(app, 'wizard', `${shots}c-code-email.png`);
@@ -559,7 +559,8 @@ async function testFlow() {
   let app = await launch('flow', { TDESK_SERVICE_MODE: 'spawn' });
   const pidFile = path.join(app.userData, 'run', 'twake-sync.pid');
   const pid = () => { try { return Number(fs.readFileSync(pidFile, 'utf8')); } catch { return 0; } };
-  const alive = p => { try { process.kill(p, 0); return true; } catch { return false; } };
+  // (p > 0: kill(0) would signal the whole process group, X server included)
+  const alive = p => { try { return p > 0 && (process.kill(p, 0), true); } catch { return false; } };
   const waitFor = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await pred()) return true; await sleep(250); } return false; };
   try {
     const wiz = await page(app, 'wizard');
@@ -742,7 +743,223 @@ async function testReauth() {
   }
 }
 
-const suites = { wizard: testWizard, tray: testTrayMenu, panel: testPanel, prefs: testPreferences, conflicts: testConflicts, refused: testRefused, reauth: testReauth, flow: testFlow };
+// ------------------------------------------------------------------------------------------------
+// Several accounts (ADR 034): the dedicated instances perso and pro (bin/stack reset multi).
+const PERSO = `perso.${STACK_DOMAIN}`, PRO = `pro.${STACK_DOMAIN}`;
+const PERSO_ID = PERSO.toLowerCase(), PRO_ID = PRO.toLowerCase();
+const MULTI_PASSWORDS = { [PERSO]: process.env.TDESK_PERSO_PASSWORD || '', [PRO]: process.env.TDESK_PRO_PASSWORD || '' };
+
+/** Two accounts on mock services: tray menu, merged views with chips, preferences « Comptes », removal after upload. */
+async function testMulti() {
+  console.log('\n# Plusieurs comptes (services simulés) : menu, vues fusionnées, préférences, retrait');
+  const app = await launch('multi', {
+    TDESK_SERVICES: JSON.stringify({ [PERSO_ID]: 'mock:up_to_date', [PRO_ID]: 'mock:conflict' }),
+    TDESK_TEST_ACCOUNTS: JSON.stringify([
+      { url: `https://${PERSO}`, name: 'Perso', deviceName: 'Twake Desktop NG (e2e)' },
+      { url: `https://${PRO}`, name: 'Pro', deviceName: 'Twake Desktop NG (e2e)' },
+    ]),
+  });
+  try {
+    await sleep(2500);
+    const accs = await hook(app, 'accounts');
+    check('Deux comptes, le premier principal', accs.length === 2 && accs[0].id === PERSO_ID && accs[0].primary && !accs[1].primary, accs.map(a => `${a.label}${a.primary ? '*' : ''}`).join(', '));
+    const cfgs = await hook(app, 'accountConfigs');
+    check('Premier compte dans l\'emplacement historique, le second à part, couleurs différentes', cfgs[0].legacy && !cfgs[1].legacy && cfgs[0].color !== cfgs[1].color && cfgs[1].mountPoint.endsWith('Twake Drive - Pro'), cfgs.map(c => `${c.id} ${c.legacy ? 'legacy' : ''} ${c.mountPoint}`).join(' | '));
+    const layout = await dbusmenu('layout');
+    const l = labels(layout).map(x => x.replace(/ /g, ' '));
+    fs.writeFileSync(path.join(OUT, 'tray-menu-multi.json'), JSON.stringify(layout, null, 2));
+    check('Menu : l\'état qui compte le plus, avec son compte', l[0] === '2 conflits à résoudre (Pro)', l[0]);
+    check('Menu : un bloc par compte (libellé — état)', l.some(x => x.startsWith('Perso — ✓')) && l.some(x => x.startsWith('Pro — ')), l.filter(x => / — /.test(x)).join(' | '));
+    check('Menu : dossier de chaque compte, « Ajouter un compte Twake… »', l.includes('Ouvrir le dossier « Twake Drive »') && l.includes('Ouvrir le dossier « Twake Drive - Pro »') && l.includes('Ajouter un compte Twake…'));
+    const r = await renderMenu(app, layout, false);
+    sh('import', ['-window', 'root', '-crop', r.geo.replace(/x460\+/, 'x640+'), '+repage', path.join(SHOTS, '14-comptes-menu-linux.png')]);
+    await r.close();
+    // Pause of one account only.
+    await hook(app, 'trayAction', ['pause', PRO_ID]);
+    await sleep(800);
+    const calls = acc => hook(app, 'mock', ['mock.state', {}, acc]).then(x => x.calls.map(c => c.method));
+    check('« Mettre en pause » d\'un compte : seul son service est mis en pause', (await calls(PRO_ID)).includes('pause') && !(await calls(PERSO_ID)).includes('pause'));
+    await hook(app, 'trayAction', ['resume', PRO_ID]);
+    // Activity window: « Tous » with the account of each row, then one account.
+    await hook(app, 'openView', ['activity']);
+    const act = await page(app, 'activity');
+    await act.getByTestId('account-chips').waitFor({ timeout: 10000 });
+    check('Fenêtre Activité : « Tous » par défaut', (await act.getByTestId('chip-all').getAttribute('aria-selected')) === 'true');
+    await act.getByText(/^Pro · /).first().waitFor({ timeout: 8000 }).catch(() => {});
+    check('« Tous » : lignes des deux comptes, chacune avec son compte', await act.getByText(/^Pro · /).count() > 0 && await act.getByText(/^Perso · /).count() > 0);
+    await shot(app, 'activity', '14-comptes-activite-tous.png');
+    await act.getByTestId(`chip-${PRO_ID}`).click();
+    await act.locator(`[data-testid="chip-${PRO_ID}"][aria-selected="true"]`).waitFor({ timeout: 5000 });
+    await sleep(500);
+    check('Pastille « Pro » : vue du seul compte Pro (conflits du compte)', (await act.getByTestId('conflict-count').textContent()) === '2' && await act.getByText(/^Perso · /).count() === 0);
+    await shot(app, 'activity', '14-comptes-activite-pro.png');
+    // Main window: « Répertoires synchronisés » asks which account.
+    await hook(app, 'openView', ['main']);
+    const main = await page(app, 'main');
+    await main.getByTestId('main-actions').getByText('Répertoires synchronisés').click();
+    await sleep(500);
+    const pick = await hook(app, 'lastPick');
+    check('Fenêtre principale (« Tous ») : « Répertoires synchronisés » propose de choisir le compte', pick?.accounts?.length === 2, JSON.stringify(pick));
+    // Launcher (Q7, Q15): files of both accounts, each with its account; one line per application.
+    await app.evaluate(() => globalThis.__tdesk.launcher.show());
+    const lp = await page(app, 'launcher');
+    await lp.getByTestId('launcher-input').fill('Plan');
+    await sleep(800);
+    const where = await lp.getByTestId('launcher-item').allTextContents();
+    check('Lanceur : fichiers des deux comptes, chacun avec son compte', where.some(t => t.includes('Perso ›')) && where.some(t => t.includes('Pro ›')), where.slice(0, 4).join(' | '));
+    await shot(app, 'launcher', '14-comptes-lanceur.png');
+    await app.evaluate(() => globalThis.__tdesk.launcher.hide());
+    // Preferences › Comptes: list, label, order.
+    await hook(app, 'openView', ['preferences', { tab: 'account' }]);
+    const prefs = await page(app, 'preferences');
+    await prefs.getByTestId('account-list').waitFor();
+    check('Préférences › Comptes : liste des deux comptes, réglages du compte principal', await prefs.getByTestId(`account-row-${PRO_ID}`).isVisible() && (await prefs.getByTestId('prefs-account').inputValue()) === PERSO_ID);
+    await prefs.getByTestId(`account-manage-${PRO_ID}`).click();
+    await prefs.getByTestId('account-label-input').waitFor();
+    await sleep(300);
+    await prefs.getByTestId('account-label-input').fill('Travail');
+    await prefs.getByTestId('account-label-input').blur();
+    await sleep(800);
+    check('Libellé changé : « Travail » dans la configuration et le menu', (await hook(app, 'accounts')).some(a => a.label === 'Travail') && (await hook(app, 'trayMenu')).some(i => i.label?.startsWith('Travail — ')));
+    await shot(app, 'preferences', '14-comptes-preferences.png');
+    // Application window of an account (Q13 variant A): title and band of the account, the other account offered.
+    await hook(app, 'openApp', ['drive', undefined, PRO_ID]);
+    const appsState = id => app.evaluate((_e, x) => globalThis.__tdesk.appsOf(x).state(), id);
+    let dw;
+    for (let i = 0; i < 40 && !dw?.account; i++) { dw = (await appsState(PRO_ID)).windows.find(w => w.slug === 'drive'); if (!dw?.account) await sleep(250); }
+    check('Fenêtre Drive du compte : titre et bande du compte, l\'autre compte proposé', dw?.title?.startsWith('Twake Drive — Travail') && dw?.account?.label === 'Travail' && dw.account.others?.[0]?.id === PERSO_ID,
+      `${dw?.title} · ${JSON.stringify(dw?.account)}`);
+    await sleep(1500);
+    const wb = await app.evaluate(({ BaseWindow }, id) => { const w = BaseWindow.fromId(id); w.focus(); w.moveTop(); return w.getBounds(); }, dw.id);
+    await sleep(500);
+    try { sh('import', ['-window', 'root', '-crop', `${Math.min(wb.width, 1280)}x${Math.min(wb.height, 300) + 24}+${wb.x}+${Math.max(0, wb.y - 24)}`, '+repage', path.join(SHOTS, '14-comptes-fenetre-drive-bande.png')]); } catch { /* best effort */ }
+    await app.evaluate((_e, x) => globalThis.__tdesk.appsOf(x).close('drive'), PRO_ID).catch(() => {});
+    await prefs.getByRole('button', { name: 'Monter Travail' }).click();
+    await sleep(500);
+    check('Ordre : « Travail » devient le compte principal', (await hook(app, 'accounts'))[0]?.id === PRO_ID);
+    // Removal with changes not yet sent (Q5, Q16): « Attendre l'envoi », then removed by itself.
+    await hook(app, 'mock', ['mock.scenario', { name: 'syncing' }, PRO_ID]);
+    await sleep(500);
+    await prefs.getByTestId('logout').click();
+    await prefs.getByTestId('logout-wait').waitFor({ timeout: 5000 });
+    await shot(app, 'preferences', '14-comptes-retrait-attente.png');
+    await prefs.getByTestId('logout-wait').click();
+    await sleep(1500);
+    check('« Attendre l\'envoi » : le compte reste tant que des modifications attendent', (await hook(app, 'accounts')).length === 2);
+    await hook(app, 'mock', ['mock.scenario', { name: 'up_to_date' }, PRO_ID]);
+    const t0 = Date.now();
+    while (Date.now() - t0 < 10000 && (await hook(app, 'accounts')).length !== 1) await sleep(300);
+    const left = await hook(app, 'accounts');
+    check('Modifications envoyées : compte retiré tout seul, l\'autre continue', left.length === 1 && left[0].id === PERSO_ID && left[0].primary, left.map(a => a.label).join(', '));
+    const log = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
+    check('Journal : retrait après envoi', log.includes('"account-removed-after-send"'));
+    await sleep(800);
+    check('Un seul compte : menu d\'avant', labels(await dbusmenu('layout'))[0].replace(/ /g, ' ') === '✓ Votre Drive est à jour');
+  } catch (e) {
+    check('Plusieurs comptes (simulés) : déroulé', false, String(e.message || e).split('\n')[0]);
+    await shot(app, '*', '14-comptes-erreur.png');
+  } finally { await close(app); }
+}
+
+/** Two real accounts added through the wizard (perso, then pro with « Ajouter un compte »), two real twake-sync,
+ *  two items in the secret store, two mounts; removal of one leaves the other untouched. */
+async function testMultiFlow() {
+  console.log('\n# Plusieurs comptes : assistant deux fois, deux vrais services (perso, pro)');
+  const home = process.env.HOME || '/root';
+  const mnt = { perso: `${home}/Twake Drive`, pro: `${home}/Twake Drive - Pro` };
+  let app = await launch('multiflow', { TDESK_SERVICE_MODE: 'spawn' });
+  const pidFile = { perso: path.join(app.userData, 'run', 'twake-sync.pid'), pro: path.join(app.userData, 'run', PRO_ID, 'twake-sync.pid') };
+  const pid = k => { try { return Number(fs.readFileSync(pidFile[k], 'utf8')); } catch { return 0; } };
+  const alive = p => { try { return p > 0 && (process.kill(p, 0), true); } catch { return false; } };
+  const waitFor = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await pred()) return true; await sleep(250); } return false; };
+  const listed = d => { try { return fs.readdirSync(d); } catch { return []; } };
+  const wizardRun = async (instance, add) => {
+    const wiz = await page(app, 'wizard');
+    await wiz.getByTestId('address').fill(instance);
+    await wiz.getByTestId('address-continue').click();
+    await wiz.getByTestId('auth-step').waitFor({ timeout: 15000 });
+    await authorize(app, wiz, add ? '14-comptes-ajout' : null, { password: MULTI_PASSWORDS[instance], email: `${instance.split('.')[0]}@example.invalid`, label: `${instance.split('.')[0]} : autorisation accordée` });
+    return wiz;
+  };
+  try {
+    if (!MULTI_PASSWORDS[PERSO] || !MULTI_PASSWORDS[PRO]) { check('Mots de passe des instances perso et pro fournis', false, 'bin/stack reset multi'); return; }
+    let wiz = await wizardRun(PERSO, false);
+    check('Premier compte : dossier « Twake Drive »', (await wiz.getByTestId('mount-point').inputValue()) === mnt.perso);
+    await wiz.getByTestId('location-continue').click();
+    await wiz.getByTestId('folder-tree').waitFor({ timeout: 90000 });
+    await wiz.getByTestId('finish').click();
+    await wiz.getByTestId('wizard-done').waitFor({ timeout: 60000 });
+    await hook(app, 'uiAction', [{ type: 'close' }]).catch(() => {});
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=wizard'))?.close());
+    await sleep(500);
+    // « Ajouter un compte Twake… » from the tray menu.
+    await hook(app, 'trayAction', ['add-account']);
+    wiz = await page(app, 'wizard');
+    await wiz.locator('[data-mode="add"]').waitFor({ timeout: 10000 });
+    check('« Ajouter un compte » : assistant en mode ajout', await wiz.getByText('Ajouter un compte Twake').isVisible());
+    // The space already connected is refused.
+    await wiz.getByTestId('address').fill(PERSO);
+    await wiz.getByTestId('address-continue').click();
+    const dup = await wiz.getByTestId('address-error').textContent({ timeout: 15000 }).catch(() => '');
+    check('Espace déjà connecté refusé', dup.includes('déjà connecté'), dup);
+    await shot(app, 'wizard', '14-comptes-ajout-1-adresse.png');
+    wiz = await wizardRun(PRO, true);
+    await wiz.getByTestId('account-label').waitFor();
+    await sleep(500);
+    check('Libellé et dossier proposés : « Pro », « Twake Drive - Pro »', (await wiz.getByTestId('account-label').inputValue()) === 'Pro' && (await wiz.getByTestId('mount-point').inputValue()) === mnt.pro,
+      `${await wiz.getByTestId('account-label').inputValue()} · ${await wiz.getByTestId('mount-point').inputValue()}`);
+    check('Mode ajout : pas de vérifications système', await wiz.getByTestId('system-checks').count() === 0);
+    await shot(app, 'wizard', '14-comptes-ajout-3-libelle-dossier.png');
+    // The folder of the other account is refused.
+    await wiz.getByTestId('mount-point').fill(mnt.perso);
+    await wiz.getByTestId('location-continue').click();
+    const clash = await wiz.getByTestId('location-error').textContent({ timeout: 10000 }).catch(() => '');
+    check('Dossier d\'un autre compte refusé', clash.includes('déjà celui du compte'), clash);
+    await wiz.getByTestId('mount-point').fill(mnt.pro);
+    await wiz.getByTestId('location-continue').click();
+    await wiz.getByTestId('folder-tree').waitFor({ timeout: 90000 });
+    await wiz.getByTestId('finish').click();
+    await wiz.getByTestId('wizard-done').waitFor({ timeout: 60000 });
+    check('Fin de l\'ajout : « Le Drive « Pro » est prêt »', await wiz.getByText('Le Drive « Pro » est prêt').isVisible());
+    await shot(app, 'wizard', '14-comptes-ajout-5-termine.png');
+    // Two services, two mounts, two items in the secret store.
+    check('Deux services lancés (un par compte)', alive(pid('perso')) && alive(pid('pro')) && pid('perso') !== pid('pro'), `${pid('perso')} / ${pid('pro')}`);
+    check('Deux montages avec leurs fichiers', await waitFor(() => listed(mnt.perso).includes('Projets') && listed(mnt.pro).includes('Projets'), 30000), `${listed(mnt.perso).join(',')} | ${listed(mnt.pro).join(',')}`);
+    check('Deux comptes à jour', await waitFor(async () => (await hook(app, 'accounts')).every(a => a.connected && a.status?.state === 'up_to_date'), 60000));
+    const sp = await hook(app, 'storedAccount', [PERSO_ID]), sq = await hook(app, 'storedAccount', [PRO_ID]);
+    check('Coffre : un élément par compte, chacun avec son espace', sp?.instance === `https://${PERSO}` && sq?.instance === `https://${PRO}` && sp.store === 'secret-service', `${sp?.instance} / ${sq?.instance}`);
+    const st = await hook(app, 'accounts');
+    check('Chaque service sert son propre compte (status.instance)', st.every(a => a.status?.instance?.replace(/\/$/, '') === a.url), st.map(a => `${a.id}→${a.status?.instance}`).join(', '));
+    const files = await hook(app, 'filesWithToken');
+    check('Aucun jeton en clair dans les données de l\'application (deux comptes)', Array.isArray(files) && files.length === 0, JSON.stringify(files));
+    // Quit and relaunch: both services kept, both accounts back.
+    const kept = [pid('perso'), pid('pro')];
+    await close(app);
+    app = await launch('multiflow', { TDESK_SERVICE_MODE: 'spawn' }, { keep: true });
+    check('Relance : les deux comptes reviennent, mêmes services', await waitFor(async () => { const x = await hook(app, 'accounts').catch(() => []); return x.length === 2 && x.every(a => a.connected); }, 60000) && pid('perso') === kept[0] && pid('pro') === kept[1]);
+    // Remove pro: its service, mount, item and data go; perso is untouched.
+    await hook(app, 'openView', ['preferences', { tab: 'account', account: PRO_ID }]);
+    const prefs = await page(app, 'preferences');
+    await prefs.getByTestId('logout').click();
+    await prefs.getByTestId('logout-confirm').click();
+    check('Retrait de Pro : son service s\'arrête', await waitFor(() => !alive(kept[1]), 20000));
+    check('Retrait de Pro : son élément du coffre est effacé', await waitFor(async () => (await hook(app, 'storedAccountAt', [`https://${PRO}`])) === null, 20000));
+    // (after the end of its web session on the server, up to ~20 s, P47)
+    check('Retrait de Pro : sa base et son cache sont supprimés', await waitFor(() => !fs.existsSync(`${home}/.local/share/twake-desktop/accounts/${PRO_ID}`) && !fs.existsSync(`${home}/.cache/twake-desktop/accounts/${PRO_ID}`), 40000));
+    check('Perso n\'est pas touché (service, montage, coffre)', alive(kept[0]) && listed(mnt.perso).includes('Projets') && (await hook(app, 'storedAccount', [PERSO_ID]))?.instance === `https://${PERSO}`);
+    await hook(app, 'removeAccount', [PERSO_ID, 'now']);
+    check('Retrait de Perso : service arrêté, coffre vide, assistant', await waitFor(async () => !alive(kept[0]) && (await hook(app, 'storedAccountAt', [`https://${PERSO}`])) === null, 20000) && !!(await page(app, 'wizard', 10000)));
+  } catch (e) {
+    check('Plusieurs comptes (vrais services) : déroulé', false, String(e.message || e).split('\n')[0]);
+    await shot(app, '*', '14-comptes-flux-erreur.png');
+  } finally {
+    for (const k of ['perso', 'pro']) { try { fs.copyFileSync(path.join(app.userData, 'logs', k === 'perso' ? 'twake-sync.log' : `twake-sync-${PRO_ID}.log`), path.join(LOGS, `multiflow.${k}.twake-sync.log`)); } catch { /* none */ } }
+    for (const k of ['perso', 'pro']) if (alive(pid(k))) process.kill(pid(k), 'SIGTERM');
+    await close(app);
+  }
+}
+
+const suites = { wizard: testWizard, tray: testTrayMenu, panel: testPanel, prefs: testPreferences, conflicts: testConflicts, refused: testRefused, reauth: testReauth, flow: testFlow, multi: testMulti, multiflow: testMultiFlow };
 for (const [name, fn] of Object.entries(suites)) if (!ONLY || ONLY.split(',').includes(name)) await fn();
 
 const ok = results.every(r => r.ok);

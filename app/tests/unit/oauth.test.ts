@@ -7,7 +7,8 @@ import { deviceName } from '../../src/shared/present';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, normalizeAddress, parseCallback, REDIRECT_URI, registerClient, revokeClient } from '../../src/main/oauth';
 import { AccountStore } from '../../src/main/account';
 import type { Runner } from '../../src/main/account';
-import { envFile, findSyncBinary, ServiceManager, systemdQuote, unitFile } from '../../src/main/service';
+import { accountEnvFile, findSyncBinary, ServiceManager, systemdQuote, templateUnitFile } from '../../src/main/service';
+import type { ServiceAccount } from '../../src/main/service';
 import { drawIcon, iconPng } from '../../src/main/icons';
 import { autostartEntry } from '../../src/main/system';
 
@@ -110,23 +111,75 @@ describe('account store (through twake-sync account …)', () => {
   });
 });
 
+/** An account of the tests (ADR 034): its own data, cache, run directory and unit. */
+function acct(dir: string, id = 'ben.twake.app'): ServiceAccount {
+  return { id, url: `https://${id}`, dataDir: path.join(dir, 'data', id), cacheDir: path.join(dir, 'cache', id), runDir: path.join(dir, 'run', id),
+    serviceLog: path.join(dir, 'logs', `${id}.log`), unit: `twake-sync@${id}.service`, envFile: path.join(dir, 'cfg', 'accounts', `${id}.env`) };
+}
+const spawnLine = (a: ServiceAccount, mp: string) => `--instance ${a.url} --data-dir ${a.dataDir} --cache-dir ${a.cacheDir} mount ${mp}`;
+
 describe('service lifecycle', () => {
-  it('writes a systemd unit with quoted paths', () => {
-    const u = unitFile('/opt/t d/twake-sync', '/home/b/Twake Drive', ['--data-dir', '/x']);
-    expect(u).toContain('ExecStart="/opt/t d/twake-sync" "--data-dir" "/x" mount "/home/b/Twake Drive"');
-    expect(u).toContain('ExecStopPost=-fusermount3 -u -z "/home/b/Twake Drive"');
+  it('writes a template unit reading the account environment file, with quoted paths', () => {
+    const u = templateUnitFile('/opt/t d/twake-sync', ['--verbose']);
+    expect(u).toContain('EnvironmentFile=%E/twake-desktop-ng/accounts/%i.env');
+    expect(u).toContain('ExecStart="/opt/t d/twake-sync" "--verbose" --instance ${TWAKE_INSTANCE} --data-dir ${TWAKE_DATA_DIR} --cache-dir ${TWAKE_CACHE_DIR} mount ${TWAKE_MOUNT}');
+    expect(u).toContain('ExecStopPost=-fusermount3 -u -z ${TWAKE_MOUNT}');
     expect(u).toContain('WantedBy=default.target');
     expect(systemdQuote('50% "a"')).toBe('"50%% \\"a\\""');
+    const e = accountEnvFile(acct('/h'), '/home/b/Twake Drive "Pro"');
+    expect(e).toContain('TWAKE_MOUNT="/home/b/Twake Drive \\"Pro\\""');
+    expect(e).toContain('TWAKE_INSTANCE="https://ben.twake.app"');
+    expect(e).toContain('TWAKE_DATA_DIR="/h/data/ben.twake.app"');
   });
-  it('with a packaged unit (deb/rpm): only the environment file is written', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-pkg-'));
-    fs.mkdirSync(path.join(dir, 'lib'));
-    const m = new ServiceManager({ bin: '/usr/bin/twake-sync', userData: dir, mode: 'systemd', home: dir, systemUnitDirs: [path.join(dir, 'lib')] });
-    expect(m.packagedUnit()).toBeNull();
-    fs.writeFileSync(path.join(dir, 'lib', 'twake-sync.service'), '[Service]\n');
-    expect(m.packagedUnit()).toBe(path.join(dir, 'lib', 'twake-sync.service'));
-    expect(envFile('/home/b/Twake Drive')).toContain('TWAKE_MOUNT="/home/b/Twake Drive"');
-    fs.rmSync(dir, { recursive: true });
+  it('systemd: env file per account, own template without package, legacy unit migrated, template removed with the last account', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-sd-'));
+    const calls: string[] = [];
+    let legacyEnabled = true;
+    const run = async (_cmd: string, args: string[]) => {
+      calls.push(args.join(' '));
+      if (args[1] === 'is-enabled') return { code: 0, out: legacyEnabled ? 'enabled' : 'disabled' };
+      if (args[1] === 'is-active') return { code: 0, out: 'inactive' };
+      if (args[1] === 'disable' && args[3] === 'twake-sync.service') legacyEnabled = false;
+      return { code: 0, out: '' };
+    };
+    const prev = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = path.join(dir, 'cfg');
+    try {
+      const a = acct(dir), b = acct(dir, 'pro.example.org');
+      const legacy = path.join(dir, 'cfg', 'systemd', 'user', 'twake-sync.service');
+      fs.mkdirSync(path.dirname(legacy), { recursive: true });
+      fs.writeFileSync(legacy, '# Installed by Twake Desktop NG\n[Service]\n');
+      const ma = new ServiceManager({ bin: '/usr/bin/twake-sync', userData: dir, account: a, mode: 'systemd', home: dir, systemUnitDirs: [path.join(dir, 'lib')], run });
+      const mb = new ServiceManager({ bin: '/usr/bin/twake-sync', userData: dir, account: b, mode: 'systemd', home: dir, systemUnitDirs: [path.join(dir, 'lib')], run });
+      await ma.install(path.join(dir, 'Twake Drive'));
+      expect(calls).toContain('--user disable --now twake-sync.service');
+      expect(fs.existsSync(legacy)).toBe(false);
+      expect(fs.readFileSync(ma.templatePath, 'utf8')).toContain('%i.env');
+      expect(calls).toContain('--user enable twake-sync@ben.twake.app.service');
+      expect(calls).toContain('--user restart twake-sync@ben.twake.app.service');
+      await mb.install(path.join(dir, 'Twake Pro'));
+      expect(fs.readFileSync(b.envFile, 'utf8')).toContain('TWAKE_MOUNT="' + path.join(dir, 'Twake Pro') + '"');
+      // Unchanged files: start, not restart.
+      calls.length = 0;
+      await ma.install(path.join(dir, 'Twake Drive'));
+      expect(calls).toContain('--user start twake-sync@ben.twake.app.service');
+      expect(calls.filter(c => c.includes('disable --now twake-sync.service'))).toEqual([]);
+      await ma.uninstall();
+      expect(fs.existsSync(a.envFile)).toBe(false);
+      expect(fs.existsSync(ma.templatePath)).toBe(true);
+      await mb.uninstall();
+      expect(fs.existsSync(mb.templatePath)).toBe(false);
+      // A packaged template (deb/rpm): only the environment file is written.
+      fs.mkdirSync(path.join(dir, 'lib'));
+      fs.writeFileSync(path.join(dir, 'lib', 'twake-sync@.service'), '[Service]\n');
+      expect(ma.packagedUnit()).toBe(path.join(dir, 'lib', 'twake-sync@.service'));
+      await ma.install(path.join(dir, 'Twake Drive'));
+      expect(fs.existsSync(ma.templatePath)).toBe(false);
+      expect(fs.existsSync(a.envFile)).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prev;
+      fs.rmSync(dir, { recursive: true });
+    }
   });
   it('finds the binary (explicit, then ~/.local/bin)', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-home-'));
@@ -142,7 +195,8 @@ describe('service lifecycle', () => {
     const bin = path.join(dir, 'twake-sync');
     // Stand-in service: records its arguments, then waits for SIGTERM.
     fs.writeFileSync(bin, `#!/bin/sh\necho "$@" >> "${dir}/args"\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
-    const m = new ServiceManager({ bin, userData: path.join(dir, 'ud'), mode: 'spawn', home: dir });
+    const a = acct(dir);
+    const m = new ServiceManager({ bin, userData: path.join(dir, 'ud'), account: a, mode: 'spawn', home: dir });
     // Wait for each service to run its first line before stopping it (a service killed earlier leaves no trace).
     const lines = () => { try { return fs.readFileSync(path.join(dir, 'args'), 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
     const started = async (n: number) => {
@@ -163,7 +217,7 @@ describe('service lifecycle', () => {
     expect(() => process.kill(pid1, 0)).toThrow();
     await m.uninstall();
     expect(await m.state()).toBe('inactive');
-    expect(lines()).toEqual([`mount ${dir}/Twake Drive`, `mount ${dir}/Twake Drive`]);
+    expect(lines()).toEqual([spawnLine(a, `${dir}/Twake Drive`), spawnLine(a, `${dir}/Twake Drive`)]);
     fs.rmSync(dir, { recursive: true });
   }, 20_000);
 });
@@ -178,12 +232,13 @@ describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
     const argsFile = path.join(dir, 'args');
     const script = `#!/bin/sh\necho "$@" >> "${argsFile}"\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`;
     fs.writeFileSync(bin, script, { mode: 0o755 });
-    const opts = { bin, userData: path.join(dir, 'ud'), mode: 'spawn' as const, home: dir };
+    const a = acct(dir);
+    const opts = { bin, userData: path.join(dir, 'ud'), account: a, mode: 'spawn' as const, home: dir };
     const readArgs = () => { try { return fs.readFileSync(argsFile, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
     const diag = () => {
       const read = (f: string) => { try { return fs.readFileSync(f, 'utf8'); } catch (e) { return String(e); } };
-      return `args=${JSON.stringify(readArgs())} pid=${read(path.join(dir, 'ud', 'run', 'twake-sync.pid'))} `
-        + `spawn=${read(path.join(dir, 'ud', 'run', 'twake-sync.spawn.json'))} log=${read(path.join(dir, 'ud', 'logs', 'twake-sync.log'))}`;
+      return `args=${JSON.stringify(readArgs())} pid=${read(path.join(a.runDir, 'twake-sync.pid'))} `
+        + `spawn=${read(path.join(a.runDir, 'twake-sync.spawn.json'))} log=${read(a.serviceLog)}`;
     };
     /** Waits until `n` services have started (state, not a fixed delay); diagnostics on timeout. */
     const started = async (n: number) => {
@@ -226,7 +281,7 @@ describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
     fs.writeFileSync(m2.spawnInfoFile, JSON.stringify(info));
     await new ServiceManager(opts).uninstall();
     expect(() => process.kill(pid3, 0)).toThrow();
-    expect(readArgs(), diag()).toEqual([`mount ${mp}`, `mount ${mp2}`, `mount ${mp2}`]);
+    expect(readArgs(), diag()).toEqual([spawnLine(a, mp), spawnLine(a, mp2), spawnLine(a, mp2)]);
     fs.rmSync(dir, { recursive: true });
   });
 });

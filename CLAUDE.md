@@ -15,7 +15,9 @@ espace Twake", instances like `ben.twake.app`). "Cozy" is only the name of the u
 ## Status (2026-12-23)
 Specification phase over: lots 1-9 implemented on Linux and Windows (sync engine `core/`, Electron app `app/`, Office
 editor, Twake apps/PWA, packages and updates), macOS postponed (ADR 011). 27 ADRs in `docs/decisions/`; tests
-catalogue `docs/tests/catalogue.md`; `bin/test fast|core|e2e|all`; CI on GitHub (7 jobs). Next streams: local
+catalogue `docs/tests/catalogue.md`; `bin/test fast|core|e2e|all`; CI on GitHub (7 jobs). Several Twake accounts per
+computer (ADR 034, `docs/specs/multi-compte.md`): Linux and app done 2026-12-24 (one `twake-sync@<id>.service` per
+account; the "historical slot" keeps pre-ADR paths), Windows service part left to the windows stream. Next streams: local
 full-text index (`docs/specs/index-plein-texte.md`), personal E2E vault (`docs/specs/chiffrement-e2e-perso.md`).
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
 See `docs/journal.md` (history) and `README.md` / `CONTRIBUTING.md`.

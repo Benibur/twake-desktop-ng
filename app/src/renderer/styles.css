@@ -187,3 +187,24 @@ body { font-family: Inter, Lato, Cantarell, "Noto Sans", "DejaVu Sans", "Segoe U
 .crow { display: flex; gap: 12px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); }
 .crow:first-child { border-top: 0; }
 .avatar-sm { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; flex: none; }
+
+/* Several accounts (ADR 034) */
+.acc-badge { display: inline-grid; place-items: center; border-radius: 50%; color: #fff; font-weight: 700; flex: none; line-height: 1; }
+.acc-chips { display: flex; gap: 6px; padding: 0 12px 10px; flex-wrap: wrap; }
+.acc-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 3px; border-radius: 99px; background: #fff; border: 1px solid var(--line); font: inherit; font-size: 12.5px; cursor: pointer; color: inherit; }
+.acc-chip.all, .acc-chip.add { padding-left: 10px; }
+.acc-chip.on { border-color: var(--brand); background: var(--brand-soft, #eef2ff); font-weight: 600; }
+.acc-chip.add { color: var(--muted); border-style: dashed; }
+.acc-dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; }
+.acc-dot.ok { background: #1e9e5a; }
+.acc-dot.warn { background: #e8a10c; }
+.acc-dot.err { background: #d93025; }
+.acc-dot.busy { background: #2f6fed; }
+.acc-tag { display: inline-flex; align-items: center; gap: 4px; }
+.acc-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.acc-row .grow { flex: 1; min-width: 0; }
+.acc-row .meta { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-colors { display: inline-flex; gap: 4px; }
+.acc-colors button { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
+.acc-colors button.on { border-color: #222; }
+.p-acc { margin: 0 8px 10px; width: calc(100% - 16px); }

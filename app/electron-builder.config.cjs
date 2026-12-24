@@ -19,6 +19,8 @@ if (twakeVfs ? !fs.existsSync(twakeVfs) : (!twakeSync || !fs.existsSync(twakeSyn
 }
 const updateConfig = process.env.TDESK_UPDATE_CONFIG;
 const unit = here('packaging/linux/twake-sync.service');
+// One instance per account (ADR 034); twake-sync.service (one account, before ADR 034) shipped one more version.
+const template = here('packaging/linux/twake-sync@.service');
 const electronVersion = require(here('node_modules/electron/package.json')).version;
 // x2t-wasm (offline Office editing, app/README-office.md), fetched by scripts/fetch-x2t.mjs: shipped in
 // resources/x2t when present (bin/build always fetches it).
@@ -34,6 +36,7 @@ const fonts = here('vendor/fonts', fontsVersion);
 const emblems = fs.readdirSync(here('linux/icons/emblems')).filter(f => f.endsWith('.svg'));
 const fpmFiles = [
   `${unit}=/usr/lib/systemd/user/twake-sync.service`,
+  `${template}=/usr/lib/systemd/user/twake-sync@.service`,
   `${here('linux/nautilus/twake_desktop_ng.py')}=/usr/share/nautilus-python/extensions/twake_desktop_ng.py`,
   ...emblems.map(f => `${here('linux/icons/emblems', f)}=/usr/share/icons/hicolor/scalable/emblems/${f}`),
 ];
@@ -67,7 +70,7 @@ module.exports = {
   asar: true,
   extraResources: [
     ...(twakeVfs ? [{ from: twakeVfs, to: 'bin/twake-vfs.exe' }]
-      : [{ from: twakeSync, to: 'bin/twake-sync' }, { from: unit, to: 'systemd/twake-sync.service' }]),
+      : [{ from: twakeSync, to: 'bin/twake-sync' }, { from: unit, to: 'systemd/twake-sync.service' }, { from: template, to: 'systemd/twake-sync@.service' }]),
     ...(updateConfig ? [{ from: updateConfig, to: 'update.json' }] : []),
     ...(fs.existsSync(path.join(x2t, 'x2t.wasm')) ? [{ from: x2t, to: 'x2t' }] : []),
     ...(fs.existsSync(path.join(fonts, 'sdkjs/common/AllFonts.js')) ? [{ from: fonts, to: 'fonts' }] : []),

@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Plusieurs comptes — Twake Desktop NG</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/common.css">
+<style>
+  /* account identity: one colour + one short label per account, the same everywhere */
+  .acc { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: #fff; font-weight: 700; font-size: 11.5px; flex: none; }
+  .acc.lg { width: 36px; height: 36px; font-size: 15px; }
+  .acc.xs { width: 16px; height: 16px; font-size: 9px; }
+  .acc.p { background: #6c5ce7; } .acc.l { background: #00a884; }
+  .lbl { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 1px 7px 1px 2px; border-radius: 99px; white-space: nowrap; }
+  .lbl.p { background: #ecebfc; color: #4b3fbf; } .lbl.l { background: #dff5ee; color: #0b7a5e; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+  .dot.ok { background: #2bb673; } .dot.sync { background: var(--brand); } .dot.conf { background: #d6363b; } .dot.off { background: #7b8494; }
+
+  /* ---------- tray: Windows / macOS panel ---------- */
+  .panel { position: absolute; width: 390px; background: #fff; border-radius: 10px; overflow: hidden; z-index: 30;
+    box-shadow: 0 16px 40px rgba(0,0,0,.4), 0 0 0 1px rgba(0,0,0,.12); display: flex; flex-direction: column; font-size: 13px; }
+  html[data-os="win"] .panel { right: 110px; bottom: 10px; background: #f3f3f3; }
+  html[data-os="mac"] .panel { right: 210px; top: 4px; border-radius: 12px; background: rgba(250,250,250,.96); }
+  .p-head { padding: 12px 16px 8px; display: flex; gap: 12px; align-items: center; }
+  .p-head .stt { font-weight: 600; font-size: 14px; } .p-head .sub { color: var(--muted); font-size: 12px; }
+  .chips { display: flex; gap: 6px; padding: 0 12px 10px; flex-wrap: wrap; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 4px; border-radius: 99px; background: #fff; border: 1px solid var(--line); font-size: 12.5px; cursor: pointer; }
+  .chip.all { padding-left: 10px; }
+  .chip.on { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-dark); font-weight: 600; }
+  .chip .dot { margin-left: 2px; }
+  .chip.add { color: var(--muted); padding-left: 8px; border-style: dashed; }
+  .p-list { background: #fff; max-height: 270px; overflow: hidden; }
+  html[data-os="mac"] .p-list { background: transparent; }
+  .act { display: flex; align-items: center; gap: 10px; padding: 7px 14px; }
+  .act .txt { flex: 1; min-width: 0; } .act .nm { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .act .meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  .p-banner { margin: 0 12px 8px; border-radius: 8px; padding: 8px 11px; display: flex; gap: 9px; align-items: center; font-size: 12.5px; background: var(--err-soft); }
+  .p-foot { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); }
+  .p-foot span { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 9px 4px; font-size: 11.5px; color: #333; text-align: center; }
+  .p-foot svg { width: 18px; height: 18px; }
+
+  /* ---------- tray: GNOME AppIndicator menu ---------- */
+  .gmenu { position: absolute; right: 120px; top: 6px; width: 340px; z-index: 30; background: #fff; border-radius: 12px; padding: 6px; box-shadow: 0 10px 30px rgba(0,0,0,.4); font-size: 13.5px; }
+  .gmenu .gi { padding: 6px 12px; border-radius: 8px; display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+  .gmenu .gi.hl { background: #ececec; } .gmenu .gi.dim { color: var(--muted); } .gmenu .gi.hd { font-weight: 700; }
+  .gmenu .gi .k { margin-left: auto; color: var(--muted); }
+  .gmenu .sep { height: 1px; background: #e2e2e2; margin: 5px 8px; }
+  .gsub { right: 470px; top: 330px; width: 300px; }
+
+  /* notification */
+  .notif { position: absolute; width: 360px; background: #fff; border-radius: 10px; padding: 12px 14px; display: flex; gap: 12px; z-index: 40; box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: 13px; }
+  html[data-os="win"] .notif { right: 520px; bottom: 14px; } html[data-os="mac"] .notif { right: 14px; top: 360px; } html[data-os="linux"] .notif { left: 30px; top: 6px; }
+
+  /* ---------- wizard (add an account) ---------- */
+  .wiz { left: 50%; top: 30px; transform: translateX(-50%); width: 800px; height: 560px; }
+  .wiz .win-body { display: grid; grid-template-columns: 210px 1fr; }
+  .wsteps { background: #f5f7fa; border-right: 1px solid var(--line); padding: 22px 16px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  .wsteps div { padding: 7px 10px; border-radius: 8px; display: flex; gap: 8px; align-items: center; color: var(--muted); }
+  .wsteps .done { color: #333; } .wsteps .on { background: var(--brand-soft); color: var(--brand-dark); font-weight: 600; }
+  .wsteps .skip { text-decoration: line-through; opacity: .6; }
+  .wmain { padding: 26px 32px; display: flex; flex-direction: column; gap: 14px; font-size: 13.5px; }
+  .wmain h2 { margin: 0; font-size: 19px; }
+  .fld { display: flex; flex-direction: column; gap: 5px; } .fld > b { font-size: 12.5px; }
+  .fld .input { display: flex; align-items: center; gap: 8px; }
+  .wfoot { margin-top: auto; display: flex; gap: 8px; justify-content: flex-end; }
+  .already { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; gap: 10px; align-items: center; background: #fafbfc; }
+  .err-box { border-radius: 8px; padding: 9px 12px; background: var(--err-soft); display: flex; gap: 9px; align-items: center; }
+
+  /* ---------- preferences › comptes ---------- */
+  .prefs { left: 50%; top: 24px; transform: translateX(-50%); width: 900px; height: 580px; }
+  .prefs .win-body { display: grid; grid-template-columns: 190px 1fr; }
+  .pnav { background: #f5f7fa; border-right: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+  .pnav div { padding: 7px 10px; border-radius: 7px; display: flex; gap: 8px; align-items: center; }
+  .pnav .on { background: var(--brand-soft); color: var(--brand-dark); font-weight: 600; }
+  .pmain { display: grid; grid-template-columns: 250px 1fr; min-height: 0; }
+  .alist { border-right: 1px solid var(--line); padding: 12px 8px; display: flex; flex-direction: column; gap: 4px; }
+  .arow { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 9px; font-size: 13px; }
+  .arow.on { background: #eef3fb; box-shadow: inset 0 0 0 1px #cfe0fa; }
+  .arow .sm2 { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .arow .ord { margin-left: auto; color: var(--muted); font-size: 11px; }
+  .adet { padding: 18px 24px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; overflow: hidden; }
+  .adet .srow { display: flex; align-items: center; gap: 12px; } .adet .srow .k { width: 150px; color: #444; flex: none; }
+  .adet hr { border: 0; border-top: 1px solid var(--line); margin: 2px 0; width: 100%; }
+  .swatches { display: flex; gap: 6px; } .swatches i { width: 18px; height: 18px; border-radius: 50%; display: block; }
+  .swatches i.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #333; }
+
+  /* ---------- app windows ---------- */
+  .pwa { width: 760px; height: 430px; }
+  .pwa.w1 { left: 30px; top: 18px; } .pwa.w2 { left: 330px; top: 150px; z-index: 5; }
+  .pwa .win-body { display: flex; flex-direction: column; }
+  .pwa-url { font-size: 11.5px; color: var(--muted); font-weight: 400; }
+  .accband { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 14px; font-size: 12.5px; border-bottom: 1px solid var(--line); }
+  .accband.p { background: #f3f2fe; } .accband.l { background: #eaf8f3; }
+  .accband .host { color: var(--muted); }
+  .accband .sw { margin-left: auto; color: var(--muted); font-size: 12px; display: inline-flex; gap: 4px; align-items: center; }
+  /* variant B: title bar drawn by the app, native window buttons kept (titleBarOverlay / traffic lights) */
+  .tbB { height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 0 0 12px; font-size: 13px; border-bottom: 1px solid var(--line); }
+  .tbB.p { background: linear-gradient(90deg, #ecebfc, #f6f6fe 60%); } .tbB.l { background: linear-gradient(90deg, #dff5ee, #f3fbf8 60%); }
+  html[data-os="mac"] .tbB { padding-left: 80px; }
+  .tbB .ttl { font-weight: 600; } .tbB .tools { display: flex; gap: 2px; margin-left: 10px; color: #444; }
+  .tbB .tools span { width: 26px; height: 24px; display: grid; place-items: center; border-radius: 4px; }
+  .tbB .wc { margin-left: auto; display: flex; height: 100%; } .tbB .wc span { width: 46px; display: grid; place-items: center; font-size: 13px; }
+  .tbB .tl { position: absolute; left: 12px; display: flex; gap: 8px; } .tbB .tl i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .tbB .tl i:nth-child(1) { background: #ff5f57; } .tbB .tl i:nth-child(2) { background: #febc2e; } .tbB .tl i:nth-child(3) { background: #28c840; }
+  .tbB .menu { margin-left: auto; margin-right: 8px; color: var(--muted); font-size: 12px; display: inline-flex; gap: 6px; align-items: center; }
+  .window.bare > .titlebar { display: none; }
+  .cz { flex: 1; display: grid; grid-template-columns: 180px 1fr; min-height: 0; font-size: 13px; }
+  .cz-side { border-right: 1px solid var(--line); padding: 12px 10px; display: flex; flex-direction: column; gap: 2px; }
+  .cz-side .si { padding: 7px 12px; border-radius: 0 99px 99px 0; display: flex; align-items: center; gap: 9px; margin-left: -10px; }
+  .cz-side .si.on { background: var(--brand-soft); color: var(--brand-dark); font-weight: 600; }
+  .cz-main { padding: 12px 18px; display: flex; flex-direction: column; gap: 6px; }
+  .cz-main .bc { font-size: 16px; font-weight: 600; margin-bottom: 6px; }
+  .cz-main .fr { display: flex; gap: 10px; align-items: center; padding: 5px 0; border-bottom: 1px solid #f0f2f5; }
+  .tbadge { position: absolute; z-index: 60; display: flex; gap: 6px; }
+  html[data-os="win"] .tbadge { left: 300px; bottom: 54px; } html[data-os="mac"] .tbadge { left: 380px; bottom: 82px; } html[data-os="linux"] .tbadge { display: none; }
+  .tbadge .grp { background: rgba(32,32,32,.92); color: #fff; border-radius: 8px; padding: 8px; display: flex; gap: 8px; font-size: 12px; }
+  .tbadge .th { width: 150px; background: #3a3a3a; border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; }
+
+  /* ---------- launcher ---------- */
+  .lch { position: absolute; left: 50%; top: 40px; transform: translateX(-50%); width: 760px; z-index: 80; background: rgba(252,252,253,.98); border-radius: 14px; overflow: hidden;
+    box-shadow: 0 30px 90px rgba(0,0,0,.55), 0 0 0 1px rgba(0,0,0,.14); font-size: 13px; }
+  .lin { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid #e9ebef; font-size: 20px; }
+  .lin .scope { margin-left: auto; font-size: 12px; display: flex; gap: 6px; align-items: center; color: var(--muted); }
+  .lres { padding: 6px; max-height: 470px; overflow: hidden; }
+  .gh { font-size: 11px; font-weight: 700; color: #7b8494; text-transform: uppercase; letter-spacing: .05em; padding: 8px 10px 4px; }
+  .it { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 9px; min-height: 40px; }
+  .it.sel { background: #e3edfc; }
+  .it .txt { flex: 1; min-width: 0; } .it .nm { font-weight: 500; } .it .meta { font-size: 11.5px; color: var(--muted); }
+  .it mark { background: #fff1b8; border-radius: 2px; padding: 0 1px; }
+  .appi { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: #fff; flex: none; }
+
+  /* ---------- remove dialog ---------- */
+  .dlg { left: 50%; top: 110px; transform: translateX(-50%); width: 520px; z-index: 50; }
+  .dlg .win-body { padding: 22px 24px; display: flex; flex-direction: column; gap: 12px; font-size: 13.5px; }
+  .dlg ul { margin: 0; padding-left: 20px; } .dlg li { margin: 3px 0; }
+  .shade { position: absolute; inset: 0; background: rgba(0,0,0,.25); z-index: 45; }
+
+  /* ---------- file manager ---------- */
+  .fx { left: 60px; top: 30px; width: 860px; height: 500px; }
+  .fx .win-body { display: grid; grid-template-columns: 230px 1fr; font-size: 13px; }
+  .fside { background: #f5f6f8; border-right: 1px solid #e6e8ec; padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; }
+  .fside div { padding: 6px 9px; border-radius: 6px; display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+  .fside .on { background: #dbe8fb; font-weight: 600; } .fside .h { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; margin-top: 8px; }
+  .fmain { padding: 8px 14px; } .fmain .addr { padding: 6px 4px 10px; color: var(--muted); border-bottom: 1px solid #eef0f3; margin-bottom: 6px; }
+  .fmain .fr { display: flex; gap: 10px; align-items: center; padding: 6px 4px; }
+  .cloudi { width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; color: #fff; }
+</style>
+</head>
+<body>
+<div class="page">
+  <main class="stage">
+    <div class="stage-title">
+      <h1>11 · Plusieurs comptes Twake sur un même poste</h1>
+      <p>Deux comptes : <span class="lbl p"><span class="acc xs p">P</span>Perso</span> ben.twake.app et <span class="lbl l"><span class="acc xs l">L</span>Linagora</span> bandre.linagora.twake.app. Avec un seul compte, rien ne change à l'écran.</p>
+    </div>
+    <div class="sim" data-sim="scene">
+      <span>Écran :</span>
+      <button data-v="tray" class="on">Barre système</button>
+      <button data-v="add">Ajouter un compte</button>
+      <button data-v="prefs">Préférences › Comptes</button>
+      <button data-v="apps">Fenêtres d'applications</button>
+      <button data-v="launch">Lanceur</button>
+      <button data-v="remove">Retirer un compte</button>
+      <button data-v="files">Gestionnaire de fichiers</button>
+    </div>
+    <div class="sim" data-sim="filt" style="display:none">
+      <span>Panneau :</span>
+      <button data-v="all" class="on">Tous les comptes</button>
+      <button data-v="one">Filtré sur « Linagora »</button>
+    </div>
+    <div class="sim" data-sim="tb" style="display:none">
+      <span>Barre de fenêtre (Q9) :</span>
+      <button data-v="A" class="on">A · barre du système + bande du compte</button>
+      <button data-v="B">B · barre dessinée par l'application</button>
+    </div>
+    <div class="sim" data-sim="wstep" style="display:none">
+      <span>Assistant :</span>
+      <button data-v="addr" class="on">Adresse (déjà connecté)</button>
+      <button data-v="folder">Libellé et dossier</button>
+    </div>
+
+    <div class="desktop tall" data-apps="explorer,twake,drive" data-active="drive" data-tray="conflict" data-tray-hl>
+      <div class="desk-area">
+
+        <!-- ================= TRAY ================= -->
+        <div class="panel not-linux" data-scene="tray">
+          <div class="p-head">
+            <span class="logo" style="width:34px;height:34px"><span style="display:grid;place-items:center;width:100%;height:100%" id="pico"></span></span>
+            <div class="grow"><div class="stt" data-filt="all">1 conflit à résoudre</div><div class="sub" data-filt="all">Perso à jour · Linagora : 1 conflit</div>
+              <div class="stt" data-filt="one">Linagora — 1 conflit</div><div class="sub" data-filt="one">bandre.linagora.twake.app · le reste est à jour</div></div>
+          </div>
+          <div class="chips">
+            <span class="chip all" data-filt="all" style="border-color:var(--brand);background:var(--brand-soft);color:var(--brand-dark);font-weight:600">Tous</span>
+            <span class="chip all" data-filt="one">Tous</span>
+            <span class="chip"><span class="acc p">P</span>Perso<span class="dot ok"></span></span>
+            <span class="chip" data-filt="all"><span class="acc l">L</span>Linagora<span class="dot conf"></span></span>
+            <span class="chip on" data-filt="one"><span class="acc l">L</span>Linagora<span class="dot conf"></span></span>
+            <span class="chip add"><svg class="ico"><use href="#i-plus"/></svg>Ajouter</span>
+          </div>
+          <div class="p-banner"><svg class="ico st-conflict"><use href="#i-conflict"/></svg><div class="grow"><b>Budget 2027.xlsx</b> <span class="lbl l"><span class="acc xs l">L</span>Linagora</span> modifié ici et sur le serveur.</div><a class="btn sm primary">Résoudre</a></div>
+          <div class="p-list">
+            <div class="act"><span class="fi xlsx">X</span><div class="txt"><div class="nm">Budget 2027.xlsx</div><div class="meta"><span class="lbl l" data-filt="all"><span class="acc xs l">L</span>Linagora</span>Conflit · il y a 2 min</div></div><svg class="ico st-conflict"><use href="#i-conflict"/></svg></div>
+            <div class="act" data-filt="all"><span class="fi docx">W</span><div class="txt"><div class="nm">Lettre propriétaire.docx</div><div class="meta"><span class="lbl p"><span class="acc xs p">P</span>Perso</span>Envoyé · il y a 4 min</div></div><svg class="ico st-offline"><use href="#i-check"/></svg></div>
+            <div class="act"><span class="fi pptx">P</span><div class="txt"><div class="nm">Comité produit.pptx</div><div class="meta"><span class="lbl l" data-filt="all"><span class="acc xs l">L</span>Linagora</span>Modifié par Alice · téléchargé · 10:40</div></div><svg class="ico st-online"><use href="#i-download"/></svg></div>
+            <div class="act" data-filt="all"><span class="fi img">IMG</span><div class="txt"><div class="nm">Vacances-042.jpg</div><div class="meta"><span class="lbl p"><span class="acc xs p">P</span>Perso</span>Ajouté · hier</div></div><svg class="ico st-offline"><use href="#i-check"/></svg></div>
+            <div class="act" data-filt="one"><span class="fi pdf">PDF</span><div class="txt"><div class="nm">Contrat cadre.pdf</div><div class="meta">Ajouté par vous · hier</div></div><svg class="ico st-offline"><use href="#i-check"/></svg></div>
+          </div>
+          <div class="p-foot">
+            <span><svg class="ico"><use href="#i-home"/></svg><span data-filt="all">Accueil (Perso)</span><span data-filt="one">Accueil</span></span>
+            <span><svg class="ico"><use href="#i-open"/></svg><span data-filt="all">Dossiers…</span><span data-filt="one">Ouvrir le dossier</span></span>
+            <span><svg class="ico"><use href="#i-search"/></svg>Rechercher…</span>
+            <span><svg class="ico"><use href="#i-gear"/></svg>Préférences</span>
+          </div>
+        </div>
+
+        <div class="gmenu only-linux" data-scene="tray">
+          <div class="gi dim">1 conflit à résoudre (Linagora)</div>
+          <div class="sep"></div>
+          <div class="gi hd">Perso — ✓ à jour</div>
+          <div class="gi">&nbsp;&nbsp;&nbsp;&nbsp;Ouvrir Twake</div>
+          <div class="gi">&nbsp;&nbsp;&nbsp;&nbsp;Ouvrir le dossier « Twake Drive »</div>
+          <div class="gi">&nbsp;&nbsp;&nbsp;&nbsp;Mettre en pause</div>
+          <div class="sep"></div>
+          <div class="gi hd">Linagora — 1 conflit</div>
+          <div class="gi">&nbsp;&nbsp;&nbsp;&nbsp;Ouvrir Twake</div>
+          <div class="gi">&nbsp;&nbsp;&nbsp;&nbsp;Ouvrir le dossier « Twake Drive - Linagora »</div>
+          <div class="gi">&nbsp;&nbsp;&nbsp;&nbsp;Résoudre 1 conflit…</div>
+          <div class="gi">&nbsp;&nbsp;&nbsp;&nbsp;Mettre en pause</div>
+          <div class="sep"></div>
+          <div class="gi">Rechercher…</div>
+          <div class="gi">Synchronisation et activité</div>
+          <div class="gi hl">Activité récente<span class="k">›</span></div>
+          <div class="gi">Préférences</div>
+          <div class="gi">Ajouter un compte Twake…</div>
+          <div class="sep"></div>
+          <div class="gi">Quitter (la synchronisation continue)</div>
+        </div>
+        <div class="gmenu gsub only-linux" data-scene="tray">
+          <div class="gi">Budget 2027.xlsx<span class="k small">Linagora · conflit</span></div>
+          <div class="gi">Lettre propriétaire.docx<span class="k small">Perso · envoyé</span></div>
+          <div class="gi">Comité produit.pptx<span class="k small">Linagora · téléchargé</span></div>
+          <div class="gi">Vacances-042.jpg<span class="k small">Perso · ajouté</span></div>
+          <div class="sep"></div><div class="gi">Afficher toute l'activité…</div>
+        </div>
+        <div class="notif" data-scene="tray"><span class="acc lg l">L</span><div><b>Linagora — conflit sur « Budget 2027.xlsx »</b><div class="muted small" style="margin-top:3px">Alice l'a modifié en même temps que vous. Vos deux versions sont conservées.</div></div></div>
+
+        <!-- ================= ADD AN ACCOUNT ================= -->
+        <div class="window wiz" data-scene="add" data-title="Ajouter un compte Twake — Twake Desktop NG" data-icon="logo">
+          <div class="win-body">
+            <div class="wsteps">
+              <div class="skip"><svg class="ico"><use href="#i-check"/></svg>Bienvenue</div>
+              <div class="skip"><svg class="ico"><use href="#i-check"/></svg>Vérifications</div>
+              <div class="on" data-wstep="addr"><svg class="ico"><use href="#i-globe"/></svg>Adresse de l'espace</div>
+              <div class="done" data-wstep="folder"><svg class="ico"><use href="#i-check"/></svg>Adresse de l'espace</div>
+              <div data-wstep="addr"><svg class="ico"><use href="#i-lock"/></svg>Autorisation</div>
+              <div class="done" data-wstep="folder"><svg class="ico"><use href="#i-check"/></svg>Autorisation</div>
+              <div data-wstep="addr"><svg class="ico"><use href="#i-folder"/></svg>Libellé et dossier</div>
+              <div class="on" data-wstep="folder"><svg class="ico"><use href="#i-folder"/></svg>Libellé et dossier</div>
+              <div><svg class="ico"><use href="#i-offline"/></svg>Hors ligne</div>
+              <div class="small muted" style="margin-top:auto">« Bienvenue » et « Vérifications » sont sautées : déjà faites pour le premier compte.</div>
+            </div>
+            <div class="wmain" data-wstep="addr">
+              <h2>Ajouter un compte Twake</h2>
+              <div class="muted">Ce compte aura son propre dossier, sa synchronisation et ses applications, à côté de ceux déjà connectés.</div>
+              <div class="already"><span class="acc lg p">P</span><div class="grow"><b>Perso</b><div class="small muted">ben.twake.app · déjà connecté</div></div></div>
+              <div class="fld"><b>Adresse de votre espace Twake</b><div class="input"><svg class="ico"><use href="#i-globe"/></svg>ben.twake.app</div></div>
+              <div class="err-box"><svg class="ico st-conflict"><use href="#i-info"/></svg><div>Ce compte est déjà connecté sur cet ordinateur (« Perso »). Indiquez l'adresse d'un autre espace.</div></div>
+              <div class="small muted">La page de connexion de l'espace s'ouvrira vide : la session de « Perso » n'y est pas, vous vous connectez bien au nouveau compte. Un code à 6 chiffres sera envoyé par e-mail (connexion automatique des applications).</div>
+              <div class="wfoot"><button class="btn">Annuler</button><button class="btn primary" disabled style="opacity:.5">Continuer</button></div>
+            </div>
+            <div class="wmain" data-wstep="folder">
+              <h2>Comment appeler ce compte ?</h2>
+              <div class="muted">Connecté à <b>bandre.linagora.twake.app</b>. Le libellé distingue vos comptes dans le menu, les fenêtres et la recherche.</div>
+              <div class="fld"><b>Libellé</b><div class="input"><span class="acc l">L</span>Linagora<span class="caret" style="width:1px;height:18px;background:var(--brand)"></span></div><span class="small muted">Proposé à partir de l'adresse de l'espace ; modifiable ensuite dans Préférences › Comptes.</span></div>
+              <div class="fld"><b>Couleur</b><div class="swatches"><i style="background:#00a884" class="on"></i><i style="background:#e17055"></i><i style="background:#0984e3"></i><i style="background:#fdcb6e"></i><i style="background:#e84393"></i></div></div>
+              <div class="fld"><b>Dossier Twake Drive de ce compte</b><div class="input"><svg class="ico"><use href="#i-folder"/></svg><span class="grow">/home/ben/Twake Drive - Linagora</span><button class="btn sm">Changer…</button></div>
+                <span class="small muted">« Twake Drive » reste le dossier de « Perso ». Deux comptes ne peuvent pas partager un dossier ni en avoir un dans l'autre.</span></div>
+              <div class="wfoot"><button class="btn">Retour</button><button class="btn primary">Continuer</button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================= PREFERENCES › COMPTES ================= -->
+        <div class="window prefs" data-scene="prefs" data-title="Préférences — Twake Desktop NG" data-icon="logo">
+          <div class="win-body">
+            <div class="pnav">
+              <div class="on"><svg class="ico"><use href="#i-users"/></svg>Comptes</div>
+              <div><svg class="ico"><use href="#i-offline"/></svg>Hors ligne</div>
+              <div><svg class="ico"><use href="#i-disk"/></svg>Cache</div>
+              <div><svg class="ico"><use href="#i-wifi"/></svg>Réseau</div>
+              <div><svg class="ico"><use href="#i-search"/></svg>Lanceur</div>
+              <div><svg class="ico"><use href="#i-gear"/></svg>Avancé</div>
+              <div class="small muted" style="margin-top:auto">« Hors ligne » et « Cache » portent sur le compte choisi dans « Comptes » (sélecteur en haut de ces onglets).</div>
+            </div>
+            <div class="pmain">
+              <div class="alist">
+                <div class="arow"><span class="acc lg p">P</span><div style="min-width:0"><b>Perso</b><div class="sm2">ben.twake.app</div><div class="sm2"><span class="dot ok"></span> à jour · ~/Twake Drive</div></div><span class="ord">principal</span></div>
+                <div class="arow on"><span class="acc lg l">L</span><div style="min-width:0"><b>Linagora</b><div class="sm2">bandre.linagora.twake.app</div><div class="sm2"><span class="dot conf"></span> 1 conflit · ~/Twake Drive - Linagora</div></div></div>
+                <button class="btn sm" style="margin-top:8px"><svg class="ico"><use href="#i-plus"/></svg>Ajouter un compte…</button>
+                <div class="small muted" style="margin-top:auto;padding:4px">Glisser pour changer l'ordre ; le premier est le compte principal (Accueil au démarrage).</div>
+              </div>
+              <div class="adet">
+                <div class="srow"><span class="acc lg l">L</span><div><b style="font-size:15px">Linagora</b><div class="muted small">bandre.linagora.twake.app · cet appareil : « ben-laptop (Twake Desktop NG) »</div></div></div>
+                <hr>
+                <div class="srow"><span class="k">Libellé</span><div class="input" style="width:220px">Linagora</div></div>
+                <div class="srow"><span class="k">Couleur</span><div class="swatches"><i style="background:#00a884" class="on"></i><i style="background:#e17055"></i><i style="background:#0984e3"></i><i style="background:#fdcb6e"></i><i style="background:#e84393"></i></div></div>
+                <div class="srow"><span class="k">Dossier</span><span class="grow">~/Twake Drive - Linagora</span><button class="btn sm">Déplacer…</button></div>
+                <div class="srow"><span class="k">Hors ligne</span><span class="grow">À la demande · 2 dossiers toujours conservés</span><button class="btn sm">Modifier…</button></div>
+                <div class="srow"><span class="k">Espace utilisé</span><span class="grow">12,4 Go sur 1 To · 1,8 Go sur cet appareil</span></div>
+                <div class="srow"><span class="k">Connexion des applications</span><span class="grow"><span class="dot ok"></span> automatique (ADR 025)</span></div>
+                <hr>
+                <div class="srow"><span class="k">Service</span><span class="grow muted small">actif (twake-sync@…linagora.twake.app)</span><button class="btn sm">Relancer</button></div>
+                <div style="margin-top:auto;display:flex;gap:8px"><button class="btn sm danger"><svg class="ico"><use href="#i-x"/></svg>Retirer ce compte…</button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================= APP WINDOWS ================= -->
+        <!-- variant A: system title bar ("Twake Drive — Perso") + account band (our own view, like the offline band) -->
+        <div class="window pwa w1" data-scene="apps" data-tb="A" data-title='Twake Drive — Perso <span class="pwa-url">· ben.twake.app</span>' data-icon='<span class="acc xs p">P</span>'>
+          <div class="win-body">
+            <div class="accband p"><span class="acc xs p">P</span><b>Perso</b><span class="host">ben.twake.app</span><span class="sw">Autre compte : <span class="lbl l"><span class="acc xs l">L</span>Linagora</span></span></div>
+            <div class="cz"><aside class="cz-side"><div class="si on"><svg class="ico"><use href="#i-open"/></svg>Mes fichiers</div><div class="si"><svg class="ico"><use href="#i-history"/></svg>Récents</div><div class="si"><svg class="ico"><use href="#i-share"/></svg>Partages</div></aside>
+              <div class="cz-main"><div class="bc">Mes fichiers</div><div class="fr"><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Administratif</div><div class="fr"><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Photos</div><div class="fr"><span class="fi docx">W</span>Lettre propriétaire.docx</div></div></div>
+          </div>
+        </div>
+        <div class="window pwa w2" data-scene="apps" data-tb="A" data-title='Twake Drive — Linagora <span class="pwa-url">· bandre.linagora.twake.app</span>' data-icon='<span class="acc xs l">L</span>'>
+          <div class="win-body">
+            <div class="accband l"><span class="acc xs l">L</span><b>Linagora</b><span class="host">bandre.linagora.twake.app</span><span class="sw">Autre compte : <span class="lbl p"><span class="acc xs p">P</span>Perso</span></span></div>
+            <div class="cz"><aside class="cz-side"><div class="si on"><svg class="ico"><use href="#i-open"/></svg>Mes fichiers</div><div class="si"><svg class="ico"><use href="#i-history"/></svg>Récents</div><div class="si"><svg class="ico"><use href="#i-share"/></svg>Partages</div></aside>
+              <div class="cz-main"><div class="bc">Mes fichiers › Produit</div><div class="fr"><span class="fi xlsx">X</span>Budget 2027.xlsx</div><div class="fr"><span class="fi pptx">P</span>Comité produit.pptx</div><div class="fr"><span class="fi pdf">PDF</span>Contrat cadre.pdf</div></div></div>
+          </div>
+        </div>
+        <!-- variant B: frameless title bar drawn by the app; window buttons stay native (Windows titleBarOverlay, macOS traffic lights) -->
+        <div class="window pwa w1 bare" data-scene="apps" data-tb="B" data-title="">
+          <div class="win-body">
+            <div class="tbB p"><span class="tl only-mac"><i></i><i></i><i></i></span><span class="acc p">P</span><span class="ttl">Twake Drive</span><span class="lbl p">Perso · ben.twake.app</span><span class="tools"><span><svg class="ico"><use href="#i-back"/></svg></span><span><svg class="ico"><use href="#i-refresh"/></svg></span></span><span class="menu">Changer de compte ▾</span><span class="wc only-win" style="margin-left:0"><span>&#x2014;</span><span>&#x25A2;</span><span>&#x2715;</span></span><span class="gx only-linux" style="margin:0 10px 0 auto">&#x2715;</span></div>
+            <div class="cz"><aside class="cz-side"><div class="si on"><svg class="ico"><use href="#i-open"/></svg>Mes fichiers</div><div class="si"><svg class="ico"><use href="#i-history"/></svg>Récents</div><div class="si"><svg class="ico"><use href="#i-share"/></svg>Partages</div></aside>
+              <div class="cz-main"><div class="bc">Mes fichiers</div><div class="fr"><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Administratif</div><div class="fr"><span class="fi folder"><svg><use href="#i-folder"/></svg></span>Photos</div><div class="fr"><span class="fi docx">W</span>Lettre propriétaire.docx</div></div></div>
+          </div>
+        </div>
+        <div class="window pwa w2 bare" data-scene="apps" data-tb="B" data-title="">
+          <div class="win-body">
+            <div class="tbB l"><span class="tl only-mac"><i></i><i></i><i></i></span><span class="acc l">L</span><span class="ttl">Twake Drive</span><span class="lbl l">Linagora · bandre.linagora.twake.app</span><span class="tools"><span><svg class="ico"><use href="#i-back"/></svg></span><span><svg class="ico"><use href="#i-refresh"/></svg></span></span><span class="menu">Changer de compte ▾</span><span class="wc only-win" style="margin-left:0"><span>&#x2014;</span><span>&#x25A2;</span><span>&#x2715;</span></span><span class="gx only-linux" style="margin:0 10px 0 auto">&#x2715;</span></div>
+            <div class="cz"><aside class="cz-side"><div class="si on"><svg class="ico"><use href="#i-open"/></svg>Mes fichiers</div><div class="si"><svg class="ico"><use href="#i-history"/></svg>Récents</div><div class="si"><svg class="ico"><use href="#i-share"/></svg>Partages</div></aside>
+              <div class="cz-main"><div class="bc">Mes fichiers › Produit</div><div class="fr"><span class="fi xlsx">X</span>Budget 2027.xlsx</div><div class="fr"><span class="fi pptx">P</span>Comité produit.pptx</div><div class="fr"><span class="fi pdf">PDF</span>Contrat cadre.pdf</div></div></div>
+          </div>
+        </div>
+        <div class="tbadge" data-scene="apps"><div class="grp"><div class="th"><span><span class="acc xs p">P</span> Twake Drive — Perso</span><span style="height:46px;background:#555;border-radius:4px"></span></div><div class="th"><span><span class="acc xs l">L</span> Twake Drive — Linagora</span><span style="height:46px;background:#555;border-radius:4px"></span></div></div></div>
+
+        <!-- ================= LAUNCHER ================= -->
+        <div class="lch" data-scene="launch">
+          <div class="lin"><svg class="ico lg"><use href="#i-search"/></svg><span>budget</span><span class="caret" style="width:2px;height:24px;background:var(--brand)"></span>
+            <span class="scope">Chercher dans <span class="chip all on" style="padding:2px 8px">Tous les comptes</span></span></div>
+          <div class="lres">
+            <div class="gh">Fichiers</div>
+            <div class="it sel"><span class="fi xlsx">X</span><div class="txt"><div class="nm"><mark>Budget</mark> 2027.xlsx</div><div class="meta">Produit · modifié il y a 2 min · conflit</div></div><span class="lbl l"><span class="acc xs l">L</span>Linagora</span></div>
+            <div class="it"><span class="fi xlsx">X</span><div class="txt"><div class="nm"><mark>Budget</mark> vacances 2027.xlsx</div><div class="meta">Administratif · conservé sur cet appareil</div></div><span class="lbl p"><span class="acc xs p">P</span>Perso</span></div>
+            <div class="it"><span class="fi folder"><svg><use href="#i-folder"/></svg></span><div class="txt"><div class="nm"><mark>Budget</mark>s</div><div class="meta">Finance › Contrôle de gestion</div></div><span class="lbl l"><span class="acc xs l">L</span>Linagora</span></div>
+            <div class="gh">Dans le contenu</div>
+            <div class="it"><span class="fi pptx">P</span><div class="txt"><div class="nm">Comité produit.pptx</div><div class="meta">« … arbitrage du <mark>budget</mark> marketing pour le T2 … »</div></div><span class="lbl l"><span class="acc xs l">L</span>Linagora</span></div>
+            <div class="it"><span class="fi pdf">PDF</span><div class="txt"><div class="nm">Devis cuisine.pdf</div><div class="meta">« … dans la limite du <mark>budget</mark> annoncé … » · trouvé sur le serveur</div></div><span class="lbl p"><span class="acc xs p">P</span>Perso</span></div>
+            <div class="gh">Applications et commandes</div>
+            <div class="it"><span class="appi" style="background:linear-gradient(135deg,#4fb3ff,#297ef2)"><svg class="ico"><use href="#i-folder"/></svg></span><div class="txt"><div class="nm">Twake Drive</div><div class="meta">ouvrir dans sa fenêtre</div></div><span class="lbl p"><span class="acc xs p">P</span>Perso</span><span class="lbl l"><span class="acc xs l">L</span>Linagora</span></div>
+            <div class="it"><span class="appi" style="background:#5a6272"><svg class="ico"><use href="#i-plus"/></svg></span><div class="txt"><div class="nm">Nouveau classeur « budget »…</div><div class="meta">dans le dossier de : Perso · Linagora (Tab pour choisir)</div></div></div>
+          </div>
+        </div>
+
+        <!-- ================= REMOVE AN ACCOUNT ================= -->
+        <div class="window prefs" data-scene="remove" data-title="Préférences — Twake Desktop NG" data-icon="logo" style="filter:saturate(.6)">
+          <div class="win-body"><div class="pnav"><div class="on"><svg class="ico"><use href="#i-users"/></svg>Comptes</div></div><div></div></div>
+        </div>
+        <div class="shade" data-scene="remove"></div>
+        <div class="window dlg" data-scene="remove" data-title="Retirer « Linagora » ?" data-icon="logo">
+          <div class="win-body">
+            <div style="display:flex;gap:12px;align-items:center"><span class="acc lg l">L</span><div><b>Linagora</b><div class="small muted">bandre.linagora.twake.app</div></div></div>
+            <div class="p-banner" style="margin:0;background:var(--warn-soft)"><svg class="ico st-pending"><use href="#i-pending"/></svg><div><b>3 fichiers ne sont pas encore envoyés</b> (Comité produit.pptx et 2 autres). Si vous retirez le compte maintenant, ces modifications seront perdues.</div></div>
+            <div>Retirer ce compte de cet ordinateur :</div>
+            <ul>
+              <li>arrête sa synchronisation et déconnecte cet appareil de l'espace ;</li>
+              <li>retire le dossier « Twake Drive - Linagora » et les copies gardées sur cet ordinateur ;</li>
+              <li>ferme ses fenêtres d'applications et leur session.</li>
+            </ul>
+            <div class="small muted">Vos fichiers restent dans votre espace Twake. « Perso » n'est pas touché.</div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px"><button class="btn danger">Retirer quand même</button><button class="btn primary">Attendre l'envoi</button></div>
+          </div>
+        </div>
+
+        <!-- ================= FILE MANAGER ================= -->
+        <div class="window fx" data-scene="files" data-title="Twake Drive - Linagora" data-icon='<svg class="ico"><use href="#i-explorer"/></svg>'>
+          <div class="win-body">
+            <div class="fside">
+              <div class="h">Accès rapide</div>
+              <div><svg class="ico"><use href="#i-home"/></svg>Dossier personnel</div>
+              <div><svg class="ico"><use href="#i-download"/></svg>Téléchargements</div>
+              <div class="h">Twake</div>
+              <div><span class="cloudi" style="background:#6c5ce7"><svg class="ico" style="width:12px;height:12px"><use href="#i-cloud"/></svg></span>Twake Drive</div>
+              <div class="on"><span class="cloudi" style="background:#00a884"><svg class="ico" style="width:12px;height:12px"><use href="#i-cloud"/></svg></span>Twake Drive - Linagora</div>
+            </div>
+            <div class="fmain">
+              <div class="addr">/home/ben/Twake Drive - Linagora</div>
+              <div class="fr"><span class="fi folder"><svg><use href="#i-folder"/></svg></span><span class="grow">Drives partagés</span><svg class="ico st-online"><use href="#i-cloud"/></svg></div>
+              <div class="fr"><span class="fi folder"><svg><use href="#i-folder"/></svg></span><span class="grow">Finance</span><svg class="ico st-online"><use href="#i-cloud"/></svg></div>
+              <div class="fr"><span class="fi folder"><svg><use href="#i-folder"/></svg></span><span class="grow">Produit</span><svg class="ico st-offline"><use href="#i-offline"/></svg></div>
+              <div class="fr"><span class="fi xlsx">X</span><span class="grow">Budget 2027.xlsx</span><svg class="ico st-conflict"><use href="#i-conflict"/></svg></div>
+              <div class="fr"><span class="fi xlsx">X</span><span class="grow">Budget 2027 (conflit de ben-laptop).xlsx</span><svg class="ico st-pending"><use href="#i-pending"/></svg></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </main>
+
+  <aside class="notes">
+    <h2>Notes de conception</h2>
+    <div data-scene="tray">
+      <h3>Barre système (Q6)</h3>
+      <ul>
+        <li>Une seule icône : l'état le plus important de tous les comptes (ici le conflit de « Linagora »).</li>
+        <li>Chaque compte a un <b>libellé</b> et une <b>couleur</b> (pastille à l'initiale), les mêmes dans le menu, le panneau, les fenêtres, le lanceur et le gestionnaire de fichiers.</li>
+        <li><span class="tag">Linux</span> menu natif : un bloc par compte, puis les entrées communes et « Ajouter un compte Twake… ». Pas de pastille de couleur dans un menu AppIndicator (texte seul) : le libellé suffit.</li>
+        <li><span class="tag">Windows</span><span class="tag">macOS</span> panneau : rangée de comptes, « Tous » par défaut. Activité fusionnée, libellé sur chaque ligne ; filtré sur un compte, les raccourcis du bas visent ce compte. « Tous » : « Accueil » ouvre celui du compte principal, « Dossiers… » propose les deux.</li>
+        <li>Notifications : la couleur et le libellé du compte dans le titre.</li>
+      </ul>
+    </div>
+    <div data-scene="add">
+      <h3>Ajouter un compte (Q5)</h3>
+      <ul>
+        <li>Depuis le menu, le panneau (« + Ajouter ») ou Préférences › Comptes. Bienvenue et vérifications sautées.</li>
+        <li>Un espace déjà connecté est refusé dès l'adresse.</li>
+        <li>La page de connexion s'ouvre dans la partition vide du nouveau compte (pas de session de « Perso »).</li>
+        <li>Nouvelle étape « Libellé et dossier » : libellé proposé, couleur choisie automatiquement parmi celles non prises, dossier <code>~/Twake Drive - &lt;libellé&gt;</code>.</li>
+        <li>Avec un seul compte (premier assistant), l'étape « Dossier » actuelle ne change pas : pas de libellé demandé.</li>
+      </ul>
+      <div class="q">Ajout par rapport à la spécification : une <b>couleur</b> par compte, choisie automatiquement et modifiable. À valider.</div>
+    </div>
+    <div data-scene="prefs">
+      <h3>Préférences › Comptes (Q8)</h3>
+      <ul>
+        <li>Liste des comptes à gauche (ordre = glisser ; le premier est principal), détail du compte choisi à droite.</li>
+        <li>Par compte : libellé, couleur, dossier, hors ligne, espace, connexion des applications, service, « Retirer ce compte… ».</li>
+        <li>Les onglets communs (réseau, lanceur, avancé) ne changent pas ; « Hors ligne » et « Cache » gagnent un sélecteur de compte quand il y en a plusieurs.</li>
+      </ul>
+    </div>
+    <div data-scene="apps">
+      <h3>Fenêtres d'applications (Q9)</h3>
+      <ul>
+        <li>Une fenêtre par application et par compte, chacune dans la partition de son compte.</li>
+        <li><b>A</b> : barre du système, titre « Twake Drive — Perso · ben.twake.app » ; sous elle, une bande de 30 px à la couleur du compte, dessinée par nous (vue séparée, comme le bandeau « Hors ligne » actuel, jamais injectée dans la page). Rien à redessiner : redimensionnement, ombre, aimantation et accessibilité restent ceux du système, sur les trois systèmes.</li>
+        <li><b>B</b> : barre de titre dessinée par l'application. <span class="tag">Windows</span> <code>titleBarStyle: 'hidden'</code> + <code>titleBarOverlay</code> : les boutons réduire / agrandir / fermer et les dispositions d'ancrage de Windows 11 restent natifs. <span class="tag">macOS</span> idem avec les trois pastilles. <span class="tag">Linux</span> pas d'équivalent fiable : fenêtre sans cadre, donc bordures, ombre, poignées et double-clic à refaire, mal intégrés à GNOME sous Wayland.</li>
+        <li><span class="tag">Windows</span> barre des tâches : fenêtres groupées par compte (identifiant d'application par compte), aperçus titrés.</li>
+      </ul>
+      <div class="q"><b>Avis</b> : B est plus beau et plus compact sous Windows et macOS, mais une barre dessinée sous Linux est fragile. Je propose <b>B sous Windows et macOS, A sous Linux</b>, et A partout dans un premier temps (immédiat, sans risque), B ensuite avec le chantier Windows. Basculer Windows / macOS / Linux en haut à droite pour voir chaque cas.</div>
+    </div>
+    <div data-scene="launch">
+      <h3>Lanceur (Q7)</h3>
+      <ul>
+        <li>Tous les services interrogés en même temps (noms, contenu indexé) et la recherche du serveur de chaque compte en ligne ; résultats fusionnés, libellé du compte à droite.</li>
+        <li>« Chercher dans » : <i>Tous les comptes</i> par défaut ; Tab sur la puce pour limiter à un compte.</li>
+        <li>Une application présente dans deux comptes : une ligne, deux puces (Entrée = compte principal, clic sur une puce = ce compte).</li>
+      </ul>
+    </div>
+    <div data-scene="remove">
+      <h3>Retirer un compte (Q5)</h3>
+      <ul>
+        <li>Avec des envois en attente, « Attendre l'envoi » par défaut : la fenêtre se ferme et le retrait se fait tout seul une fois les envois terminés (notification).</li>
+        <li>Sans envoi en attente : bouton unique « Retirer ».</li>
+        <li>Même confirmation pour « Déconnecter cet appareil » quand il n'y a qu'un compte.</li>
+      </ul>
+    </div>
+    <div data-scene="files">
+      <h3>Gestionnaire de fichiers</h3>
+      <ul>
+        <li>Un dossier par compte. <span class="tag">Linux</span> deux signets dans Fichiers (Nautilus) ; les emblèmes de l'extension viennent du service de chaque dossier. Nautilus n'affiche pas d'icône colorée pour un signet : la couleur n'y est qu'indicative (icône de dossier ordinaire en vrai).</li>
+        <li><span class="tag">Windows</span> deux entrées « Twake Drive » et « Twake Drive - Linagora » dans le volet de navigation (une racine Cloud Files par compte, chantier <code>windows</code>).</li>
+        <li>Les copies de conflit et les états restent ceux d'aujourd'hui.</li>
+      </ul>
+    </div>
+  </aside>
+</div>
+<script src="assets/common.js"></script>
+<script>
+  document.getElementById('pico').innerHTML = MK.trayIcon('conflict');
+  const sims = { filt: 'tray', tb: 'apps', wstep: 'add' };
+  const go = {}, cur = { filt: 'all', tb: 'A', wstep: 'addr' };
+  for (const k of Object.keys(sims)) go[k] = MK.sim(k, v => { cur[k] = v; });
+  MK.sim('scene', v => {
+    // the scene switch shows every element of the scene: re-apply the sub-switches of that scene
+    for (const [s, scene] of Object.entries(sims)) {
+      document.querySelector(`.sim[data-sim="${s}"]`).style.display = v === scene ? '' : 'none';
+      if (v === scene) go[s](cur[s]);
+    }
+    MK.setTray(v === 'tray' ? 'conflict' : 'ok');
+  });
+  // ?scene=apps&tb=B (screenshots)
+  const q = new URLSearchParams(location.search);
+  for (const k of ['scene', 'filt', 'tb', 'wstep']) if (q.get(k)) document.querySelector(`.sim[data-sim="${k}"] button[data-v="${q.get(k)}"]`)?.click();
+</script>
+</body>
+</html>

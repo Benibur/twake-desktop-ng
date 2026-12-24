@@ -2,6 +2,8 @@
 // -> offline choices -> done. Texts from maquette/connexion.html.
 // `?mode=reauth` (window argument): new authorization of the connected device with the full scope, for the automatic
 // sign-in of the Twake applications (ADR 025); the sync goes on meanwhile.
+// `?mode=add` (« Ajouter un compte Twake… », ADR 034 Q5): another account, without the system checks; its step
+// « Libellé et dossier » names the account and proposes its own folder.
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Icon, Lock, Check, WarningCircle, CheckCircle, Warning } from '@linagora/twake-icons';
 import Button from 'cozy-ui/transpiled/react/Buttons';
@@ -9,7 +11,7 @@ import TextField from 'cozy-ui/transpiled/react/TextField';
 import Switch from 'cozy-ui/transpiled/react/Switch';
 import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import Spinner from 'cozy-ui/transpiled/react/Spinner';
-import type { Account, SystemChecks, UiState, WizardStage } from '../../shared/ipc';
+import type { Account, SystemChecks, UiState, WizardAccount, WizardStage } from '../../shared/ipc';
 import type { TreeNode } from '../../service/contract';
 import { formatBytes } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
@@ -18,11 +20,14 @@ import { LABELS } from '../../shared/trayMenu';
 import { twake } from '../hooks';
 
 const STEPS = ['Votre compte', 'Autorisation', 'Emplacement', 'Hors ligne', 'C\'est prêt'];
-const TEST_ACCOUNTS = ['alice', 'bob', 'claire', 'ui'].map(n => `${n}.cozy.tdesk.dev.sonadresse.com`);
+const ADD_STEPS = ['Adresse', 'Autorisation', 'Libellé et dossier', 'Hors ligne', 'C\'est prêt'];
+const TEST_ACCOUNTS = ['alice', 'bob', 'claire', 'ui', 'perso', 'pro'].map(n => `${n}.cozy.tdesk.dev.sonadresse.com`);
+/** The folder proposed for a label (accounts.ts `defaultMountPoint`, not the first account). */
+const folderFor = (base: string, label: string) => `${base}/Twake Drive - ${label.replace(/[/\\:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim() || 'Twake'}`;
 
 export function Wizard({ state }: { state: UiState }) {
   if (state.args.mode === 'reauth' && state.config.account) return <Reauthorize state={state} />;
-  return <FirstRun state={state} />;
+  return <FirstRun key={state.args.mode ?? 'first'} state={state} add={state.args.mode === 'add'} />;
 }
 
 /** Re-authorization from Preferences › Compte (or the offer at the first application window): only the authorization
@@ -54,13 +59,17 @@ function Reauthorize({ state }: { state: UiState }) {
   );
 }
 
-function FirstRun({ state }: { state: UiState }) {
-  const [step, setStep] = useState(state.config.account ? 3 : 1);
-  const [address, setAddress] = useState(state.config.account?.url.replace(/^https:\/\//, '') ?? '');
+function FirstRun({ state, add }: { state: UiState; add: boolean }) {
+  // Added account: the window's account is the primary one until the authorization is done.
+  const known = add ? null : state.config.account;
+  const [step, setStep] = useState(known ? 3 : 1);
+  const [address, setAddress] = useState(known?.url.replace(/^https:\/\//, '') ?? '');
   const [addrError, setAddrError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  const [instance, setInstance] = useState<{ url: string; name?: string } | null>(state.config.account ? { url: state.config.account.url, name: state.config.account.name } : null);
-  const [account, setAccount] = useState<Account | null>(state.config.account);
+  const [instance, setInstance] = useState<{ url: string; name?: string } | null>(known ? { url: known.url, name: known.name } : null);
+  const [account, setAccount] = useState<Account | null>(known);
+  const [setup, setSetup] = useState<WizardAccount | null>(null);
+  const [label, setLabel] = useState('');
   const [showTestAccounts, setShowTestAccounts] = useState(false);
   const [mountPoint, setMountPoint] = useState(state.config.mountPoint);
   const [mode, setMode] = useState<'on_demand' | 'keep_all'>(state.config.offlineMode);
@@ -90,6 +99,23 @@ function FirstRun({ state }: { state: UiState }) {
   const total = [...selected].filter(p => ![...selected].some(o => o !== p && p.startsWith(o + '/'))).reduce((s, p) => s + (sizes[p] ?? 0), 0);
   const allSize = roots.reduce((s, n) => s + (n.size ?? 0), 0);
 
+  // Added account: its proposed label and folder, once authorized.
+  useEffect(() => {
+    if (!add || !account) return;
+    void twake().wizard.account().then(a => {
+      if (!a) return;
+      setSetup(a); setLabel(a.proposedLabel);
+      setMountPoint(a.mountPoint);
+    });
+  }, [add, account?.url]);
+  const changeLabel = (v: string) => {
+    if (setup) {
+      const base = setup.mountPoint.slice(0, setup.mountPoint.lastIndexOf('/'));
+      if (mountPoint === folderFor(base, label) || mountPoint === setup.mountPoint) setMountPoint(folderFor(base, v));
+    }
+    setLabel(v);
+  };
+
   const finish = async () => {
     setFinishing(true);
     await twake().wizard.finish({ mountPoint, offlineMode: mode, pinned: [...selected], launchAtLogin: launch });
@@ -98,10 +124,10 @@ function FirstRun({ state }: { state: UiState }) {
   };
 
   return (
-    <div className="wiz" data-testid="view-wizard" data-step={step}>
+    <div className="wiz" data-testid="view-wizard" data-step={step} data-mode={add ? 'add' : 'first'}>
       <aside className="wiz-side">
         <Wordmark size={30} />
-        {STEPS.map((s, i) => {
+        {(add ? ADD_STEPS : STEPS).map((s, i) => {
           const k = i + 1;
           return <div key={s} className={`wiz-step${k === step ? ' cur' : ''}${k < step ? ' done' : ''}`}><i>{k < step ? <Icon icon={Check} size={10} /> : k}</i>{s}</div>;
         })}
@@ -110,8 +136,10 @@ function FirstRun({ state }: { state: UiState }) {
 
       {step === 1 && (
         <section className="wiz-main">
-          <h2>Connectez votre compte Twake</h2>
-          <p className="muted">Retrouvez votre Twake Drive dans l'explorateur de fichiers, même hors ligne, et vos applications Twake dans des fenêtres dédiées.</p>
+          <h2>{add ? 'Ajouter un compte Twake' : 'Connectez votre compte Twake'}</h2>
+          <p className="muted">{add
+            ? 'Un autre espace Twake (personnel, professionnel…) : il aura son propre dossier, sa synchronisation et ses applications. Vos autres comptes continuent pendant ce temps.'
+            : 'Retrouvez votre Twake Drive dans l\'explorateur de fichiers, même hors ligne, et vos applications Twake dans des fenêtres dédiées.'}</p>
           <form onSubmit={e => { e.preventDefault(); void submitAddress(); }}>
             <TextField
               label="Adresse de votre espace Twake" variant="outlined" fullWidth autoFocus value={address} error={!!addrError}
@@ -131,7 +159,9 @@ function FirstRun({ state }: { state: UiState }) {
             </div>
           )}
           <div className="wiz-foot">
-            <Button variant="text" label="Je n'ai pas de compte Twake" onClick={() => void twake().action({ type: 'open-url', url: 'https://twake.app' })} style={{ marginRight: 'auto' }} />
+            {add
+              ? <Button variant="secondary" label="Annuler" onClick={() => void twake().action({ type: 'close' })} style={{ marginRight: 'auto' }} />
+              : <Button variant="text" label="Je n'ai pas de compte Twake" onClick={() => void twake().action({ type: 'open-url', url: 'https://twake.app' })} style={{ marginRight: 'auto' }} />}
             <Button label="Continuer" onClick={() => void submitAddress()} busy={checking} disabled={!address.trim() || checking} data-testid="address-continue" />
           </div>
         </section>
@@ -139,12 +169,15 @@ function FirstRun({ state }: { state: UiState }) {
 
       {step === 2 && instance && <AuthStep instance={instance} hostname={state.hostname} onBack={() => { void twake().wizard.cancelAuth(); setStep(1); }} onDone={a => { setAccount(a); setStep(3); }} />}
 
-      {step === 3 && <LocationStep platform={state.platform} mountPoint={mountPoint} setMountPoint={setMountPoint} onBack={() => setStep(account ? 1 : 2)} onNext={async () => {
-        // The sync service starts now on this mount point: the next step lists its tree.
-        const r = await twake().wizard.startService(mountPoint);
-        setServiceError(r.ok ? null : r.error ?? 'erreur inconnue');
-        setStep(4);
-      }} />}
+      {step === 3 && <LocationStep platform={state.platform} mountPoint={mountPoint} setMountPoint={setMountPoint} onBack={add ? undefined : () => setStep(account ? 1 : 2)}
+        label={add ? { value: label, onChange: changeLabel, others: setup?.others ?? [] } : undefined} error={serviceError} onNext={async () => {
+          // The sync service starts now on this mount point: the next step lists its tree.
+          const r = await twake().wizard.startService(mountPoint, add ? label : undefined);
+          setServiceError(r.ok ? null : r.error ?? 'erreur inconnue');
+          // A folder already used by another account: chosen again here.
+          if (!r.ok && /^Ce dossier/.test(r.error ?? '')) return;
+          setStep(4);
+        }} />}
 
       {step === 4 && (
         <section className="wiz-main">
@@ -175,7 +208,7 @@ function FirstRun({ state }: { state: UiState }) {
       {step === 5 && (
         <section className="wiz-main" style={{ alignItems: 'center', textAlign: 'center', justifyContent: 'center' }} data-testid="wizard-done">
           <span className="done-ico"><Icon icon={Check} size={34} /></span>
-          <h2>Votre Drive est prêt</h2>
+          <h2>{add && label ? `Le Drive « ${label} » est prêt` : 'Votre Drive est prêt'}</h2>
           <p className="muted" style={{ maxWidth: 440 }}>
             {state.status?.items ? `L'arborescence est synchronisée (${state.status.items.toLocaleString('fr-FR')} éléments). ` : 'L\'arborescence est synchronisée. '}
             {selected.size && mode === 'on_demand' ? `Le préchargement de ${[...selected].map(p => `« ${p.split('/').pop()} »`).join(' et ')} continue en arrière-plan.` : mode === 'keep_all' ? 'Le téléchargement de tout le Drive continue en arrière-plan.' : ''}
@@ -247,16 +280,28 @@ function AuthStep({ instance, hostname, onBack, onDone, reauth = false }: { inst
   );
 }
 
-function LocationStep({ platform, mountPoint, setMountPoint, onBack, onNext }: { platform: string; mountPoint: string; setMountPoint: (s: string) => void; onBack: () => void; onNext: () => void }) {
+function LocationStep({ platform, mountPoint, setMountPoint, onBack, onNext, label, error }: {
+  platform: string; mountPoint: string; setMountPoint: (s: string) => void; onBack?: () => void; onNext: () => void;
+  /** Added account: its label (Q3), the other accounts shown for reference. */
+  label?: { value: string; onChange: (v: string) => void; others: { label: string; url: string }[] };
+  error?: string | null;
+}) {
   const [checks, setChecks] = useState<SystemChecks | null>(null);
-  useEffect(() => { void twake().wizard.systemChecks().then(setChecks); }, []);
+  useEffect(() => { if (!label) void twake().wizard.systemChecks().then(setChecks); }, []);
   const choose = async () => { const p = await twake().wizard.chooseFolder(mountPoint); if (p) setMountPoint(p); };
   const Check2 = ({ ok, children }: { ok: boolean; children: React.ReactNode }) => (
     <div className="row" data-ok={ok}><span className={ok ? 'st-ok' : 'st-pending'}><Icon icon={ok ? CheckCircle : Warning} size={16} /></span>{children}</div>
   );
   return (
     <section className="wiz-main" data-testid="location-step">
-      <h2>Où trouver votre Drive</h2>
+      <h2>{label ? 'Libellé et dossier de ce compte' : 'Où trouver votre Drive'}</h2>
+      {label && (
+        <div>
+          <label className="field-label">Libellé</label>
+          <input className="text-input" style={{ width: 240 }} maxLength={40} value={label.value} onChange={e => label.onChange(e.target.value)} data-testid="account-label" />
+          <div className="small muted u-mt-half">Il distingue ce compte dans le menu, les fenêtres et les notifications{label.others.length ? ` (déjà sur cet ordinateur : ${label.others.map(o => `« ${o.label} »`).join(', ')})` : ''}.</div>
+        </div>
+      )}
       {platform === 'darwin' ? (
         <p>Votre Drive apparaîtra dans la barre latérale du Finder, sous <b>Emplacements</b>. L'emplacement est imposé par macOS.</p>
       ) : (
@@ -268,7 +313,8 @@ function LocationStep({ platform, mountPoint, setMountPoint, onBack, onNext }: {
           </div>
         </>
       )}
-      {platform === 'linux' && (
+      {error && <div className="small row" style={{ color: 'var(--err)' }} data-testid="location-error"><Icon icon={WarningCircle} size={14} />{error}</div>}
+      {platform === 'linux' && !label && (
         <div className="sysset" data-testid="system-checks">
           {!checks ? <div className="muted">Vérification du système…</div> : (
             <>
@@ -279,7 +325,7 @@ function LocationStep({ platform, mountPoint, setMountPoint, onBack, onNext }: {
           )}
         </div>
       )}
-      <div className="wiz-foot"><Button variant="secondary" label="Retour" onClick={onBack} /><Button label="Continuer" onClick={onNext} data-testid="location-continue" /></div>
+      <div className="wiz-foot">{onBack && <Button variant="secondary" label="Retour" onClick={onBack} />}<Button label="Continuer" onClick={onNext} disabled={!!label && !label.value.trim()} data-testid="location-continue" /></div>
     </section>
   );
 }

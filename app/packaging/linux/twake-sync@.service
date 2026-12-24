@@ -1,0 +1,25 @@
+# Twake Desktop NG sync service, one instance per Twake account (ADR 034): twake-sync@<id>.service, <id> = host of
+# the space (twake-sync@ben.twake.app.service). Installed by the deb/rpm packages in /usr/lib/systemd/user/ and
+# shipped in every Linux package as resources/systemd/twake-sync@.service. Not enabled by the package: the app writes
+# the account's environment file (~/.config/twake-desktop-ng/accounts/<id>.env: TWAKE_MOUNT, TWAKE_INSTANCE,
+# TWAKE_DATA_DIR, TWAKE_CACHE_DIR) and enables the instance. A user unit with the same name in ~/.config/systemd/user/
+# takes precedence over this one.
+[Unit]
+Description=Twake Desktop NG sync service, account %i (Twake Drive mounted with FUSE)
+Documentation=https://github.com/Benibur/twake-desktop-ng
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%E/twake-desktop-ng/accounts/%i.env
+ExecStartPre=/usr/bin/mkdir -p ${TWAKE_MOUNT}
+ExecStart=/usr/bin/twake-sync --instance ${TWAKE_INSTANCE} --data-dir ${TWAKE_DATA_DIR} --cache-dir ${TWAKE_CACHE_DIR} mount ${TWAKE_MOUNT}
+ExecStopPost=-/usr/bin/fusermount3 -u -z ${TWAKE_MOUNT}
+Restart=on-failure
+RestartSec=5
+# twake-sync unmounts at once on SIGTERM, but its process can linger (D-Bus watcher thread, seen 2026-12-15):
+# do not wait the default 90 s before killing it.
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

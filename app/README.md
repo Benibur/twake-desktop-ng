@@ -101,6 +101,8 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 |---|---|---|
 | `--service=mock[:scénario]` | `TDESK_SERVICE` | service simulé dans le processus principal, sur `<userData>/run/mock-service.sock` ; scénarios : `up_to_date`, `syncing`, `offline`, `conflict`, `error`, `paused`, `starting` |
 | `--service=socket:/chemin` | `TDESK_SERVICE` | autre socket (défaut : socket du vrai service) |
+| — | `TDESK_SERVICES` | plusieurs comptes (ADR 034) : `{"<id du compte>": "mock:…" \| "socket:/chemin"}` ; le service simulé d'un compte écoute sur `<userData>/run/mock-<id>.sock` |
+| — | `TDESK_TEST_ACCOUNTS` | tests (avec `TDESK_TEST=1`) : comptes donnés sans assistant, `[{url, name, deviceName, label?, mountPoint?}]` ; `TDESK_TEST_TOKEN_FILES` : `{"<id>": fichier de jeton}` |
 | `--tray-mode=panel\|menu` | `TDESK_TRAY_MODE` | force le panneau ancré (Windows/macOS) ou le menu natif (Linux) ; sert à tester le panneau sous Linux |
 | `--open=main\|wizard\|activity\|preferences\|conflict\|panel` | `TDESK_OPEN` | ouvre une fenêtre au démarrage |
 | `--hidden` | — | démarrage de session : aucune fenêtre (sinon la fenêtre principale s'ouvre) |
@@ -305,16 +307,25 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
 
 - Binaire `twake-sync` cherché dans cet ordre : `--sync-bin=` / `TDESK_SYNC_BIN`, `resources/` de l'application
   empaquetée, `~/.local/bin`, `/usr/lib/twake-desktop-ng`, `/opt/twake-desktop-ng`, `PATH`.
-- Linux avec `systemd --user` : si un paquet a installé `/usr/lib/systemd/user/twake-sync.service` (lot 9),
-  l'interface écrit seulement `~/.config/twake-desktop-ng/twake-sync.env` (`TWAKE_MOUNT="…"`) ; sinon elle écrit sa
-  propre unité `~/.config/systemd/user/twake-sync.service` (`twake-sync mount "<point de montage>"`, sans
-  `--token-file`). Puis `systemctl --user daemon-reload`, `enable`, `start` (ou `restart` si la configuration a
-  changé). « Relancer le service » = `systemctl --user restart`.
+- **Un service par compte** (ADR 034). Linux avec `systemd --user` : unité modèle `twake-sync@<id>.service`
+  (`<id>` = hôte de l'espace en minuscules, `:port` écrit `_port`). Le paquet livre
+  `/usr/lib/systemd/user/twake-sync@.service` ; sans paquet (développement, archive), l'interface écrit
+  `~/.config/systemd/user/twake-sync@.service`. Chaque compte a son fichier
+  `~/.config/twake-desktop-ng/accounts/<id>.env` (`TWAKE_MOUNT`, `TWAKE_INSTANCE`, `TWAKE_DATA_DIR`, `TWAKE_CACHE_DIR`) ;
+  l'unité lance `twake-sync --instance … --data-dir … --cache-dir … mount …`. Puis `daemon-reload`, `enable`, `start`
+  (ou `restart` si un fichier a changé). « Relancer le service » = `systemctl --user restart twake-sync@<id>.service`.
+  Le retrait d'un compte arrête et désactive son unité, efface son `.env` (et notre modèle avec le dernier compte).
+- **Passage d'une installation à un compte** : `config.json` (`account` en tête) devient `accounts: [ … ]` avec un
+  compte dans l'**emplacement historique** (`~/.local/share/twake-desktop`, `~/.cache/twake-desktop`, partition
+  `persist:twake-apps`) ; l'ancienne unité `twake-sync.service` est désactivée (`disable --now`) au premier
+  `install`, la nôtre dans `~/.config` effacée. Les autres comptes : `…/twake-desktop/accounts/<id>/`.
 - Sans gestionnaire `systemd --user` (conteneurs, certaines distributions) : l'interface lance elle-même
-  `twake-sync mount` en processus détaché (pid dans `<userData>/run/twake-sync.pid`, journal
-  `<userData>/logs/twake-sync.log`), et le relance au démarrage de l'application. `TDESK_SERVICE_MODE=spawn|systemd`
-  force le mode.
-- Le service n'est géré que si aucun autre n'a été choisi (`--service=` / `TDESK_SERVICE` absents).
+  `twake-sync mount` en processus détaché, un par compte (pid dans `<userData>/run/twake-sync.pid` pour le compte de
+  l'emplacement historique, `<userData>/run/<id>/` pour les autres ; journal `<userData>/logs/twake-sync.log` ou
+  `twake-sync-<id>.log`), et le relance au démarrage de l'application. `TDESK_SERVICE_MODE=spawn|systemd` force le mode.
+- Le coffre : un élément par compte (`twake-sync --instance <espace> account save|show|delete`, ADR 034).
+- Windows n'a encore qu'un compte dans l'application (« Ajouter un compte » y est refusé) : chantier `windows`.
+- Le service n'est géré que si aucun autre n'a été choisi (`--service=`, `TDESK_SERVICE`, `TDESK_SERVICES` absents).
 - **Windows** (`src/main/service-windows.ts`, ADR 024) : `twake-vfs.exe` pris dans `resources\bin\` ; compte écrit par
   `twake-vfs account save` (Gestionnaire d'identifiants) ; démarrage à l'ouverture de session par la **clé Run** de
   l'utilisateur (`HKCU\…\Run`, valeur `TwakeDesktopNG.Sync` : `conhost.exe --headless twake-vfs.exe --root … run`,

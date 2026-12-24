@@ -1,3 +1,5 @@
+# DEPRECATED (ADR 034): replaced by twake-sync@.service (one instance per account); the app disables this unit at its
+# first start and enables twake-sync@<id>.service instead. Shipped one more version for sessions opened before the update.
 # Twake Desktop NG sync service (systemd --user unit), installed by the deb/rpm packages in
 # /usr/lib/systemd/user/ and shipped in every Linux package as resources/systemd/twake-sync.service.
 # Not enabled by the package: the app enables and starts it once an account is configured

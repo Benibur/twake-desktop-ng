@@ -146,6 +146,8 @@ export interface UsageEntry {
   kind: ItemKind;
   path?: string;
   slug?: string;
+  /** Several accounts (ADR 034): the account of a file or folder. */
+  account?: string;
 }
 export interface UsageHistory {
   items: Record<string, UsageEntry>;

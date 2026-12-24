@@ -36,6 +36,8 @@ import type { SpaceHosts } from './hosts';
 
 export const APPS_PARTITION = 'persist:twake-apps';
 const BAND_H = 40;
+/** Band of the account (ADR 034, Q13 variant A), shown when there are several accounts. */
+const ACC_H = 30;
 const OFFICE_EXT = /\.(docx|xlsx|pptx)$/i;
 /** Drive's banner promoting its desktop client (« Installez Twake Drive pour ordinateur… », link to the download
  *  page), hidden in our Drive window, online and offline (Ben, G.5). The banners container (CSS module class
@@ -53,7 +55,12 @@ const ACTION_DONE: Record<WriteAction, string> = { mkdir: 'créé', upload: 'ajo
 
 export interface AppWindowsDeps {
   accountUrl: () => string | null;
+  /** Base directory of the copies (`apps-cache/`): userData, or the account's own directory (ADR 034). */
   userData: string;
+  /** Session partition of this account's windows (ADR 034, Q9); default: APPS_PARTITION (first account). */
+  partition?: string;
+  /** Windows: suffix of the application ids, one group of windows per account in the taskbar (ADR 034). */
+  appIdSuffix?: string;
   distMain: string;
   /** Sync service: JSON-RPC call (tree.list, item.info, status) and whether it answers. */
   rpc: (method: 'tree.list' | 'item.info' | 'status' | 'files.query' | 'sharings.list' | 'sharings.get' | 'search.query', params: Record<string, unknown>) => Promise<unknown>;
@@ -69,6 +76,10 @@ export interface AppWindowsDeps {
   sessionUrl?: (url: string) => Promise<string | null>;
   openMain: () => void;
   appName: (slug: string) => string;
+  /** Several accounts (ADR 034, Q13 variant A): the account band under the title bar; null with one account. */
+  accountBand?: () => AccountBandInfo | null;
+  /** « Autre compte » of the band: the same application in another account. */
+  switchAccount?: (slug: string, accountId: string) => void;
   icon?: Electron.NativeImage;
   log: (event: string, data?: Record<string, unknown>) => void;
   test: boolean;
@@ -80,6 +91,25 @@ export interface PrefetchResult {
   /** Hidden visit: 'ok', why it could not be done, or null (not needed). */
   visited?: string | null; ms?: number; error?: string;
 }
+
+export interface AccountBandInfo { label: string; color: string; host: string; others: { id: string; label: string; color: string }[] }
+
+/** The account band: its own view (like the information band), never injected in the page. « Autre compte » links
+ *  are navigations to `tdesk-account:<id>`, stopped by the window. */
+const ACC_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>html,body{margin:0;height:100%;font:12.5px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;color:#1d1d1f}
+#b{display:flex;align-items:center;gap:8px;height:100%;padding:0 14px;box-sizing:border-box;border-bottom:1px solid rgba(0,0,0,.12)}
+.a{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;color:#fff;font-weight:700;font-size:10px}
+.h{color:#666}.sw{margin-left:auto;color:#666;display:inline-flex;gap:6px;align-items:center}
+.sw a{display:inline-flex;gap:4px;align-items:center;color:inherit;text-decoration:none;padding:2px 6px;border-radius:99px}.sw a:hover{background:rgba(0,0,0,.06)}</style></head>
+<body><div id="b"></div>
+<script>window.render=function(s){var b=document.getElementById('b');b.textContent='';if(!s)return;
+b.style.background='color-mix(in srgb,'+s.color+' 12%,#fff)';
+function acc(l,c){var e=document.createElement('span');e.className='a';e.style.background=c;e.textContent=l.charAt(0).toUpperCase();return e;}
+b.appendChild(acc(s.label,s.color));var n=document.createElement('b');n.textContent=s.label;b.appendChild(n);
+var h=document.createElement('span');h.className='h';h.textContent=s.host;b.appendChild(h);
+if(s.others.length){var w=document.createElement('span');w.className='sw';w.appendChild(document.createTextNode('Autre compte :'));
+s.others.forEach(function(o){var a=document.createElement('a');a.href='tdesk-account:'+encodeURIComponent(o.id);a.appendChild(acc(o.label,o.color));a.appendChild(document.createTextNode(o.label));w.appendChild(a);});b.appendChild(w);}};</script></body></html>`;
 
 type BandKind ='hidden' | 'offline' | 'notice' | 'saved' | 'online' | 'updated' | 'needs-network';
 interface Band { kind: BandKind; text: string }
@@ -108,6 +138,9 @@ class AppWindow {
   readonly view: WebContentsView;
   readonly band: WebContentsView;
   bandState: Band = { kind: 'hidden', text: '' };
+  /** Account band (several accounts only). */
+  readonly accBand: WebContentsView;
+  accState: AccountBandInfo | null = null;
   /** The page shows answers built offline (Drive) or the "needs the network" page: reload when the network is back. */
   servedOffline = false;
   showsNeedsNetwork = false;
@@ -120,16 +153,26 @@ class AppWindow {
   constructor(readonly slug: string, readonly home: string, private owner: AppWindows, private d: AppWindowsDeps) {
     const title = d.appName(slug);
     this.base = new BaseWindow({ width: 1280, height: 820, minWidth: 480, minHeight: 360, title, icon: d.icon, show: false, backgroundColor: '#ffffff' });
-    if (process.platform === 'win32') this.base.setAppDetails({ appId: `app.twake.desktop.ng.${slug}` });
+    if (process.platform === 'win32') this.base.setAppDetails({ appId: `app.twake.desktop.ng.${d.appIdSuffix ? `${d.appIdSuffix}.` : ''}${slug}` });
     this.band = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true } });
     this.view = new WebContentsView({ webPreferences: {
-      partition: APPS_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false,
+      partition: d.partition ?? APPS_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false,
       // Drive and the applications kept offline: navigator.onLine forced to true (no bridge, see preload.ts).
       preload: slug === 'drive' || KEPT_APPS.includes(slug) ? path.join(d.distMain, 'apps-preload.cjs') : undefined,
     } });
     this.base.contentView.addChildView(this.view);
     this.base.contentView.addChildView(this.band);
     void this.band.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(BAND_PAGE)}`);
+    this.accBand = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true } });
+    this.base.contentView.addChildView(this.accBand);
+    void this.accBand.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(ACC_PAGE)}`);
+    this.accBand.webContents.on('will-navigate', (e, url) => {
+      e.preventDefault();
+      if (url.startsWith('tdesk-account:')) d.switchAccount?.(slug, decodeURIComponent(url.slice('tdesk-account:'.length)));
+    });
+    this.accBand.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    this.accBand.webContents.on('did-finish-load', () => this.renderAccount());
+    this.accState = d.accountBand?.() ?? null;
     this.layout();
     this.base.on('resize', () => this.layout());
     this.base.setMenu(this.menu());
@@ -154,16 +197,30 @@ class AppWindow {
     });
     wc.on('did-finish-load', () => { if (!this.showsNeedsNetwork) this.owner.afterLoad(this); });
     if (slug === 'drive') wc.on('dom-ready', () => { if (/^https:/.test(wc.getURL())) void wc.insertCSS(DRIVE_CSS).catch(() => {}); });
-    this.base.on('closed', () => { this.owner.forget(this); if (!wc.isDestroyed()) wc.close(); if (!this.band.webContents.isDestroyed()) this.band.webContents.close(); });
+    this.base.on('closed', () => { this.owner.forget(this); if (!wc.isDestroyed()) wc.close(); if (!this.band.webContents.isDestroyed()) this.band.webContents.close(); if (!this.accBand.webContents.isDestroyed()) this.accBand.webContents.close(); });
   }
 
   get wc() { return this.view.webContents; }
 
   layout() {
     const { width, height } = this.base.getContentBounds();
+    const ah = this.accState ? ACC_H : 0;
     const bh = this.bandState.kind === 'hidden' ? 0 : BAND_H;
-    this.band.setBounds({ x: 0, y: 0, width, height: bh });
-    this.view.setBounds({ x: 0, y: bh, width, height: Math.max(0, height - bh) });
+    this.accBand.setBounds({ x: 0, y: 0, width, height: ah });
+    this.band.setBounds({ x: 0, y: ah, width, height: bh });
+    this.view.setBounds({ x: 0, y: ah + bh, width, height: Math.max(0, height - ah - bh) });
+  }
+
+  /** The account band follows the accounts (added, removed, label or colour changed). */
+  refreshAccount() {
+    this.accState = this.d.accountBand?.() ?? null;
+    this.layout();
+    this.renderAccount();
+  }
+
+  private renderAccount() {
+    if (this.accBand.webContents.isDestroyed()) return;
+    void this.accBand.webContents.executeJavaScript(`window.render && window.render(${JSON.stringify(this.accState)})`).catch(() => {});
   }
 
   setBand(b: Band, revertAfterMs = 0) {
@@ -232,12 +289,16 @@ export class AppWindows {
   private probeTimer: NodeJS.Timeout | null = null;
   readonly stats = { passed: 0, recorded: 0, blocked: 0, local: 0, officeOpened: 0, reloadsAfterReturn: 0, sessionsRestored: 0 };
   private installed = false;
+  get partition(): string { return this.d.partition ?? APPS_PARTITION; }
 
   constructor(private d: AppWindowsDeps) {
-    this.ses = session.fromPartition(APPS_PARTITION);
+    this.ses = session.fromPartition(this.partition);
   }
 
   get offline() { return this.svcOffline || this.netDown; }
+
+  /** The account's label changed (ADR 034): titles of the open windows. */
+  retitle() { for (const w of this.wins.values()) { w.updateTitle(); w.refreshAccount(); } }
 
   space(): SpaceHosts | null {
     const u = this.d.accountUrl();
@@ -558,7 +619,7 @@ export class AppWindows {
   private async visitApp(s: SpaceHosts, slug: string): Promise<string> {
     const home = appUrl(s, slug);
     const w = new BrowserWindow({ show: false, width: 1280, height: 800, webPreferences: {
-      partition: APPS_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+      partition: this.partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
       preload: path.join(this.d.distMain, 'apps-preload.cjs') } });
     const wc = w.webContents;
     wc.setAudioMuted(true);
@@ -902,7 +963,7 @@ export class AppWindows {
     const open = [...this.wins.values()].find(w => !w.showsNeedsNetwork && !w.servedOffline && onApp(w.wc));
     if (open) return await open.wc.executeJavaScriptInIsolatedWorld(1003, [{ code: script }], true) as string;
     const w = new BrowserWindow({ show: false, width: 800, height: 600, webPreferences: {
-      partition: APPS_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+      partition: this.partition, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     const wc = w.webContents;
     wc.setAudioMuted(true);
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -922,7 +983,7 @@ export class AppWindows {
       open: (slug: string, url?: string) => { this.open(slug, url); return true; },
       state: () => ({
         offline: this.offline, svcOffline: this.svcOffline, netDown: this.netDown, stats: { ...this.stats, drive: this.drive?.stats },
-        windows: [...this.wins.values()].map(w => ({ slug: w.slug, id: w.base.id, url: w.wc.getURL(), title: w.base.getTitle(), band: w.bandState,
+        windows: [...this.wins.values()].map(w => ({ slug: w.slug, id: w.base.id, url: w.wc.getURL(), title: w.base.getTitle(), band: w.bandState, account: w.accState,
           servedOffline: w.servedOffline, wroteOffline: w.wroteOffline, needsNetwork: w.showsNeedsNetwork, bounds: w.base.getBounds() })),
         cache: this.drive ? this.drive.cache.usage() : null, docs: this.drive ? this.drive.docs.size : 0,
         kept: Object.fromEntries([...this.keptApps].map(([slug, k]) => [slug, { ...k.app.cache.usage(), shell: k.app.hasShell(), stats: { ...k.app.stats } }])),

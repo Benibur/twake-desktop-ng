@@ -65,7 +65,7 @@
       ['tests/conventions.md', 'Conventions de test (bin/test)'],
     ]],
     ['Plan (étape 4)', [['plan/plan-de-realisation.md', 'Plan de réalisation']]],
-    ['Spécifications', [['specs/api-sessions-onlyoffice.md', 'API sessions OnlyOffice (cozy-stack)'], ['specs/index-plein-texte.md', 'Index local plein texte'], ['specs/chiffrement-e2e-perso.md', 'Chiffrement de bout en bout (coffre personnel)'], ['specs/applications-hors-ligne.md', 'Applications Twake hors ligne (doctypes locaux)'], ['specs/interface-com-editeur.md', 'Interface COM : ouvrir un document dans l\'éditeur']]],
+    ['Spécifications', [['specs/api-sessions-onlyoffice.md', 'API sessions OnlyOffice (cozy-stack)'], ['specs/index-plein-texte.md', 'Index local plein texte'], ['specs/chiffrement-e2e-perso.md', 'Chiffrement de bout en bout (coffre personnel)'], ['specs/applications-hors-ligne.md', 'Applications Twake hors ligne (doctypes locaux)'], ['specs/interface-com-editeur.md', 'Interface COM : ouvrir un document dans l\'éditeur'], ['specs/multi-compte.md', 'Plusieurs comptes sur un même poste']]],
     ['Décisions (ADR)', [
       ['decisions/001-service-de-synchro-separe-coeur-rust.md', '001 — Service séparé, cœur Rust'],
       ['decisions/002-vfs-par-plateforme.md', '002 — VFS par plateforme'],
@@ -95,10 +95,11 @@
       ['decisions/026-moteur-office-interchangeable.md', '026 — Moteur Office interchangeable'],
       ['decisions/027-drives-imbriques-une-seule-representation.md', '027 — Drives imbriqués : une seule représentation'],
       ['decisions/028-index-plein-texte-moteur-tantivy.md', '028 — Index plein texte : moteur tantivy'],
+      ['decisions/034-plusieurs-comptes-un-service-par-compte.md', '034 — Plusieurs comptes : un service par compte'],
     ]],
     ['Analyses', [['analyses/adr-cozy-desktop-drives-partages.md', 'ADR cozy-desktop « drives partagés » comparé au nôtre'], ['analyses/applications-hors-ligne-inventaire.md', 'Applications hors ligne : inventaire des doctypes et requêtes']]],
     ['Guides', [['guides/portage-macos.md', 'Développer la version macOS (lot 10)']]],
-    ['Chantiers', [['point-d-etape.md', 'Points d\'étape (index des chantiers)'], ['organisation.md', 'Organisation : chantiers, worktrees, PR'], ['points/apps-hors-ligne.md', 'Chantier « apps-hors-ligne » : décisions'], ['points/index-plein-texte.md', 'Chantier « index-plein-texte » : décisions'], ['points/vm-tableau-de-bord.md', 'Chantier « vm-tableau-de-bord » : décisions']]],
+    ['Chantiers', [['point-d-etape.md', 'Points d\'étape (index des chantiers)'], ['organisation.md', 'Organisation : chantiers, worktrees, PR'], ['points/apps-hors-ligne.md', 'Chantier « apps-hors-ligne » : décisions'], ['points/index-plein-texte.md', 'Chantier « index-plein-texte » : décisions'], ['points/vm-tableau-de-bord.md', 'Chantier « vm-tableau-de-bord » : décisions'], ['points/multi-compte.md', 'Chantier « multi-compte » : décisions']]],
     ['Projet', [['points/session-principale-2026-12.md', 'Point d\'étape de la session principale (historique)'], ['captures/questions-section-13.md', 'Captures pour P59-P62'], ['acces-et-outils.md', 'Accès et outils (aide-mémoire)'], ['questions-en-attente.md', 'Questions et points à valider'], ['arbitrages.md', 'Arbitrages (historique)'], ['journal.md', 'Journal'], ['todo.md', 'À faire plus tard']]],
   ];
   const REPO = 'https://github.com/Benibur/twake-desktop-ng';
