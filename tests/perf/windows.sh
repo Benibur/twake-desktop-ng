@@ -82,6 +82,8 @@ log "    up to date after $A s"
 MEM_A="$(mem)"
 DB_A="$($PS "$PRE"'; [int]((Get-Item "$data\twake.db").Length/1MB)' | tr -d '\r' | tail -1)"
 ITEMS="$($PS "$PRE"'; (Get-ChildItem -Recurse -Force $root | Measure-Object).Count' | tr -d '\r' | tail -1)"
+# The service log of (a), kept for diagnosis (the data dir is removed at the end).
+$PS "$PRE"'; Get-Content -Raw "$data\twake-vfs.log"' | tr -d '\r' > "$OUT/a-service.log" || true
 LOGA="$($PS "$PRE"'; Select-String -Path "$data\twake-vfs.log" -Pattern "initial sync done|sync root connected|placeholders" | Select -First 6 | % Line' | tr -d '\r')"
 
 log "API latency over one pipe connection (cold = first call after the sync)"
@@ -126,6 +128,7 @@ start_perf
 B="$(wait_up 600)"
 MEM_B="$(mem)"
 log "    up to date after $B s"
+$PS "$PRE"'; Get-Content -Raw "$data\twake-vfs.log"' | tr -d '\r' > "$OUT/b-service.log" || true
 
 if [ "${SKIP_D:-0}" != 1 ]; then
   log "(d) server change -> on disk, local deletion -> Twake trash, editor saves"
