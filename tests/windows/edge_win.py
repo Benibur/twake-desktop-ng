@@ -651,9 +651,11 @@ def sd12w(t):
     sc = VM.f("shortcut", VM.win(link)) if os_.path.isfile(link) else {}
     t.check((sc.get("target") or "").lower() == VM.win(inner).lower(), f"target: the folder inside the enclosing drive ({sc.get('target')!r})")
     t.check(sorted(os_.listdir(inner)) == ["2026", "budget.txt"], f"content ({sorted(os_.listdir(inner))})")
-    ids = [E.xattr(os.path.join(d, x), "id") for d, ds, fs in os_.walk(os.path.join(MNT, E.SD_DIR)) for x in ds + fs
-           if not x.endswith(".lnk")]
-    t.check(len(ids) == len(set(ids)), f"every item once in « {E.SD_DIR} » ({len(ids)} items)")
+    named = [(os.path.join(d, x), E.xattr(os.path.join(d, x), "id"))
+             for d, ds, fs in os_.walk(os.path.join(MNT, E.SD_DIR)) for x in ds + fs if not x.endswith(".lnk")]
+    ids = [i for _, i in named]
+    dup = [p for p, i in named if ids.count(i) > 1]
+    t.check(len(ids) == len(set(ids)), f"every item once in « {E.SD_DIR} » ({len(ids)} items, twice: {dup})")
     fid = E.xattr(os.path.join(inner, "budget.txt"), "id")
     t.check(rf(os.path.join(inner, "budget.txt")) == "budget 2027", "read inside the enclosing drive")
     wf(os.path.join(inner, "budget.txt"), "budget 2027 revu"); SVC.settle()

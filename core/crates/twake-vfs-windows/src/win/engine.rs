@@ -1836,12 +1836,19 @@ impl Engine {
     /// structure kept), placed on disk by the next application. True if done (false: in use,
     /// retried).
     fn recover_created(&mut self, abs: &Path, rel: &str, name: &str, dir: &Node) -> Result<bool> {
+        let zone = self.ro_zone_name(dir)?;
+        self.recover_into(abs, rel, name, &zone)
+    }
+
+    /// Moves `abs` (file or folder) out of the sync root and queues it as a new item of
+    /// « Récupérés/<zone> ». True if done (false: in use).
+    fn recover_into(&mut self, abs: &Path, rel: &str, name: &str, zone: &str) -> Result<bool> {
         let moved = self.work_path();
         if let Err(e) = std::fs::rename(abs, &moved) {
             tracing::debug!(path = rel, "read-only place: not movable yet: {e}");
             return Ok(false);
         }
-        let zone = self.ro_zone_name(dir)?;
+        let zone = zone.to_owned();
         let parent = twake_core::recovery::recovered_dir(&mut self.store, Some(&zone))?;
         let is_dir = moved.is_dir();
         let top = twake_core::recovery::recovered_name(&self.store, &parent, name, is_dir)?;
@@ -2607,7 +2614,21 @@ impl Engine {
         let abs = self.abs(&it.rel);
         if std::fs::symlink_metadata(&abs).is_ok() {
             if it.is_dir {
-                if has_local_changes(&abs) {
+                if has_local_changes(&abs) && self.is_drive_root_rel(&it.rel)? {
+                    // A drive left or removed (P51): core already recovered the changes it
+                    // knew; what the engine never saw goes to « Récupérés » too, then the
+                    // folder goes (EDGE-SD-11).
+                    let (_, zone) = split_rel(&it.rel);
+                    if !self.recover_unknown(&abs, &it.rel, zone)? {
+                        self.revisit.insert(it.ino);
+                        return Ok(false);
+                    }
+                    if let Err(e) = remove_tree(&abs) {
+                        tracing::warn!(path = it.rel, "removing: {e}");
+                        self.revisit.insert(it.ino);
+                        return Ok(false);
+                    }
+                } else if has_local_changes(&abs) {
                     tracing::warn!(
                         path = it.rel,
                         "deleted on the server but holds local changes: kept"
@@ -2646,6 +2667,43 @@ impl Engine {
         self.local.remove_tree(it.ino, &it.rel)?;
         tracing::info!(path = it.rel, "deleted on the server: removed locally");
         Ok(true)
+    }
+
+    /// True if `rel` is a folder directly in « Drives partagés » (a drive root).
+    fn is_drive_root_rel(&self, rel: &str) -> Result<bool> {
+        let Some(sd) = self.store.node_by_id(SHARED_DRIVES_DIR_ID)? else {
+            return Ok(false);
+        };
+        let Some(sdi) = self.local.get(sd.ino)? else {
+            return Ok(false);
+        };
+        Ok(split_rel(rel).0 == sdi.rel)
+    }
+
+    /// Files below folder `abs` (`rel`) not in sync and unknown to the local base (written
+    /// after the last scan): moved into « Récupérés/<zone> ». Known ones were recovered by core
+    /// (their content is in the work folder). False if something could not be moved yet.
+    fn recover_unknown(&mut self, abs: &Path, rel: &str, zone: &str) -> Result<bool> {
+        let mut ok = true;
+        for e in std::fs::read_dir(abs)?.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if ignored(&name) {
+                continue;
+            }
+            let (path, crel) = (e.path(), join(rel, &name));
+            let Ok(md) = e.metadata() else { continue };
+            if md.file_attributes() & cf::ATTR_DIRECTORY != 0 {
+                ok &= self.recover_unknown(&path, &crel, zone)?;
+                continue;
+            }
+            if matches!(cf::placeholder_info(&path), Ok(Some(ph)) if ph.in_sync)
+                || self.local.by_rel(&crel)?.is_some()
+            {
+                continue;
+            }
+            ok &= self.recover_into(&path, &crel, &name, zone)?;
+        }
+        Ok(ok)
     }
 
     fn remote_content_changed(&mut self, node: &Node, rel: &str) -> Result<bool> {
