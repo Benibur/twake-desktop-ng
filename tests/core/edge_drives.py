@@ -15,7 +15,8 @@ nothing is reused between runs.
                     destroyed).
 Inputs: <outdir>/token-edge-owner.json (owner edge2, `bin/stack token edge2 io.cozy.files`) and
 <outdir>/token-edge-api.json (edge, the helper's client). Stdlib only, no secret printed.
-Env: MAILPIT_CONTAINER (default tdesk-stack-stack-1: has curl and reaches "mailpit").
+Env: MAILPIT_CONTAINER (default tdesk-stack-stack-1: has curl and reaches "mailpit");
+     EDGE_INSTANCE (default edge: the member, the owner is <EDGE_INSTANCE>2, e.g. robust / robust2).
 """
 import base64
 import hashlib
@@ -33,7 +34,8 @@ import urllib.request
 MAILPIT = os.environ.get("MAILPIT_CONTAINER", "tdesk-stack-stack-1")
 # The member instance (the service's account): "edge" for tests/core/edge.py, "winedge" for the
 # Windows service (tests/windows/edge_win.py, owner winedge2).
-MEMBER = os.environ.get("EDGE_MEMBER", "edge")
+# robustness stream: EDGE_INSTANCE=robust (owner robust2).
+MEMBER = os.environ.get("EDGE_MEMBER") or os.environ.get("EDGE_INSTANCE", "edge")
 MEMBER_EMAIL = f"{MEMBER}@example.invalid"
 # key -> (description = drive name shown to members, name of the root folder on edge2's side)
 DRIVES = {
