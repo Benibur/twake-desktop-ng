@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { Icon, Folder, FolderOpen, Gear, Magnifier, Offline, Drive, LinkOut, Openapp, FileNew, History, Laptop, Globe, WarningCircle, Sync } from '@linagora/twake-icons';
 import type { AppsList, LauncherRun, TwakeApp, UiState } from '../../shared/ipc';
 import type { SearchHit, SnippetPart } from '../../service/contract';
+import { focusSnippet } from '../../shared/snippet';
 import { mergeContentHits } from '../../shared/remote-search';
 import {
   browseQuery, commands, completion, emptyHistory, highlight, newDocumentName, parseQuery, rank, recentEntries, relevance,
@@ -437,7 +438,7 @@ function Row({ it, sel, query, offline, browse, onHover, onClick }: { it: Item; 
     <div className={`it${sel ? ' sel' : ''}${dim ? ' dim' : ''}`} onMouseMove={onHover} onClick={onClick} data-testid="launcher-item" data-key={it.key} data-kind={it.kind}>
       <ItemIcon it={it} />
       <div className="t"><div className="nm"><Highlighted text={title} query={it.kind === 'create' ? '' : query} /></div><div className="sub">{sub}</div>
-        {(it.kind === 'file' && !browse && it.hit.snippet?.length) ? <div className="sub snipline"><Snippet parts={it.hit.snippet} /></div> : null}</div>
+        {(it.kind === 'file' && !browse && it.hit.snippet?.length) ? <div className="sub snipline"><Snippet parts={focusSnippet(it.hit.snippet)} /></div> : null}</div>
       {right && <span className="r">{right}</span>}
     </div>
   );
