@@ -1509,3 +1509,7 @@ Premier bogue trouvé par les tests aléatoires du chantier « robustesse » (`p
 ## 2026-12-24 — Robustesse : BUG-FUZZ-2 (lecture d'un fichier modifié sur le serveur)
 
 Deuxième bogue des tests aléatoires (`points/robustesse.md`) : la lecture à la demande d'un fichier modifié sur le serveur depuis la dernière relève renvoyait EIO (md5 différent). Le montage relève maintenant les changements et télécharge la nouvelle version (`fs.rs`, `refreshed`). Scénario EDGE-DL-06 : EIO sans la correction, nouvelle version entière avec. Pas de test unitaire : le chemin est celui du montage FUSE.
+
+## 2026-12-24 — Robustesse : BUG-FUZZ-3 (renommé puis supprimé, modifié ailleurs)
+
+Troisième bogue des tests aléatoires (`points/robustesse.md`) : un fichier renommé puis supprimé sur un poste pendant que l'autre poste le modifiait revenait sous le nom local, sans opération pour l'envoyer (base différente du serveur pour de bon). Correction dans le planificateur (`planner.rs`) : la version du serveur revient avec son nom et sa place. Test unitaire et scénario EDGE-DL-07, qui échouent tous deux sans la correction.

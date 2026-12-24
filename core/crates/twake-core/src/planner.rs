@@ -297,9 +297,15 @@ impl Store {
                 return Ok(());
             }
             if r_content || r_moved {
-                // Deleted locally, modified on the server: the remote version comes back.
+                // Deleted locally, modified on the server: the remote version comes back, with
+                // the server's name and place (a local rename or move went with the deletion,
+                // BUG-FUZZ-3).
                 self.conn.execute(
-                    "DELETE FROM ops WHERE ino = ?1 AND kind = 'trash' AND state IN ('pending', 'conflict')",
+                    "DELETE FROM ops WHERE ino = ?1 AND kind IN ('trash', 'move') AND state IN ('pending', 'conflict')",
+                    params![ino],
+                )?;
+                self.conn.execute(
+                    "UPDATE nodes SET l_name = NULL, l_parent_id = NULL WHERE ino = ?1",
                     params![ino],
                 )?;
                 self.untrash_subtree(n)?;
@@ -1159,6 +1165,33 @@ mod tests {
         let n = s.resolve("/Docs/a.txt").unwrap().expect("back");
         assert!(n.base.is_none() && n.md5.as_deref() == Some("new"));
         assert!(s.ops(true).unwrap().is_empty());
+    }
+
+    /// BUG-FUZZ-3 (fuzz, EDGE-DL-07): renamed, then deleted locally, while modified on the
+    /// server. The server version comes back under the server's name: the local rename went
+    /// with the deletion. It used to come back under the local name with no op to send it, the
+    /// database differing from the server for good.
+    #[test]
+    fn renamed_then_deleted_locally_vs_remote_modify_comes_back_under_the_server_name() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_move(f.ino, "d1", "b.txt").unwrap();
+        s.local_trash(f.ino, 0.0, false).unwrap();
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file_md5("f1", "2-f", "d1", "a.txt", "6-a", "new")
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.redownloads, 1);
+        assert!(s.resolve("/Docs/b.txt").unwrap().is_none(), "not under the local name");
+        let n = s.resolve("/Docs/a.txt").unwrap().expect("back under the server name");
+        assert!(n.base.is_none() && n.md5.as_deref() == Some("new"), "clean: {n:?}");
+        assert!(s.ops(true).unwrap().is_empty(), "{:?}", s.ops(true).unwrap());
     }
 
     #[test]
