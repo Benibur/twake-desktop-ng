@@ -1,0 +1,22 @@
+{
+  "_comment": "Single source of the dashboard's VMs and actions: read by web/server.py (validation of requests, UI) and by runner.py (which maps each action to a fixed command). Adding an action needs code in both: runner.py COMMANDS.",
+  "vms": {
+    "ubuntu": { "label": "Ubuntu 24.04", "os": "linux", "viewer": "https://ubuntu.tdesk.dev.sonadresse.com/" },
+    "fedora": { "label": "Fedora 45", "os": "linux", "viewer": "https://fedora.tdesk.dev.sonadresse.com/" },
+    "windows": { "label": "Windows 11", "os": "windows", "viewer": "https://windows.tdesk.dev.sonadresse.com/" }
+  },
+  "actions": {
+    "screenshot": { "label": "Capture d'écran", "vms": ["ubuntu", "fedora", "windows"], "guarded": false, "confirm": "" },
+    "reserve": { "label": "Réserver pour moi", "vms": ["ubuntu", "fedora", "windows"], "guarded": true, "confirm": "" },
+    "release": { "label": "Libérer", "vms": ["ubuntu", "fedora", "windows"], "guarded": true, "confirm": "" },
+    "offline_on": { "label": "Couper Twake", "vms": ["ubuntu", "fedora", "windows"], "guarded": true, "confirm": "" },
+    "offline_off": { "label": "Rétablir Twake", "vms": ["ubuntu", "fedora", "windows"], "guarded": true, "confirm": "" },
+    "net_down": { "label": "Débrancher la carte réseau", "vms": ["ubuntu", "fedora", "windows"], "guarded": true, "confirm": "Débrancher la carte réseau de la VM ? SSH et RDP seront coupés (l'écran web reste utilisable)." },
+    "net_up": { "label": "Rebrancher la carte réseau", "vms": ["ubuntu", "fedora", "windows"], "guarded": true, "confirm": "" },
+    "unlock": { "label": "Déverrouiller la session", "vms": ["windows"], "guarded": true, "confirm": "" },
+    "restart_app": { "label": "Redémarrer l'application", "vms": ["ubuntu", "fedora", "windows"], "guarded": true, "confirm": "Redémarrer Twake Desktop NG dans la VM ?" },
+    "resume": { "label": "Démarrer (état conservé)", "vms": ["ubuntu", "fedora", "windows"], "guarded": true, "confirm": "Démarrer la VM en gardant son état ?" },
+    "stop": { "label": "Arrêter la VM", "vms": ["ubuntu", "fedora", "windows"], "guarded": true, "confirm": "Arrêter la VM ? (Linux : arrêt brutal, le disque est conservé ; Windows : arrêt propre, 2 min)" },
+    "deploy": { "label": "Déployer la dernière version", "vms": ["ubuntu", "fedora", "windows"], "guarded": true, "confirm": "Déployer la dernière version dans la VM ? (Linux : dernier paquet construit, bin/deploy-vms ; Windows : dernière CI verte de main, bin/deploy-windows --no-wizard ; la version est aussi publiée sur le canal de test ; 5 à 20 min)" }
+  }
+}

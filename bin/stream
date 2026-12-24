@@ -6,8 +6,8 @@
 #   new <name> [base]        create the worktree ~/dev/twake-desktop-wt/<name> on branch stream/<name> (from
 #                            origin/main or <base>) and its decision file docs/points/<name>.md (from the template)
 #   list                     worktrees, their branch, pull request and the VM reservations
-#   vm reserve <vm> <name>   reserve a VM (ubuntu, fedora, windows) for a stream (or "ben"); refuses if another
-#                            stream holds it, unless its reservation is stale (not renewed for 2 h): it is then taken
+#   vm reserve <vm> <name>   reserve a VM (ubuntu, fedora, windows) for a stream (or "ben"); refuses (exit 3) if
+#                            another stream holds it, unless its reservation is stale (not renewed for 2 h): then taken
 #   vm renew <vm> <name>     renew it (VM commands run by the holder renew it automatically)
 #   vm release <vm> <name>   release it (--force to release another stream's reservation)
 #   vm check <vm>            may the caller ($TDESK_STREAM, or this worktree's stream) act on <vm>? exit 0 (and
@@ -61,7 +61,8 @@ case "${1:-help}" in
             [ "$first" = 1 ] || printf ','; first=0
             if res_read "$vm"; then
               stale=false; res_is_stale && stale=true
-              printf '"%s":{"owner":"%s","since":%s,"renewed":%s,"stale":%s}' "$vm" "$RES_OWNER" "$RES_SINCE" "$RES_RENEWED" "$stale"
+              legacy=false; [ "$RES_LEGACY" = 0 ] || legacy=true
+              printf '"%s":{"owner":"%s","since":%s,"renewed":%s,"stale":%s,"legacy":%s}' "$vm" "$RES_OWNER" "$RES_SINCE" "$RES_RENEWED" "$stale" "$legacy"
             else printf '"%s":null' "$vm"; fi
           done
           printf '}}\n'
@@ -72,7 +73,7 @@ case "${1:-help}" in
         vm="${3:?vm}"; name="${4:?stream}"; valid_vm "$vm"; valid_name "$name"
         _reserve() {
           if res_read "$1" && [ "$RES_OWNER" != "$2" ]; then
-            res_is_stale || die "$1 is reserved: $(res_describe)"
+            res_is_stale || { echo "$1 is reserved: $(res_describe)" >&2; exit 3; }
             echo "$1: stale reservation of $RES_OWNER taken over (renewed $(res_fmt "$RES_RENEWED"))"
             res_write "$1" "$2" "$(res_now)" "$(res_now)"
           elif [ -n "$RES_OWNER" ]; then
@@ -94,7 +95,7 @@ case "${1:-help}" in
         vm="${3:?vm}"; name="${4:?stream}"; valid_vm "$vm"
         _release() {
           res_read "$1" || { echo "$1: already free"; return 0; }
-          if [ "$RES_OWNER" != "$2" ] && [ "$3" != "--force" ]; then die "$1 is reserved by another stream: $(res_describe) (add --force)"; fi
+          if [ "$RES_OWNER" != "$2" ] && [ "$3" != "--force" ]; then echo "$1 is reserved by another stream: $(res_describe) (add --force)" >&2; exit 3; fi
           rm -f "$(res_file "$1")"; echo "$1 released$([ "$RES_OWNER" = "$2" ] || echo " (was held by $RES_OWNER)")"
         }
         res_locked _release "$vm" "$name" "${5:-}" ;;

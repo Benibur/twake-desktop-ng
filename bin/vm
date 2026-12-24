@@ -108,7 +108,7 @@ PY
     need; vm="${1:?vm}"; vmok "$vm"
     [ -f "$VM_DIR/base/$vm.qcow2" ] || { echo "no base image, run: bin/vm build $vm" >&2; exit 1; }
     docker rm -f "tdesk-vm-$vm" >/dev/null 2>&1 || true
-    mkdir -p "$VM_DIR/run/$vm"; rm -f "$VM_DIR/run/$vm/"*.sock
+    mkdir -p "$VM_DIR/run/$vm"; rm -f "$VM_DIR/run/$vm/"*.sock "$VM_DIR/run/$vm/link"
     disk="$VM_DIR/disks/$vm.qcow2"
     if [ "$cmd" = start ] || [ ! -f "$disk" ]; then
       # Relative backing path: the same file is opened as /vm/disks/… inside the container.
@@ -139,8 +139,11 @@ PY
     sleep 1; cp "$VM_DIR/run/$vm/screen.ppm" "$out" && echo "$out"
     ;;
   qmp) qmp "${1:?vm}" "${2:?json}" ;;
-  net) vm="${1:?vm}"; up=$([ "${2:?up|down}" = up ] && echo true || echo false)
-       qmp "$vm" "{\"execute\":\"set_link\",\"arguments\":{\"name\":\"n0\",\"up\":$up}}" ;;
+  net) vm="${1:?vm}"; vmok "$vm"; up=$([ "${2:?up|down}" = up ] && echo true || echo false)
+       # QEMU does not report the link state back (info network): remember it for the VM dashboard (reset at start).
+       r="$(qmp "$vm" "{\"execute\":\"set_link\",\"arguments\":{\"name\":\"n0\",\"up\":$up}}")"
+       grep -q '"return"' <<<"$r" &&
+         { [ "$up" = true ] && echo up || echo down; } | tee "$VM_DIR/run/$vm/link" ;;
   offline)
     vm="${1:?vm}"; mode="${2:?on|off}"
     # Addresses of the Twake test platform (every *.cozy.tdesk name points to this server).

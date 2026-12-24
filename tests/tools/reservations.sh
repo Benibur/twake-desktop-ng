@@ -18,13 +18,13 @@ S=bin/stream
 echo "== reserve / release"
 expect 0 "reserve a free VM" env TDESK_STREAM=alpha $S vm reserve fedora alpha
 [ "$(field fedora owner)" = alpha ] && ok "file records the owner" || ko "owner field"
-expect 1 "another stream cannot reserve it" $S vm reserve fedora beta
+expect 3 "another stream cannot reserve it (exit 3)" $S vm reserve fedora beta
 grep -q "reserved: alpha since" "$T/out" && ok "refusal names the holder" || ko "refusal message: $(cat "$T/out")"
 expect 0 "the holder reserves again (renewal)" $S vm reserve fedora alpha
 expect 0 "Ben can reserve (owner \"ben\")" $S vm reserve windows ben
 expect 1 "invalid owner name refused" $S vm reserve ubuntu 'Bad Name'
 expect 1 "unknown VM refused" $S vm reserve macos alpha
-expect 1 "release by another stream refused" $S vm release fedora beta
+expect 3 "release by another stream refused (exit 3)" $S vm release fedora beta
 expect 0 "release --force by another stream" $S vm release fedora beta --force
 [ ! -e "$TDESK_RESERVATIONS/vm-fedora" ] && ok "file removed" || ko "file still there"
 expect 0 "release of a free VM is a no-op" $S vm release fedora alpha
@@ -43,7 +43,11 @@ echo "== legacy one-line format"
 echo "gamma since 2026-12-24 07:41" > "$TDESK_RESERVATIONS/vm-fedora"
 touch -d "@$now" "$TDESK_RESERVATIONS/vm-fedora"
 st="$($S vm status)"; grep -q '^fedora: gamma since 2026-12-24 07:41' <<<"$st" && ok "legacy file read (owner, since)" || ko "legacy: $st"
-expect 1 "legacy reservation still protects (renewed = file time)" $S vm reserve fedora alpha
+expect 3 "legacy reservation still protects" $S vm reserve fedora alpha
+touch -d "@$((now - 90000))" "$TDESK_RESERVATIONS/vm-fedora"
+expect 3 "legacy reservation is never stale (no renewal info), even when old" $S vm reserve fedora alpha
+expect 3 "legacy: VM commands of another stream refused" env TDESK_STREAM=beta $S vm check fedora
+expect 0 "legacy: freed with --force" $S vm release fedora alpha --force
 
 echo "== check / guard (caller identity)"
 printf 'owner=alpha\nsince=%s\nrenewed=%s\n' $((now - 600)) $((now - 600)) > "$TDESK_RESERVATIONS/vm-fedora"

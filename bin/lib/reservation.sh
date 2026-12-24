@@ -3,7 +3,8 @@
 # bin/vm-windows, bin/deploy-vms, bin/deploy-windows. Rules: docs/organisation.md § 3.
 # One file per VM in $TDESK_RESERVATIONS (default ~/.config/tdesk/reservations/vm-<vm>):
 #   owner=<stream or "ben">   since=<epoch>   renewed=<epoch>
-# (the former one-line format "<owner> since YYYY-MM-DD HH:MM" is still read). A reservation not renewed for
+# (the former one-line format "<owner> since YYYY-MM-DD HH:MM", written by older checkouts of bin/stream, is still
+# read; it carries no renewal, so it is never considered stale: only --force frees it). A reservation not renewed for
 # $TDESK_RESERVATION_TTL seconds (default 7200 = 2 h) is stale: anyone may take it. The holder renews it simply by
 # running VM commands (res_guard). The caller is $TDESK_STREAM, or the stream of the current worktree's branch
 # (stream/<name>; worktree of $TDESK_RES_REPO, default the current directory), or nobody.
@@ -11,7 +12,7 @@
 TDESK_RES_DIR="${TDESK_RESERVATIONS:-$HOME/.config/tdesk/reservations}"
 TDESK_RES_TTL="${TDESK_RESERVATION_TTL:-7200}"
 TDESK_VMS="ubuntu fedora windows"
-RES_OWNER="" RES_SINCE="" RES_RENEWED=""
+RES_OWNER="" RES_SINCE="" RES_RENEWED="" RES_LEGACY=0
 
 res_valid_name() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{1,40}$ ]]; }
 res_valid_vm() { [[ " $TDESK_VMS " == *" $1 "* ]]; }
@@ -28,7 +29,7 @@ res_locked() {
 # res_read <vm>: fills RES_OWNER, RES_SINCE, RES_RENEWED (epochs); returns 1 when the VM is free.
 res_read() {
   local f first k v mtime
-  f="$(res_file "$1")"; RES_OWNER="" RES_SINCE="" RES_RENEWED=""
+  f="$(res_file "$1")"; RES_OWNER="" RES_SINCE="" RES_RENEWED="" RES_LEGACY=0
   [ -s "$f" ] || return 1
   mtime="$(stat -c %Y "$f")"
   first="$(head -1 "$f")"
@@ -37,6 +38,7 @@ res_read() {
       case "$k" in owner) RES_OWNER="$v" ;; since) RES_SINCE="$v" ;; renewed) RES_RENEWED="$v" ;; esac
     done < "$f"
   else
+    RES_LEGACY=1
     RES_OWNER="${first%% *}"
     RES_SINCE="$(date -d "${first#* since }" +%s 2>/dev/null || true)"
   fi
@@ -46,13 +48,14 @@ res_read() {
   return 0
 }
 
-# After res_read: is the reservation stale (not renewed for TTL seconds)?
-res_is_stale() { [ $(( $(res_now) - RES_RENEWED )) -ge "$TDESK_RES_TTL" ]; }
+# After res_read: is the reservation stale (not renewed for TTL seconds)? Never for the legacy format.
+res_is_stale() { [ "$RES_LEGACY" = 0 ] && [ $(( $(res_now) - RES_RENEWED )) -ge "$TDESK_RES_TTL" ]; }
 
 # After res_read: one-line description.
 res_describe() {
   local s
   s="$RES_OWNER since $(res_fmt "$RES_SINCE"), renewed $(res_fmt "$RES_RENEWED")"
+  if [ "$RES_LEGACY" = 1 ]; then s+=" (old format, no renewal: never stale)"; fi
   if res_is_stale; then s+=" (STALE: not renewed for $(( ($(res_now) - RES_RENEWED) / 60 )) min, may be taken)"; fi
   echo "$s"
 }
@@ -89,7 +92,13 @@ res_renew() { res_locked _res_renew "$1" "$2"; }
 # allowed, with a warning. TDESK_VM_FORCE=1: allowed without check (Ben's emergency switch, warned).
 res_guard() {
   local vm="$1" me
-  if [ "${TDESK_VM_FORCE:-0}" = 1 ]; then echo "warning: TDESK_VM_FORCE=1: reservation of VM $vm not checked" >&2; return 0; fi
+  if [ "${TDESK_VM_FORCE:-0}" = 1 ]; then
+    if [[ " ${TDESK_RES_WARNED:-} " != *" force-$vm "* ]]; then
+      echo "warning: TDESK_VM_FORCE=1: reservation of VM $vm not checked" >&2
+      export TDESK_RES_WARNED="${TDESK_RES_WARNED:-} force-$vm"
+    fi
+    return 0
+  fi
   me="$(res_caller)"
   if ! res_read "$vm"; then
     if [[ " ${TDESK_RES_WARNED:-} " != *" $vm "* ]]; then
