@@ -92,7 +92,7 @@ fn settle(h: &Handle, what: &str, cond: impl Fn(&Handle) -> bool) {
 }
 
 fn found(store: &Store, h: &Handle, q: &str) -> Vec<(String, bool)> {
-    let r = search(store, Some(&h.index), q, &Filters::default(), 20, 120).unwrap();
+    let r = search(store, Some(&h.index), q, &Filters::default(), 20, 120, 0).unwrap();
     r.items
         .iter()
         .map(|it| {
@@ -475,7 +475,7 @@ fn bench_large_tree() {
     for _ in 0..3 {
         for q in queries {
             let t = Instant::now();
-            let r = search(&store, Some(&h.index), q, &Filters::default(), 50, 160).unwrap();
+            let r = search(&store, Some(&h.index), q, &Filters::default(), 50, 160, 0).unwrap();
             merged.push(t.elapsed().as_secs_f64() * 1000.0);
             std::hint::black_box(r);
             let t = Instant::now();

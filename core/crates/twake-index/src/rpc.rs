@@ -2,10 +2,12 @@
 //! Windows (`twake-vfs`) services. Each service only formats its items (its `search.names`
 //! item: path, state, `available`...).
 //!
-//! - `search.query {q, limit?, type?, dir?, classes?, after?, before?, drive?, snippet_chars?}`:
+//! - `search.query {q, limit?, type?, dir?, classes?, after?, before?, drive?, snippet_chars?,
+//!   snippet_from?}`:
 //!   names of the whole tree (offline included) and contents indexed on the device, merged;
 //!   each item is the service's item plus `score`, `match` (`name`, `content` or `both`) and,
-//!   for a content match, `snippet`: `[{text, hl}]` segments (`hl`: a matched word).
+//!   for a content match, `snippet`: `[{text, hl}]` segments (`hl`: a matched word), from rank
+//!   `snippet_from` on (a client paging through the results needs them for its page only).
 //!   `available: false` on a content match: found in the text kept after the content left the
 //!   device (P14), the network is needed to open it.
 //! - `search.status`: figures of the indexer (documents, queue, pause, size, failures).
@@ -53,6 +55,7 @@ pub fn query(
         .as_u64()
         .unwrap_or(160)
         .clamp(40, 1000) as usize;
+    let snippet_from = params["snippet_from"].as_u64().unwrap_or(0) as usize;
     let mut f = Filters {
         dirs: match params["type"].as_str() {
             Some("directory") => Some(true),
@@ -87,6 +90,7 @@ pub fn query(
         &f,
         limit,
         snippet_chars,
+        snippet_from,
     )?;
     let mut items = Vec::with_capacity(r.items.len());
     for it in &r.items {

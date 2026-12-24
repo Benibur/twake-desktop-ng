@@ -9,12 +9,41 @@ pub fn pdf(bytes: &[u8], out: &mut TextOut) -> Result<(), String> {
     let r = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes));
     match r {
         Ok(Ok(t)) => {
-            out.push(&t);
+            out.push(&join_hyphenated(&t));
             Ok(())
         }
         Ok(Err(e)) => Err(format!("pdf: {e}")),
         Err(_) => Err("pdf: malformed (parser panic)".into()),
     }
+}
+
+/// Words cut at the end of a line (`probabi-` / `lité`) joined again: about half of real PDFs
+/// have some, each one two non-words in the index. Only between lowercase letters, and only
+/// across a line break (a hyphen inside a line is a compound word).
+fn join_hyphenated(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    while let Some(p) = rest.find(['-', '\u{AD}']) {
+        let (before, after) = rest.split_at(p);
+        out.push_str(before);
+        let dash = after.chars().next().expect("found above");
+        let tail = &after[dash.len_utf8()..];
+        let ws = tail.len() - tail.trim_start_matches([' ', '\t', '\r', '\n']).len();
+        let gap = &tail[..ws];
+        let next = tail[ws..].chars().next();
+        let prev = out.chars().next_back();
+        if gap.contains('\n')
+            && prev.is_some_and(|c| c.is_alphabetic() && c.is_lowercase())
+            && next.is_some_and(|c| c.is_alphabetic() && c.is_lowercase())
+        {
+            rest = &tail[ws..];
+        } else {
+            out.push(dash);
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// RTF: text outside control words and destinations (`{\*...}`, font and colour tables,
@@ -256,5 +285,15 @@ mod tests {
     fn malformed_pdf_is_an_error_not_a_crash() {
         let mut o = TextOut::new(100);
         assert!(pdf(b"%PDF-1.4\n1 0 obj << /Type /Catalog >>\ntrailer", &mut o).is_err());
+    }
+
+    #[test]
+    fn hyphens_at_line_ends_are_joined() {
+        assert_eq!(
+            join_hyphenated(
+                "la probabi-\nlité environnemen- \n tale, porte-monnaie, Jean-\nPaul, 2026-\n27"
+            ),
+            "la probabilité environnementale, porte-monnaie, Jean-\nPaul, 2026-\n27"
+        );
     }
 }

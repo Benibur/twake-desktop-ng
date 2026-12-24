@@ -123,6 +123,7 @@ pub fn search(
     filters: &Filters,
     limit: usize,
     snippet_chars: usize,
+    snippet_from: usize,
 ) -> Result<Outcome> {
     let mut out = Outcome::default();
     if q.trim().is_empty() {
@@ -225,8 +226,13 @@ pub fn search(
     items.truncate(limit);
     // Snippets for the items shown only (the costly part: stored text decompressed).
     if let Some(ix) = index {
-        let ids: Vec<String> = items.iter().filter_map(|i| i.content_id.clone()).collect();
+        let ids: Vec<String> = items
+            .iter()
+            .skip(snippet_from)
+            .filter_map(|i| i.content_id.clone())
+            .collect();
         let mut snippets = ix.snippets(q, &ids, snippet_chars)?;
+        // Before `snippet_from`: an empty snippet (still a content match).
         for it in &mut items {
             if let Some(id) = &it.content_id {
                 it.snippet = Some(snippets.remove(id).unwrap_or_default());

@@ -430,6 +430,12 @@ impl Worker {
                 entry.error = None;
                 index.delete(w, &lc.id);
             }
+            // An empty file has no text (its extraction would fail: no zip, no PDF header).
+            Some(_) if lc.size == 0 => {
+                entry.outcome = Outcome::Empty;
+                entry.error = None;
+                index.delete(w, &lc.id);
+            }
             Some(_) if lc.size > limits.max_input => {
                 entry.outcome = Outcome::TooBig;
                 entry.error = None;
