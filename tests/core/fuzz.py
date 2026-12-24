@@ -649,8 +649,10 @@ class Run:
         except OSError as e:
             crashed = svc.epoch != epoch
             disturbed = self.disturbed(actor)
+            # A rename over an existing file reads it first (what it replaces): an error without a file
+            # name comes from that read (os.rename errors always carry the names).
             read_like = k in ("read", "append", "overwrite", "atomic", "delete", "rmdir") or (
-                k in ("rename", "case", "move") and e.filename and os.path.isfile(str(e.filename)))
+                k in ("rename", "case", "move") and (not e.filename or os.path.isfile(str(e.filename))))
             expected = (e.errno in RACE_ERRNOS or crashed or (e.errno == errno.EIO and disturbed and read_like)
                         or e.errno == errno.ENOTCONN)
             res = f"{'race' if expected else 'ERROR'}: {errno.errorcode.get(e.errno, e.errno)}"

@@ -12,11 +12,11 @@ unitaires. Les erreurs serveur (5xx, 429) ont maintenant un banc d'injection (ma
 EDGE-ER-02/03). Les manques les plus risqués restants : arrêt pendant la synchro initiale, gros arbres côté Windows,
 cas Windows/macOS insensibles à la casse, notes Twake, partage de *dossier* retiré, mise à jour interrompue pendant l’installation (§ 3).
 **En bref.** 23 suites, de quelques secondes (tests unitaires) à 45 minutes (tout `bin/test all`), plus les suites
-des VM et l'exécution de nuit. Le moteur de synchro a une batterie de **cas particuliers** (`tests/core/edge.py`, 62
+des VM et l'exécution de nuit. Le moteur de synchro a une batterie de **cas particuliers** (`tests/core/edge.py`, 64
 scénarios `EDGE-*`, instances jetables `edge` ou `robust`) et, depuis le 2026-12-24, des **tests aléatoires dirigés par
 un modèle** (`tests/core/fuzz.py`, § 2 bis : deux postes et Drive web en même temps, pannes et arrêts brutaux,
-invariant « aucun contenu perdu », réduction automatique des cas). Ensemble ils ont trouvé **14 bogues** (§ 4 :
-BUG-EDGE-1 à 11, BUG-FUZZ-1 à 3), chacun corrigé avec son scénario devenu test de non-régression et, quand le chemin
+invariant « aucun contenu perdu », réduction automatique des cas). Ensemble ils ont trouvé **16 bogues** (§ 4 :
+BUG-EDGE-1 à 11, BUG-FUZZ-1 à 5), chacun corrigé avec son scénario devenu test de non-régression et, quand le chemin
 le permet, un test unitaire. Les erreurs serveur (5xx, 429, réponses coupées ou perdues) ont un banc d'injection
 (mandataire Python dans le conteneur). Les manques les plus risqués restants : gros arbres côté Windows, cas
 Windows/macOS insensibles à la casse, notes Twake, mises à jour interrompues, aucun jeton dans les journaux (§ 3).
@@ -128,6 +128,7 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-DL-06 | perte de données | fichier modifié sur le serveur depuis la dernière relève, puis lu à la demande : la nouvelle version, entière, pas EIO | ✅ (BUG-FUZZ-2 corrigé, 2026-12-24) |
 | EDGE-DL-07 | perte de données | fichier renommé puis supprimé localement pendant qu'il est modifié sur le serveur : revient sous le nom du serveur | ✅ (BUG-FUZZ-3 corrigé, 2026-12-24) |
 | EDGE-DL-09 | perte de données | fichier mis à la corbeille sur le serveur juste avant d'être écrit sur le poste (la mise à jour faite à l'ouverture apporte la corbeille) : restauré à sa place avec la modification locale | ✅ (BUG-FUZZ-7 corrigé, 2026-12-26) |
+| EDGE-DL-08 | perte de données | fichier réenregistré (réécrit, puis complété) pendant l'envoi de sa version précédente (débit sortant bridé) : la dernière version arrive sur le serveur, rien ne reste en file | ✅ (2026-12-24) |
 | EDGE-TY-01 | types | fichier remplacé localement par un dossier du même nom | ✅ |
 | EDGE-TY-02 | types | fichier remplacé sur le serveur par un dossier du même nom | ✅ |
 | EDGE-TY-03 | types | même nom créé des deux côtés : fichier ici, dossier sur le serveur | ✅ |
@@ -195,7 +196,7 @@ Lancer (instance vide **`robust`**, `bin/stack reset robust`) :
 - à la main : `ONLY=fuzz FUZZ_PROFILE=short|long [FUZZ_SEED=n] [FUZZ_BUDGET=s] tests/core/run.sh <dossier>` ; rejouer un cas : `FUZZ_REPLAY=<dossier>/fuzz/<cas>/minimal.json`.
 - Rapport : `<dossier>/fuzz/report.html` (un tableau par cas : graine, verdict, invariants violés, recette réduite, journaux) et `report.json`.
 
-Bogues trouvés (§ 4) : BUG-FUZZ-1 (EDGE-MV-10), BUG-FUZZ-2 (EDGE-DL-06), BUG-FUZZ-3 (EDGE-DL-07), dès les graines 1 et 2.
+Bogues trouvés (§ 4) : BUG-FUZZ-1 (EDGE-MV-10), BUG-FUZZ-2 (EDGE-DL-06), BUG-FUZZ-3 (EDGE-DL-07), dès les graines 1 et 2 ; BUG-FUZZ-4 (EDGE-ER-05) et BUG-FUZZ-5 (cause pas encore trouvée) par la première campagne longue (graine 31). Faux positifs de l'oracle corrigés en route : copie de conflit renommée par un acteur, lecture préalable d'un renommage par-dessus un fichier hors ligne.
 
 ## 2 bis. Les mêmes cas particuliers sous Windows : `tests/windows/edge_win.py`
 
@@ -231,7 +232,7 @@ priorité).
   BUG-EDGE-9 corrigé), dossier partagé retiré avec des modifications en attente (EDGE-SD-14), tests aléatoires
   « aucun contenu perdu » entre deux postes et Drive web (§ 2 bis).
 - Manques : quota dépassé (413) en vrai (`quota_exceeded` n'est testé que côté interface) ;
-  fichier modifié pendant son envoi (le md5 vérifié avant envoi est testé en unitaire seulement).
+  état incohérent « contenu local sans envoi en attente » (BUG-FUZZ-5, cause pas trouvée).
 
 ### Conflits
 - Couvert : `planner.rs` (contenu, même contenu, renommages croisés, nom déjà pris), `write-in-container.sh`,
