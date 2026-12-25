@@ -12,6 +12,10 @@
 //! - **Windows**: Credential Manager, generic credential `twake-desktop-ng/account`
 //!   (`UserName` = instance, blob = the same JSON in UTF-8, persisted for the user on this
 //!   machine).
+//! - **macOS**: login keychain, one generic password per account: service
+//!   `twake-desktop-ng/account`, account = [`account_id`], label « Twake Desktop NG — <id> »,
+//!   secret = the same JSON. macOS only gives it to the program that made it, known by its
+//!   signature (identifier and team, whatever the version).
 //! - **Tests and tools**: a JSON file (`--token-file`), same JSON; the output of
 //!   `bin/stack token` (`instance`, `access_token`, no refresh token) is accepted too.
 //!
@@ -19,7 +23,7 @@
 //! reads, writes and deletes the item of that account (Linux: its `instance` attribute; Windows:
 //! the credential `twake-desktop-ng/account/<id>`, or the older `twake-desktop-ng/account` when it
 //! holds that instance). Without an instance, the store refuses to choose when it holds several
-//! accounts; saving never deletes the item of another account.
+//! accounts (macOS: always); saving never deletes the item of another account.
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -33,6 +37,8 @@ pub const KIND: &str = "oauth-account";
 pub const XDG_SCHEMA: &str = "org.twake.DesktopNG.Account";
 /// Target name of the Windows generic credential.
 pub const WINDOWS_TARGET: &str = "twake-desktop-ng/account";
+/// « Service » (« Emplacement ») of the items of the macOS keychain.
+pub const KEYCHAIN_SERVICE: &str = "twake-desktop-ng/account";
 
 /// Identifier of the account of `instance` on this computer (ADR 034): the host of the space in
 /// lowercase, `:port` written `_port` (`https://Ben.Twake.app` → `ben.twake.app`). Used in unit,
@@ -125,7 +131,7 @@ pub trait SecretStore: Send + Sync {
     fn save(&self, account: &Account) -> Result<()>;
     /// Deletes the account; true if there was one.
     fn delete(&self) -> Result<bool>;
-    /// Short name for logs and the UI (`secret-service`, `credential-manager`, `file:<path>`).
+    /// Short name for logs and the UI (`secret-service`, `credential-manager`, `keychain`, `file:<path>`).
     fn describe(&self) -> String;
 }
 
@@ -257,8 +263,8 @@ pub fn account_command(
     Ok(0)
 }
 
-/// The secret store of the OS (Secret Service on Linux, Credential Manager on Windows), without
-/// choosing an account: fine while there is one; refuses when there are several (ADR 034).
+/// The secret store of the OS (Secret Service on Linux, Credential Manager on Windows, Keychain on macOS), without
+/// choosing an account: fine while there is one; refuses when there are several (ADR 034), and on macOS always.
 pub fn os_store() -> Result<Box<dyn SecretStore>> {
     os_store_for(None)
 }
@@ -275,12 +281,118 @@ pub fn os_store_for(instance: Option<&str>) -> Result<Box<dyn SecretStore>> {
     {
         Ok(Box::new(windows_cred::CredentialManagerStore { instance }))
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    match instance {
+        Some(instance) => Ok(Box::new(keychain::KeychainStore { instance })),
+        None => Err(Error::Other(
+            "keychain: pass --instance <address of the space>".into(),
+        )),
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = instance;
         Err(Error::Other(
             "no OS secret store on this platform yet".into(),
         ))
+    }
+}
+
+/// The secret store answers with an error rather than open a window: for a service nobody has just started. Only
+/// macOS opens one for that, when its keychain is locked or when another program changed the item.
+pub fn no_dialog() {
+    #[cfg(target_os = "macos")]
+    match security_framework::os::macos::keychain::SecKeychain::disable_user_interaction() {
+        // Dropping it would allow the windows again.
+        Ok(until_dropped) => std::mem::forget(until_dropped),
+        Err(e) => tracing::warn!("keychain: {e}"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod keychain {
+    use super::*;
+    use security_framework::base::Error as KeychainError;
+    use security_framework::passwords::{
+        PasswordOptions, delete_generic_password_options, generic_password,
+        set_generic_password_options,
+    };
+
+    // SecBase.h
+    const INVALID_OWNER_EDIT: i32 = -25244;
+    const AUTH_FAILED: i32 = -25293;
+    const ITEM_NOT_FOUND: i32 = -25300;
+    const INTERACTION_NOT_ALLOWED: i32 = -25308;
+
+    /// The login keychain, open with the session. The other one (`kSecUseDataProtectionKeychain`) needs an entitlement
+    /// that only a provisioning profile gives.
+    pub struct KeychainStore {
+        pub instance: String,
+    }
+
+    fn error(e: KeychainError) -> Error {
+        Error::Other(match e.code() {
+            AUTH_FAILED | INVALID_OWNER_EDIT => {
+                "keychain: this item was made or changed by another program".into()
+            }
+            INTERACTION_NOT_ALLOWED => "keychain: locked".into(),
+            code => format!("keychain: {e} ({code})"),
+        })
+    }
+
+    impl KeychainStore {
+        fn item(&self) -> PasswordOptions {
+            PasswordOptions::new_generic_password(KEYCHAIN_SERVICE, &account_id(&self.instance))
+        }
+    }
+
+    impl SecretStore for KeychainStore {
+        fn load(&self) -> Result<Option<Account>> {
+            let secret = match generic_password(self.item()) {
+                Ok(s) => s,
+                Err(e) if e.code() == ITEM_NOT_FOUND => return Ok(None),
+                Err(e) => return Err(error(e)),
+            };
+            let s = String::from_utf8(secret)
+                .map_err(|_| Error::Other("keychain: account is not UTF-8".into()))?;
+            Account::from_json(&s).map(Some)
+        }
+
+        fn save(&self, account: &Account) -> Result<()> {
+            if !same_instance(&self.instance, &account.instance) {
+                return Err(Error::Other(format!(
+                    "keychain: account of {} given to the store of {}",
+                    account.instance, self.instance
+                )));
+            }
+            let secret = account.to_json();
+            let mut item = self.item();
+            item.set_label(&format!(
+                "Twake Desktop NG — {}",
+                account_id(&self.instance)
+            ));
+            match set_generic_password_options(secret.as_bytes(), item) {
+                // The item is there, under a label the user chose.
+                Err(e) if e.code() == ITEM_NOT_FOUND => {
+                    set_generic_password_options(secret.as_bytes(), self.item())
+                }
+                r => r,
+            }
+            .map_err(error)?;
+            // An item made by another program can be written, not read: better known now than when the service starts.
+            self.load().map(|_| ())
+        }
+
+        fn delete(&self) -> Result<bool> {
+            match delete_generic_password_options(self.item()) {
+                Ok(()) => Ok(true),
+                Err(e) if e.code() == ITEM_NOT_FOUND => Ok(false),
+                Err(e) => Err(error(e)),
+            }
+        }
+
+        fn describe(&self) -> String {
+            "keychain".into()
+        }
     }
 }
 
@@ -614,5 +726,42 @@ mod tests {
         assert!(st.delete().unwrap());
         assert!(!st.delete().unwrap());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// In the login keychain of whoever runs the tests: two items of our own, removed at the end.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keychain_roundtrip() {
+        struct Mine(Box<dyn SecretStore>);
+        impl Drop for Mine {
+            fn drop(&mut self) {
+                let _ = self.0.delete();
+            }
+        }
+        no_dialog();
+        assert!(os_store().is_err(), "never picks an account");
+        let instance = |n: u8| format!("https://Test{n}-{}.twake.invalid", std::process::id());
+        let store = |n| Mine(os_store_for(Some(&instance(n))).unwrap());
+        let account = |n, token: &str| Account {
+            version: 1,
+            instance: instance(n),
+            access_token: token.into(),
+            ..Default::default()
+        };
+        let (one, two) = (store(1), store(2));
+        assert_eq!(one.0.load().unwrap(), None);
+        // The user may have renamed the item in « Trousseaux d'accès ».
+        let id = account_id(&instance(1));
+        security_framework::passwords::set_generic_password(KEYCHAIN_SERVICE, &id, b"{}").unwrap();
+        for token in ["wizard", "refreshed"] {
+            one.0.save(&account(1, token)).unwrap();
+            assert_eq!(one.0.load().unwrap(), Some(account(1, token)));
+        }
+        assert!(one.0.save(&account(2, "t")).is_err(), "another account");
+        assert_eq!(two.0.load().unwrap(), None);
+        two.0.save(&account(2, "t")).unwrap();
+        assert!(one.0.delete().unwrap());
+        assert!(!one.0.delete().unwrap());
+        assert_eq!(two.0.load().unwrap(), Some(account(2, "t")));
     }
 }

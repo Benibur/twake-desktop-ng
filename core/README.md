@@ -465,6 +465,7 @@ lu par le service (qui y réécrit les jetons rafraîchis). Schéma (JSON, UTF-8
 |---|---|
 | Linux | Secret Service (gnome-keyring, KWallet, KeePassXC), collection par défaut ; attributs `application=twake-desktop-ng`, `kind=oauth-account`, `xdg:schema=org.twake.DesktopNG.Account`, `instance` ; libellé « Twake Desktop NG — <instance> » ; secret `text/plain` = le JSON. Lisible avec `secret-tool lookup application twake-desktop-ng kind oauth-account`. Jamais la collection « session » (en mémoire) : sans collection par défaut, `save` demande sa création (fenêtre de gnome-keyring) |
 | Windows | Gestionnaire d'identifiants, identifiant générique `twake-desktop-ng/account` (`UserName` = instance, blob = le JSON, 2 560 octets au plus ; un compte réel fait environ 1,6 ko). `twake-vfs` le lit quand `<data-dir>\token.json` n'existe pas. Compilé pour `x86_64-pc-windows-gnu`, **pas encore essayé dans la VM** |
+| macOS | Trousseau « session », un mot de passe d'application par compte : service (« Emplacement ») `twake-desktop-ng/account`, compte = `<id>`, libellé « Twake Desktop NG — <id> », secret = le JSON. `--instance` est toujours nécessaire. macOS ne le donne à lire qu'au programme qui l'a créé, reconnu à sa signature (identifiant et équipe Apple, quelle que soit la version). Un autre programme peut l'effacer ou l'écraser (le compte devient alors illisible) : `account save` le rétablit. `serve` n'ouvre jamais de fenêtre du Trousseau : compte illisible ou Trousseau verrouillé, il s'arrête et le superviseur le relance |
 | Tests | fichier JSON (`--token-file`, `TWAKE_TOKEN_FILE`) ; la sortie de `bin/stack token` (`instance`, `access_token`) est acceptée, `bin/stack account <instance>` donne un compte complet (secret du client, jeton de rafraîchissement) |
 
 ```
@@ -474,6 +475,8 @@ twake-sync account refresh                 # renouvelle le jeton d'accès mainte
 twake-sync account delete
 twake-sync mount ~/Twake\ Drive            # sans --token-file : compte lu dans le coffre (attendu 60 s au plus, --wait-account)
 ```
+
+macOS : mêmes commandes avec `twake-vfs-macos --instance <adresse de l'espace> account …`, et `serve` au lieu de `mount`.
 
 **Plusieurs comptes (ADR 034)** : un élément par compte, distingué par son attribut `instance` (Windows : identifiant
 `twake-desktop-ng/account/<id>`, `<id>` = hôte de l'espace en minuscules, `:port` → `_port` ; l'ancien

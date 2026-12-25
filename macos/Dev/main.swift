@@ -37,6 +37,20 @@ func container() throws -> URL {
 
 func folder(_ f: Fields) throws -> AccountFolder { AccountFolder(group: try container(), id: try text(f, "account")) }
 
+/// `twake-vfs-macos account <command>`: the Keychain only opens the tokens to the program that stored them, the service.
+func keychain(_ command: String, _ instance: String, _ input: String = "") throws {
+    let p = Process(), given = Pipe(), said = Pipe()
+    p.executableURL = Bundle.main.url(forAuxiliaryExecutable: "twake-vfs-macos")
+    p.arguments = ["--instance", instance, "account", command]
+    (p.standardInput, p.standardOutput, p.standardError) = (given, FileHandle.nullDevice, said)
+    try p.run()
+    try given.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+    try given.fileHandleForWriting.close()
+    let text = String(decoding: said.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    p.waitUntilExit()
+    guard p.terminationStatus == 0 else { throw Failure(text: "account \(command): \(text)") }
+}
+
 func domains() throws -> [NSFileProviderDomain] { try wait(NSFileProviderManager.getDomainsWithCompletionHandler) ?? [] }
 
 func domain(_ f: Fields) throws -> NSFileProviderDomain {
@@ -121,13 +135,15 @@ func perform(_ op: String, _ f: Fields) throws -> Any {
     switch op {
     // Accounts and supervisor
     case "account": // records an account, with its tokens
-        let a = try folder(f), account = Account(label: try text(f, "label"))
+        let a = try folder(f), account = Account(label: try text(f, "label"), url: try text(f, "url"))
+        if let tokens = f["token"] as? String { try keychain("save", account.url, tokens) }
         try fm.createDirectory(at: a.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        if let tokens = f["token"] as? String { guard fm.createFile(atPath: a.token.path, contents: Data(tokens.utf8), attributes: [.posixPermissions: 0o600]) else { throw Failure(text: "token file") } }
         try JSONEncoder().encode(account).write(to: a.settings, options: .atomic)
         return true
     case "forget": // removes the account and all it keeps on this Mac
-        try fm.removeItem(at: try folder(f).root)
+        let a = try folder(f)
+        if let url = try? a.account().url { try keychain("delete", url) }
+        try fm.removeItem(at: a.root)
         return true
     case "agent":
         switch f["do"] as? String {

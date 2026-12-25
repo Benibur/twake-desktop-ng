@@ -2,9 +2,11 @@
 import CryptoKit
 import Foundation
 
-/// What the application records of an account in `accounts/<id>/account.json`.
+/// What the application records of an account in `accounts/<id>/account.json`. Its tokens are in the Keychain (ADR 015).
 struct Account: Codable, Equatable {
     var label: String
+    /// Address of the Twake space.
+    var url: String
 }
 
 struct AccountFolder: Equatable {
@@ -19,8 +21,6 @@ struct AccountFolder: Equatable {
     /// Contents given by one side to the other.
     var exchange: URL { data.appending(path: "exchange", directoryHint: .isDirectory) }
     var settings: URL { root.appending(path: "account.json") }
-    /// Development only: the tokens belong in the Keychain (ADR 015).
-    var token: URL { root.appending(path: "token.json") }
     var log: URL { group.appending(path: "logs/\(id).log") }
     /// Short whatever the account: 104 bytes at most for the whole path.
     var socket: URL {

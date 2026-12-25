@@ -25,7 +25,7 @@ Squelette du portage macOS, selon l'[ADR 035](../docs/decisions/035-macos-servic
 - Extension et superviseur : `log stream --level info --predicate 'subsystem == "app.twake.desktop.ng"'`.
 - Service : `logs/<compte>.log` dans le dossier du groupe d'applications. Depuis un terminal, macOS demande une autorisation pour y entrer ; l'opération `log` de l'application de développement s'en passe.
 - Réponses du service : l'opération `service` de l'application de développement (`method`, `params`).
-- Le service seul, sans superviseur ni Finder : `twake-vfs-macos serve --data-dir <dossier> --socket <chemin> --token-file <compte.json> --detached`. `--detached` le garde en marche quand son entrée se ferme (sinon il s'arrête avec le superviseur), `--verbose` détaille le journal, `--poll <secondes>` change l'intervalle entre deux lectures du serveur (30 par défaut, temps réel à part).
+- Le service seul, sans superviseur ni Finder : `twake-vfs-macos serve --data-dir <dossier> --socket <chemin> --token-file <compte.json> --detached`. `--token-file` remplace le Trousseau (sinon, `--instance <adresse de l'espace>`), `--detached` le garde en marche quand son entrée se ferme (sinon il s'arrête avec le superviseur), `--verbose` détaille le journal, `--poll <secondes>` change l'intervalle entre deux lectures du serveur (30 par défaut, temps réel à part).
 
 ## Les noms que macOS confond
 - Chez Twake, « Rapport.txt » et « rapport.txt » sont deux fichiers. Pour macOS c'est un seul nom, comme les deux façons d'écrire un accent.
@@ -44,6 +44,7 @@ Squelette du portage macOS, selon l'[ADR 035](../docs/decisions/035-macos-servic
 - **Réponses de macOS au superviseur** : elles arrivent une par une. En attendre une à l'intérieur d'une autre bloque jusqu'au délai de garde.
 - **Libellé changé** : visible dans les 30 secondes.
 - **Date de dernière ouverture** : macOS la donne 0,3 s après une ouverture dans le Finder. Un programme qui lit le fichier ne la change pas.
+- **Trousseau** : sans profil de provisionnement, seul le Trousseau « session » est ouvert à l'application. macOS y reconnaît le service à sa signature : garder l'identifiant et l'équipe d'une version à l'autre, sinon les comptes deviennent illisibles.
 - **Jetons refusés par le serveur** : ouvrir un fichier non téléchargé échoue en moins d'une seconde (`notAuthenticated`), et réussit dès que le compte est réparé, sans relancer quoi que ce soit.
 - **Disque plein** : le Finder reçoit « plus de place » ; rien ne reste du téléchargement, et tout repart quand la place revient.
 - **Panne** : ce qui a été répondu à macOS survit à un arrêt brutal du Mac (panique du noyau, redémarrage forcé), pas à une coupure de courant qui efface aussi le cache du disque.
@@ -51,7 +52,6 @@ Squelette du portage macOS, selon l'[ADR 035](../docs/decisions/035-macos-servic
 - **Drive partagé** : si le propriétaire a vidé sa corbeille, « Remettre » échoue côté serveur. Le fichier n'est recréé que si ce Mac en avait encore le contenu à envoyer.
 
 ## Ce qui manque encore
-- Les jetons dans le Trousseau (ADR 015) : ici, un fichier `token.json` lisible par ce seul utilisateur, pour le développement seulement.
 - L'application Electron empaquetée pour macOS, l'éditeur Office et les fenêtres des applications Twake.
 - Les badges, les actions « Partager via Twake » et « Résoudre le conflit », les raccourcis vers les Drives imbriqués.
 - Le retour du réseau vu aussitôt : le service peut mettre jusqu'à 30 secondes à s'en apercevoir.

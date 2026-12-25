@@ -3,6 +3,8 @@ import Foundation
 
 final class ServiceProcess {
     private let account: AccountFolder
+    /// Address of the Twake space: the service finds its tokens in the Keychain with it.
+    private let instance: String
     private let executable: URL
     /// Does something after a number of seconds.
     private let after: (TimeInterval, @escaping () -> Void) -> Void
@@ -12,9 +14,10 @@ final class ServiceProcess {
     private var stopped = false
     private var pause: TimeInterval = 1
 
-    init(_ account: AccountFolder, executable: URL,
+    init(_ account: AccountFolder, instance: String, executable: URL,
          after: @escaping (TimeInterval, @escaping () -> Void) -> Void = { DispatchQueue.global().asyncAfter(deadline: .now() + $0, execute: $1) }) {
         self.account = account
+        self.instance = instance
         self.executable = executable
         self.after = after
         queue = DispatchQueue(label: "service \(account.id)")
@@ -39,7 +42,7 @@ final class ServiceProcess {
         do {
             let p = Process()
             p.executableURL = executable
-            p.arguments = ["serve", "--data-dir", account.data.path, "--socket", account.socket.path, "--token-file", account.token.path]
+            p.arguments = ["--instance", instance, "serve", "--data-dir", account.data.path, "--socket", account.socket.path]
             // The service leaves when its input closes, that is with the supervisor, whatever the way it ends.
             p.standardInput = Pipe()
             p.standardOutput = FileHandle.nullDevice

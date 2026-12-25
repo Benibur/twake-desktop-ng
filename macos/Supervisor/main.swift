@@ -43,16 +43,16 @@ final class Supervisor {
             return logger.error("accounts not readable: \(brief(error), privacy: .public)")
         }
         for a in accounts {
-            guard let label = try? a.account().label, running[a.id]?.label != label else { continue }
+            guard let settings = try? a.account(), running[a.id]?.label != settings.label else { continue }
             running[a.id]?.folder.stop() // renamed: declared again under its new name
             let service = running[a.id]?.service ?? {
-                let s = ServiceProcess(a, executable: executable)
+                let s = ServiceProcess(a, instance: settings.url, executable: executable)
                 s.start()
                 return s
             }()
-            let folder = DriveFolder(a, label: label)
+            let folder = DriveFolder(a, label: settings.label)
             folder.start()
-            running[a.id] = (service, folder, label)
+            running[a.id] = (service, folder, settings.label)
         }
         for (id, r) in running where !accounts.contains(where: { $0.id == id }) {
             logger.notice("\(id, privacy: .public): account removed")

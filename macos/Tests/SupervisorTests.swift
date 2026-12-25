@@ -20,6 +20,10 @@ private final class Setting {
 
     deinit { try? FileManager.default.removeItem(at: root) }
 
+    func service(_ later: Later) -> ServiceProcess {
+        ServiceProcess(account, instance: "https://alice.example.org", executable: program, after: later.add)
+    }
+
     private func lines(_ name: String) -> [String] {
         ((try? String(contentsOf: root.appending(path: name), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
     }
@@ -41,7 +45,7 @@ private func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
 
 @Suite struct SupervisorTests {
     @Test func aServiceThatStopsIsStartedAgain() throws {
-        let s = try Setting(), later = Later(), service = ServiceProcess(s.account, executable: s.program, after: later.add)
+        let s = try Setting(), later = Later(), service = s.service(later)
         service.start()
         #expect(eventually { s.pids.count == 1 })
         kill(try #require(s.pids.first), SIGKILL)
@@ -50,12 +54,12 @@ private func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
         #expect(eventually { s.pids.count == 2 && alive(s.pids[1]) })
         service.stop()
         #expect(!alive(s.pids[1]))
-        #expect(s.arguments.first == "serve --data-dir \(s.account.data.path) --socket \(s.account.socket.path) --token-file \(s.account.token.path)")
+        #expect(s.arguments.first == "--instance https://alice.example.org serve --data-dir \(s.account.data.path) --socket \(s.account.socket.path)")
     }
 
     /// A service that cannot start does not take the processor.
     @Test func aServiceThatKeepsStoppingIsStartedLessAndLess() throws {
-        let s = try Setting("exit 1"), later = Later(), service = ServiceProcess(s.account, executable: s.program, after: later.add)
+        let s = try Setting("exit 1"), later = Later(), service = s.service(later)
         service.start()
         for n in 1...7 {
             #expect(eventually { later.seconds.count == n })
@@ -66,7 +70,7 @@ private func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
     }
 
     @Test func aServiceStoppedMeanwhileIsNotStartedAgain() throws {
-        let s = try Setting("exit 1"), later = Later(), service = ServiceProcess(s.account, executable: s.program, after: later.add)
+        let s = try Setting("exit 1"), later = Later(), service = s.service(later)
         service.start()
         #expect(eventually { later.seconds.count == 1 })
         try FileManager.default.removeItem(at: s.account.log)
@@ -92,7 +96,7 @@ private func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
         let s = try Setting(), group = s.account.group
         #expect(try AccountFolder.all(in: group).isEmpty) // a folder without `account.json` is being made, or erased
         try #"{"label":"Alice","url":"https://alice.example.org"}"#.write(to: s.account.settings, atomically: true, encoding: .utf8)
-        #expect(try AccountFolder.all(in: group) == [s.account] && s.account.account().label == "Alice")
+        #expect(try AccountFolder.all(in: group) == [s.account] && s.account.account() == Account(label: "Alice", url: "https://alice.example.org"))
     }
 
     /// 104 bytes with the final zero, whatever the account.

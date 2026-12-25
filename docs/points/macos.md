@@ -27,3 +27,6 @@ _Fichier de décisions entre Ben et la session du chantier « macos » (créé l
 - **Q4** — Pour ne pas écrire deux fois le service, le moteur, l'API locale et la recherche de `twake-sync` deviendraient une bibliothèque commune à Linux et macOS, sans changement de comportement sous Linux. C'est ton code : tu relis cette PR avant toute fusion. D'accord sur le principe ?
   - *Recommandation* : oui, dans une PR à part, avant le squelette macOS.
   - <u>**Réponse**</u> :
+- **Q5** — Sur le Mac, les jetons sont dans le Trousseau, que macOS n'ouvre qu'à notre service signé (note de l'ADR 015). Mais n'importe quel programme de la session peut lancer ce service et lui demander le compte (`account show --secrets`), dont la portée est tout l'espace. Linux et Windows en sont au même point : là, un programme lit le coffre directement. On durcit le Mac ?
+  - *Recommandation* : accepter pour la première version, puis durcir avant la diffusion publique. Le service vérifierait que le programme qui l'appelle est signé par la même équipe, et le paquet fermerait les options d'Electron qui permettent d'exécuter un script sous notre signature (`ELECTRON_RUN_AS_NODE`, `--inspect`) : l'un sans l'autre ne protège de rien.
+  - <u>**Réponse**</u> :

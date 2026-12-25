@@ -7,7 +7,7 @@ _Version 0.2 — 2026-12-24 (0.1 : même jour, avant le prototype). Pour un cont
 - **VFS : extension File Provider « répliquée »** (`NSFileProviderReplicatedExtension`, ADR 002). macOS gère les fichiers fantômes, le téléchargement à la demande et les états.
 - **Le moteur de synchro est la bibliothèque Rust `twake-core`**, partagée par les trois OS (ADR 001, 003).
 - **ADR 035 (proposé, attend Ben)** : un service permanent par compte fait la synchro, comme sous Linux ; un superviseur, démarré par macOS avec la session, le tient en marche ; l'extension relaie le Finder. Application et extension parlent au service par le même JSON-RPC (`app/src/service/contract.ts`, `core/README.md`), sur un socket Unix. macOS 15 et suivants, Apple Silicon.
-- **Jetons** : Trousseau macOS, lus par le service seulement (ADR 015).
+- **Jetons** : Trousseau « session » de macOS, lus par le service seulement (ADR 015, note du 2026-12-25).
 - **Panneau** : `Tray` Electron + fenêtre ancrée sous la barre des menus (mode `panel`, déjà utilisé sous Windows ; ADR 004).
 - **Signature et notarisation** : Developer ID + notarisation pour toute version diffusée (ADR 011, ADR 012, lot 11).
 

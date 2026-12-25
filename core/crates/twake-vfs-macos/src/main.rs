@@ -1,4 +1,5 @@
-//! `twake-vfs-macos serve`: the sync service of one account, started by the supervisor.
+//! `twake-vfs-macos serve`: the sync service of one account, started by the supervisor. `twake-vfs-macos account`: its
+//! tokens in the Keychain, for the application (ADR 015).
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -8,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use twake_core::api::Client;
 use twake_core::cache::ContentCache;
-use twake_core::secrets::{Account, FileStore, SecretStore};
+use twake_core::secrets::{self, Account, AccountAction, FileStore, SecretStore};
 use twake_core::store::Store;
 use twake_core::{PERSONAL_FEED, sync};
 use twake_service::{engine, rpc};
@@ -17,6 +18,9 @@ use twake_vfs_macos::fs::MacFs;
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    /// Address of the Twake space of the account, to find it in the Keychain.
+    #[arg(long, global = true)]
+    instance: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -25,6 +29,25 @@ struct Cli {
 enum Cmd {
     /// Runs the service of one account until its standard input closes.
     Serve(Serve),
+    /// The account in the Keychain: what the application writes, reads and removes.
+    Account {
+        #[command(subcommand)]
+        cmd: AccountCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum AccountCmd {
+    /// Stores the account given as JSON on the standard input (core/README.md, « Compte et jetons »).
+    Save,
+    /// Prints the account without its secrets, or all of it for the application.
+    Show {
+        #[arg(long)]
+        secrets: bool,
+    },
+    Delete,
+    /// Renews the access token now, and stores it.
+    Refresh,
 }
 
 #[derive(clap::Args)]
@@ -35,9 +58,9 @@ struct Serve {
     /// Unix socket of the local API (104 bytes at most on macOS).
     #[arg(long)]
     socket: PathBuf,
-    /// Account file (JSON of `twake_core::secrets::Account`, mode 600).
+    /// Account file (JSON of `twake_core::secrets::Account`, mode 600) instead of the Keychain, for the development.
     #[arg(long)]
-    token_file: PathBuf,
+    token_file: Option<PathBuf>,
     /// Seconds between two readings of the changes feeds, realtime events aside.
     #[arg(long, default_value_t = 30)]
     poll: u64,
@@ -49,7 +72,12 @@ struct Serve {
 }
 
 fn main() -> Result<()> {
-    let Cmd::Serve(o) = Cli::parse().cmd;
+    let cli = Cli::parse();
+    let instance = cli.instance.as_deref();
+    let o = match cli.cmd {
+        Cmd::Serve(o) => o,
+        Cmd::Account { cmd } => return account_command(instance, cmd),
+    };
     let level = if o.verbose {
         tracing::Level::DEBUG
     } else {
@@ -70,7 +98,18 @@ fn main() -> Result<()> {
             std::process::exit(0);
         });
     }
-    serve(&o)
+    serve(instance, &o)
+}
+
+fn account_command(instance: Option<&str>, cmd: AccountCmd) -> Result<()> {
+    let action = match cmd {
+        AccountCmd::Save => AccountAction::Save(std::io::read_to_string(std::io::stdin())?),
+        AccountCmd::Show { secrets } => AccountAction::Show { secrets },
+        AccountCmd::Delete => AccountAction::Delete,
+        AccountCmd::Refresh => AccountAction::Refresh,
+    };
+    let store = secrets::os_store_for(instance)?;
+    std::process::exit(secrets::account_command(store.into(), action)?)
 }
 
 /// One service per account folder. The lock goes with the process, however it ends.
@@ -87,21 +126,27 @@ fn lock(dir: &Path) -> Result<std::fs::File> {
     Ok(f)
 }
 
-fn account(o: &Serve) -> Result<(Account, Arc<dyn SecretStore>)> {
-    let store: Arc<dyn SecretStore> = Arc::new(FileStore::new(&o.token_file));
+fn account(instance: Option<&str>, o: &Serve) -> Result<(Account, Arc<dyn SecretStore>)> {
+    let store: Arc<dyn SecretStore> = match &o.token_file {
+        Some(p) => Arc::new(FileStore::new(p)),
+        None => {
+            secrets::no_dialog();
+            secrets::os_store_for(instance)?.into()
+        }
+    };
     let acc = store
         .load()
-        .with_context(|| format!("reading {}", o.token_file.display()))?
-        .with_context(|| format!("{}: no account", o.token_file.display()))?;
+        .with_context(|| format!("reading the account ({})", store.describe()))?
+        .with_context(|| format!("no account ({})", store.describe()))?;
     Ok((acc, store))
 }
 
-fn serve(o: &Serve) -> Result<()> {
+fn serve(instance: Option<&str>, o: &Serve) -> Result<()> {
     let started = Instant::now();
     let pending = o.data_dir.join("pending");
     std::fs::create_dir_all(&pending)?;
     let _lock = lock(&o.data_dir)?;
-    let (acc, secrets) = account(o)?;
+    let (acc, secrets) = account(instance, o)?;
     let db = o.data_dir.join("twake.db");
     let mut store = Store::open(&db)?;
     // The database belongs to one Twake space: never mix two accounts.
