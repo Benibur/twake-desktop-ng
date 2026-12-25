@@ -9,7 +9,7 @@ import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import ConfirmDialog from 'cozy-ui/transpiled/react/CozyDialogs/ConfirmDialog';
 import type { DiskInfo, NetCheck, PrefsTab, UiConfig, UiState } from '../../shared/ipc';
 import { LauncherTab } from './LauncherPrefs';
-import { deviceName, formatBytes, formatRelative, statusView } from '../../shared/present';
+import { deviceName, formatBytes, formatRelative, spaceKept, statusView } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
 import { FileIcon } from '../fileIcon';
 import { AccountBadge } from '../components';
@@ -103,7 +103,7 @@ function CacheTab({ state, set }: TabProps) {
     try { const r = await twake().rpc('cache.evict', opts); setMsg({ text: `${r.evicted_files} fichier${r.evicted_files > 1 ? 's' : ''} libéré${r.evicted_files > 1 ? 's' : ''} (${formatBytes(r.evicted_bytes)})` }); void cache.reload(); }
     catch (e) { setMsg({ err: true, text: (e as Error).message }); }
   };
-  const pinned = s?.pinned_bytes ?? 0, auto = s?.cache_bytes ?? 0;
+  const { pinned, auto } = spaceKept(s);
   const used = disk ? disk.total - disk.free : 0;
   const pct = (n: number) => (disk ? `${Math.max(0.4, (n / disk.total) * 100)}%` : '0');
   return (
