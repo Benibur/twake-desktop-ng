@@ -1,54 +1,86 @@
 #!/bin/bash
-# Builds, assembles and signs the development application, then installs it in ~/Applications.
+# Builds, assembles and signs « Twake Drive.app »: the supervisor, the sync service and the Finder extension. The Finder
+# names the folders after the application that holds the extension: hence this one, inside the application of the user.
 #
-#   SIGN_ID=<codesign identity> TEAM=<Apple team id> macos/build.sh [--no-install]
+#   SIGN_ID=<codesign identity> TEAM=<Apple team id> macos/build.sh [--no-install | --package]
+#
+# Without option: « Twake Desktop NG Dev.app », that stands in for the Electron application (Dev/), installed in
+# ~/Applications. --no-install leaves it in OUT. --package only makes what the Electron application takes in: OUT/Contents
+# (app/electron-builder.config.cjs).
 #
 # An Apple certificate is required: without a team there is no container shared by the application and its extension.
-# Variables: OUT (result, default macos/build), CARGO_TARGET_DIR, APP_ID, EXTENSION (name of the .appex).
+# Variables: OUT (default macos/build), CARGO_TARGET_DIR, APP_ID (application of the user), DRIVE_ID (« Twake Drive.app »),
+# GROUP (shared container), EXTENSION (name of the .appex), VERSION, ICON (.icns); DEV=1 adds the program of Dev/ to a package.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 : "${SIGN_ID:?codesign identity}" "${TEAM:?Apple team id}"
-app_id="${APP_ID:-app.twake.desktop.ng.dev}"; ext_name="${EXTENSION:-TwakeDrive}"
-app_name="Twake Desktop NG Dev"; folder_name="Twake Drive"; min=15.0; version=0.1; arch="$(uname -m)"
-group="$TEAM.$app_id"; out="${OUT:-$here/build}"; app="$out/$app_name.app"; ext="$app/Contents/PlugIns/$ext_name.appex"
+app_id="${APP_ID:-app.twake.desktop.ng.dev}"; drive_id="${DRIVE_ID:-$app_id.drive}"; group="${GROUP:-$TEAM.$app_id}"
+app_name="Twake Desktop NG Dev"; drive_name="Twake Drive"; ext_name="${EXTENSION:-TwakeDrive}"; min=15.0; arch="$(uname -m)"
+[ "${1:-}" = --package ] || DEV=1
+out="${OUT:-$here/build}"; app="$out/$app_name.app"; drive="$out/Contents/Helpers/$drive_name.app"; bin="$drive/Contents/MacOS"
+ext="$drive/Contents/PlugIns/$ext_name.appex"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$here/../core/target}" MACOSX_DEPLOYMENT_TARGET=$min
 
 # strip: rustc 1.97 strips the procedural macros too, and macOS then refuses to load them.
 CARGO_PROFILE_RELEASE_STRIP=none cargo build --release --locked --manifest-path "$here/../core/Cargo.toml" -p twake-vfs-macos
 
-rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents" "$ext/Contents/MacOS"
+rm -rf "$app" "$out/Contents"; mkdir -p "$bin" "$ext/Contents/MacOS" "$out/Contents/Library/LaunchAgents"
 swift() { swiftc -O -swift-version 5 -target "$arch-apple-macos$min" -framework FileProvider "$@"; }
 swift -parse-as-library -application-extension -module-name TwakeDrive "$here"/Shared/*.swift "$here"/Extension/*.swift \
   -Xlinker -e -Xlinker _NSExtensionMain -o "$ext/Contents/MacOS/$ext_name" &
-swift -module-name TwakeSupervisor "$here"/Shared/*.swift "$here"/Supervisor/*.swift -o "$app/Contents/MacOS/TwakeSupervisor" &
-swift -module-name TwakeDesktopDev "$here"/Shared/*.swift "$here"/Dev/*.swift -o "$app/Contents/MacOS/TwakeDesktopDev" &
-for _ in 1 2 3; do wait -n 2>/dev/null || wait; done
-for f in "$ext/Contents/MacOS/$ext_name" "$app/Contents/MacOS/TwakeSupervisor" "$app/Contents/MacOS/TwakeDesktopDev"; do [ -x "$f" ] || { echo "not built: $f" >&2; exit 1; }; done
-install -m 755 "$CARGO_TARGET_DIR/release/twake-vfs-macos" "$app/Contents/MacOS/twake-vfs-macos"
+swift -module-name TwakeSupervisor "$here"/Shared/*.swift "$here"/Supervisor/*.swift -o "$bin/TwakeSupervisor" &
+[ -z "${DEV:-}" ] || swift -module-name TwakeDesktopDev "$here"/Shared/*.swift "$here"/Dev/*.swift -o "$bin/TwakeDesktopDev" &
+wait
+for f in "$ext/Contents/MacOS/$ext_name" "$bin/TwakeSupervisor" ${DEV:+"$bin/TwakeDesktopDev"}; do [ -x "$f" ] || { echo "not built: $f" >&2; exit 1; }; done
+install -m 755 "$CARGO_TARGET_DIR/release/twake-vfs-macos" "$bin/"
 
 plist() { # <file> <key type value>...
   local file="$1"; shift; rm -f "$file"; plutil -create xml1 "$file"
   while [ $# -gt 0 ]; do plutil -insert "$1" "-$2" "$3" "$file"; shift 3; done
 }
-common=(CFBundleShortVersionString string "$version" CFBundleVersion string "$(date +%Y%m%d.%H%M%S)" CFBundleInfoDictionaryVersion string 6.0
+common=(CFBundleShortVersionString string "${VERSION:-0.1}" CFBundleVersion string "$(date +%Y%m%d.%H%M%S)" CFBundleInfoDictionaryVersion string 6.0
   CFBundleSupportedPlatforms json '["MacOSX"]' LSMinimumSystemVersion string "$min" TwakeGroup string "$group")
-plist "$app/Contents/Info.plist" "${common[@]}" CFBundleIdentifier string "$app_id" CFBundleName string "$app_name" \
-  CFBundleDisplayName string "$app_name" CFBundleExecutable string TwakeDesktopDev CFBundlePackageType string APPL LSUIElement bool true
-plist "$ext/Contents/Info.plist" "${common[@]}" CFBundleIdentifier string "$app_id.fileprovider" CFBundleName string "$ext_name" \
-  CFBundleDisplayName string "$folder_name" CFBundleExecutable string "$ext_name" CFBundlePackageType string 'XPC!' \
+application() { # <folder> <identifier> <name> <executable>
+  local icon=(); [ -z "${ICON:-}" ] || { mkdir -p "$1/Contents/Resources"; cp "$ICON" "$1/Contents/Resources/icon.icns"; icon=(CFBundleIconFile string icon); }
+  plist "$1/Contents/Info.plist" "${common[@]}" ${icon[@]+"${icon[@]}"} CFBundleIdentifier string "$2" CFBundleName string "$3" \
+    CFBundleDisplayName string "$3" CFBundleExecutable string "$4" CFBundlePackageType string APPL LSUIElement bool true
+}
+application "$drive" "$drive_id" "$drive_name" "$([ -z "${DEV:-}" ] && echo TwakeSupervisor || echo TwakeDesktopDev)"
+plist "$ext/Contents/Info.plist" "${common[@]}" CFBundleIdentifier string "$drive_id.fileprovider" CFBundleName string "$ext_name" \
+  CFBundleDisplayName string "$drive_name" CFBundleExecutable string "$ext_name" CFBundlePackageType string 'XPC!' \
   NSExtension json "{\"NSExtensionPointIdentifier\": \"com.apple.fileprovider-nonui\", \"NSExtensionPrincipalClass\": \"TwakeExtension\",
     \"NSExtensionFileProviderSupportsEnumeration\": true, \"NSExtensionFileProviderDocumentGroup\": \"$group\",
     \"NSExtensionFileProviderDownloadPipelineDepth\": 8, \"NSExtensionFileProviderUploadPipelineDepth\": 8,
     \"NSExtensionFileProviderMetadataOnlyUploadPipelineDepth\": 16}"
-plist "$app/Contents/Library/LaunchAgents/$app_id.supervisor.plist" Label string "$app_id.supervisor" \
-  BundleProgram string Contents/MacOS/TwakeSupervisor RunAtLoad bool true KeepAlive bool true ProcessType string Interactive
-plist "$out/app.entitlements" com\\.apple\\.security\\.application-groups json "[\"$group\"]"
-plist "$out/extension.entitlements" com\\.apple\\.security\\.application-groups json "[\"$group\"]" com\\.apple\\.security\\.app-sandbox bool true
+# macOS looks for this file in the application that registers the agent, and for the program from there.
+plist "$out/Contents/Library/LaunchAgents/$app_id.supervisor.plist" Label string "$app_id.supervisor" \
+  BundleProgram string "Contents/Helpers/$drive_name.app/Contents/MacOS/TwakeSupervisor" RunAtLoad bool true KeepAlive bool true \
+  ProcessType string Interactive
+groups=(com\\.apple\\.security\\.application-groups json "[\"$group\"]")
+plist "$out/app.entitlements" "${groups[@]}"
+plist "$out/extension.entitlements" "${groups[@]}" com\\.apple\\.security\\.app-sandbox bool true
+# For the Electron application, that electron-builder signs: what its programs may do, and what it cannot find by itself.
+plist "$out/electron.entitlements" "${groups[@]}" com\\.apple\\.security\\.cs\\.allow-jit bool true
+plist "$out/electron-helpers.entitlements" com\\.apple\\.security\\.cs\\.allow-jit bool true
+mkdir -p "$out/Contents/Resources"
+printf '{"group": "%s", "agent": "%s"}\n' "$group" "$app_id.supervisor.plist" > "$out/Contents/Resources/macos.json"
 
-sign() { codesign --force --sign "$SIGN_ID" --options runtime --timestamp=none "$@"; }
-sign --entitlements "$out/app.entitlements" --identifier "$app_id.service" "$app/Contents/MacOS/twake-vfs-macos"
-sign --entitlements "$out/app.entitlements" --identifier "$app_id.supervisor" "$app/Contents/MacOS/TwakeSupervisor"
+# Apple notarizes nothing without its own date on the signature; the other certificates do not need it.
+case "$SIGN_ID" in "Developer ID"*) stamp=--timestamp ;; *) stamp=--timestamp=none ;; esac
+sign() { codesign --force --sign "$SIGN_ID" --options runtime $stamp "$@"; }
+# Never to be changed: the Keychain knows the service by its identifier, and macOS refuses to start a supervisor that has
+# another one than the first time (« Launch Constraint Violation »), until the application registers it afresh. In a package
+# the supervisor is the main program of « Twake Drive.app » and bears its identifier: the same with the program of Dev/.
+sign --entitlements "$out/app.entitlements" --identifier "$drive_id.service" "$bin/twake-vfs-macos"
+sign --entitlements "$out/app.entitlements" --identifier "$drive_id" "$bin/TwakeSupervisor"
 sign --entitlements "$out/extension.entitlements" "$ext"
+sign --entitlements "$out/app.entitlements" "$drive"
+codesign --verify --strict --deep "$drive"
+[ "${1:-}" != --package ] || { echo "built: $out/Contents"; exit 0; }
+
+ditto "$out/Contents" "$app/Contents"
+mkdir -p "$app/Contents/MacOS"; cp "$bin/TwakeDesktopDev" "$app/Contents/MacOS/"
+application "$app" "$app_id" "$app_name" TwakeDesktopDev
 sign --entitlements "$out/app.entitlements" "$app"
 codesign --verify --strict --deep "$app"
 echo "built: $app"
