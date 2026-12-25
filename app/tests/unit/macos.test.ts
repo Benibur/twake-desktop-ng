@@ -174,6 +174,13 @@ describe('supervisor kept running', () => {
     f.pid = 42;
     await agent.restart();
     expect(f.killed).toEqual([42]);
+    // A second account that does not answer asks for the same: the one macOS has just started is left alone.
+    f.pid = 43;
+    await agent.restart();
+    expect(f.killed).toEqual([42]);
+    f.clock += 60_000;
+    await agent.restart();
+    expect(f.killed).toEqual([42, 43]);
   });
 
   it('unregistered with the last account, once nothing is left of it', async () => {

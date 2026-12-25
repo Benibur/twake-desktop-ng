@@ -78,10 +78,13 @@ export interface MacAgentOptions {
 /** macOS takes about ten seconds to give up on a program it does not want to start: no use registering it again before. */
 const ABSENT_MS = 12_000;
 const ABSENT_MAX_MS = 5 * 60_000;
+/** A supervisor started again: the time for its services to answer. */
+const RESTART_MS = 15_000;
 
 export class MacAgent {
   private wanted = false;
   private child?: { stop: () => void };
+  private restartedAt?: number;
   /** macOS did not take the registration: not asked again before the next start of the app. */
   private refused = false;
   private absentSince?: number;
@@ -173,8 +176,11 @@ export class MacAgent {
     });
   }
 
-  /** Starts it again, with every service: for one that does not answer. */
+  /** Starts it again, with every service: for one that does not answer. Asked by several of them, one after the other: once. */
   async restart() {
+    const now = (this.o.now ?? Date.now)();
+    if (this.restartedAt !== undefined && now - this.restartedAt < RESTART_MS) return;
+    this.restartedAt = now;
     const pid = await this.running(), child = this.child;
     this.log('supervisor-restart', { pid });
     if (pid) (this.o.kill ?? process.kill)(pid);
