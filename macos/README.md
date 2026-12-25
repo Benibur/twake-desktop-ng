@@ -1,0 +1,57 @@
+# Twake Drive dans le Finder (macOS)
+
+Squelette du portage macOS, selon l'[ADR 035](../docs/decisions/035-macos-service-permanent-extension-relais.md). Vocabulaire : [`GLOSSARY.md`](../GLOSSARY.md).
+
+## Ce que contient ce dossier
+- `Extension/` : l'extension File Provider. Elle traduit chaque demande de macOS en une requête au service, sans rien garder.
+- `Supervisor/` : le superviseur, lancé par macOS avec la session. Il tient un service par compte, déclare les dossiers Twake Drive, dit à macOS quand quelque chose a changé et lui fait libérer des fichiers.
+- `Shared/` : ce que les deux partagent (emplacements des comptes, client de l'API locale, journal).
+- `Dev/` : une application de développement, qui remplace l'application Electron tant que celle-ci n'est pas empaquetée pour macOS. Elle enregistre un compte et fait dans le dossier ce qu'un utilisateur y ferait. **À ne pas livrer** : qui peut ouvrir son socket peut se servir du dossier.
+- `Tests/` : tests Swift de l'extension et du superviseur, contre un faux service sur un vrai socket.
+- Le service lui-même est en Rust : `core/crates/twake-vfs-macos`. Les méthodes `fp.*` sont décrites en tête de `src/fs.rs`.
+
+## Construire et installer
+- Il faut un Mac Apple Silicon sous macOS 15 ou plus, Xcode, Rust, et un certificat Apple : sans équipe Apple, pas de dossier commun à l'application et à son extension.
+- `SIGN_ID=<identité codesign> TEAM=<équipe Apple> macos/build.sh` construit, signe et installe « Twake Desktop NG Dev » dans `~/Applications`. Avec `--no-install`, il s'arrête à la construction.
+- Sans certificat (CI) : `SIGN_ID=- TEAM=UNSIGNED macos/build.sh --no-install`. Le résultat est complet mais macOS ne lancera pas l'extension.
+- La première fois, macOS demande d'activer l'extension : Réglages > Général > Ouverture et extensions. L'activation tient tant que les identifiants et l'équipe ne changent pas.
+- Après une mise à jour, le superviseur se relance seul en moins d'une minute : il voit que son programme a changé sur le disque.
+
+## Tester
+- `bin/test macos-rust macos-swift macos-build` : Rust, Swift, construction sans signature. Ces suites ne tournent que sur un Mac et ne font pas partie de `fast` ni de `all`.
+- Ce que ces tests ne voient pas : le comportement de macOS lui-même (Finder, corbeille, mise au repos de l'extension). Il faut un dossier réel, un serveur, et l'application de développement (`--serve <socket>`, une ligne JSON par demande).
+
+## Regarder ce qui se passe
+- Extension et superviseur : `log stream --level info --predicate 'subsystem == "app.twake.desktop.ng"'`.
+- Service : `logs/<compte>.log` dans le dossier du groupe d'applications. Depuis un terminal, macOS demande une autorisation pour y entrer ; l'opération `log` de l'application de développement s'en passe.
+- Réponses du service : l'opération `service` de l'application de développement (`method`, `params`).
+- Le service seul, sans superviseur ni Finder : `twake-vfs-macos serve --data-dir <dossier> --socket <chemin> --token-file <compte.json> --detached`. `--detached` le garde en marche quand son entrée se ferme (sinon il s'arrête avec le superviseur), `--verbose` détaille le journal, `--poll <secondes>` change l'intervalle entre deux lectures du serveur (30 par défaut, temps réel à part).
+
+## Les noms que macOS confond
+- Chez Twake, « Rapport.txt » et « rapport.txt » sont deux fichiers. Pour macOS c'est un seul nom, comme les deux façons d'écrire un accent.
+- **Règle** (ADR 020 § 6) : dans un dossier, le premier garde son nom, les suivants sont montrés avec un numéro, « rapport (2).txt », « Dossier (2) ». Rien ne change chez Twake, et enregistrer le fichier numéroté ne le renomme pas. Le numéro reste tant que l'élément garde son nom et son dossier.
+- **Limites acceptées**, aucune ne perd de contenu :
+  - juste après l'arrivée du second fichier, le Finder peut montrer un instant un numéro choisi par macOS ;
+  - si les deux changent dans le même cycle de synchro, ils peuvent échanger leurs noms affichés ;
+  - supprimés depuis le web, ils prennent dans la corbeille du Mac un numéro choisi par macOS ; en sortir un à la main donne ce nom-là chez Twake.
+
+## Ce que nous avons appris du Finder
+- **Nom du dossier.** Avec un seul compte, le Finder n'affiche que le nom de l'application qui contient l'extension ; avec plusieurs, « <application> - <libellé> ». Ce nom est celui du fichier `.app` : changer `CFBundleName` ou `CFBundleDisplayName` n'a aucun effet.
+- **Champs non modifiés.** macOS ne remplit que les champs modifiés d'un élément. Lire les autres donne du vide : les renvoyer effacerait les étiquettes, les dates, etc.
+- **Corbeille.** Le Finder retrouve un élément par le nom qu'il lui a donné dans la corbeille. Un nom changé par le service empêche « Remettre ».
+- **« Remettre »** n'est actif que pour ce que le Finder a jeté lui-même, pas pour ce qu'une application a jeté.
+- **Compte retiré avec des modifications non envoyées** : macOS les laisse dans un dossier daté à côté de l'ancien (`~/Library/CloudStorage/… (25-12-2026 04:04)`). Les fichiers temporaires d'Office suffisent à le faire apparaître. L'application devra le dire à l'utilisateur.
+- **Réponses de macOS au superviseur** : elles arrivent une par une. En attendre une à l'intérieur d'une autre bloque jusqu'au délai de garde.
+- **Libellé changé** : visible dans les 30 secondes.
+- **Date de dernière ouverture** : macOS la donne 0,3 s après une ouverture dans le Finder. Un programme qui lit le fichier ne la change pas.
+- **Jetons refusés par le serveur** : ouvrir un fichier non téléchargé échoue en moins d'une seconde (`notAuthenticated`), et réussit dès que le compte est réparé, sans relancer quoi que ce soit.
+- **Disque plein** : le Finder reçoit « plus de place » ; rien ne reste du téléchargement, et tout repart quand la place revient.
+- **Panne** : ce qui a été répondu à macOS survit à un arrêt brutal du Mac (panique du noyau, redémarrage forcé), pas à une coupure de courant qui efface aussi le cache du disque.
+- **Socket** : son chemin ne peut dépasser 104 octets. Avec l'identifiant définitif, le nom de session du Mac peut avoir 28 caractères au plus (vérifié par un test).
+- **Drive partagé** : si le propriétaire a vidé sa corbeille, « Remettre » échoue côté serveur. Le fichier n'est recréé que si ce Mac en avait encore le contenu à envoyer.
+
+## Ce qui manque encore
+- Les jetons dans le Trousseau (ADR 015) : ici, un fichier `token.json` lisible par ce seul utilisateur, pour le développement seulement.
+- L'application Electron empaquetée pour macOS, l'éditeur Office et les fenêtres des applications Twake.
+- Les badges, les actions « Partager via Twake » et « Résoudre le conflit », les raccourcis vers les Drives imbriqués.
+- Le retour du réseau vu aussitôt : le service peut mettre jusqu'à 30 secondes à s'en apercevoir.

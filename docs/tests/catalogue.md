@@ -69,7 +69,17 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 | VFS Windows | 9 scénarios Cloud Files : arbre initial, hydratation, épingler / libérer, changements locaux et distants, hors ligne + rejeu, conflit, corbeille (`results.json`) | `tests/windows/run_tests.py` (après `tests/windows/deploy.sh`) | VM Windows 11 | 10 min |
 | Cas particuliers sous Windows | les scénarios `EDGE-*` de `tests/core/edge.py` rejoués contre `twake-vfs` (§ 2 bis) : 54 sur 58 (DK-01/02, MT-02/03 sans objet), SD-12/13, NM-04 et CR-04 en version Windows | `tests/windows/edge_win.py [--no-build]` (`EDGE_ONLY=…`, `EDGE_VERBOSE=1`) | VM Windows 11 + instances `winedge` / `winedge2` | 12 min |
 | Appli Windows installée | parité de l'API, verrou, Office hors ligne + conflit, applications et Drive hors ligne (48) ; avec les fumées : 62 | `bin/deploy-windows --checks` (`app/tests/e2e/vm-windows.mjs`) | VM Windows 11 | 15 min |
-| CI GitHub | lint, témoin, appli (typecheck, Vitest, build, e2e simulé), paquets Linux, installateur Windows (clippy MSVC) | push sur `main` ou `ci/**` | GitHub | 15 min |
+| CI GitHub | lint, témoin, appli (typecheck, Vitest, build, e2e simulé), paquets Linux, installateur Windows (clippy MSVC), macOS (§ 1.5, non bloquant) | push sur `main` ou `ci/**` | GitHub | 15 min |
+
+### 1.5 macOS (`bin/test macos-rust macos-swift macos-build`, sur un Mac ; jamais dans `all`)
+
+| Suite | Ce qu'elle couvre | Où | Durée |
+|---|---|---|---|
+| `macos-rust` | rustfmt, clippy et tests de `twake-core`, `twake-service` et `twake-vfs-macos` (méthodes `fp.*` : listes, changements depuis une position, création, modification, corbeille, drives partagés, limite de place, contenu sans le serveur ; un test lance le vrai binaire contre un serveur simulé). Ces tests tournent aussi sous Linux dans `rust-unit` | Mac, CI (`macos`) | 30 s (+2 min de compilation) |
+| `macos-swift` | extension File Provider et superviseur contre un faux service sur un vrai socket : ce qui est envoyé au service (seulement les champs modifiés), ce qui est rendu à macOS, chaque erreur, l'annulation, un service qui s'arrête ; relance du service, journal, emplacements | Mac, CI (`macos`) | 30 s |
+| `macos-build` | `macos/build.sh` sans certificat : tout compile, s'assemble et se signe « ad hoc » (le résultat ne peut pas tourner) | Mac, CI (`macos`) | 1 min (+2 min de compilation) |
+
+Pas encore couvert par une suite : le Finder lui-même (corbeille, « Remettre », éviction, noms, redémarrages). Essayé à la main sur un Mac avec un certificat, voir [`macos/README.md`](../../macos/README.md) et le journal.
 
 ## 2. Cas particuliers de synchro : `tests/core/edge.py`
 

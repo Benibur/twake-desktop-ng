@@ -14,6 +14,7 @@ marquer et lancer un test ; le catalogue dit ce qui est couvert et ce qui manque
 | `bin/test core` | moteur de synchro contre la stack : `tests/core/run.sh` (groupes par défaut) + `names`, `recovery`, `editlock`, `nm`, `inval`, `drives`, `edge` | 15-20 min | stack lancée (`bin/stack up`), jeux `sharing` (`bin/stack reset sharing`) et instance `edge` (`bin/stack reset edge`) |
 | `bin/test e2e` | `bin/e2e app`, `app-real`, `office`, `apps` | 15-20 min | image `tdesk-e2e:22.04`, instances `ui`, `claire`, `alice` |
 | `bin/test all` | fast + core + e2e | 35-45 min | tout ce qui précède |
+| `bin/test macos-rust macos-swift macos-build` | service, extension et superviseur macOS | 2 min (première fois : 6 min) | un Mac avec Rust et Xcode, sans Docker |
 | `bin/test <suite>…` | suites nommées, par exemple `bin/test rust-unit core-edge` | | |
 | `bin/test list` | liste des suites, groupe, verrou | | |
 
@@ -25,7 +26,7 @@ marquer et lancer un test ; le catalogue dit ce qui est couvert et ce qui manque
 - À la fin, un **tableau récapitulatif** (suite, résultat, durée, compteurs relevés dans la sortie de la suite, journal).
   Code de sortie = nombre de suites en échec.
 - Hors `all` (à lancer par leur nom) : `core-revoke` (**destructif** pour le jeu `sharing` : `bin/stack reset sharing`
-  ensuite), `core-bigfile` (2 Gio), `core-keyring`, `e2e-temoin`.
+  ensuite), `core-bigfile` (2 Gio), `core-keyring`, `e2e-temoin`, et les suites `macos-*` (sur un Mac).
 - Pas dans `bin/test` : les suites des **VM** (`bin/deploy-vms`, `bin/deploy-windows --checks`,
   `tests/windows/run_tests.py`, `tests/demo/*`) et Nautilus (`tests/nautilus/run.sh`) : elles changent l'état des VM
   ou demandent qu'elles tournent ; voir le catalogue.
@@ -50,6 +51,7 @@ pour un nom de conteneur unique.
 | L'interface Electron | `app/tests/e2e/run-e2e.mjs` (service simulé) ou `app/tests/integration/real-service.mjs` (vrai service) | |
 | Office, applications Twake | `app/tests/e2e/office/`, `app/tests/e2e/apps/` | |
 | Windows | `tests/windows/run_tests.py` (VFS), `app/tests/e2e/vm-windows.mjs` (appli installée) | |
+| macOS | ce que le service répond : `core/crates/twake-vfs-macos/src/fs/tests.rs` ; ce que l'extension et le superviseur en font : `macos/Tests/` (faux service) | `the_trash` |
 | Paquets, mises à jour | `tests/packaging/`, `tests/demo/` | |
 
 Règle de choix : **le niveau le plus bas qui reproduit le problème**. Un test unitaire tourne en millisecondes à

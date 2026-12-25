@@ -109,7 +109,7 @@ moteur de rendu.
    SQLite : 100 lectures de 10 000 lignes pour un dossier de 10 000 éléments. Effet secondaire voulu : une lecture de
    dossier en cours voit une liste cohérente même si le dossier change pendant ce temps (comme un système de fichiers
    local).
-2. **`tree.list`** (`twake-core/src/views.rs`, `store.rs`, `twake-sync/src/rpc.rs`) :
+2. **`tree.list`** (`twake-core/src/views.rs`, `store.rs`, `twake-service/src/rpc.rs`) :
    - les agrégats d'un sous-arbre (`subtree_stats` : taille, nombre de fichiers, disponibles, épinglés) sont gardés
      en mémoire **tant que la base ne change pas** : `PRAGMA data_version` (écritures des autres connexions : moteur,
      FUSE) et `total_changes()` (écritures de cette connexion) inchangés. Le parcours récursif emporte les colonnes
