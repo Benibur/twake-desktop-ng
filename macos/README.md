@@ -4,7 +4,7 @@ Squelette du portage macOS, selon l'[ADR 035](../docs/decisions/035-macos-servic
 
 ## Ce que contient ce dossier
 - `Extension/` : l'extension File Provider. Elle traduit chaque demande de macOS en une requête au service, sans rien garder.
-- `Supervisor/` : le superviseur, lancé par macOS avec la session. Il tient un service par compte, déclare les dossiers Twake Drive, dit à macOS quand quelque chose a changé et lui fait libérer des fichiers.
+- `Supervisor/` : le superviseur, lancé par macOS avec la session. Il tient un service par compte, déclare les dossiers Twake Drive, dit à macOS quand quelque chose a changé et lui fait libérer des fichiers. Il range derrière un compte retiré ou une application jetée.
 - `Shared/` : ce que les deux partagent (emplacements des comptes, client de l'API locale, journal).
 - `Dev/` : une application de développement, qui remplace l'application Electron tant que celle-ci n'est pas empaquetée pour macOS. Elle enregistre un compte et fait dans le dossier ce qu'un utilisateur y ferait. **À ne pas livrer** : qui peut ouvrir son socket peut se servir du dossier.
 - `Tests/` : tests Swift de l'extension et du superviseur, contre un faux service sur un vrai socket.
@@ -27,6 +27,15 @@ Squelette du portage macOS, selon l'[ADR 035](../docs/decisions/035-macos-servic
 - Réponses du service : l'opération `service` de l'application de développement (`method`, `params`).
 - Le service seul, sans superviseur ni Finder : `twake-vfs-macos serve --data-dir <dossier> --socket <chemin> --token-file <compte.json> --detached`. `--token-file` remplace le Trousseau (sinon, `--instance <adresse de l'espace>`), `--detached` le garde en marche quand son entrée se ferme (sinon il s'arrête avec le superviseur), `--verbose` détaille le journal, `--poll <secondes>` change l'intervalle entre deux lectures du serveur (30 par défaut, temps réel à part).
 
+## Quand un compte ou l'application s'en va
+- **Compte ajouté ou renommé** : l'application écrit `accounts/.<id>.json` puis le renomme en `accounts/<id>/account.json`. Le superviseur surveille `accounts/` et réagit dans la seconde ; il relit tout, de toute façon, toutes les 30 secondes.
+- **Compte retiré** : l'application efface l'élément du Trousseau et `account.json`, rien d'autre. Le superviseur arrête le service, sort le dossier du Finder, puis efface la base, le journal et le socket. Ce qui n'était pas envoyé reste dans le dossier daté que macOS crée à côté.
+- **Application jetée à la Corbeille, ou effacée** : en 6 secondes environ, les dossiers quittent le Finder et tout s'arrête. Les données des comptes et le Trousseau restent : une application remise à sa place retrouve tout, modifications non envoyées comprises. Pour ne rien laisser, retirer d'abord les comptes.
+- **Application mise à jour** : le superviseur voit que son programme a changé et se relance ; les services suivent.
+- **Application déplacée** : tout continue, mais macOS cherche toujours le superviseur à l'ancien endroit. Ouverte depuis son nouvel emplacement, l'application doit désinscrire puis réinscrire l'agent.
+- **Activité en arrière-plan refusée par l'utilisateur** : l'application lance elle-même le superviseur avec `--attached` et garde son entrée ouverte. Il s'arrête avec elle.
+- **Superviseur inscrit mais absent** : macOS ne lance que le programme qui a la même signature (identifiant et équipe) qu'à la première inscription. Sinon il échoue une première fois, efface sa fiche une dizaine de secondes plus tard, puis échoue sans fin. Le remède : désinscrire et réinscrire l'agent après ce délai. `launchctl print gui/<uid>/<id>.supervisor` montre `spawn failed`, et le journal de `launchd` dit « Launch Constraint Violation ».
+
 ## Les noms que macOS confond
 - Chez Twake, « Rapport.txt » et « rapport.txt » sont deux fichiers. Pour macOS c'est un seul nom, comme les deux façons d'écrire un accent.
 - **Règle** (ADR 020 § 6) : dans un dossier, le premier garde son nom, les suivants sont montrés avec un numéro, « rapport (2).txt », « Dossier (2) ». Rien ne change chez Twake, et enregistrer le fichier numéroté ne le renomme pas. Le numéro reste tant que l'élément garde son nom et son dossier.
@@ -42,7 +51,7 @@ Squelette du portage macOS, selon l'[ADR 035](../docs/decisions/035-macos-servic
 - **« Remettre »** n'est actif que pour ce que le Finder a jeté lui-même, pas pour ce qu'une application a jeté.
 - **Compte retiré avec des modifications non envoyées** : macOS les laisse dans un dossier daté à côté de l'ancien (`~/Library/CloudStorage/… (25-12-2026 04:04)`). Les fichiers temporaires d'Office suffisent à le faire apparaître. L'application devra le dire à l'utilisateur.
 - **Réponses de macOS au superviseur** : elles arrivent une par une. En attendre une à l'intérieur d'une autre bloque jusqu'au délai de garde.
-- **Libellé changé** : visible dans les 30 secondes.
+- **Emplacement du dossier** : macOS le choisit et le connaît avant même que l'utilisateur ait activé l'extension. Le superviseur le dit au service (`fp.folder`), avec l'activation ; l'application le lit dans `status.folder`.
 - **Date de dernière ouverture** : macOS la donne 0,3 s après une ouverture dans le Finder. Un programme qui lit le fichier ne la change pas.
 - **Trousseau** : sans profil de provisionnement, seul le Trousseau « session » est ouvert à l'application. macOS y reconnaît le service à sa signature : garder l'identifiant et l'équipe d'une version à l'autre, sinon les comptes deviennent illisibles.
 - **Jetons refusés par le serveur** : ouvrir un fichier non téléchargé échoue en moins d'une seconde (`notAuthenticated`), et réussit dès que le compte est réparé, sans relancer quoi que ce soit.

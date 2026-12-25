@@ -8,7 +8,7 @@ final class Supervisor {
     private let executable: URL
     private var running: [String: (service: ServiceProcess, folder: DriveFolder, label: String)] = [:]
     private var watcher: DispatchSourceFileSystemObject?
-    private let version = Supervisor.installed()
+    private let installation = Bundle.main.executablePath.flatMap(Installation.init)
 
     init(group: URL, executable: URL) {
         self.group = group
@@ -18,6 +18,7 @@ final class Supervisor {
     /// The services and folders follow the list of accounts, read again when it changes.
     func follow() {
         update()
+        installation?.whenMoved { [weak self] in self?.update() }
         let folder = open(group.appending(path: "accounts").path, O_EVTONLY)
         watcher = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: .write, queue: .main)
         watcher?.setEventHandler { [weak self] in DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.update() } }
@@ -25,17 +26,15 @@ final class Supervisor {
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.update() }
     }
 
-    /// What tells one installation of this program from another; nil when the application is not there.
-    private static func installed() -> [Int]? {
-        var s = stat()
-        guard let path = Bundle.main.executablePath, stat(path, &s) == 0 else { return nil }
-        return [Int(s.st_dev), Int(s.st_ino), s.st_mtimespec.tv_sec]
-    }
-
     private func update() {
-        if let now = Self.installed(), now != version {
+        switch installation?.state {
+        case .replaced:
             logger.notice("the application was updated: starting again")
             exit(0) // macOS starts the new one
+        case .thrownAway:
+            // Or an update has just taken the old one away, and brings the new one.
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [self] in if installation?.state == .thrownAway { leave() } }
+        default: break
         }
         for r in running.values { r.service.log.trim() }
         let accounts: [AccountFolder]
@@ -60,24 +59,51 @@ final class Supervisor {
             r.service.stop()
             running[id] = nil
         }
-        forget(allBut: Set(accounts.map(\.id)))
+        forgetRemoved()
     }
 
-    /// Folders of accounts that are no longer there.
-    private func forget(allBut known: Set<String>) {
-        DriveFolder.list.async {
+    /// Takes the folders of the accounts that are no longer there out of the Finder, then erases what these accounts kept.
+    private func forgetRemoved() {
+        DriveFolder.list.async { [group] in
             do {
+                let known = try AccountFolder.all(in: group).map(\.id)
                 for d in try DriveFolder.declared() where !known.contains(d.identifier.rawValue) { try DriveFolder.remove(d) }
+                try AccountFolder.eraseRemoved(in: group)
             } catch {
-                logger.error("folders of removed accounts: \(brief(error), privacy: .public)")
+                logger.error("removed accounts: \(brief(error), privacy: .public)")
             }
         }
+    }
+
+    /// The application is in the Trash: its folders leave the Finder while macOS still knows its extension. The accounts stay as
+    /// they are, unsent changes included, for the application to find them if it comes back.
+    private func leave() {
+        logger.notice("the application was thrown away: its folders go too")
+        for r in running.values {
+            r.folder.stop()
+            r.service.stop()
+        }
+        DriveFolder.list.sync {
+            do {
+                for d in try DriveFolder.declared() { try DriveFolder.remove(d) }
+            } catch {
+                logger.error("folders not removed: \(brief(error), privacy: .public)")
+            }
+        }
+        exit(0)
     }
 }
 
 guard let group = groupContainer(), let executable = Bundle.main.url(forAuxiliaryExecutable: "twake-vfs-macos") else {
     logger.fault("no app group container, or no service in the application")
     exit(78) // EX_CONFIG
+}
+// The user does not want it in the background: the application runs it itself, and holds its input. It leaves with it.
+if CommandLine.arguments.contains("--attached") {
+    Thread.detachNewThread {
+        _ = try? FileHandle.standardInput.readToEnd()
+        exit(0)
+    }
 }
 // Two supervisors would start two services for one account.
 let lock = open(group.appending(path: "supervisor.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)

@@ -43,6 +43,13 @@ private final class Later {
 
 private func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
 
+private func make(_ files: URL...) throws {
+    for f in files {
+        try FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "{}".write(to: f, atomically: false, encoding: .utf8)
+    }
+}
+
 @Suite struct SupervisorTests {
     @Test func aServiceThatStopsIsStartedAgain() throws {
         let s = try Setting(), later = Later(), service = s.service(later)
@@ -97,6 +104,50 @@ private func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
         #expect(try AccountFolder.all(in: group).isEmpty) // a folder without `account.json` is being made, or erased
         try #"{"label":"Alice","url":"https://alice.example.org"}"#.write(to: s.account.settings, atomically: true, encoding: .utf8)
         #expect(try AccountFolder.all(in: group) == [s.account] && s.account.account() == Account(label: "Alice", url: "https://alice.example.org"))
+    }
+
+    /// The application only takes `account.json` away: the rest of the account goes once its folder has left the Finder.
+    @Test func whatARemovedAccountKeptIsErased() throws {
+        let s = try Setting(), group = s.account.group, bob = AccountFolder(group: group, id: "bob.example.org")
+        try make(s.account.settings)
+        for a in [s.account, bob] { try make(a.data.appending(path: "db"), a.log, a.log.appendingPathExtension("old"), a.socket) }
+        try make(group.appending(path: "accounts/.carol.example.org.json")) // being written by the application
+        try make(group.appending(path: "accounts/.erased-1/account.json")) // the erasing was interrupted
+        #expect(try AccountFolder.all(in: group) == [s.account])
+        try AccountFolder.eraseRemoved(in: group)
+        let left = try FileManager.default.subpathsOfDirectory(atPath: group.path).filter { $0.contains(".") && !$0.hasSuffix(".org") }
+        #expect(Set(left) == ["accounts/alice.example.org/account.json", "accounts/alice.example.org/data", "accounts/alice.example.org/data/db",
+                              "accounts/.carol.example.org.json", "logs/alice.example.org.log", "logs/alice.example.org.log.old"])
+        #expect(FileManager.default.fileExists(atPath: s.account.socket.path) && !FileManager.default.fileExists(atPath: bob.socket.path))
+    }
+
+    /// The user sees one application, that holds « Twake Drive.app », that holds this program.
+    @Test func theApplicationIsReplacedOrThrownAway() throws {
+        let s = try Setting(), root = s.account.group, files = FileManager.default
+        let app = root.appending(path: "Twake.app"), inside = "Contents/Helpers/Drive.app/Contents/MacOS/supervisor"
+        func at(_ place: String) -> URL { root.appending(path: place) }
+        try make(app.appending(path: inside))
+        let i = try #require(Installation(program: app.appending(path: inside).path)), moves = Later()
+        i.whenMoved { moves.add(0) {} }
+        #expect(i.state == .unchanged)
+
+        try files.createDirectory(at: at("Elsewhere/.Trash"), withIntermediateDirectories: true)
+        try files.moveItem(at: app, to: at("Elsewhere/Twake.app"))
+        #expect(eventually { moves.seconds.count == 1 })
+        #expect(i.state == .unchanged, "moved by the user")
+        try make(app.appending(path: inside))
+        #expect(i.state == .replaced)
+
+        try files.removeItem(at: app)
+        try files.moveItem(at: at("Elsewhere/Twake.app"), to: at("Elsewhere/.Trash/Twake 2.app"))
+        #expect(i.state == .thrownAway)
+        try make(app.appending(path: "Contents/Info.plist"))
+        #expect(i.state == .unchanged, "an update is being copied")
+        try files.removeItem(at: app)
+        try files.moveItem(at: at("Elsewhere/.Trash/Twake 2.app"), to: app)
+        #expect(i.state == .unchanged, "put back")
+        try files.removeItem(at: app)
+        #expect(i.state == .thrownAway, "erased")
     }
 
     /// 104 bytes with the final zero, whatever the account.

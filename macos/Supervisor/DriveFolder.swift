@@ -13,7 +13,11 @@ final class DriveFolder {
     private let freeing = DispatchQueue(label: "freeing")
     private var freeingPlanned = false
     private var regularFreeing: DispatchSourceTimer?
-    private var observer: NSObjectProtocol?
+    private let placing = DispatchQueue(label: "place")
+    private var askingAgain: DispatchWorkItem?
+    /// Why macOS did not take the folder.
+    private var refusal: String?
+    private var observers: [NSObjectProtocol] = []
 
     init(_ account: AccountFolder, label: String) {
         self.account = account
@@ -32,8 +36,9 @@ final class DriveFolder {
         }
         t.name = "watch \(account.id)"
         t.start()
-        observer = NotificationCenter.default.addObserver(forName: .fileProviderMaterializedSetDidChange, object: nil, queue: nil) { [weak self] _ in
-            self?.freeSoon(after: 10)
+        for (name, react) in [(Notification.Name.fileProviderMaterializedSetDidChange, { [weak self] in self?.freeSoon(after: 10) }),
+                              (.fileProviderDomainDidChange, { [weak self] in self?.tellPlace() })] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in react() })
         }
         // The free space of the disk and the age of the files change on their own.
         let timer = DispatchSource.makeTimerSource(queue: freeing)
@@ -46,7 +51,7 @@ final class DriveFolder {
     func stop() {
         watching.cancel()
         regularFreeing?.cancel()
-        observer.map(NotificationCenter.default.removeObserver)
+        observers.forEach(NotificationCenter.default.removeObserver)
     }
 
     /// Listens to the service until it stops.
@@ -55,7 +60,10 @@ final class DriveFolder {
         do {
             let _: Nothing = try service.call("fp.watch", Nothing(), progress: watching) { [self] now in
                 guard let anchor = now.anchor else { return }
-                if last == nil { Self.list.sync { declare(generation: anchor.split(separator: ".").first.map(String.init) ?? "") } }
+                if last == nil {
+                    Self.list.sync { declare(generation: anchor.split(separator: ".").first.map(String.init) ?? "") }
+                    tellPlace()
+                }
                 if last == nil || (now.online == true && last?.online == false) { tellReachable() }
                 if last?.anchor != anchor { tellChanged() }
                 if let last, last.limits != now.limits { freeSoon(after: 0) }
@@ -87,9 +95,39 @@ final class DriveFolder {
                 }
             }
             try generation.write(to: mark, atomically: true, encoding: .utf8)
+            placing.async { [self] in refusal = nil }
             logger.notice("\(self.account.id, privacy: .public): folder declared")
         } catch {
+            placing.async { [self] in refusal = brief(error) }
             logger.error("\(self.account.id, privacy: .public): folder not declared: \(brief(error), privacy: .public)")
+        }
+    }
+
+    private struct Place: Encodable {
+        var path: String?
+        var enabled = false
+        var error: String?
+    }
+
+    /// Tells the service where macOS put the folder, and whether the user allows it (System Settings): the application asks for
+    /// it. As long as the user does not, looks again after `pause` seconds, then later and later: macOS may not say it.
+    private func tellPlace(pause: TimeInterval = 1) {
+        placing.async { [self] in
+            askingAgain?.cancel()
+            guard !watching.isCancelled else { return }
+            var place = Place(error: refusal)
+            do {
+                if let d = try Self.declared().first(where: { $0.identifier == domain.identifier }), let manager {
+                    place.enabled = d.userEnabled
+                    let url: URL? = try wait { manager.getUserVisibleURL(for: .rootContainer, completionHandler: $0) }
+                    place.path = url?.path
+                }
+            } catch { place.error = brief(error) }
+            do { let _: Nothing = try service.call("fp.folder", place) } catch { return } // told again when the service is back
+            if place.enabled { return }
+            let again = DispatchWorkItem { [weak self] in self?.tellPlace(pause: min(pause * 2, 10)) }
+            askingAgain = again
+            placing.asyncAfter(deadline: .now() + pause, execute: again)
         }
     }
 

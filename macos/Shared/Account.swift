@@ -30,13 +30,36 @@ struct AccountFolder: Equatable {
 
     func account() throws -> Account { try JSONDecoder().decode(Account.self, from: Data(contentsOf: settings)) }
 
+    private var recorded: Bool { FileManager.default.fileExists(atPath: settings.path) }
+
     /// The accounts recorded in `group`. Fails when the list cannot be read: no conclusion to draw from that.
-    static func all(in group: URL) throws -> [AccountFolder] {
-        let folder = group.appending(path: "accounts", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+    static func all(in group: URL) throws -> [AccountFolder] { try folders(in: group).filter(\.recorded) }
+
+    /// Names with a dot first are no accounts: a record the application is writing (`.<id>.json`), a folder being erased.
+    private static func folders(in group: URL) throws -> [AccountFolder] {
+        let place = group.appending(path: "accounts", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        return try FileManager.default.contentsOfDirectory(atPath: place.path).sorted()
+            .filter { !$0.hasPrefix(".") }
             .map { AccountFolder(group: group, id: $0) }
-            .filter { FileManager.default.fileExists(atPath: $0.settings.path) }
+    }
+
+    /// Erases what the accounts removed by the application kept on this Mac: it only takes their `account.json` away. To be
+    /// called once their folders have left the Finder.
+    static func eraseRemoved(in group: URL) throws {
+        let files = FileManager.default, place = group.appending(path: "accounts", directoryHint: .isDirectory)
+        for a in try folders(in: group) where !a.recorded {
+            let doomed = AccountFolder(group: group, id: ".erased-\(UUID().uuidString)")
+            try files.moveItem(at: a.root, to: doomed.root)
+            if doomed.recorded { // added again meanwhile
+                try files.moveItem(at: doomed.root, to: a.root)
+                continue
+            }
+            for f in [a.log, a.log.appendingPathExtension("old"), a.socket] { try? files.removeItem(at: f) }
+        }
+        for name in try files.contentsOfDirectory(atPath: place.path) where name.hasPrefix(".erased-") {
+            try files.removeItem(at: place.appending(path: name))
+        }
     }
 }
 

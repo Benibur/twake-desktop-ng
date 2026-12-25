@@ -134,16 +134,19 @@ struct AnyValue: Codable {
 func perform(_ op: String, _ f: Fields) throws -> Any {
     switch op {
     // Accounts and supervisor
+    // Both as the Electron application does it (app/src/main/service-macos.ts): the supervisor watches `accounts/`.
     case "account": // records an account, with its tokens
-        let a = try folder(f), account = Account(label: try text(f, "label"), url: try text(f, "url"))
+        let a = try folder(f), account = Account(label: try text(f, "label"), url: try text(f, "url")), new = a.group.appending(path: "accounts/.\(a.id).json")
         if let tokens = f["token"] as? String { try keychain("save", account.url, tokens) }
         try fm.createDirectory(at: a.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(account).write(to: a.settings, options: .atomic)
+        try JSONEncoder().encode(account).write(to: new)
+        guard rename(new.path, a.settings.path) == 0 else { throw failure("rename") }
         return true
-    case "forget": // removes the account and all it keeps on this Mac
-        let a = try folder(f)
+    case "forget": // removes the account: the supervisor erases what it kept on this Mac
+        let a = try folder(f), gone = a.group.appending(path: "accounts/.\(a.id).json")
         if let url = try? a.account().url { try keychain("delete", url) }
-        try fm.removeItem(at: a.root)
+        guard rename(a.settings.path, gone.path) == 0 else { throw failure("rename") }
+        try fm.removeItem(at: gone)
         return true
     case "agent":
         switch f["do"] as? String {
