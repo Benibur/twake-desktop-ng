@@ -506,7 +506,10 @@ fn keep_subtree(
                 store.cache_remove(&n.id)?;
                 obsolete.push(c.path);
             }
-        } else if let Some(c) = store.cache_valid_for(n)? {
+        } else if let Some(c) = store
+            .cache_valid_for(n)?
+            .filter(|c| Path::new(&c.path).exists())
+        {
             // The cached copy becomes the content of the new file (not a cache entry any
             // more: the upload moves it back into the cache once sent).
             store.cache_remove(&n.id)?;
@@ -885,6 +888,15 @@ mod tests {
             md5: "x".into(),
             size: 3,
             path: cached.to_str().unwrap().into(),
+        })
+        .unwrap();
+        // Listed, without a file to send: the system keeps the contents itself (macOS), or someone emptied the cache.
+        s.cache_put(&crate::store::CacheEntry {
+            id: "dnot".into(),
+            rev: "1-y".into(),
+            md5: "x".into(),
+            size: 3,
+            path: String::new(),
         })
         .unwrap();
         // Out: the folder Sub (with plan.txt cached, absent.txt not) into the personal Docs.
