@@ -306,7 +306,11 @@ function FinderPermission({ state, own }: { state: UiState; own: boolean }) {
         <>
           <div className="sysset" data-testid="finder-extension" data-enabled={enabled}>
             <div className="small muted">Réglages Système › Général › Ouverture et extensions › Extensions</div>
-            <div className="row"><Logo size={24} /><span className="grow">Twake Drive</span><Switch checked={enabled} disabled color="primary" inputProps={{ 'aria-label': 'Extension Twake Drive' }} /></div>
+            <div className="row">
+              <Logo size={24} /><span className="grow">Twake Drive</span>
+              {/* A picture of the one in System Settings: in its colours, out of reach. */}
+              <Switch checked={enabled} color="primary" style={{ pointerEvents: 'none' }} inputProps={{ 'aria-label': 'Extension Twake Drive', 'aria-disabled': true, tabIndex: -1 }} />
+            </div>
           </div>
           <div className="row">
             <Button variant="secondary" label="Ouvrir les Réglages Système" disabled={!listed} onClick={() => void twake().action({ type: 'open-extension-settings' })} data-testid="open-extension-settings" />
