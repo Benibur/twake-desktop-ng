@@ -461,6 +461,31 @@ fn is_barrier(store: &Store, op: &Op) -> Result<bool> {
     })
 }
 
+/// Marks the items of a batch as being sent ([`Ctx::inflight`]) as long as it lives: from before
+/// their ops are read again, which tells whether they are still queued, until the answers are in the
+/// store. An item that is not marked is thus either still to send or known by its server id.
+struct Sending<'a> {
+    marks: &'a Mutex<HashSet<u64>>,
+    inos: Vec<u64>,
+}
+
+impl<'a> Sending<'a> {
+    fn mark(ctx: &'a Ctx<'_>, batch: &[Op]) -> Option<Self> {
+        let marks = ctx.inflight.as_deref()?;
+        let inos: Vec<u64> = batch.iter().map(|o| o.ino).collect();
+        marks.lock().unwrap().extend(&inos);
+        Some(Self { marks, inos })
+    }
+}
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut marks) = self.marks.lock() {
+            marks.retain(|ino| !self.inos.contains(ino));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_batch(
     client: &Client,
@@ -475,6 +500,7 @@ fn run_batch(
         return Ok(());
     }
     let alone = batch.len() == 1;
+    let _sending = Sending::mark(ctx, &batch);
     // Prepare (store reads; trivial cases resolved here).
     let mut sends: Vec<(Op, Req)> = Vec::new();
     for op in batch {
@@ -496,9 +522,6 @@ fn run_batch(
     if sends.is_empty() {
         return Ok(());
     }
-    if let Some(inf) = &ctx.inflight {
-        inf.lock().unwrap().extend(sends.iter().map(|(o, _)| o.ino));
-    }
     // Execute (HTTP only), in parallel.
     let results: Vec<Result<FileDoc>> = if sends.len() == 1 {
         vec![sends[0].1.execute(client)]
@@ -517,12 +540,6 @@ fn run_batch(
                 .collect()
         })
     };
-    if let Some(inf) = &ctx.inflight {
-        let mut inf = inf.lock().unwrap();
-        for (o, _) in &sends {
-            inf.remove(&o.ino);
-        }
-    }
     // Apply (store writes), in queue order.
     for ((op, req), res) in sends.into_iter().zip(results) {
         match res {
@@ -2186,6 +2203,38 @@ mod tests {
             assert!(s.ops(false).unwrap().is_empty(), "case {n}");
             std::fs::remove_dir_all(dir).ok();
         }
+    }
+
+    /// The macOS service asks whether an item is being sent before it forgets one deleted here (the
+    /// server would keep it): it is marked before its content is read, which takes time.
+    #[cfg(unix)]
+    #[test]
+    fn an_item_is_marked_before_its_content_is_read() {
+        let dir = std::env::temp_dir().join(format!("twake-ops-mark-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let mut s = Store::open_in_memory().unwrap();
+        let (ino, p) = new_local_file(&mut s, &dir);
+        // A named pipe: the engine, which reads it, waits for the thread below, and the other way.
+        std::fs::remove_file(&p).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&p).status();
+        assert!(made.unwrap().success());
+        let sending: Arc<Mutex<HashSet<u64>>> = Arc::default();
+        let marked = std::thread::spawn({
+            let sending = sending.clone();
+            move || {
+                let _pipe = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+                sending.lock().unwrap().contains(&ino)
+            }
+        });
+        let ctx = Ctx {
+            inflight: Some(sending.clone()),
+            ..Ctx::default()
+        };
+        let st = run_pending(&client("http://127.0.0.1:9".into()), &mut s, &ctx).unwrap();
+        assert_eq!(st.deferred, 1, "an empty pipe is not the content queued");
+        assert!(marked.join().unwrap());
+        assert!(sending.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// A file saved while the server is in trouble, then deleted, on its own or with its folder: the
