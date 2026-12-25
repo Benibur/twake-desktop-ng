@@ -305,10 +305,12 @@ export class AppWindows {
     return u ? spaceHosts(u) : null;
   }
 
-  /** Installs the https interception of the partition (after 'ready', once). */
+  /** Installs the https interception of the partition (after 'ready', once). An account removed, then connected again
+   *  while the app runs, finds its partition with the interception of its former windows: replaced. */
   install() {
     if (this.installed) return;
     this.installed = true;
+    if (this.ses.protocol.isProtocolHandled('https')) this.ses.protocol.unhandle('https');
     this.ses.protocol.handle('https', req => this.handle(req));
   }
 
