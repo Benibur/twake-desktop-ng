@@ -22,7 +22,7 @@
 //! and the system puts it back. A content is never lost that way: an edit is always taken, and the engine decides.
 
 use crate::item::{self, content_version, fixed};
-use crate::names::ignored;
+use crate::names::{before_trash, ignored, trash_name};
 use serde_json::{Map, Value, json};
 use std::fs::File;
 use std::io::Write;
@@ -428,6 +428,7 @@ impl MacFs {
         self.attributes(store, ino, p)?;
         if trash {
             store.local_trash(ino, TRASH_HOLD_S, true).map_err(fault)?;
+            self.name_in_trash(store, ino, name.to_owned())?;
         }
         tracing::info!(ino, dir, "created on this Mac");
         shared.wake_local();
@@ -503,13 +504,15 @@ impl MacFs {
             let locked = fixed(&n) || (!trashed && store.is_read_only(&n).map_err(fault)?);
             match to {
                 _ if locked => {} // put back by the answer
-                Target::Trash if trashed => {}
                 Target::Trash => {
-                    for path in store.local_trash(ino, TRASH_HOLD_S, true).map_err(fault)? {
-                        self.discard(store, &path);
+                    if !trashed {
+                        for path in store.local_trash(ino, TRASH_HOLD_S, true).map_err(fault)? {
+                            self.discard(store, &path);
+                        }
+                        tracing::info!(ino, "to the trash of this Mac");
+                        changed = true;
                     }
-                    tracing::info!(ino, "to the trash of this Mac");
-                    changed = true;
+                    self.name_in_trash(store, ino, name)?;
                 }
                 Target::Folder(f) if !item::open(store, &f).map_err(fault)? => {}
                 Target::Folder(f) if trashed => {
@@ -541,6 +544,16 @@ impl MacFs {
         Ok(json!({"item": answer(store, shared, ino)?}))
     }
 
+    /// Keeps the name the system gave `ino` in its trash.
+    fn name_in_trash(&self, store: &Store, ino: u64, name: String) -> Result<(), RpcError> {
+        if let Some(n) = store.node_by_ino(ino).map_err(fault)? {
+            let mut a = store.replica_attrs(&n).map_err(fault)?;
+            a.trash_name = Some(name);
+            store.replica_set_attrs(&n, &a).map_err(fault)?;
+        }
+        Ok(())
+    }
+
     /// Out of the trash: the item itself, or out of a folder that stays there.
     fn back_from_trash(
         &self,
@@ -549,6 +562,17 @@ impl MacFs {
         parent: &str,
         name: &str,
     ) -> Result<(), RpcError> {
+        // The server restores under the former name: nothing to rename when it is the one wanted, or when the system
+        // only has the one of the Twake trash.
+        let own = before_trash(&n.name);
+        let given = store.replica_attrs(n).map_err(fault)?.trash_name;
+        let shown = trash_name(&n.name, n.is_dir());
+        let same = |a: &str| twake_core::names::local_name(a) == name;
+        let name = if same(own) || (given.is_none() && same(&shown)) {
+            own
+        } else {
+            name
+        };
         if !store.local_restore(n.ino, parent, name).map_err(fault)? {
             store.local_move(n.ino, parent, name).map_err(fault)?;
         }

@@ -1,5 +1,6 @@
 //! An item as the extension receives it.
 
+use crate::names::trash_name;
 use serde_json::{Value, json};
 use twake_core::replica::Place;
 use twake_core::store::{Node, Store};
@@ -47,12 +48,26 @@ pub fn json(store: &Store, shared: &Shared, n: &Node, place: Place) -> Result<Va
     } else {
         None
     };
+    let mtime = match attrs.mtime {
+        Some(t) => t,
+        None if n.mtime > 0 => n.mtime as f64,
+        // « Drives partagés » only exists here: it takes the date of the account.
+        None => store
+            .node_by_id(ROOT_DIR_ID)?
+            .map_or(0.0, |r| r.mtime as f64),
+    };
+    let name = match place {
+        Place::Folder(_) => n.name.clone(),
+        Place::Trash => attrs
+            .trash_name
+            .unwrap_or_else(|| trash_name(&n.name, n.is_dir())),
+    };
     let mut v = json!({
         "id": n.ino,
         "parent": match place { Place::Trash => json!("trash"), Place::Folder(p) => json!(p) },
-        "name": names::local_name(&n.name),
+        "name": names::local_name(&name),
         "dir": n.is_dir(),
-        "mtime": attrs.mtime.unwrap_or(n.mtime as f64),
+        "mtime": mtime,
         "exec": n.executable && !n.is_dir(),
         "uploaded": !local,
         "read_only": !open(store, n)?,

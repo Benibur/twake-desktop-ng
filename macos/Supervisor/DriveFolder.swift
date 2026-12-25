@@ -76,7 +76,7 @@ final class DriveFolder {
                 last = now
             }
         } catch {
-            if last != nil { logger.error("\(self.account.id, privacy: .public): service lost: \(String(describing: error), privacy: .public)") }
+            if last != nil && !watching.isCancelled { logger.error("\(self.account.id, privacy: .public): service lost: \(String(describing: error), privacy: .public)") }
         }
     }
 
@@ -111,10 +111,12 @@ final class DriveFolder {
         try wait(NSFileProviderManager.getDomainsWithCompletionHandler) ?? []
     }
 
-    /// What was not sent to Twake stays on the Mac, in a folder that macOS names.
+    /// What was not sent to Twake stays on the Mac, in a folder beside, that macOS names with the date.
     static func remove(_ domain: NSFileProviderDomain) throws {
-        let kept: URL? = try wait { NSFileProviderManager.remove(domain, mode: .preserveDirtyUserData, completionHandler: $0) }
-        logger.notice("\(domain.identifier.rawValue, privacy: .public): folder removed, unsent files \(kept == nil ? "none" : "kept", privacy: .public)")
+        let place: URL? = try wait { NSFileProviderManager.remove(domain, mode: .preserveDirtyUserData, completionHandler: $0) }
+        // macOS gives the place even when it kept nothing there.
+        let kept = place.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        logger.notice("\(domain.identifier.rawValue, privacy: .public): folder removed, \(kept ? "unsent files kept beside" : "nothing left", privacy: .public)")
     }
 
     private func tellReachable() {

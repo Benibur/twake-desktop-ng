@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS replica_items (
   mtime     REAL,                           -- date this computer gives to the content `mtime_md5`
   mtime_md5 TEXT,
   extra     TEXT,                           -- JSON object only the system's side reads (Finder tags...)
+  trash_name TEXT,                          -- name the system gave it in its trash
   erased    INTEGER NOT NULL DEFAULT 0
 );
 -- Rows the system is not told about for now: hidden ones (`hidden_sql`), or whose folder is not known yet.
@@ -105,6 +106,9 @@ pub struct LocalAttrs {
     pub mtime: Option<f64>,
     /// JSON object the service only keeps: Finder tags, extended attributes...
     pub extra: Option<String>,
+    /// Name the system gave it in its trash, until it leaves it. The server may have another one there, and the system
+    /// goes by its own to put the item back.
+    pub trash_name: Option<String>,
 }
 
 /// SQL: row `a` was deleted on its own (it is at the top of the trash, wherever its folder is).
@@ -182,7 +186,8 @@ impl Store {
                 withhold(tx, last)?;
                 // Restored, here or elsewhere: shown again, and in the trash the next time it goes there.
                 tx.execute(
-                    "UPDATE replica_items SET erased = 0 WHERE erased = 1 AND ino IN \
+                    "UPDATE replica_items SET erased = 0, trash_name = NULL \
+                     WHERE (erased = 1 OR trash_name IS NOT NULL) AND ino IN \
                        (SELECT ino FROM nodes WHERE coalesce(l_trashed, trashed) = 0)",
                     [],
                 )?;
@@ -396,7 +401,7 @@ impl Store {
         Ok(self
             .conn
             .prepare_cached(
-                "SELECT last_used, CASE WHEN mtime_md5 IS ?2 THEN mtime END, extra \
+                "SELECT last_used, CASE WHEN mtime_md5 IS ?2 THEN mtime END, extra, trash_name \
                  FROM replica_items WHERE ino = ?1",
             )?
             .query_row(params![n.ino as i64, n.md5], |r| {
@@ -404,6 +409,7 @@ impl Store {
                     last_used: r.get(0)?,
                     mtime: r.get(1)?,
                     extra: r.get(2)?,
+                    trash_name: r.get(3)?,
                 })
             })
             .optional()?
@@ -413,10 +419,11 @@ impl Store {
     /// `n` is the item with the content the date goes with.
     pub fn replica_set_attrs(&self, n: &Node, a: &LocalAttrs) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO replica_items (ino, last_used, mtime, mtime_md5, extra) VALUES (?1, ?2, ?3, ?4, ?5) \
+            "INSERT INTO replica_items (ino, last_used, mtime, mtime_md5, extra, trash_name) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
              ON CONFLICT (ino) DO UPDATE SET last_used = excluded.last_used, mtime = excluded.mtime, \
-               mtime_md5 = excluded.mtime_md5, extra = excluded.extra",
-            params![n.ino as i64, a.last_used, a.mtime, n.md5, a.extra],
+               mtime_md5 = excluded.mtime_md5, extra = excluded.extra, trash_name = excluded.trash_name",
+            params![n.ino as i64, a.last_used, a.mtime, n.md5, a.extra, a.trash_name],
         )?;
         Ok(())
     }
@@ -507,6 +514,25 @@ impl Store {
         })?;
         self.set_local_content(ino, size, md5)
     }
+}
+
+/// True when the system's trash shows `id`, or the folder it is in. The feed of a shared drive only says that an item is
+/// no longer there, whether it was moved away or deleted: its rows are in the trash only when this computer deleted them
+/// ([`Store::adopt_trashed`]), and they stay, to be put back. Always false without a replicated file system.
+pub(crate) fn in_system_trash(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<bool> {
+    let replicated: bool = tx
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'replica_generation')")?
+        .query_row([], |r| r.get(0))?;
+    if !replicated {
+        return Ok(false);
+    }
+    Ok(tx
+        .prepare_cached(
+            "WITH RECURSIVE up(parent_id) AS (SELECT parent_id FROM nodes WHERE id = ?1 \
+               UNION SELECT n.parent_id FROM up JOIN nodes n ON n.id = up.parent_id) \
+             SELECT EXISTS (SELECT 1 FROM up WHERE parent_id = ?2)",
+        )?
+        .query_row(params![id, TRASH_DIR_ID], |r| r.get(0))?)
 }
 
 /// Updates the list of the rows the system is not told about. A row that enters or leaves it is told about (as deleted,
@@ -963,6 +989,7 @@ mod tests {
             last_used: Some(12.5),
             mtime: Some(1000.25),
             extra: Some(r#"{"tags":"AQI="}"#.into()),
+            trash_name: None,
         };
         s.replica_set_attrs(&n, &a).unwrap();
         s.replica_set_template(f1, "tpl-1").unwrap();

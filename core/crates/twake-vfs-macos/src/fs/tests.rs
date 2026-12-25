@@ -22,7 +22,7 @@ impl Drop for Mac {
 
 fn dir_doc(id: &str, rev: &str, parent: &str, name: &str, trashed: bool) -> Value {
     json!({"id": id, "seq": "1", "doc": {"_id": id, "_rev": rev, "type": "directory", "name": name,
-        "dir_id": parent, "path": format!("/{name}"), "trashed": trashed}})
+        "dir_id": parent, "path": format!("/{name}"), "trashed": trashed, "updated_at": "2026-12-24T19:10:49Z"}})
 }
 
 fn file_doc(id: &str, rev: &str, parent: &str, name: &str, text: &str, trashed: bool) -> Value {
@@ -135,6 +135,22 @@ impl Mac {
         self.fs.changed(&self.store, &[]);
     }
 
+    /// The same for a shared drive: its deletions are applied once every feed was read.
+    fn drive(&mut self, feed: &str, docs: &[Value]) {
+        apply(&mut self.store, feed, docs);
+        self.store
+            .apply_deferred_deletes(&Default::default())
+            .unwrap();
+        self.fs.changed(&self.store, &[]);
+    }
+
+    /// Everything queued for `ino` was sent.
+    fn sent(&self, ino: u64) {
+        for op in self.store.ops_of(ino).unwrap() {
+            self.store.op_done(op.id).unwrap();
+        }
+    }
+
     fn names(&mut self, place: Value) -> Vec<String> {
         let v = self.ok("fp.children", json!({"id": place}));
         let mut names: Vec<String> = v["items"]
@@ -169,6 +185,11 @@ impl Mac {
         std::fs::remove_file(path).unwrap();
         text
     }
+}
+
+/// The document of a change, as the server answers a request.
+fn doc(change: &Value) -> twake_core::model::FileDoc {
+    serde_json::from_value(change["doc"].clone()).unwrap()
 }
 
 fn feed(store: &mut Store, docs: &[Value]) {
@@ -509,6 +530,9 @@ fn a_read_only_drive_stays_as_it_is() {
             "{item}"
         );
     }
+    // « Drives partagés » only exists here. Without a date, the Finder would show 1970.
+    let item = m.ok("fp.item", json!({"id": drives}))["item"].clone();
+    assert_eq!(item["mtime"], 1798139449.0);
     for p in [
         json!({"id": g2, "fields": ["name"], "parent": r2, "name": "s.txt"}),
         json!({"id": g2, "fields": ["parent"], "parent": 1, "name": "r.txt"}),
@@ -565,6 +589,107 @@ fn the_trash() {
     m.ok("fp.modify", p);
     assert!(m.queue().contains(&"restore".to_owned()), "{:?}", m.queue());
     assert_eq!(m.names(json!("trash")), Vec::<String>::new());
+}
+
+/// The Finder knows where an item comes from by its name in the trash: the one it gave must stay.
+#[test]
+fn a_name_already_taken_in_the_trash() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    m.server(&[file_doc("f0", "2-b", TRASH_DIR_ID, "a.txt", "0", true)]);
+    let p = json!({"id": f1, "fields": ["parent", "name"], "parent": "trash", "name": "a 2.txt"});
+    assert_eq!(m.ok("fp.modify", p)["item"]["name"], "a 2.txt");
+    m.sent(f1);
+    let there = file_doc("f1", "2-b", TRASH_DIR_ID, "a.txt (123456789)", "one", true);
+    m.store.adopt_trashed(f1, &doc(&there)).unwrap();
+    m.server(&[there]);
+    assert_eq!(m.names(json!("trash")), ["a 2.txt", "a.txt"]);
+    // Renamed there by the system, which settles a clash that way.
+    let p = json!({"id": f1, "fields": ["name"], "parent": "trash", "name": "a 3.txt"});
+    assert_eq!(m.ok("fp.modify", p)["item"]["name"], "a 3.txt");
+    assert_eq!(m.queue(), Vec::<String>::new(), "nothing to tell Twake");
+    // « Remettre »: its own name again, and only the restore to send.
+    let p = json!({"id": f1, "fields": ["parent", "name"], "parent": d1, "name": "a.txt"});
+    assert_eq!(m.ok("fp.modify", p)["item"]["name"], "a.txt");
+    m.sent(f1);
+    let back = file_doc("f1", "3-c", "d1", "a.txt", "one", false);
+    m.store.adopt_remote(f1, &doc(&back)).unwrap();
+    m.server(&[back]);
+    assert_eq!(m.names(json!(d1)), ["a.txt"]);
+    let n = m.store.node_by_ino(f1).unwrap().unwrap();
+    assert!(!n.local_moved, "nothing left to rename");
+    // The name in the trash does not outlive its stay there.
+    m.server(&[file_doc("f1", "4-d", TRASH_DIR_ID, "c.txt", "one", true)]);
+    assert_eq!(m.names(json!("trash")), ["a.txt", "c.txt"]);
+}
+
+/// The server adds a number to a name already taken in its trash. After the extension, it would hide the type.
+#[test]
+fn a_name_made_unique_by_the_server_in_its_trash() {
+    let mut m = Mac::new();
+    m.server(&[
+        file_doc("f3", "2-b", TRASH_DIR_ID, "b.txt (123456789)", "x", true),
+        dir_doc("d3", "2-b", TRASH_DIR_ID, "V1.2 (123456789)", true),
+        file_doc("f4", "2-b", TRASH_DIR_ID, "facture (2026)", "x", true),
+    ]);
+    let shown = ["V1.2 (123456789)", "b (123456789).txt", "facture (2026)"];
+    assert_eq!(m.names(json!("trash")), shown);
+    // Taken out as it is shown: back under its own name, as the server does.
+    let d1 = m.ino("d1");
+    for (id, name, own) in [
+        ("f3", shown[1], "b.txt"),
+        ("d3", shown[0], "V1.2"),
+        ("f4", shown[2], "facture (2026)"),
+    ] {
+        let p = json!({"id": m.ino(id), "fields": ["parent"], "parent": d1, "name": name});
+        assert_eq!(m.ok("fp.modify", p)["item"]["name"], own);
+    }
+    // Trashed here, such a name is the user's own.
+    m.server(&[file_doc("f5", "1-a", "d1", "n (123456789)", "x", false)]);
+    let f5 = m.ino("f5");
+    for to in [json!("trash"), json!(d1)] {
+        let p = json!({"id": f5, "fields": ["parent"], "parent": to, "name": "n (123456789)"});
+        assert_eq!(m.ok("fp.modify", p)["item"]["name"], "n (123456789)");
+    }
+}
+
+/// In the drive of someone else, the server only says « no longer there »: the trash shows what this Mac deleted.
+#[test]
+fn what_this_mac_deleted_in_a_shared_drive() {
+    let mut m = Mac::new();
+    let s1 = drive_feed("s1");
+    let docs = [
+        dir_doc("e1", "1-e", "r1", "Plans", false),
+        file_doc("e2", "1-e", "e1", "p.txt", "plan", false),
+        file_doc("e3", "1-e", "r1", "autre.txt", "x", false),
+    ];
+    m.drive(&s1, &docs);
+    let (r1, e1, e2) = (m.ino("r1"), m.ino("e1"), m.ino("e2"));
+    let p = json!({"id": e1, "fields": ["parent"], "parent": "trash", "name": "Plans"});
+    m.ok("fp.modify", p);
+    m.sent(e1);
+    let there = dir_doc("e1", "2-e", TRASH_DIR_ID, "Plans", true);
+    m.store.adopt_trashed(e1, &doc(&there)).unwrap();
+    // Someone else deletes « autre.txt ».
+    let gone = |id: &str| json!({"id": id, "seq": "2", "deleted": true});
+    m.drive(&s1, &[gone("e2"), gone("e1"), gone("e3")]);
+    assert_eq!(m.names(json!("trash")), ["Plans"]);
+    assert_eq!(m.names(json!(e1)), ["p.txt"], "with what it holds");
+    assert_eq!(m.names(json!(r1)), Vec::<String>::new());
+    // « Remettre »: restored at the owner's, and the same items for the system.
+    let p = json!({"id": e1, "fields": ["parent"], "parent": r1, "name": "Plans"});
+    assert_eq!(m.ok("fp.modify", p)["item"]["parent"], r1);
+    assert!(m.queue().contains(&"restore".to_owned()), "{:?}", m.queue());
+    m.sent(e1);
+    m.store.adopt_remote(e1, &doc(&docs[0])).unwrap();
+    m.drive(&s1, &docs[..2]);
+    assert_eq!(m.names(json!(r1)), ["Plans"]);
+    assert_eq!((m.ino("e1"), m.ino("e2")), (e1, e2));
+    let item = m.ok("fp.item", json!({"id": e2}))["item"].clone();
+    assert_eq!(
+        (&item["parent"], &item["state"]),
+        (&json!(e1), &Value::Null)
+    );
 }
 
 #[test]

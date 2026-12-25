@@ -185,6 +185,10 @@ func perform(_ op: String, _ f: Fields) throws -> Any {
         let _: Bool? = try wait { done in m.waitForStabilization { done(true, $0) } }
         return true
     case "show": return NSWorkspace.shared.open(try url(f))
+    case "reveal": NSWorkspace.shared.activateFileViewerSelecting([try url(f)])
+    case "open": // with the application `app`, as a double click does
+        let u = try url(f), a = try url(f, "app")
+        let _: NSRunningApplication? = try wait { NSWorkspace.shared.open([u], withApplicationAt: a, configuration: .init(), completionHandler: $0) }
 
     // Files
     case "ls": return try fm.contentsOfDirectory(atPath: try url(f).path).sorted()

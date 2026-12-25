@@ -2995,9 +2995,14 @@ fn apply_changes(
                     crate::nested::hand_over(tx, &sid, feed, seq)?;
                     continue;
                 }
-                let dropped: Vec<i64> = delete
-                    .query_map(params![change.id, feed], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
+                let dropped: Vec<i64> =
+                    if is_drive && crate::replica::in_system_trash(tx, &change.id)? {
+                        Vec::new()
+                    } else {
+                        delete
+                            .query_map(params![change.id, feed], |r| r.get(0))?
+                            .collect::<rusqlite::Result<_>>()?
+                    };
                 let n = dropped.len() as u64;
                 gone_inos.extend(dropped.into_iter().map(|i| i as u64));
                 if n == 0 {

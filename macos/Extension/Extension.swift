@@ -78,7 +78,9 @@ final class TwakeExtension: NSObject, NSFileProviderReplicatedExtension {
                 try body(progress)
                 logger.info("\(what, privacy: .public): \(Int(Date().timeIntervalSince(start) * 1000)) ms")
             } catch {
-                logger.error("\(what, privacy: .public): \(String(describing: error), privacy: .public)")
+                // macOS asks for each item of a folder that has just been deleted.
+                let expected = [Refusal.noSuchItem, Refusal.excluded, Refusal.cancelled].contains((error as? Refusal)?.code)
+                logger.log(level: expected ? .info : .error, "\(what, privacy: .public): \(String(describing: error), privacy: .public)")
                 fail(error)
             }
         }
