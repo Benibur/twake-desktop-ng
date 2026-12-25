@@ -1703,28 +1703,12 @@ impl Store {
     /// Creates an empty local file (temporary id) in directory `parent_id`.
     /// `parent_id` may be a former id of the folder (see [`live_id`]).
     pub fn create_local_file(&self, parent_id: &str, name: &str) -> Result<Node> {
-        let id = Self::tmp_id();
         // One write transaction: the parent's id cannot change between its resolution and
         // the insertion (the engine adopts server ids from another connection).
         let tx = self.conn.unchecked_transaction()?;
-        let parent_id = live_id(&tx, parent_id)?;
-        let seq = bump_seq(&tx)?;
-        let feed = feed_of(&tx, &parent_id)?;
-        tx.execute(
-            "INSERT INTO nodes (id, parent_id, name, kind, size, md5, rev, mtime, local_seq, feed) \
-             VALUES (?1, ?2, ?3, 'file', 0, ?4, '', ?5, ?6, ?7)",
-            params![
-                id,
-                parent_id,
-                name,
-                crate::util::md5_base64(b""),
-                now(),
-                seq,
-                feed
-            ],
-        )?;
+        let ino = create_local_file(&tx, parent_id, name)?;
         tx.commit()?;
-        self.node_by_id(&id)?
+        self.node_by_ino(ino)?
             .ok_or_else(|| crate::Error::Other("insert failed".into()))
     }
 
@@ -1736,23 +1720,10 @@ impl Store {
     /// Creates a local directory (temporary id) in `parent_id` and queues its creation.
     /// `parent_id` may be a former id of the folder (see [`live_id`]).
     pub fn create_local_dir(&mut self, parent_id: &str, name: &str) -> Result<Node> {
-        let id = Self::tmp_id();
         let tx = self.conn.transaction()?;
-        let parent_id = &live_id(&tx, parent_id)?;
-        let feed = feed_of(&tx, parent_id)?;
-        let seq = bump_seq(&tx)?;
-        tx.execute(
-            "INSERT INTO nodes (id, parent_id, name, kind, rev, mtime, local_seq, feed) \
-             VALUES (?1, ?2, ?3, 'directory', '', ?4, ?5, ?6)",
-            params![id, parent_id, name, now(), seq, feed],
-        )?;
-        let ino = tx.last_insert_rowid();
-        tx.execute(
-            "INSERT INTO ops (kind, ino, path, md5, size, created_at) VALUES ('mkdir', ?1, '', '', 0, ?2)",
-            params![ino, now()],
-        )?;
+        let ino = create_local_dir(&tx, parent_id, name)?;
         tx.commit()?;
-        self.node_by_id(&id)?
+        self.node_by_ino(ino)?
             .ok_or_else(|| crate::Error::Other("insert failed".into()))
     }
 
@@ -1760,49 +1731,7 @@ impl Store {
     /// pending creation uses the current name); otherwise one `move` op per item is kept.
     /// `new_parent_id` may be a former id of the folder (see [`live_id`]).
     pub fn local_move(&mut self, ino: u64, new_parent_id: &str, new_name: &str) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        let new_parent_id = &live_id(&tx, new_parent_id)?;
-        let (id, rev): (String, String) = tx.query_row(
-            "SELECT id, rev FROM nodes WHERE ino = ?1",
-            params![ino as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let seq = bump_seq(&tx)?;
-        if id.starts_with(TMP_ID_PREFIX) {
-            tx.execute(
-                "UPDATE nodes SET parent_id = ?2, name = ?3, local_seq = ?4 WHERE ino = ?1",
-                params![ino as i64, new_parent_id, new_name, seq],
-            )?;
-        } else {
-            snapshot_base(&tx, ino)?;
-            // A local value equal to the remote one is no override (NULL).
-            tx.execute(
-                "UPDATE nodes SET l_parent_id = nullif(?2, parent_id), l_name = nullif(?3, name), \
-                 local_seq = ?4 WHERE ino = ?1",
-                params![ino as i64, new_parent_id, new_name, seq],
-            )?;
-            let pending: i64 = tx.query_row(
-                "SELECT count(*) FROM ops WHERE ino = ?1 AND kind = 'move' AND state = 'pending'",
-                params![ino as i64],
-                |r| r.get(0),
-            )?;
-            if pending == 0 {
-                let base: String = tx.query_row(
-                    "SELECT coalesce(b_rev, rev) FROM nodes WHERE ino = ?1",
-                    params![ino as i64],
-                    |r| r.get(0),
-                )?;
-                let _ = rev;
-                tx.execute(
-                    "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
-                     VALUES ('move', ?1, ?2, '', '', 0, ?3)",
-                    params![ino as i64, base, now()],
-                )?;
-            }
-            clean_if_synced(&tx, ino)?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.transaction(|tx| local_move(tx, ino, new_parent_id, new_name))
     }
 
     /// Local deletion of node `ino` (unlink / rmdir): the item goes to the Twake trash.
@@ -2137,19 +2066,7 @@ impl Store {
     /// Cancels a local deletion (refused by the server, or overridden by a remote change):
     /// the item becomes visible again.
     pub fn untrash_local(&mut self, ino: u64) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        let seq = bump_seq(&tx)?;
-        tx.execute(
-            "UPDATE nodes SET l_trashed = NULL, local_seq = ?2 WHERE ino = ?1",
-            params![ino as i64, seq],
-        )?;
-        tx.execute(
-            "UPDATE nodes SET trashed = 0 WHERE ino = ?1 AND id LIKE 'tmp-%'",
-            params![ino as i64],
-        )?;
-        clean_if_synced(&tx, ino)?;
-        tx.commit()?;
-        Ok(())
+        self.transaction(|tx| untrash_local(tx, ino))
     }
 
     /// After a successful trash on the server: the row follows the server doc (in the trash).
@@ -2184,27 +2101,7 @@ impl Store {
 
     /// Records new local content for node `ino` (the base keeps the synced state).
     pub fn set_local_content(&mut self, ino: u64, size: u64, md5: &str) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        let seq = bump_seq(&tx)?;
-        let id: String = tx.query_row(
-            "SELECT id FROM nodes WHERE ino = ?1",
-            params![ino as i64],
-            |r| r.get(0),
-        )?;
-        if id.starts_with(TMP_ID_PREFIX) {
-            tx.execute(
-                "UPDATE nodes SET size = ?2, md5 = ?3, mtime = ?4, local_seq = ?5 WHERE ino = ?1",
-                params![ino as i64, size as i64, md5, now(), seq],
-            )?;
-        } else {
-            snapshot_base(&tx, ino)?;
-            tx.execute(
-                "UPDATE nodes SET l_size = ?2, l_md5 = ?3, l_mtime = ?4, local_seq = ?5 WHERE ino = ?1",
-                params![ino as i64, size as i64, md5, now(), seq],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.transaction(|tx| set_local_content(tx, ino, size, md5))
     }
 
     /// After a successful request: node `ino` takes the server state (id, rev, name, md5…).
@@ -2356,67 +2253,13 @@ impl Store {
         md5: &str,
         size: u64,
     ) -> Result<Option<String>> {
-        let existing: Option<(i64, String, String)> = self
-            .conn
-            .query_row(
-                "SELECT id, path, state FROM ops WHERE ino = ?1 AND kind = 'upload' AND state IN ('pending', 'failed', 'refused') ORDER BY id DESC LIMIT 1",
-                params![ino as i64],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        if let Some((id, old_path, state)) = existing {
-            if state == "refused" {
-                // Refused by a shared drive (rights): the newer content waits with it.
-                self.conn.execute(
-                    "UPDATE ops SET path = ?2, md5 = ?3, size = ?4 WHERE id = ?1",
-                    params![id, path, md5, size as i64],
-                )?;
-                return Ok(Some(old_path).filter(|p| p != path));
-            }
-            self.conn.execute(
-                "UPDATE ops SET path = ?2, md5 = ?3, size = ?4, state = 'pending', attempts = 0, last_error = NULL, not_before = 0 WHERE id = ?1",
-                params![id, path, md5, size as i64],
-            )?;
-            return Ok(Some(old_path).filter(|p| p != path));
-        }
-        // The If-Match of a server item is its base revision (last synced state).
-        let base: Option<String> = match base_rev {
-            None => None,
-            Some(b) => Some(
-                self.conn
-                    .query_row(
-                        "SELECT b_rev FROM nodes WHERE ino = ?1",
-                        params![ino as i64],
-                        |r| r.get::<_, Option<String>>(0),
-                    )
-                    .optional()?
-                    .flatten()
-                    .unwrap_or_else(|| b.to_owned()),
-            ),
-        };
-        self.conn.execute(
-            "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) VALUES ('upload', ?1, ?2, ?3, ?4, ?5, ?6)",
-            params![ino as i64, base, path, md5, size as i64, now()],
-        )?;
-        Ok(None)
+        enqueue_upload(&self.conn, ino, base_rev, path, md5, size)
     }
 
     /// Queues a restore from the Twake trash (`POST /files/trash/:id`) for node `ino`,
     /// unless one is already pending. Returns true if queued.
     pub fn enqueue_restore(&self, ino: u64) -> Result<bool> {
-        let n: i64 = self.conn.query_row(
-            "SELECT count(*) FROM ops WHERE ino = ?1 AND kind = 'restore' AND state = 'pending'",
-            params![ino as i64],
-            |r| r.get(0),
-        )?;
-        if n > 0 {
-            return Ok(false);
-        }
-        self.conn.execute(
-            "INSERT INTO ops (kind, ino, path, md5, size, created_at) VALUES ('restore', ?1, '', '', 0, ?2)",
-            params![ino as i64, now()],
-        )?;
-        Ok(true)
+        enqueue_restore(&self.conn, ino)
     }
 
     pub fn ops(&self, only_pending: bool) -> Result<Vec<Op>> {
@@ -2736,6 +2579,208 @@ impl Store {
         tx.commit()?;
         Ok(v)
     }
+}
+
+// The changes made on this device, for a larger transaction: the methods of [`Store`] with the
+// same names document them.
+
+pub(crate) fn create_local_file(
+    tx: &rusqlite::Transaction<'_>,
+    parent_id: &str,
+    name: &str,
+) -> Result<u64> {
+    let parent_id = live_id(tx, parent_id)?;
+    let seq = bump_seq(tx)?;
+    let feed = feed_of(tx, &parent_id)?;
+    tx.execute(
+        "INSERT INTO nodes (id, parent_id, name, kind, size, md5, rev, mtime, local_seq, feed) \
+         VALUES (?1, ?2, ?3, 'file', 0, ?4, '', ?5, ?6, ?7)",
+        params![
+            Store::tmp_id(),
+            parent_id,
+            name,
+            crate::util::md5_base64(b""),
+            now(),
+            seq,
+            feed
+        ],
+    )?;
+    Ok(tx.last_insert_rowid() as u64)
+}
+
+pub(crate) fn create_local_dir(
+    tx: &rusqlite::Transaction<'_>,
+    parent_id: &str,
+    name: &str,
+) -> Result<u64> {
+    let parent_id = live_id(tx, parent_id)?;
+    let feed = feed_of(tx, &parent_id)?;
+    let seq = bump_seq(tx)?;
+    tx.execute(
+        "INSERT INTO nodes (id, parent_id, name, kind, rev, mtime, local_seq, feed) \
+         VALUES (?1, ?2, ?3, 'directory', '', ?4, ?5, ?6)",
+        params![Store::tmp_id(), parent_id, name, now(), seq, feed],
+    )?;
+    let ino = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO ops (kind, ino, path, md5, size, created_at) VALUES ('mkdir', ?1, '', '', 0, ?2)",
+        params![ino, now()],
+    )?;
+    Ok(ino as u64)
+}
+
+pub(crate) fn local_move(
+    tx: &rusqlite::Transaction<'_>,
+    ino: u64,
+    new_parent_id: &str,
+    new_name: &str,
+) -> Result<()> {
+    let new_parent_id = live_id(tx, new_parent_id)?;
+    let id: String = tx.query_row(
+        "SELECT id FROM nodes WHERE ino = ?1",
+        params![ino as i64],
+        |r| r.get(0),
+    )?;
+    let seq = bump_seq(tx)?;
+    if id.starts_with(TMP_ID_PREFIX) {
+        tx.execute(
+            "UPDATE nodes SET parent_id = ?2, name = ?3, local_seq = ?4 WHERE ino = ?1",
+            params![ino as i64, new_parent_id, new_name, seq],
+        )?;
+        return Ok(());
+    }
+    snapshot_base(tx, ino)?;
+    // A local value equal to the remote one is no override (NULL).
+    tx.execute(
+        "UPDATE nodes SET l_parent_id = nullif(?2, parent_id), l_name = nullif(?3, name), \
+         local_seq = ?4 WHERE ino = ?1",
+        params![ino as i64, new_parent_id, new_name, seq],
+    )?;
+    let pending: i64 = tx.query_row(
+        "SELECT count(*) FROM ops WHERE ino = ?1 AND kind = 'move' AND state = 'pending'",
+        params![ino as i64],
+        |r| r.get(0),
+    )?;
+    if pending == 0 {
+        let base: String = tx.query_row(
+            "SELECT coalesce(b_rev, rev) FROM nodes WHERE ino = ?1",
+            params![ino as i64],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
+             VALUES ('move', ?1, ?2, '', '', 0, ?3)",
+            params![ino as i64, base, now()],
+        )?;
+    }
+    clean_if_synced(tx, ino)
+}
+
+pub(crate) fn untrash_local(tx: &rusqlite::Transaction<'_>, ino: u64) -> Result<()> {
+    let seq = bump_seq(tx)?;
+    tx.execute(
+        "UPDATE nodes SET l_trashed = NULL, local_seq = ?2 WHERE ino = ?1",
+        params![ino as i64, seq],
+    )?;
+    tx.execute(
+        "UPDATE nodes SET trashed = 0 WHERE ino = ?1 AND id LIKE 'tmp-%'",
+        params![ino as i64],
+    )?;
+    clean_if_synced(tx, ino)
+}
+
+pub(crate) fn set_local_content(
+    tx: &rusqlite::Transaction<'_>,
+    ino: u64,
+    size: u64,
+    md5: &str,
+) -> Result<()> {
+    let seq = bump_seq(tx)?;
+    let id: String = tx.query_row(
+        "SELECT id FROM nodes WHERE ino = ?1",
+        params![ino as i64],
+        |r| r.get(0),
+    )?;
+    if id.starts_with(TMP_ID_PREFIX) {
+        tx.execute(
+            "UPDATE nodes SET size = ?2, md5 = ?3, mtime = ?4, local_seq = ?5 WHERE ino = ?1",
+            params![ino as i64, size as i64, md5, now(), seq],
+        )?;
+    } else {
+        snapshot_base(tx, ino)?;
+        tx.execute(
+            "UPDATE nodes SET l_size = ?2, l_md5 = ?3, l_mtime = ?4, local_seq = ?5 WHERE ino = ?1",
+            params![ino as i64, size as i64, md5, now(), seq],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn enqueue_upload(
+    conn: &Connection,
+    ino: u64,
+    base_rev: Option<&str>,
+    path: &str,
+    md5: &str,
+    size: u64,
+) -> Result<Option<String>> {
+    let existing: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT id, path, state FROM ops WHERE ino = ?1 AND kind = 'upload' AND state IN ('pending', 'failed', 'refused') ORDER BY id DESC LIMIT 1",
+            params![ino as i64],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((id, old_path, state)) = existing {
+        if state == "refused" {
+            // Refused by a shared drive (rights): the newer content waits with it.
+            conn.execute(
+                "UPDATE ops SET path = ?2, md5 = ?3, size = ?4 WHERE id = ?1",
+                params![id, path, md5, size as i64],
+            )?;
+            return Ok(Some(old_path).filter(|p| p != path));
+        }
+        conn.execute(
+            "UPDATE ops SET path = ?2, md5 = ?3, size = ?4, state = 'pending', attempts = 0, last_error = NULL, not_before = 0 WHERE id = ?1",
+            params![id, path, md5, size as i64],
+        )?;
+        return Ok(Some(old_path).filter(|p| p != path));
+    }
+    // The If-Match of a server item is its base revision (last synced state).
+    let base: Option<String> = match base_rev {
+        None => None,
+        Some(b) => Some(
+            conn.query_row(
+                "SELECT b_rev FROM nodes WHERE ino = ?1",
+                params![ino as i64],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .unwrap_or_else(|| b.to_owned()),
+        ),
+    };
+    conn.execute(
+        "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) VALUES ('upload', ?1, ?2, ?3, ?4, ?5, ?6)",
+        params![ino as i64, base, path, md5, size as i64, now()],
+    )?;
+    Ok(None)
+}
+
+pub(crate) fn enqueue_restore(conn: &Connection, ino: u64) -> Result<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM ops WHERE ino = ?1 AND kind = 'restore' AND state = 'pending'",
+        params![ino as i64],
+        |r| r.get(0),
+    )?;
+    if n > 0 {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT INTO ops (kind, ino, path, md5, size, created_at) VALUES ('restore', ?1, '', '', 0, ?2)",
+        params![ino as i64, now()],
+    )?;
+    Ok(true)
 }
 
 /// Current id of the item once known as `id`: `id` itself, or the id a folder took since
