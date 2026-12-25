@@ -15,6 +15,7 @@
 //!
 //! The tables exist only once [`Store::replica_init`] was called: nothing changes on Linux and Windows.
 
+use crate::names::{fold_key, local_name, numbered, same_nfc};
 use crate::store::{
     NODE_COLS, Node, Store, TMP_ID_PREFIX, bump_seq, create_local_dir, create_local_file,
     enqueue_restore, enqueue_upload, hidden_sql, live_id, local_move, now_f, set_local_content,
@@ -22,6 +23,7 @@ use crate::store::{
 };
 use crate::{Error, ROOT_DIR_ID, Result, SHARED_WITH_ME_DIR_ID, SHORTCUT_MIME, TRASH_DIR_ID};
 use rusqlite::{OptionalExtension, params};
+use std::collections::HashSet;
 
 const TABLES: &str = r#"
 CREATE TABLE IF NOT EXISTS replica_log (
@@ -38,8 +40,12 @@ CREATE TABLE IF NOT EXISTS replica_items (
   mtime_md5 TEXT,
   extra     TEXT,                           -- JSON object only the system's side reads (Finder tags...)
   trash_name TEXT,                          -- name the system gave it in its trash
-  erased    INTEGER NOT NULL DEFAULT 0
+  erased    INTEGER NOT NULL DEFAULT 0,
+  shown     TEXT,                           -- name with a number (`number_twins`), given to it
+  shown_in  INTEGER,                        --   in this folder
+  shown_for TEXT                            --   for this name at Twake
 );
+CREATE INDEX IF NOT EXISTS replica_shown ON replica_items (shown_in) WHERE shown IS NOT NULL;
 -- Rows the system is not told about for now: hidden ones (`hidden_sql`), or whose folder is not known yet.
 CREATE TABLE IF NOT EXISTS replica_withheld (ino INTEGER PRIMARY KEY);
 CREATE TRIGGER IF NOT EXISTS replica_row_gone AFTER DELETE ON nodes BEGIN
@@ -158,6 +164,7 @@ impl Store {
                     params![generation, seq.to_string()],
                 )?;
                 withhold(tx, 0)?;
+                number_twins(tx, 0)?;
                 Ok(())
             })?;
         }
@@ -207,6 +214,7 @@ impl Store {
                     params![last],
                 )?;
                 withhold(tx, last)?;
+                number_twins(tx, last)?;
                 // Restored, here or elsewhere: shown again, and in the trash the next time it goes there.
                 tx.execute(
                     "UPDATE replica_items SET erased = 0, trash_name = NULL \
@@ -344,6 +352,54 @@ impl Store {
             Node::from_row,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Name the system shows for `ino`, named `name` at Twake: [`local_name`], with a number when another item of the
+    /// folder has the same one for the system (ADR 020 § 6).
+    pub fn replica_name(&self, ino: u64, name: &str) -> Result<String> {
+        let shown: Option<String> = self
+            .conn
+            .prepare_cached(
+                "SELECT shown FROM replica_items \
+                 WHERE ino = ?1 AND shown_for = ?2 AND shown IS NOT NULL",
+            )?
+            .query_row(params![ino as i64, name], |r| r.get(0))
+            .optional()?;
+        Ok(shown.unwrap_or_else(|| local_name(name).into_owned()))
+    }
+
+    /// Item of `parent_id` the system shows under `name`.
+    pub fn replica_child(&self, parent_id: &str, name: &str) -> Result<Option<Node>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT ino, shown FROM replica_items \
+             WHERE shown IS NOT NULL AND shown_in = (SELECT ino FROM nodes WHERE id = ?1)",
+        )?;
+        let numbered: Vec<(i64, String)> = st
+            .query_map(params![parent_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (ino, shown) in numbered {
+            if same_nfc(&shown, name)
+                && let Some(n) = self.node_by_ino(ino as u64)?
+                && !n.trashed
+                && n.parent_id.as_deref() == Some(parent_id)
+                && self.replica_name(n.ino, &n.name)? == shown
+            {
+                return Ok(Some(n));
+            }
+        }
+        Ok(match self.lookup_child(parent_id, name)? {
+            Some(n) if same_nfc(&self.replica_name(n.ino, &n.name)?, name) => Some(n),
+            _ => None,
+        })
+    }
+
+    /// The user gave `ino` its own name back: free again, or the system would have refused it.
+    pub fn replica_unnumber(&self, ino: u64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE replica_items SET shown = NULL WHERE ino = ?1 AND shown IS NOT NULL",
+            params![ino as i64],
+        )?;
+        Ok(())
     }
 
     fn replica_hidden(&self, n: &Node) -> Result<bool> {
@@ -631,6 +687,78 @@ fn withhold(tx: &rusqlite::Transaction<'_>, since: i64) -> Result<()> {
     Ok(())
 }
 
+/// Two items of a folder may have one name for the system, that ignores case and the form of the accents: all but one are
+/// shown with a number, « A (2).txt ». Looks at the folders that hold a row changed since `since`: only such rows may get
+/// another name, and the system is told about them anyway. An item keeps its number as long as it keeps its name and its
+/// folder.
+fn number_twins(tx: &rusqlite::Transaction<'_>, since: i64) -> Result<()> {
+    struct Row {
+        folder: i64,
+        ino: i64,
+        name: String,
+        dir: bool,
+        shown: Option<String>,
+        /// `shown` was given for this name in this folder.
+        kept: bool,
+    }
+    let rows: Vec<Row> = tx
+        .prepare_cached(&format!(
+            "SELECT p.ino, a.ino, a.vis_name, a.kind = 'directory', i.shown, \
+               i.shown IS NOT NULL AND i.shown_in = p.ino AND i.shown_for = a.vis_name AS kept \
+             FROM nodes p JOIN nodes a ON a.vis_parent = p.id \
+               LEFT JOIN replica_items i ON i.ino = a.ino \
+             WHERE p.id IN (SELECT vis_parent FROM nodes WHERE local_seq > ?1) \
+               AND coalesce(a.l_trashed, a.trashed) = 0 AND NOT {} \
+             ORDER BY p.ino, a.local_seq > ?1, kept DESC, a.ino",
+            hidden_sql("a")
+        ))?
+        .query_map(params![since], |r| {
+            Ok(Row {
+                folder: r.get(0)?,
+                ino: r.get(1)?,
+                name: r.get(2)?,
+                dir: r.get(3)?,
+                shown: r.get(4)?,
+                kept: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let show = |r: &Row, name: Option<&str>| -> Result<()> {
+        tx.execute(
+            "INSERT INTO replica_items (ino, shown, shown_in, shown_for) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (ino) DO UPDATE SET shown = excluded.shown, shown_in = excluded.shown_in, \
+               shown_for = excluded.shown_for",
+            params![r.ino, name, r.folder, r.name],
+        )?;
+        Ok(())
+    };
+    for folder in rows.chunk_by(|a, b| a.folder == b.folder) {
+        let mut taken = HashSet::new();
+        let mut late = Vec::new();
+        for r in folder {
+            let name = match &r.shown {
+                Some(shown) if r.kept => shown.into(),
+                _ => local_name(&r.name),
+            };
+            if !taken.insert(fold_key(&name)) {
+                late.push(r);
+            } else if r.shown.is_some() && !r.kept {
+                show(r, None)?;
+            }
+        }
+        for r in late {
+            let mut name = local_name(&r.name).into_owned();
+            let mut n = 1;
+            while !taken.insert(fold_key(&name)) {
+                n += 1;
+                name = numbered(&r.name, n, r.dir);
+            }
+            show(r, Some(&name))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,6 +774,11 @@ mod tests {
     }
 
     fn apply(s: &mut Store, rows: &[String]) {
+        pull(s, rows);
+        s.replica_refresh().unwrap();
+    }
+
+    fn pull(s: &mut Store, rows: &[String]) {
         let last = 1000;
         s.apply_page(
             "personal",
@@ -655,7 +788,6 @@ mod tests {
             )),
         )
         .unwrap();
-        s.replica_refresh().unwrap();
     }
 
     fn gone(id: &str) -> String {
@@ -1068,6 +1200,93 @@ mod tests {
             Err(Error::NotFound(_))
         ));
         assert_eq!(s.pending_ops().unwrap(), 0);
+    }
+
+    /// Names the system shows in `place`, by number of the item.
+    fn shown(s: &Store, place: Place) -> Vec<String> {
+        let rows = s.replica_children(place, 0, 100).unwrap();
+        rows.iter()
+            .map(|n| s.replica_name(n.ino, &n.name).unwrap())
+            .collect()
+    }
+
+    /// « a.txt » and « A.txt »: two files at Twake, one name for the system (ADR 020 § 6).
+    #[test]
+    fn a_name_the_system_takes_for_another_gets_a_number() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let docs = Place::Folder(ino(&s, "d1"));
+        pull(
+            &mut s,
+            &[
+                file("f2", "1-a", "d1", "A.txt", "6-a"),
+                file("f3", "1-a", "d1", "A (2).txt", "6-a"),
+                dir("d2", "1-d", "d1", "A.TXT", "/Docs/A.TXT", "6-a"),
+                file("f4", "1-a", "d1", "e\u{301}/.txt", "6-a"),
+                file("f5", "1-a", "d1", "É\u{2215}.txt", "6-a"),
+            ],
+        );
+        let first = [
+            "a.txt",
+            "A (3).txt",
+            "A (2).txt", // its own
+            "A.TXT (2)",
+            "e\u{301}\u{2215}.txt",
+            "É\u{2215} (2).txt",
+        ];
+        s.replica_init().unwrap();
+        assert_eq!(shown(&s, docs), first);
+        assert_eq!(names(&s, docs)[1], "A.txt", "nothing changes at Twake");
+        assert_eq!(s.pending_ops().unwrap(), 0);
+        let child = |s: &Store, name: &str| s.replica_child("d1", name).unwrap().map(|n| n.id);
+        assert_eq!(child(&s, "a.txt").as_deref(), Some("f1"));
+        assert_eq!(child(&s, "A (3).txt").as_deref(), Some("f2"));
+        assert_eq!(child(&s, "E\u{301}\u{2215} (2).txt").as_deref(), Some("f5"));
+        assert_eq!(child(&s, "A.txt"), None, "shown under another name");
+        // The first one goes, for another name in use: each of the others keeps the name it is shown under.
+        let t = s.replica_anchor().unwrap();
+        apply(
+            &mut s,
+            &[file("f1", "2-a", "d1", "E\u{301}\u{2215}.TXT", "7-a")],
+        );
+        assert_eq!(shown(&s, docs)[0], "E\u{301}\u{2215} (3).TXT");
+        assert_eq!(shown(&s, docs)[1..], first[1..]);
+        assert_eq!(since(&s, &t).0.len(), 1, "nothing else is told");
+        // Moved, or renamed: its own name, unless it is taken there too.
+        apply(
+            &mut s,
+            &[
+                file("f2", "2-a", ROOT_DIR_ID, "A.txt", "8-a"),
+                file("f5", "2-a", "d1", "a (2).TXT", "8-a"),
+            ],
+        );
+        assert_eq!(shown(&s, Place::Folder(1)), ["Docs", "A.txt"]);
+        assert_eq!(shown(&s, docs)[4], "a (2) (2).TXT");
+        assert_eq!(child(&s, "A (3).txt"), None);
+    }
+
+    /// An item that comes back finds its number, unless the name is in use now.
+    #[test]
+    fn a_number_is_kept_but_takes_no_name_in_use() {
+        let mut s = store();
+        let docs = Place::Folder(ino(&s, "d1"));
+        let twin = |rev: &str| file("f2", rev, "d1", "A.txt", "6-a");
+        apply(&mut s, &[twin("1-a")]);
+        apply(&mut s, &[trashed("f2", "2-a", TRASH_DIR_ID, "A.txt")]);
+        apply(&mut s, &[twin("3-a")]);
+        assert_eq!(shown(&s, docs), ["a.txt", "A (2).txt"]);
+        apply(&mut s, &[trashed("f2", "4-a", TRASH_DIR_ID, "A.txt")]);
+        apply(&mut s, &[file("f3", "1-a", "d1", "a (2).txt", "7-a")]);
+        let t = s.replica_anchor().unwrap();
+        apply(&mut s, &[twin("5-a")]);
+        assert_eq!(shown(&s, docs), ["a.txt", "A (3).txt", "a (2).txt"]);
+        assert_eq!(since(&s, &t).0.len(), 1, "nothing else is told");
+        // Edited while another item takes the name it is shown under.
+        apply(
+            &mut s,
+            &[twin("6-a"), file("f1", "2-a", "d1", "a (3).txt", "8-a")],
+        );
+        assert_eq!(shown(&s, docs)[..2], ["a (3) (2).txt", "A (3).txt"]);
     }
 
     #[test]

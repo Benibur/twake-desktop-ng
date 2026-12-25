@@ -73,6 +73,14 @@ pub fn needs_substitute(server: &str) -> bool {
     matches!(local_name(server), std::borrow::Cow::Owned(_))
 }
 
+/// Name shown for the `n`th item of a folder whose names the system takes for the same: "a (2).txt", "Dossier 1.0 (2)" for
+/// a folder.
+pub fn numbered(server: &str, n: usize, dir: bool) -> String {
+    let dot = server.rfind('.').filter(|&i| i > 0 && !dir);
+    let (stem, ext) = server.split_at(dot.unwrap_or(server.len()));
+    local_name(&format!("{stem} ({n}){ext}")).into_owned()
+}
+
 /// `stem~hash.ext` within [`NAME_MAX`] bytes, cut on a character boundary.
 fn shorten(s: &str, full: &str) -> String {
     let hash = {
@@ -162,6 +170,20 @@ mod tests {
         let long2 = format!("{}x.pdf", "é".repeat(200));
         assert_ne!(local_name(&long2), a, "distinct long names stay distinct");
         assert!(std::str::from_utf8(a.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn numbers() {
+        for (server, dir, shown) in [
+            ("a.b.txt", false, "a.b (2).txt"),
+            ("Dossier 1.0", true, "Dossier 1.0 (2)"),
+            (".env", false, ".env (2)"),
+            ("a/b", false, "a\u{2215}b (2)"),
+        ] {
+            assert_eq!(numbered(server, 2, dir), shown);
+        }
+        let long = numbered(&format!("{}.pdf", "x".repeat(250)), 2, false);
+        assert!(long.len() <= NAME_MAX && long.ends_with(".pdf"), "{long}");
     }
 
     #[test]
