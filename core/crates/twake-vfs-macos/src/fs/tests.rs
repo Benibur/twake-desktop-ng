@@ -957,6 +957,18 @@ fn emptying_the_trash_deletes_nothing_at_twake() {
     let told = m.ok("fp.changes", json!({"anchor": from}))["deleted"].clone();
     assert_eq!(told, json!([d1, f2]));
     assert_eq!(m.queue(), Vec::<String>::new());
+
+    // The application explains it: once for all that went together.
+    let said = |m: &Mac| -> Vec<String> {
+        let all = m.store.activity_since(0, 100).unwrap();
+        all.into_iter().map(|a| a.kind).collect()
+    };
+    assert_eq!(said(&m), ["trash_emptied"]);
+    *m.fs.emptied.lock().unwrap() -= 3600.0;
+    m.server(&[file_doc("f3", "2-b", TRASH_DIR_ID, "c.txt", "three", true)]);
+    let f3 = m.ino("f3");
+    m.ok("fp.delete", json!({"id": f3}));
+    assert_eq!(said(&m), ["trash_emptied", "trash_emptied"]);
 }
 
 #[test]

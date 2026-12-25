@@ -76,6 +76,8 @@ const DOWNLOAD_ATTEMPTS: u32 = 3;
 const ABANDONED: Duration = Duration::from_secs(3600);
 /// Time the supervisor may take to list the downloaded files: one that came meanwhile may be missing from its list.
 const LISTING_S: f64 = 60.0;
+/// Emptying the trash makes one request for each item: they belong together as long as this does not go by between two.
+const EMPTYING_S: f64 = 60.0;
 
 type Answer = Result<Value, RpcError>;
 type Event<'a> = &'a mut dyn FnMut(Value) -> bool;
@@ -115,6 +117,8 @@ pub struct MacFs {
     to_free: Mutex<HashSet<String>>,
     /// What the supervisor says of the folder; null as long as it said nothing.
     folder: Mutex<Value>,
+    /// When an item last left the trash for good.
+    emptied: Mutex<f64>,
 }
 
 fn no_such(what: impl std::fmt::Display) -> RpcError {
@@ -231,6 +235,7 @@ impl MacFs {
             next: AtomicU64::new(1),
             to_free: Mutex::default(),
             folder: Mutex::default(),
+            emptied: Mutex::default(),
         };
         fs.tidy(ABANDONED);
         Ok(fs)
@@ -675,6 +680,13 @@ impl MacFs {
         };
         if in_trash(store, &n)? {
             store.replica_erase(ino).map_err(fault)?; // stays in the Twake trash (ADR 003)
+            // The Finder announces a deletion for good: the application says what happens at Twake.
+            let mut last = self.emptied.lock().unwrap();
+            let now = now_s();
+            if now - *last > EMPTYING_S {
+                let _ = store.log_activity("trash_emptied", json!({}));
+            }
+            *last = now;
             return Ok(json!({}));
         }
         if fixed(&n) || store.is_read_only(&n).map_err(fault)? {
