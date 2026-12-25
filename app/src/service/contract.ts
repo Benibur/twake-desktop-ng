@@ -20,6 +20,7 @@ export interface SyncStatus {
   conflicts: number;
   offline: boolean;
   paused: boolean;
+  /** All the contents kept on this computer, pinned ones included. */
   cache_bytes: number;
   cache_files: number;
   cache_limit_bytes: number;

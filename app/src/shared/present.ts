@@ -15,6 +15,12 @@ export function formatBytes(n: number | undefined | null): string {
   return `${s}${nbsp}${units[u]}`;
 }
 
+/** What the contents take on this computer: those kept for good (« Préchargé »), those kept as long as there is room. */
+export function spaceKept(status: SyncStatus | null | undefined): { pinned: number; auto: number } {
+  const pinned = status?.pinned_bytes ?? 0;
+  return { pinned, auto: Math.max(0, (status?.cache_bytes ?? 0) - pinned) };
+}
+
 const pad = (n: number) => String(n).padStart(2, '0');
 export const clock = (at: number) => { const d = new Date(at * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
