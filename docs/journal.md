@@ -1584,3 +1584,15 @@ Demande de Ben : lever le doute sur le portage macOS (issue 15). Branche `stream
 - **Ce que l'essai change** : macOS met l'extension au repos 5 à 8 s après la dernière demande et termine son processus environ 20 s après. Le moteur ne peut donc pas y vivre (ADR 001) : un service permanent par compte fait la synchro, l'extension relaie le Finder.
 - **ADR 035** (proposé) : service commun avec Linux sous forme de bibliothèque, superviseur démarré par macOS, socket local, corbeille du Mac reliée à la corbeille Twake, macOS 15 et suivants sur Apple Silicon. Quatre questions attendent Ben (Q1-Q4), dont les deux écarts à ses ADR 001 et 006.
 - **Vocabulaire** : `GLOSSARY.md` à la racine (service, superviseur, extension, corbeille Twake, corbeille du Mac…).
+
+## 2026-12-24 — Service commun : le moteur et l'API locale du service Linux deviennent une bibliothèque
+
+Préparation du service macOS (lot 10, ADR 035 proposé), sans copier de code. Branche `stream/service-commun`, question pour Ben dans `points/service-commun.md`.
+
+- **Fait** : `engine.rs`, `rpc.rs` et `search_rpc.rs` passent de `twake-sync` à la nouvelle bibliothèque `core/crates/twake-service`. Le moteur ne connaît plus le cache du noyau : il parle à une interface de deux fonctions (`Vfs`), que `KernelCache` fournit sous Linux. `item_state` est déplacé sans modification.
+- **Vérifié** : `bin/test rust-unit` (159), `rust-fmt`, `rust-clippy` et `lint`. Puis les suites de bout en bout, `main` et la branche côte à côte contre un cozy-stack local (Docker sur un Mac, pas le serveur de développement) : `read`, `write`, `tree`, `conflicts`, `cache`, `sharing`, `names`, `recovery`, `editlock`, `nm`, `drives`, `keyring`, `inval`, `bigfile`, `revoke` et les 56 scénarios de `edge` réussissent des deux côtés.
+- **Trois échecs passagers sur la branche, expliqués par les tests ou la machine** :
+  - `cache` lit `status` juste après le montage et attend « à jour » alors que le premier cycle peut encore tourner. Quatre échecs sur les cinq premiers passages de la branche, aucun sur `main`, puis trois passages sur trois réussis des deux côtés. Une sonde lancée sur les deux versions montre la même course (`main` 7 fois sur 15, branche 5 fois sur 15).
+  - `bigfile` veut trois valeurs différentes de progression ; ici les 256 Mo partaient en 2,4 s, soit deux relevés. Avec 1 Go (`SIZE_MB=1024`), 17 valeurs sur `main` et 14 sur la branche.
+  - `edge` : EDGE-MV-10 cherche « 412 » dans le journal et l'a trouvé dans un nom de fichier temporaire ; EDGE-TR-02 (1 000 fichiers effacés) a échoué quand les deux versions chargeaient le même serveur, qui répondait 503. Les deux réussissent une version à la fois.
+- **Pas vérifié** : les paquets, l'application (`bin/e2e app-real`) et la CI de GitHub, rien n'étant poussé.
