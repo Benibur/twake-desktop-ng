@@ -4,7 +4,7 @@
 // GlobalShortcuts portal or a GNOME custom shortcut running `twake-desktop-ng --launcher` under Wayland), by
 // `--launcher` (first or second instance) and by the "Rechercher" button of the main window.
 // The window searches through the service (search.names, offline included) and asks this module to open things.
-import { BrowserWindow, globalShortcut, ipcMain, Notification, screen, shell } from 'electron';
+import { BrowserWindow, globalShortcut, ipcMain, Notification, screen } from 'electron';
 import type { WebContents } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
@@ -15,6 +15,7 @@ import type { LauncherRun, LauncherShortcut, UiConfig, UiAction, ViewName } from
 import { emptyHistory, gnomeBinding, isWayland, newDocumentFile, recordUse, shortcutCandidates, shortcutKeys, shortcutMethods } from '../shared/launcher';
 import type { SessionInfo, ShortcutMethod, UsageEntry, UsageHistory } from '../shared/launcher';
 import type { SearchHit } from '../service/contract';
+import type { Opener } from './service-macos';
 import PORTAL_PY from './launcher-portal.py';
 
 export interface LauncherDeps {
@@ -28,6 +29,7 @@ export interface LauncherDeps {
   setConfig: (patch: Partial<UiConfig>) => void;
   /** Twake Drive folder of an account (default: the primary one). */
   mountPoint: (account?: string) => string;
+  files: Opener;
   openFolder: (p: string) => Promise<unknown>;
   openOffice: (p: string) => void;
   openApp: (slug: string, url?: string, account?: string) => void;
@@ -177,12 +179,12 @@ export class Launcher {
           // Tests: recorded, not launched (no desktop application in the container), unless asked.
           if (this.d.test && process.env.TDESK_LAUNCHER_OPEN !== '1') return null;
           if (/\.(docx|xlsx|pptx)$/i.test(p)) { this.d.openOffice(p); return null; }
-          const err = await shell.openPath(p);
+          const err = await this.d.files.openPath(p);
           return err || null;
         }
         case 'reveal': {
           this.hide('run');
-          if (!this.d.test) shell.showItemInFolder(local(r.path, r.localPath));
+          if (!this.d.test) this.d.files.showItemInFolder(local(r.path, r.localPath));
           return null;
         }
         case 'drive-web': {

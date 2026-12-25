@@ -16,6 +16,8 @@ import path from 'node:path';
 import { folderSafe } from './accounts';
 import type { AccountPaths } from './accounts';
 import type { ManagedService } from './service';
+import type { ServiceClient } from '../service/client';
+import type { ParamsOf } from '../service/contract';
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -42,6 +44,29 @@ export function macInstallation(resourcesPath: string | undefined, home = os.hom
       programs: path.join(path.dirname(resourcesPath), 'Helpers', 'Twake Drive.app', 'Contents', 'MacOS'),
     };
   } catch { return null; }
+}
+
+/** What the app opens for the user: Electron's `shell`, or a part of it. */
+export interface Opener {
+  /** As a double click does. Returns an error message, or ''. */
+  openPath: (p: string) => Promise<string>;
+  showItemInFolder: (p: string) => void;
+}
+
+type Service = Pick<ServiceClient, 'call'>;
+
+/** Has the sync service open an item of the Twake Drive folder. macOS lets an application into the folders of its own
+ *  extension only: this one would have to ask the user, and stops until the answer, even to have the Finder open them
+ *  (core/crates/twake-vfs-macos/src/open.rs). Returns an error message, or ''. */
+export const macShow = (service: Service, item: ParamsOf<'fp.show'>): Promise<string> =>
+  service.call('fp.show', item).then(() => '', (e: Error) => e.message);
+
+/** `serviceOf`: the service of the account whose folder holds `p`. */
+export function macOpener(serviceOf: (p: string) => Service | undefined, other: Opener): Opener {
+  return {
+    openPath: p => { const s = serviceOf(p); return s ? macShow(s, { local_path: p }) : other.openPath(p); },
+    showItemInFolder: p => { const s = serviceOf(p); if (s) void macShow(s, { local_path: p, reveal: true }); else other.showItemInFolder(p); },
+  };
 }
 
 /** Same places as `AccountFolder` (macos/Shared/Account.swift). */

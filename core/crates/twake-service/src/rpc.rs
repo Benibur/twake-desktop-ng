@@ -561,6 +561,12 @@ fn local_path(store: &Store, shared: &Shared, n: &Node) -> Result<Option<PathBuf
     Ok(Some(path))
 }
 
+/// Path in the Twake Drive folder of the item designated as for `item.info`, under the names the system shows.
+pub fn shown_at(store: &Store, shared: &Shared, params: &Value) -> Result<PathBuf, RpcError> {
+    let n = target_any(store, shared, params)?;
+    local_path(store, shared, &n)?.ok_or_else(|| err(-32000, "not mounted"))
+}
+
 /// `item.info`: what the office editor (and the Drive window offline, lot 8) needs to know about an item.
 fn item_info(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
     let n = target_any(store, shared, params)?;

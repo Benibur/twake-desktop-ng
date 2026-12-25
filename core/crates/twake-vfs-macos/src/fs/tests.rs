@@ -87,14 +87,10 @@ impl Mac {
         }
         let docs = [file_doc("g2", "1-g", "r2", "r.txt", "read", false)];
         apply(&mut store, &drive_feed("s2"), &docs);
-        let fs = Arc::new(
-            MacFs::new(
-                Store::open(&db).unwrap(),
-                pending.clone(),
-                dir.join("exchange"),
-            )
-            .unwrap(),
-        );
+        let own = Store::open(&db).unwrap();
+        let mut fs = MacFs::new(own, pending.clone(), dir.join("exchange")).unwrap();
+        fs.opener.program = "/bin/cat".into();
+        let fs = Arc::new(fs);
         let shared = Arc::new(Shared::new(
             db,
             pending,
@@ -1344,6 +1340,44 @@ fn tells_the_application_where_the_folder_is() {
         paths.contains(&&json!(format!("{root}/Docs/A (2).txt"))),
         "{paths:?}"
     );
+}
+
+/// The application may not go into the folder: the service has macOS open an item for it. « cat » stands for « open » here:
+/// it says the path of a file that is not there, and refuses « -R ».
+#[test]
+fn opens_an_item_for_the_application() {
+    let mut m = Mac::new();
+    m.server(&[file_doc("f2", "1-a", "d1", "A.txt", "two", false)]);
+    let says = |m: &mut Mac, p: Value| m.call("fp.show", p).unwrap_err().message;
+    assert_eq!(says(&mut m, json!({"path": "/"})), "not mounted");
+
+    let root = m.dir.join("TwakeDrive-Pro");
+    std::fs::create_dir_all(root.join("Docs")).unwrap();
+    std::fs::write(root.join("Docs/a.txt"), "one").unwrap();
+    m.ok("fp.folder", json!({"path": root, "enabled": true}));
+    let shown = root.join("Docs/A (2).txt");
+    for item in [
+        json!({"path": "/Docs/A.txt"}),
+        json!({"local_path": shown}),
+        json!({"id": "f2"}),
+    ] {
+        let said = says(&mut m, item);
+        assert!(said.contains(shown.to_str().unwrap()), "{said}");
+    }
+    m.ok("fp.show", json!({"path": "/Docs/a.txt"}));
+    let said = says(&mut m, json!({"path": "/Docs/a.txt", "reveal": true}));
+    assert!(said.contains("option"), "{said}");
+    let elsewhere = json!({"local_path": "/etc/hosts"});
+    assert_eq!(m.code("fp.show", elsewhere), code::NO_SUCH_ITEM);
+
+    // A big application starts: the answer does not wait for it.
+    let slow = Opener {
+        program: "/bin/sleep".into(),
+        patience: Duration::from_millis(50),
+    };
+    let t = Instant::now();
+    assert_eq!(slow.open(Path::new("2"), false), Ok(()));
+    assert!(t.elapsed() < Duration::from_secs(2));
 }
 
 /// macOS keeps the contents. The application shows which ones are there all the same.

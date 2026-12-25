@@ -246,6 +246,9 @@ export interface ServiceMethods {
   // rules, rights). filter: all (default), by_me, with_me, drives (active shared drives, as GET /sharings/drives).
   'sharings.list': [{ filter?: 'all' | 'by_me' | 'with_me' | 'drives' } | undefined, SharingsList];
   'sharings.get': [{ id: string }, { sharing: SharingDoc }];
+  // macOS only (twake-vfs-macos): opens an item as a double click does, or shows it in its folder. This app may not go
+  // into the Twake Drive folder itself (service-macos.ts, macShow).
+  'fp.show': [ItemRef & { reveal?: boolean }, Record<string, never>];
 }
 
 /** A sharing as the platform lists it (JSON:API object of io.cozy.sharings, without credentials). */

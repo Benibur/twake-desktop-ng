@@ -13,9 +13,10 @@
 //! | `fp.evictable` | `items`: numbers of all the downloaded ones | `evict`: those to free, least recently opened first |
 //! | `fp.watch` | | events `{anchor, limits, online}` until the caller leaves; other `limits`: ask `fp.evictable` again |
 //! | `fp.folder` | `path`, `enabled` (the user allows it), `error` | |
+//! | `fp.show` | an item, designated as for `item.info`; `reveal` | |
 //!
 //! The supervisor alone sees the folder: the application learns from the service where it is (`folder` of `status`) and what
-//! it holds (`fp.evictable` lists it, for `cache.list` and the like).
+//! it holds (`fp.evictable` lists it, for `cache.list` and the like), and has it open what the user asks for (`fp.show`).
 //!
 //! Attributes: `mtime`, `used` (last opening), `exec`, `extra` (JSON object; only the keys given change, null removes one).
 //!
@@ -30,6 +31,7 @@
 
 use crate::item::{self, fixed};
 use crate::names::{before_trash, ignored, trash_name};
+use crate::open::Opener;
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -49,7 +51,7 @@ use twake_core::transfer::{Counting, Direction, transfers};
 use twake_core::util::{Md5Writer, now_s};
 use twake_core::{Error, ROOT_DIR_ID, TRASH_DIR_ID, drive_of, recovery};
 use twake_service::engine::{Shared, Wake};
-use twake_service::rpc::{RpcError, err};
+use twake_service::rpc::{RpcError, err, shown_at};
 use twake_service::vfs::Vfs;
 
 /// Error codes of the methods, besides those of the local API. The extension maps each to the error Apple defines.
@@ -119,6 +121,7 @@ pub struct MacFs {
     folder: Mutex<Value>,
     /// When an item last left the trash for good.
     emptied: Mutex<f64>,
+    opener: Opener,
 }
 
 fn no_such(what: impl std::fmt::Display) -> RpcError {
@@ -236,6 +239,7 @@ impl MacFs {
             to_free: Mutex::default(),
             folder: Mutex::default(),
             emptied: Mutex::default(),
+            opener: Opener::default(),
         };
         fs.tidy(ABANDONED);
         Ok(fs)
@@ -1116,6 +1120,11 @@ impl MacFs {
             "fp.evictable" => self.evictable(store, p),
             "fp.watch" => self.watch(shared, event),
             "fp.folder" => self.set_folder(shared, p),
+            "fp.show" => {
+                let path = shown_at(store, shared, p)?;
+                let opened = self.opener.open(&path, p["reveal"] == true);
+                opened.map(|()| json!({})).map_err(|e| err(-32000, e))
+            }
             _ => Err(err(-32601, format!("method not found: {method}"))),
         }
     }

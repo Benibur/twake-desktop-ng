@@ -7,8 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountRuntime } from '../../src/main/account-runtime';
 import { defaultMountPoint, labelConflict } from '../../src/main/accounts';
 import { DockIcon, macMenu } from '../../src/main/desktop-macos';
-import { MacAgent, MacServiceManager, macInstallation, macPaths } from '../../src/main/service-macos';
+import { MacAgent, MacServiceManager, macInstallation, macOpener, macPaths } from '../../src/main/service-macos';
 import type { AgentStatus, MacInstallation } from '../../src/main/service-macos';
+import type { ServiceClient } from '../../src/service/client';
 import { buildScenario } from '../../src/service/mock/scenarios';
 import type { AccountConfig } from '../../src/shared/ipc';
 import { statusView } from '../../src/shared/present';
@@ -52,6 +53,31 @@ describe('folder and label', () => {
     const others = [{ label: 'Équipe Pro' }];
     for (const same of ['Équipe Pro', 'équipe pro', 'ÉquipePro', 'Équipe Pro'.normalize('NFD')]) expect(labelConflict(same, others)).toMatch(/^Ce libellé .*« Équipe Pro »/);
     expect(labelConflict('Équipe', others)).toBeNull();
+  });
+});
+
+describe('what the application opens for the user', () => {
+  function opener(error?: Error) {
+    const did: unknown[] = [];
+    const call = async (method: string, params: unknown) => { did.push([method, params]); if (error) throw error; return {}; };
+    const files = macOpener(p => (p.startsWith('/Drive/') ? { call } as Pick<ServiceClient, 'call'> : undefined),
+      { openPath: async p => { did.push(['other', p]); return ''; }, showItemInFolder: p => { did.push(['other, shown', p]); } });
+    return { did, files };
+  }
+
+  it('in the Twake Drive folder: through the service, macOS would make this application wait for the user\'s consent', async () => {
+    const { did, files } = opener(), local_path = '/Drive/Devis « Été ».pdf';
+    expect(await files.openPath(local_path)).toBe('');
+    files.showItemInFolder(local_path);
+    expect(did).toEqual([['fp.show', { local_path }], ['fp.show', { local_path, reveal: true }]]);
+    expect(await opener(new Error('no application')).files.openPath(local_path)).toBe('no application');
+  });
+
+  it('elsewhere: directly', async () => {
+    const { did, files } = opener();
+    await files.openPath('/logs');
+    files.showItemInFolder('/diagnostic.json');
+    expect(did).toEqual([['other', '/logs'], ['other, shown', '/diagnostic.json']]);
   });
 });
 

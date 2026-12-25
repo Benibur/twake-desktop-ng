@@ -20,7 +20,7 @@ import { AccountStore, binaryRunner } from './account';
 import { ConfigStore } from './config';
 import { findSyncBinary } from './service';
 import type { ServiceMode } from './service';
-import { MacAgent, macInstallation } from './service-macos';
+import { MacAgent, macInstallation, macOpener, macShow } from './service-macos';
 import { DockIcon, macMenu } from './desktop-macos';
 import { AccountRuntime } from './account-runtime';
 import { accountIdOf, accountOfPath, accountOfUrl, accountPaths, defaultLabel, defaultMountPoint, folderConflict, labelConflict, newAccount, sameSpace } from './accounts';
@@ -141,6 +141,8 @@ const mac = MANAGED && MAC ? {
     },
   }),
 } : undefined;
+/** Opens the folders and the files of the user. */
+const files = mac ? macOpener(p => accountOfPath(p, accountList().map(r => ({ r, mountPoint: r.hub.status?.folder?.path ?? r.config.mountPoint })))?.r.client, shell) : shell;
 
 function createRuntime(a: AccountConfig): AccountRuntime {
   const r = new AccountRuntime(a, {
@@ -199,7 +201,7 @@ function useOfficeAccount(r: AccountRuntime | undefined) {
 }
 function openOffice(file: string) {
   const abs = path.resolve(file);
-  if (!OFFICE) return void shell.openPath(abs);
+  if (!OFFICE) return void files.openPath(abs);
   useOfficeAccount(accountOfPath(abs, accountList().map(r => ({ r, mountPoint: r.config.mountPoint })))?.r);
   office?.open({ path: abs }).catch(e => { log('office-open-failed', { file, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir « ${path.basename(file)} » : ${(e as Error).message}`); });
 }
@@ -608,16 +610,16 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
       fs.writeFileSync(file, JSON.stringify({ app: s.appVersion, electron: process.versions.electron, platform: process.platform, release: os.release(),
         accounts: accountList().map(x => ({ id: x.id, url: x.config.url, legacy: x.config.legacy, service: x.client.transport.describe(), connected: x.hub.connected, status: x.hub.status })),
         keyring: s.keyringBackend, config: { ...s.config, account: null, accounts: s.config.accounts.map(x => ({ id: x.id, url: x.url, mountPoint: x.mountPoint })) } }, null, 2), { mode: 0o600 });
-      shell.showItemInFolder(file);
+      files.showItemInFolder(file);
       return file;
     }
     case 'open-path': {
       const x = r ?? primary();
       if (!x) return undefined;
-      if (mac) { const folder = folderOf(x); return folder ? shell.openPath(path.join(folder, a.path)) : undefined; }
+      if (mac) return macShow(x.client, { path: a.path });
       const p = path.join(x.config.mountPoint, a.path);
       if (OFFICE_EXT.test(p) && office) return openOffice(p);
-      return fs.existsSync(p) ? shell.openPath(p) : undefined;
+      return fs.existsSync(p) ? files.openPath(p) : undefined;
     }
     case 'open-url': return /^https:\/\//.test(a.url) ? openUrl(a.url) : undefined;
     case 'logout': return r ? removeAccount(r, 'now') : undefined;
@@ -659,7 +661,7 @@ function placeConflict(r: AccountRuntime, mountPoint: string, label: string): st
 async function openFolder(p: string) {
   const raised = !TEST && await launchRaised(p, 'folder');
   log('open-folder', { via: raised ? 'gtk-launch' : 'shell' });
-  return raised ? '' : shell.openPath(p);
+  return raised ? '' : files.openPath(p);
 }
 async function openUrl(u: string) {
   // An application of a connected space opens already signed in (ADR 025), with a session code of THAT account:
@@ -789,7 +791,7 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
 function tellWhatIsLeft(label: string, folder: string) {
   const message = `Des fichiers du compte « ${label} » n'existent que sur ce Mac`;
   const detail = `Ils n'ont pas été envoyés à Twake. Vous les trouverez dans ${folder.replace(HOME, '~')}.`;
-  const open = () => void shell.openPath(folder);
+  const open = () => void files.openPath(folder);
   const ask = (w: BrowserWindow) => void dialog.showMessageBox(w, { type: 'info', buttons: ['Ouvrir le dossier', 'Fermer'], defaultId: 0, cancelId: 1, message, detail })
     .then(x => { if (x.response === 0) open(); });
   // In a window: on its own, the question would stop the whole application until the answer.
@@ -828,7 +830,7 @@ function attachAppWindows(r: AccountRuntime) {
     accountUrl: () => (runtimes.has(r.id) || removing.has(r.id) ? r.config.url : null), userData: r.paths.appsDir, distMain: __dirname,
     partition: r.paths.partition, appIdSuffix: r.config.legacy ? undefined : r.id,
     rpc: (method, params) => r.client.call(method, params as never), serviceConnected: () => r.client.connected, apiFetch: (p, i) => r.deviceFetch(p, i),
-    mountPoint: () => (r.config.legacy && process.env.TDESK_MOUNT_POINT) || r.config.mountPoint,
+    mountPoint: () => (process.platform === 'darwin' ? null : (r.config.legacy && process.env.TDESK_MOUNT_POINT) || r.config.mountPoint),
     openOffice: !OFFICE ? undefined : t => { useOfficeAccount(r); office?.open(t).catch(e => { log('office-open-failed', { id: t.id, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir le document : ${(e as Error).message}`); }); },
     opened: dock && ((w, menus) => {
       dock.follow(w);
@@ -1184,7 +1186,7 @@ function startLauncher() {
     load: w => { const t = rendererUrl('launcher'); if (t.url) void w.loadURL(t.url); else void w.loadFile(t.file!, { query: t.query }); },
     config: () => configFor(primary()?.id ?? null), setConfig: patch => { config.set(patch); broadcastState(); },
     mountPoint: account => (account ? runtimes.get(account)?.config.mountPoint : undefined) || process.env.TDESK_MOUNT_POINT || primary()?.config.mountPoint || '',
-    openFolder, openOffice, openUrl: u => void openUrl(u),
+    files, openFolder, openOffice, openUrl: u => void openUrl(u),
     openApp: (slug, url, account) => { const r = (account && runtimes.get(account)) || primary(); if (r) openApp(r, slug, url); },
     openView: (v, args) => void openView(v, args), uiAction: a => uiAction(a), appUrl: (slug, account) => ((account && runtimes.get(account)) || primary())?.appUrl(slug), launchCommand,
     templates: path.join(__dirname, '..', 'templates'), icon: nativeImage.createFromBuffer(iconPng(64)),
