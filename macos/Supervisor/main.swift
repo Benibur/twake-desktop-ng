@@ -94,6 +94,7 @@ final class Supervisor {
     }
 }
 
+if CommandLine.arguments.contains(justOpened) { exit(0) }
 guard let group = groupContainer(), let executable = Bundle.main.url(forAuxiliaryExecutable: "twake-vfs-macos"), let alone = Alone(in: group) else {
     logger.fault("no app group container, or no service in the application")
     exit(78) // EX_CONFIG
@@ -117,5 +118,6 @@ guard alone.wait() else {
     exit(71) // EX_OSERR
 }
 logger.notice("started, pid \(getpid())")
+DriveFolder.list.async { openMyself() }
 supervisor.follow()
 RunLoop.main.run()

@@ -1,5 +1,6 @@
 // The process of the service, kept running, and the places of an account. What the supervisor asks to macOS needs a signed
 // application: see macos/README.md.
+import FileProvider
 import Foundation
 import Testing
 @testable import TwakeDrive
@@ -148,6 +149,28 @@ private func make(_ files: URL...) throws {
         #expect(i.state == .unchanged, "put back")
         try files.removeItem(at: app)
         #expect(i.state == .thrownAway, "erased")
+    }
+
+    /// macOS does not know the extension of an application never opened: it is opened once, and macOS asked again.
+    @Test func anExtensionThatMacOSDoesNotKnowYet() throws {
+        let unknown = NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.providerNotFound.rawValue)
+        var asked = 0, opened = 0
+        func ask(_ answers: Error?..., opens: Bool = true) throws {
+            (asked, opened) = (0, 0)
+            try onceKnown(pauses: [0, 0], open: { opened += 1; return opens }) {
+                asked += 1
+                if let e = answers[asked - 1] { throw e }
+            }
+        }
+        try ask(nil)
+        #expect(asked == 1 && opened == 0)
+        try ask(unknown, unknown, nil)
+        #expect(asked == 3 && opened == 1)
+        #expect(throws: NSFileProviderError.self) { try ask(unknown, unknown, unknown, unknown) }
+        #expect(asked == 4 && opened == 1)
+        #expect(throws: NSFileProviderError.self, "nothing to open") { try ask(unknown, opens: false) }
+        #expect(throws: NSFileProviderError.self, "another error") { try ask(NSFileProviderError(.serverUnreachable)) }
+        #expect(asked == 1 && opened == 0)
     }
 
     /// A second supervisor waits for the first one to leave, and the application can ask which one runs.

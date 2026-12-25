@@ -88,5 +88,4 @@ echo "built: $app"
 
 installed="$HOME/Applications/$app_name.app"
 mkdir -p "$HOME/Applications"; rm -rf "$installed"; ditto "$app" "$installed"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f -R -trusted "$installed"
 echo "installed: $installed"

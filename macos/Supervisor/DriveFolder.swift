@@ -15,8 +15,8 @@ final class DriveFolder {
     private var regularFreeing: DispatchSourceTimer?
     private let placing = DispatchQueue(label: "place")
     private var askingAgain: DispatchWorkItem?
-    /// Why macOS did not take the folder.
-    private var refusal: String?
+    /// The folder that macOS did not take, and why.
+    private var refused: (generation: String, reason: String)?
     private var observers: [NSObjectProtocol] = []
 
     init(_ account: AccountFolder, label: String) {
@@ -61,7 +61,8 @@ final class DriveFolder {
             let _: Nothing = try service.call("fp.watch", Nothing(), progress: watching) { [self] now in
                 guard let anchor = now.anchor else { return }
                 if last == nil {
-                    Self.list.sync { declare(generation: anchor.split(separator: ".").first.map(String.init) ?? "") }
+                    let generation = anchor.split(separator: ".").first.map(String.init) ?? ""
+                    placing.sync { declare(generation: generation) }
                     tellPlace()
                 }
                 if last == nil || (now.online == true && last?.online == false) { tellReachable() }
@@ -76,30 +77,23 @@ final class DriveFolder {
 
     /// The items are known by their number in the database: with another database, the folder starts over.
     private func declare(generation: String) {
-        if watching.isCancelled { return } // account removed, or renamed
-        let mark = account.root.appending(path: "generation")
-        do {
-            let known = try? String(contentsOf: mark, encoding: .utf8)
-            if try Self.declared().contains(where: { $0.identifier == domain.identifier }) && known != generation {
-                logger.notice("\(self.account.id, privacy: .public): another database, the folder is declared again")
-                try Self.remove(domain)
-            }
-            for attempt in 1... {
-                do {
-                    try wait { NSFileProviderManager.add(domain, completionHandler: $0) }
-                    break
-                } catch {
-                    // Just after an installation, macOS does not know the extension yet.
-                    if attempt == 10 { throw error }
-                    Thread.sleep(forTimeInterval: 3)
+        refused = nil
+        Self.list.sync {
+            if watching.isCancelled { return } // account removed, or renamed
+            let mark = account.root.appending(path: "generation")
+            do {
+                let known = try? String(contentsOf: mark, encoding: .utf8)
+                if try Self.declared().contains(where: { $0.identifier == domain.identifier }) && known != generation {
+                    logger.notice("\(self.account.id, privacy: .public): another database, the folder is declared again")
+                    try Self.remove(domain)
                 }
+                try wait { NSFileProviderManager.add(domain, completionHandler: $0) }
+                try generation.write(to: mark, atomically: true, encoding: .utf8)
+                logger.notice("\(self.account.id, privacy: .public): folder declared")
+            } catch {
+                refused = (generation, brief(error))
+                logger.error("\(self.account.id, privacy: .public): folder not declared: \(brief(error), privacy: .public)")
             }
-            try generation.write(to: mark, atomically: true, encoding: .utf8)
-            placing.async { [self] in refusal = nil }
-            logger.notice("\(self.account.id, privacy: .public): folder declared")
-        } catch {
-            placing.async { [self] in refusal = brief(error) }
-            logger.error("\(self.account.id, privacy: .public): folder not declared: \(brief(error), privacy: .public)")
         }
     }
 
@@ -110,12 +104,14 @@ final class DriveFolder {
     }
 
     /// Tells the service where macOS put the folder, and whether the user allows it (System Settings): the application asks for
-    /// it. As long as the user does not, looks again after `pause` seconds, then later and later: macOS may not say it.
+    /// it. As long as the user does not, looks again after `pause` seconds, then later and later: macOS may not say it. A folder
+    /// that macOS did not take is declared again.
     private func tellPlace(pause: TimeInterval = 1) {
         placing.async { [self] in
             askingAgain?.cancel()
             guard !watching.isCancelled else { return }
-            var place = Place(error: refusal)
+            if pause > 1, let refused { declare(generation: refused.generation) }
+            var place = Place(error: refused?.reason)
             do {
                 if let d = try Self.declared().first(where: { $0.identifier == domain.identifier }), let manager {
                     place.enabled = d.userEnabled
@@ -125,14 +121,15 @@ final class DriveFolder {
             } catch { place.error = brief(error) }
             do { let _: Nothing = try service.call("fp.folder", place) } catch { return } // told again when the service is back
             if place.enabled { return }
-            let again = DispatchWorkItem { [weak self] in self?.tellPlace(pause: min(pause * 2, 10)) }
+            let longest: TimeInterval = place.error == nil ? 10 : 300
+            let again = DispatchWorkItem { [weak self] in self?.tellPlace(pause: min(pause * 2, longest)) }
             askingAgain = again
             placing.asyncAfter(deadline: .now() + pause, execute: again)
         }
     }
 
     static func declared() throws -> [NSFileProviderDomain] {
-        try wait(NSFileProviderManager.getDomainsWithCompletionHandler) ?? []
+        try onceKnown { try wait(NSFileProviderManager.getDomainsWithCompletionHandler) ?? [] }
     }
 
     /// What was not sent to Twake stays on the Mac, in a folder beside, that macOS names with the date.
