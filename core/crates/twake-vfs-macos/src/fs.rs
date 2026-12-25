@@ -30,6 +30,7 @@ use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -177,6 +178,16 @@ struct Received {
     md5: String,
 }
 
+/// Has `f` written to the disk, before the commit that needs it. [`File::sync_all`] would also wait for the disk to empty
+/// its own cache: 4 ms each time, instead of 0.02.
+fn flush(f: &File) -> std::io::Result<()> {
+    // SAFETY: the descriptor is the one of `f`, open.
+    match unsafe { libc::fsync(f.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
 impl MacFs {
     /// `store`: a connection of its own. The first pull must be done.
     pub fn new(mut store: Store, pending: PathBuf, exchange: PathBuf) -> Result<Self, Error> {
@@ -256,6 +267,7 @@ impl MacFs {
                     told = Instant::now();
                 }
             }
+            flush(&from)?; // here, not in the transaction: it may take a while
             let size = to.written;
             Ok(Received {
                 path: path.clone(),
@@ -279,9 +291,9 @@ impl MacFs {
             let name = format!("{ino}-{}-{}", self.serial(), std::process::id());
             let to = self.pending.join(name);
             std::fs::rename(&c.path, &to)?;
-            let path = to.to_string_lossy().into_owned();
-            placed.replace(Some(to));
-            Ok(path)
+            placed.replace(Some(to.clone()));
+            flush(&File::open(&to)?)?; // its new place
+            Ok(to.to_string_lossy().into_owned())
         };
         let done = change(&NewContent {
             md5: &c.md5,

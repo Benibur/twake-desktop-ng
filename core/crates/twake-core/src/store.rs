@@ -600,7 +600,17 @@ impl Store {
         conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         // WAL: the FUSE threads read while the sync thread writes.
         let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
-        conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")?;
+        // Without FULL, a crash of the computer may undo the last commits. macOS keeps the item
+        // numbers it was given (ADR 035) and deletes from its disk the files we do not know: a
+        // commit must be on the disk before it is answered (0.05 ms each).
+        let sync = if cfg!(target_os = "macos") {
+            "FULL"
+        } else {
+            "NORMAL"
+        };
+        conn.execute_batch(&format!(
+            "PRAGMA synchronous={sync}; PRAGMA foreign_keys=ON;"
+        ))?;
         // Migrations of older databases (before SCHEMA, which indexes the new columns).
         if table_exists(&conn, "ops")? {
             // v1 -> v2: ops.remote_id; v2 -> v3: ops.not_before.
