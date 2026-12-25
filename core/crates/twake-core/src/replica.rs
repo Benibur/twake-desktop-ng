@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS replica_items (
   ino       INTEGER PRIMARY KEY,
   template  TEXT UNIQUE,                    -- identifier the system used before the item had one
   last_used REAL,
+  arrived   REAL,                           -- content downloaded or saved here then
   mtime     REAL,                           -- date this computer gives to the content `mtime_md5`
   mtime_md5 TEXT,
   extra     TEXT,                           -- JSON object only the system's side reads (Finder tags...)
@@ -418,6 +419,29 @@ impl Store {
             params![n.ino as i64, a.last_used, a.mtime, n.md5, a.extra],
         )?;
         Ok(())
+    }
+
+    /// The content of `ino` has just come on this computer: a download, or a save.
+    pub fn replica_arrived(&self, ino: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO replica_items (ino, arrived) VALUES (?1, ?2) \
+             ON CONFLICT (ino) DO UPDATE SET arrived = excluded.arrived",
+            params![ino as i64, now_f()],
+        )?;
+        Ok(())
+    }
+
+    /// Last time the content of `ino` was of use here (0: not known). The system only tells what the user opens: a file
+    /// that has just come would otherwise be the first one freed.
+    pub fn replica_last_use(&self, ino: u64) -> Result<f64> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT max(coalesce(last_used, 0), coalesce(arrived, 0)) FROM replica_items WHERE ino = ?1",
+            )?
+            .query_row(params![ino as i64], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0.0))
     }
 
     /// Takes `ino` out of the trash, into `parent_id` under `name`. Its deletion is cancelled when the server does not
@@ -946,6 +970,16 @@ mod tests {
         assert_eq!(s.replica_created_for("tpl-1").unwrap().unwrap().ino, f1);
         assert!(s.replica_created_for("tpl-2").unwrap().is_none());
         assert_eq!(s.pending_ops().unwrap(), 0, "never sent");
+        assert_eq!(s.replica_last_use(f1).unwrap(), 12.5);
+        assert_eq!(s.replica_last_use(ino(&s, "d1")).unwrap(), 0.0);
+        let before = now_f();
+        s.replica_arrived(f1).unwrap();
+        assert!(s.replica_last_use(f1).unwrap() >= before);
+        assert_eq!(
+            s.replica_attrs(&n).unwrap(),
+            a,
+            "not shown as opened by the user"
+        );
         // The date goes with the content it was given for.
         apply(
             &mut s,

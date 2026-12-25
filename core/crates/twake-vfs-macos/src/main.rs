@@ -59,6 +59,8 @@ fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .with_max_level(level)
+        // A log that cannot be written (disk full, supervisor gone) must not stop a thread of the service.
+        .log_internal_errors(false)
         .init();
     if !o.detached {
         // The supervisor holds the other end: the service does not outlive it.

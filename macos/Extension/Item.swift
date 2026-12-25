@@ -49,7 +49,7 @@ enum Place: Codable, Equatable {
 }
 
 /// What only this Mac knows about an item. The service keeps it and gives it back as it came.
-struct Extra: Codable, Equatable {
+struct Extra: Decodable, Equatable {
     var tags: Data?
     var xattrs: [String: Data]?
     var created: Double?
@@ -58,15 +58,31 @@ struct Extra: Codable, Equatable {
     var type: UInt32?
     var creator: UInt32?
 
-    init(_ item: NSFileProviderItem) {
-        tags = item.tagData ?? nil
-        if let x = item.extendedAttributes, !x.isEmpty { xattrs = x }
-        created = (item.creationDate ?? nil)?.timeIntervalSince1970
-        if let flags = item.fileSystemFlags {
-            if flags.contains(.hidden) { hidden = true }
-            if flags.contains(.pathExtensionHidden) { hideExtension = true }
+    enum CodingKeys: CodingKey { case tags, xattrs, created, hidden, hideExtension, type, creator }
+}
+
+/// What changed in it. macOS fills in the changed fields of an item only: the others must not be read, nor sent.
+struct ExtraChange: Encodable {
+    static let fields: NSFileProviderItemFields = [.tagData, .extendedAttributes, .creationDate, .fileSystemFlags, .typeAndCreator]
+    let item: NSFileProviderItem
+    let changed: NSFileProviderItemFields
+
+    /// A null removes what was there.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Extra.CodingKeys.self)
+        if changed.contains(.tagData) { try c.encode(item.tagData ?? nil, forKey: .tags) }
+        if changed.contains(.extendedAttributes) { try c.encode(item.extendedAttributes, forKey: .xattrs) }
+        if changed.contains(.creationDate) { try c.encode((item.creationDate ?? nil)?.timeIntervalSince1970, forKey: .created) }
+        if changed.contains(.fileSystemFlags) {
+            let flags = item.fileSystemFlags ?? []
+            try c.encode(flags.contains(.hidden) ? true : nil, forKey: .hidden)
+            try c.encode(flags.contains(.pathExtensionHidden) ? true : nil, forKey: .hideExtension)
         }
-        if let t = item.typeAndCreator, t.type != 0 || t.creator != 0 { (type, creator) = (t.type, t.creator) }
+        if changed.contains(.typeAndCreator) {
+            let t = item.typeAndCreator.flatMap { $0.type == 0 && $0.creator == 0 ? nil : $0 }
+            try c.encode(t?.type, forKey: .type)
+            try c.encode(t?.creator, forKey: .creator)
+        }
     }
 }
 

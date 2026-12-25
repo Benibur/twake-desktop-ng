@@ -10,10 +10,10 @@
 //! | `fp.create` | `template`, `parent`, `name`, `dir`, `path`, attributes, `may_exist` | `item`, or null (nothing to match); `fetch` |
 //! | `fp.modify` | `id`, `fields`, `parent`, `name`, `path`, `base`, attributes | `item` as it is now; `fetch` |
 //! | `fp.delete` | `id`, `recursive` | |
-//! | `fp.evictable` | `items` (`id`, `size`, `used`) | `evict`: the items to free, oldest first |
-//! | `fp.watch` | | events `{anchor, online}` until the caller leaves |
+//! | `fp.evictable` | `items`: numbers of the downloaded ones | `evict`: those to free, least recently opened first |
+//! | `fp.watch` | | events `{anchor, limits, online}` until the caller leaves; other `limits`: ask `fp.evictable` again |
 //!
-//! Attributes: `mtime`, `used` (last opening), `exec`, `extra` (JSON object kept as is).
+//! Attributes: `mtime`, `used` (last opening), `exec`, `extra` (JSON object; only the keys given change, null removes one).
 //!
 //! `base`: version of the content on disk, empty when the service never gave it. `fetch`: the content on disk is not the
 //! one of the answer, to be read again.
@@ -23,14 +23,14 @@
 
 use crate::item::{self, content_version, fixed};
 use crate::names::ignored;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use twake_core::replica::{Anchor, LocalAttrs, Place};
+use twake_core::replica::{Anchor, Place};
 use twake_core::settings::{Settings, free_bytes};
 use twake_core::store::{Node, Store};
 use twake_core::transfer::{Counting, Direction, transfers};
@@ -66,10 +66,20 @@ const ABANDONED: Duration = Duration::from_secs(600);
 type Answer = Result<Value, RpcError>;
 type Event<'a> = &'a mut dyn FnMut(Value) -> bool;
 
+/// What the Mac's side is told about: the last change of the tree, and what [`MacFs::evictable`] goes by.
 #[derive(Clone, PartialEq)]
 struct News {
     anchor: String,
-    online: bool,
+    limits: [u64; 3],
+}
+
+impl News {
+    fn new(anchor: Anchor, s: &Settings) -> Self {
+        Self {
+            anchor: anchor.to_string(),
+            limits: [s.cache_limit_bytes, s.min_free_bytes, s.evict_after_days],
+        }
+    }
 }
 
 pub struct MacFs {
@@ -79,8 +89,9 @@ pub struct MacFs {
     store: Mutex<Store>,
     /// Held while a file enters the pending folder and its upload is queued: the sweep would take it for a sent one.
     files: Mutex<()>,
-    anchor: Mutex<String>,
-    news: Condvar,
+    news: Mutex<News>,
+    /// `news` changed.
+    changed: Condvar,
     next: AtomicU64,
 }
 
@@ -176,14 +187,14 @@ impl MacFs {
             }
         }
         store.replica_init()?;
-        let anchor = store.replica_anchor()?.to_string();
+        let news = News::new(store.replica_anchor()?, &Settings::load(&store)?);
         Ok(Self {
             exchange: std::fs::canonicalize(exchange)?,
             pending,
             store: Mutex::new(store),
             files: Mutex::new(()),
-            anchor: Mutex::new(anchor),
-            news: Condvar::new(),
+            news: Mutex::new(news),
+            changed: Condvar::new(),
             next: AtomicU64::new(1),
         })
     }
@@ -285,7 +296,7 @@ impl MacFs {
                 if let Some(old) = old {
                     self.discard(store, &old);
                 }
-                Ok(())
+                store.replica_arrived(n.ino).map_err(fault)
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&dest); // the system still has the content, and tries again
@@ -299,17 +310,25 @@ impl MacFs {
         let Some(n) = store.node_by_ino(ino).map_err(fault)? else {
             return Ok(());
         };
-        let mut a = store.replica_attrs(&n).map_err(fault)?;
+        let before = store.replica_attrs(&n).map_err(fault)?;
+        let mut a = before.clone();
         if let Some(t) = p["mtime"].as_f64() {
             a.mtime = Some(t);
         }
         if let Some(u) = p.get("used") {
             a.last_used = u.as_f64();
         }
-        if let Some(x) = p.get("extra") {
-            a.extra = x.is_object().then(|| x.to_string());
+        if let Some(new) = p["extra"].as_object() {
+            let mut all: Map<String, Value> = a
+                .extra
+                .as_deref()
+                .and_then(|e| serde_json::from_str(e).ok())
+                .unwrap_or_default();
+            all.extend(new.clone());
+            all.retain(|_, v| !v.is_null());
+            a.extra = (!all.is_empty()).then(|| Value::Object(all).to_string());
         }
-        if a != LocalAttrs::default() {
+        if a != before {
             store.replica_set_attrs(&n, &a).map_err(fault)?;
         }
         if let Some(x) = p["exec"].as_bool()
@@ -611,6 +630,7 @@ impl MacFs {
                         .map_err(fault)?
                         .ok_or_else(|| no_such(ino))?;
                     let item = item::json(store, shared, &n, place).map_err(fault)?;
+                    store.replica_arrived(ino).map_err(fault)?;
                     return Ok(json!({"item": item, "path": to.to_string_lossy()}));
                 }
                 Err(e) => {
@@ -701,25 +721,23 @@ impl MacFs {
         let mut total: u64 = 0;
         let mut can: Vec<(f64, u64, u64)> = Vec::new();
         for i in p["items"].as_array().into_iter().flatten() {
-            let ino = ino_of(&i["id"])?;
+            let ino = ino_of(i)?;
             let Some(n) = store.node_by_ino(ino).map_err(fault)? else {
                 continue;
             };
             if n.is_dir() {
                 continue;
             }
-            let size = i["size"].as_u64().unwrap_or(n.size);
             // Pinned contents do not count in the limit (`Settings::cache_limit_bytes`).
             if store.is_pinned(&n).map_err(fault)? {
                 continue;
             }
-            total += size;
+            total += n.size;
             if n.is_tmp() || n.local_content {
                 continue; // the only copy
             }
-            let used = store.replica_attrs(&n).map_err(fault)?.last_used;
-            let used = used.unwrap_or(0.0).max(i["used"].as_f64().unwrap_or(0.0));
-            can.push((used, ino, size));
+            let used = store.replica_last_use(ino).map_err(fault)?;
+            can.push((used, ino, n.size));
         }
         can.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut free = free_bytes(&self.pending).unwrap_or(u64::MAX);
@@ -739,26 +757,24 @@ impl MacFs {
 
     /// Tells the caller what the system should look at, until it leaves.
     fn watch(&self, shared: &Shared, event: Event) -> Answer {
-        let mut told: Option<News> = None;
+        let mut told: Option<(News, bool)> = None;
         let mut at = Instant::now();
         loop {
-            let anchor = self.anchor.lock().unwrap();
-            let news = News {
-                anchor: anchor.clone(),
-                online: !shared.net.recently_offline(),
-            };
-            if told.as_ref() != Some(&news) || at.elapsed() > Duration::from_secs(20) {
-                drop(anchor);
-                if !event(json!({"anchor": news.anchor, "online": news.online})) {
+            let news = self.news.lock().unwrap();
+            let now = (news.clone(), !shared.net.recently_offline());
+            if told.as_ref() != Some(&now) || at.elapsed() > Duration::from_secs(20) {
+                drop(news);
+                if !event(json!({"anchor": now.0.anchor, "limits": now.0.limits, "online": now.1}))
+                {
                     return Ok(json!({}));
                 }
-                told = Some(news);
+                told = Some(now);
                 at = Instant::now();
                 continue;
             }
             let _ = self
-                .news
-                .wait_timeout(anchor, Duration::from_millis(500))
+                .changed
+                .wait_timeout(news, Duration::from_millis(500))
                 .unwrap();
         }
     }
@@ -793,13 +809,15 @@ impl Write for Told<'_, '_> {
 impl Vfs for MacFs {
     fn changed(&self, _store: &Store, _gone: &[u64]) {
         let mut store = self.store.lock().unwrap();
-        match store.replica_refresh() {
-            Ok(a) => {
-                let a = a.to_string();
-                let mut anchor = self.anchor.lock().unwrap();
-                if *anchor != a {
-                    *anchor = a;
-                    self.news.notify_all();
+        let now = store
+            .replica_refresh()
+            .and_then(|anchor| Ok(News::new(anchor, &Settings::load(&store)?)));
+        match now {
+            Ok(now) => {
+                let mut news = self.news.lock().unwrap();
+                if *news != now {
+                    *news = now;
+                    self.changed.notify_all();
                 }
             }
             Err(e) => tracing::error!("changes not told to the system: {e}"),

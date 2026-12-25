@@ -1,9 +1,8 @@
 // The Twake Drive folder of one account, on the side of macOS: declares it, says when something changed, frees space.
 import FileProvider
 import Foundation
-import UniformTypeIdentifiers
 
-/// Waits for the answer of a call made to macOS, a minute at most.
+/// Waits for the answer of a call made to macOS, a minute at most. Never inside another answer: they come one by one.
 func wait<T>(_ call: (@escaping (T?, Error?) -> Void) -> Void) throws -> T? {
     let done = DispatchSemaphore(value: 0)
     var value: T?, failure: Error?
@@ -18,12 +17,16 @@ func wait(_ call: (@escaping (Error?) -> Void) -> Void) throws {
 }
 
 final class DriveFolder {
+    /// Folders are declared and removed one at a time, in the order the accounts come and go.
+    static let list = DispatchQueue(label: "folders")
+
     private let account: AccountFolder
     private let domain: NSFileProviderDomain
     private let service: Service
     private let watching = Progress(totalUnitCount: 1)
     private let freeing = DispatchQueue(label: "freeing")
     private var freeingPlanned = false
+    private var regularFreeing: DispatchSourceTimer?
     private var observer: NSObjectProtocol?
 
     init(_ account: AccountFolder, label: String) {
@@ -44,13 +47,19 @@ final class DriveFolder {
         t.name = "watch \(account.id)"
         t.start()
         observer = NotificationCenter.default.addObserver(forName: .fileProviderMaterializedSetDidChange, object: nil, queue: nil) { [weak self] _ in
-            self?.planFreeing(after: 10)
+            self?.freeSoon(after: 10)
         }
-        planFreeing(after: 60)
+        // The free space of the disk and the age of the files change on their own.
+        let timer = DispatchSource.makeTimerSource(queue: freeing)
+        timer.schedule(deadline: .now() + 60, repeating: 600, leeway: .seconds(30))
+        timer.setEventHandler { [weak self] in self?.free() }
+        timer.resume()
+        regularFreeing = timer
     }
 
     func stop() {
         watching.cancel()
+        regularFreeing?.cancel()
         observer.map(NotificationCenter.default.removeObserver)
     }
 
@@ -60,9 +69,10 @@ final class DriveFolder {
         do {
             let _: Nothing = try service.call("fp.watch", Nothing(), progress: watching) { [self] now in
                 guard let anchor = now.anchor else { return }
-                if last == nil { declare(generation: anchor.split(separator: ".").first.map(String.init) ?? "") }
+                if last == nil { Self.list.sync { declare(generation: anchor.split(separator: ".").first.map(String.init) ?? "") } }
                 if last == nil || (now.online == true && last?.online == false) { tellReachable() }
                 if last?.anchor != anchor { tellChanged() }
+                if let last, last.limits != now.limits { freeSoon(after: 0) }
                 last = now
             }
         } catch {
@@ -72,11 +82,11 @@ final class DriveFolder {
 
     /// The items are known by their number in the database: with another database, the folder starts over.
     private func declare(generation: String) {
+        if watching.isCancelled { return } // account removed, or renamed
         let mark = account.root.appending(path: "generation")
         do {
             let known = try? String(contentsOf: mark, encoding: .utf8)
-            let domains: [NSFileProviderDomain] = try wait(NSFileProviderManager.getDomainsWithCompletionHandler) ?? []
-            if domains.contains(where: { $0.identifier == domain.identifier }) && known != generation {
+            if try Self.declared().contains(where: { $0.identifier == domain.identifier }) && known != generation {
                 logger.notice("\(self.account.id, privacy: .public): another database, the folder is declared again")
                 try Self.remove(domain)
             }
@@ -95,6 +105,10 @@ final class DriveFolder {
         } catch {
             logger.error("\(self.account.id, privacy: .public): folder not declared: \(error, privacy: .public)")
         }
+    }
+
+    static func declared() throws -> [NSFileProviderDomain] {
+        try wait(NSFileProviderManager.getDomainsWithCompletionHandler) ?? []
     }
 
     /// What was not sent to Twake stays on the Mac, in a folder that macOS names.
@@ -117,55 +131,47 @@ final class DriveFolder {
 
     // MARK: limit of the Preferences
 
-    private struct Downloaded: Encodable { let id: UInt64, size: Int64, used: Double? }
-    private struct Evictable: Encodable { let items: [Downloaded] }
+    private struct Evictable: Encodable { let items: [UInt64] }
     private struct Evict: Decodable { let evict: [UInt64] }
 
-    /// Every ten minutes, and soon after macOS downloaded something.
-    private func planFreeing(after seconds: TimeInterval) {
+    /// Files come one after the other: once for all those of the next seconds.
+    private func freeSoon(after seconds: TimeInterval) {
         freeing.async { [self] in
-            guard !freeingPlanned || seconds >= 60, !watching.isCancelled else { return }
+            if freeingPlanned { return }
             freeingPlanned = true
             freeing.asyncAfter(deadline: .now() + seconds) { [weak self] in
-                guard let self else { return }
-                freeingPlanned = false
-                free()
-                if seconds >= 60 { planFreeing(after: 600) }
+                self?.freeingPlanned = false
+                self?.free()
             }
         }
     }
 
     /// The service chooses, macOS frees.
-    func free() {
-        guard let manager else { return }
+    private func free() {
+        guard let manager, !watching.isCancelled else { return }
         do {
             let files = try Downloads.list(manager)
-            let ask = Evictable(items: files.compactMap { i in
-                UInt64(i.itemIdentifier.rawValue).map {
-                    Downloaded(id: $0, size: (i.documentSize ?? nil)?.int64Value ?? 0, used: (i.lastUsedDate ?? nil)?.timeIntervalSince1970)
-                }
-            })
-            let answer: Evict = try service.call("fp.evictable", ask)
+            let answer: Evict = try service.call("fp.evictable", Evictable(items: files))
             for id in answer.evict {
                 manager.evictItem(identifier: NSFileProviderItemIdentifier(String(id))) { e in
                     if let e { logger.error("item \(id) not freed: \(e, privacy: .public)") }
                 }
             }
-            if !answer.evict.isEmpty { logger.notice("\(self.account.id, privacy: .public): \(answer.evict.count) files to free out of \(files.count)") }
+            logger.info("\(self.account.id, privacy: .public): \(files.count) files on this Mac, \(answer.evict.count) to free")
         } catch {
             logger.error("\(self.account.id, privacy: .public): freeing: \(String(describing: error), privacy: .public)")
         }
     }
 }
 
-/// The files macOS has downloaded.
+/// The files macOS has downloaded: it only gives their names and identifiers, neither size nor date.
 private final class Downloads: NSObject, NSFileProviderEnumerationObserver {
     private var items: [NSFileProviderItem] = []
     private var next: NSFileProviderPage?
     private var failure: Error?
     private let done = DispatchSemaphore(value: 0)
 
-    static func list(_ manager: NSFileProviderManager) throws -> [NSFileProviderItem] {
+    static func list(_ manager: NSFileProviderManager) throws -> [UInt64] {
         let enumerator = manager.enumeratorForMaterializedItems()
         defer { enumerator.invalidate() }
         var page: NSFileProviderPage? = NSFileProviderPage(Data()), all: [NSFileProviderItem] = []
@@ -177,7 +183,7 @@ private final class Downloads: NSObject, NSFileProviderEnumerationObserver {
             all += observer.items
             page = observer.next
         }
-        return all.filter { $0.contentType.map { !$0.conforms(to: .directory) } ?? true }
+        return all.compactMap { UInt64($0.itemIdentifier.rawValue) }
     }
 
     func didEnumerate(_ updated: [NSFileProviderItem]) { items += updated }

@@ -273,6 +273,25 @@ fn a_new_file_is_queued_and_shown_at_once() {
 }
 
 #[test]
+fn what_this_mac_alone_knows_changes_piece_by_piece() {
+    let mut m = Mac::new();
+    let f1 = m.ino("f1");
+    let mut set = |extra: Value| {
+        m.ok("fp.modify", json!({"id": f1, "fields": [], "extra": extra}))["item"]["extra"].clone()
+    };
+    set(json!({"tags": "AQI=", "created": 5.5}));
+    // The system only gives what changed: the rest stays.
+    let both = json!({"tags": "AQI=", "created": 5.5, "hidden": true});
+    assert_eq!(set(json!({"hidden": true})), both);
+    assert_eq!(
+        set(json!({"tags": null, "hidden": null})),
+        json!({"created": 5.5})
+    );
+    assert_eq!(set(json!({"created": null})), Value::Null);
+    assert_eq!(m.queue(), Vec::<String>::new());
+}
+
+#[test]
 fn what_stays_on_this_mac() {
     let mut m = Mac::new();
     for p in [
@@ -619,53 +638,64 @@ fn sent_contents_are_dropped() {
 #[test]
 fn frees_the_least_recently_opened_first() {
     let mut m = Mac::new();
+    let text = "x".repeat(400);
     m.server(&[
-        file_doc("f2", "1-a", "d1", "b.txt", "two", false),
-        file_doc("f3", "1-a", "d1", "c.txt", "three", false),
+        file_doc("f1", "2-a", "d1", "a.txt", &text, false),
+        file_doc("f2", "1-a", "d1", "b.txt", &text, false),
+        file_doc("f3", "1-a", "d1", "c.txt", &text, false),
     ]);
     let (f1, f2, f3) = (m.ino("f1"), m.ino("f2"), m.ino("f3"));
     let now = now_s();
-    let items = json!([
-        {"id": f1, "size": 400, "used": now - 10.0},
-        {"id": f2, "size": 400, "used": now - 500.0},
-        {"id": f3, "size": 400, "used": now - 90000.0},
-        {"id": 12345, "size": 400},
-    ]);
+    let opened = |m: &mut Mac, ino: u64, at: f64| {
+        m.ok(
+            "fp.modify",
+            json!({"id": ino, "fields": ["attrs"], "used": at}),
+        );
+    };
+    opened(&mut m, f1, now - 10.0);
+    opened(&mut m, f2, now - 500.0);
+    opened(&mut m, f3, now - 90000.0);
+    let items = json!([f1, f2, f3, m.ino("d1"), 12345]);
     let set = |m: &Mac, v: Value| Settings::update(&m.store, &v).unwrap();
+    let evict = |m: &mut Mac| m.ok("fp.evictable", json!({"items": items}))["evict"].clone();
     set(&m, json!({"cache_limit_bytes": 5000, "min_free_bytes": 0}));
-    assert_eq!(
-        m.ok("fp.evictable", json!({"items": items}))["evict"],
-        json!([])
-    );
+    assert_eq!(evict(&mut m), json!([]));
     set(&m, json!({"cache_limit_bytes": 500}));
-    assert_eq!(
-        m.ok("fp.evictable", json!({"items": items}))["evict"],
-        json!([f3, f2])
-    );
-    // Opened on this Mac since, as the extension was told.
-    let p = json!({"id": f3, "fields": ["attrs"], "used": now});
-    m.ok("fp.modify", p);
-    assert_eq!(
-        m.ok("fp.evictable", json!({"items": items}))["evict"],
-        json!([f2, f1])
-    );
+    assert_eq!(evict(&mut m), json!([f3, f2]));
+    opened(&mut m, f3, now);
+    assert_eq!(evict(&mut m), json!([f2, f1]));
     // Neither what is kept offline (outside the limit), nor what was not sent.
     m.store.set_pinned(f2, true).unwrap();
-    let p = json!({"id": f1, "fields": ["content"], "path": m.gives("new")});
+    let new = "y".repeat(400);
+    let p = json!({"id": f1, "fields": ["content"], "path": m.gives(&new)});
     m.ok("fp.modify", p);
-    assert_eq!(
-        m.ok("fp.evictable", json!({"items": items}))["evict"],
-        json!([f3])
-    );
+    assert_eq!(evict(&mut m), json!([f3]));
+    m.store.set_pinned(f2, false).unwrap();
+    // Not opened for more than a day.
+    opened(&mut m, f2, now - 90000.0);
     set(
         &m,
         json!({"cache_limit_bytes": 5000, "evict_after_days": 1}),
     );
-    let items = json!([{"id": f3, "size": 400, "used": 0}]);
-    assert_eq!(
-        m.ok("fp.evictable", json!({"items": items}))["evict"],
-        json!([])
-    );
+    assert_eq!(evict(&mut m), json!([f2]));
+}
+
+#[test]
+fn a_content_that_has_just_come_is_not_the_first_freed() {
+    let mut m = Mac::new();
+    m.server(&[file_doc("f2", "1-a", "d1", "empty.txt", "", false)]);
+    let (f1, f2) = (m.ino("f1"), m.ino("f2"));
+    let p = json!({"id": f1, "fields": ["attrs"], "used": now_s() - 60.0});
+    m.ok("fp.modify", p);
+    // Read by a program: the system does not say that the file was opened.
+    let to = m.ok("fp.fetch", json!({"id": f2}))["path"].clone();
+    std::fs::remove_file(to.as_str().unwrap()).unwrap();
+    let limits = json!({"cache_limit_bytes": 2, "min_free_bytes": 0});
+    Settings::update(&m.store, &limits).unwrap();
+    let p = json!({"items": [f2, f1]});
+    assert_eq!(m.ok("fp.evictable", p)["evict"], json!([f1]));
+    let item = m.ok("fp.item", json!({"id": f2}));
+    assert_eq!(item["item"]["used"], Value::Null, "not opened by the user");
 }
 
 #[test]
@@ -697,7 +727,7 @@ fn watchers_hear_about_changes() {
     let (fs, shared) = (m.fs.clone(), m.shared.clone());
     let t = std::thread::spawn(move || {
         let mut store = Store::open(&shared.db_path).unwrap();
-        let mut left = 2;
+        let mut left = 3;
         fs.call(&mut store, &shared, "fp.watch", &json!({}), &mut |v| {
             tx.send(v).unwrap();
             left -= 1;
@@ -711,5 +741,11 @@ fn watchers_hear_about_changes() {
     let second = rx.recv_timeout(wait).unwrap();
     assert_ne!(first["anchor"], second["anchor"]);
     assert_eq!(second["online"], true);
+    // Another limit in the Preferences: there may be contents to free.
+    Settings::update(&m.store, &json!({"cache_limit_bytes": 500})).unwrap();
+    m.fs.changed(&m.store, &[]);
+    let third = rx.recv_timeout(wait).unwrap();
+    assert_eq!(second["anchor"], third["anchor"]);
+    assert_ne!(second["limits"], third["limits"]);
     t.join().unwrap();
 }

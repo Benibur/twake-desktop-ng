@@ -151,6 +151,9 @@ func perform(_ op: String, _ f: Fields) throws -> Any {
     case "container":
         guard let group = groupContainer() else { throw Failure(text: "no app group container") }
         return try fm.subpathsOfDirectory(atPath: group.path).sorted()
+    case "discard": // removes a file or folder of the group container
+        guard let group = groupContainer() else { throw Failure(text: "no app group container") }
+        try fm.removeItem(at: group.appending(path: try text(f, "file")))
 
     // Folders, as macOS knows them
     case "domains":
@@ -161,11 +164,13 @@ func perform(_ op: String, _ f: Fields) throws -> Any {
         let kept: URL? = try wait { NSFileProviderManager.remove(d, mode: mode, completionHandler: $0) }
         return kept?.path ?? ""
     case "root":
-        guard let u: URL = try wait({ try! manager(f).getUserVisibleURL(for: .rootContainer, completionHandler: $0) }) else { return "" }
+        let m = try manager(f)
+        guard let u: URL = try wait({ m.getUserVisibleURL(for: .rootContainer, completionHandler: $0) }) else { return "" }
         _ = u.startAccessingSecurityScopedResource()
         return u.path
     case "id":
-        return try wait { done in NSFileProviderManager.getIdentifierForUserVisibleFile(at: try! url(f)) { id, _, e in done(id?.rawValue, e) } } ?? ""
+        let u = try url(f)
+        return try wait { done in NSFileProviderManager.getIdentifierForUserVisibleFile(at: u) { id, _, e in done(id?.rawValue, e) } } ?? ""
     case "evict":
         let u = try url(f), m = try manager(f)
         let _: Bool? = try wait { done in
@@ -241,7 +246,7 @@ func serve(_ path: String) -> Never {
             Thread.detachNewThread {
                 let h = FileHandle(fileDescriptor: c, closeOnDealloc: true)
                 var rest = Data()
-                while let d = try? h.read(upToCount: 1 << 16), !d.isEmpty {
+                while case let d = h.availableData, !d.isEmpty {
                     rest.append(d)
                     while let end = rest.firstIndex(of: 0x0A) {
                         let f = (try? JSONSerialization.jsonObject(with: Data(rest[..<end]))) as? Fields ?? [:]

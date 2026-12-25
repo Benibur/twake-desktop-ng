@@ -28,9 +28,9 @@ struct Create: Encodable {
     let mtime: Double?
     let used: Double?
     let exec: Bool
-    let extra: Extra
+    let extra: ExtraChange
 
-    init(_ item: NSFileProviderItem, path: String?, mayExist: Bool) throws {
+    init(_ item: NSFileProviderItem, _ fields: NSFileProviderItemFields, path: String?, mayExist: Bool) throws {
         let type = item.contentType ?? .data
         template = item.itemIdentifier.rawValue
         parent = try Place(item.parentItemIdentifier)
@@ -42,7 +42,7 @@ struct Create: Encodable {
         mtime = (item.contentModificationDate ?? nil)?.timeIntervalSince1970
         used = (item.lastUsedDate ?? nil)?.timeIntervalSince1970
         exec = !dir && item.fileSystemFlags?.contains(.userExecutable) == true
-        extra = Extra(item)
+        extra = ExtraChange(item: item, changed: fields)
     }
 }
 
@@ -57,7 +57,7 @@ struct Modify: Encodable {
     let mtime: Double?
     let used: Double?
     let exec: Bool?
-    let extra: Extra?
+    let extra: ExtraChange?
 
     init(_ item: NSFileProviderItem, _ changed: NSFileProviderItemFields, base version: Data, path: String?) throws {
         guard case .folder(let id) = try Place(item.itemIdentifier) else { throw Refusal(code: Refusal.noSuchItem, message: "the trash") }
@@ -65,7 +65,6 @@ struct Modify: Encodable {
         let named: [(NSFileProviderItemFields, String)] = [
             (.filename, "name"), (.parentItemIdentifier, "parent"), (.contents, "content"), (.fileSystemFlags, "exec"),
         ]
-        let kept: NSFileProviderItemFields = [.creationDate, .tagData, .extendedAttributes, .typeAndCreator, .fileSystemFlags]
         fields = named.filter { changed.contains($0.0) }.map(\.1)
         parent = try Place(item.parentItemIdentifier)
         name = item.filename
@@ -74,6 +73,6 @@ struct Modify: Encodable {
         mtime = changed.contains(.contentModificationDate) ? (item.contentModificationDate ?? nil)?.timeIntervalSince1970 : nil
         used = changed.contains(.lastUsedDate) ? (item.lastUsedDate ?? nil)?.timeIntervalSince1970 : nil
         exec = changed.contains(.fileSystemFlags) ? item.fileSystemFlags?.contains(.userExecutable) : nil
-        extra = changed.isDisjoint(with: kept) ? nil : Extra(item)
+        extra = changed.isDisjoint(with: ExtraChange.fields) ? nil : ExtraChange(item: item, changed: changed)
     }
 }

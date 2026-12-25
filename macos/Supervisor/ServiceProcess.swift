@@ -6,6 +6,7 @@ final class ServiceProcess {
     private let executable: URL
     private let queue: DispatchQueue
     private var process: Process?
+    let log: Log
     private var stopped = false
     private var wait: TimeInterval = 1
 
@@ -13,6 +14,7 @@ final class ServiceProcess {
         self.account = account
         self.executable = executable
         queue = DispatchQueue(label: "service \(account.id)")
+        log = Log(url: account.log)
     }
 
     func start() { queue.async { self.launch() } }
@@ -37,7 +39,7 @@ final class ServiceProcess {
             // The service leaves when its input closes, that is with the supervisor, whatever the way it ends.
             p.standardInput = Pipe()
             p.standardOutput = FileHandle.nullDevice
-            p.standardError = try log()
+            p.standardError = try log.opened()
             p.terminationHandler = { [weak self] p in self?.queue.async { self?.ended(p, after: Date().timeIntervalSince(started)) } }
             try p.run()
             process = p
@@ -58,19 +60,27 @@ final class ServiceProcess {
         wait = seconds > 60 ? 1 : min(wait * 2, 60)
         queue.asyncAfter(deadline: .now() + wait) { self.launch() }
     }
+}
 
-    /// The log of the service, started afresh when it gets big.
-    private func log() throws -> FileHandle {
-        let fm = FileManager.default, url = account.log
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 10 << 20 {
-            let old = url.appendingPathExtension("old")
-            try? fm.removeItem(at: old)
-            try fm.moveItem(at: url, to: old)
-        }
-        if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
-        let h = try FileHandle(forWritingTo: url)
-        try h.seekToEnd()
-        return h
+/// What a service says: a file it writes itself, for nothing here to hold it back.
+struct Log {
+    let url: URL
+    var limit: UInt64 = 10 << 20
+
+    /// Each line goes at the end of the file as it is then: `trim` can empty it meanwhile.
+    func opened() throws -> FileHandle {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    /// Starts afresh when the file is big. The part before is kept, once.
+    func trim() {
+        let fm = FileManager.default, old = url.appendingPathExtension("old")
+        guard let size = try? fm.attributesOfItem(atPath: url.path)[.size] as? UInt64, size > limit else { return }
+        try? fm.removeItem(at: old)
+        try? fm.copyItem(at: url, to: old)
+        truncate(url.path, 0)
     }
 }

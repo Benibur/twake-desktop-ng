@@ -141,7 +141,7 @@ final class TwakeExtension: NSObject, NSFileProviderReplicatedExtension {
             let copy = try handOver(url)
             defer { copy.map { try? FileManager.default.removeItem(at: $0) } }
             let mayExist = options.contains(.mayAlreadyExist)
-            let ask = try Create(template, path: copy?.path, mayExist: mayExist)
+            let ask = try Create(template, fields, path: copy?.path, mayExist: mayExist)
             let answer: Outcome = try service.call("fp.create", ask, progress: progress)
             // Nil without an error makes macOS delete the item from the disk.
             guard answer.item != nil || mayExist else { throw Refusal(code: Refusal.cannotSynchronize, message: "no content") }

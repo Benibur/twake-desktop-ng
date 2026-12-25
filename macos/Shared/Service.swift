@@ -22,6 +22,8 @@ struct Event: Decodable, Equatable {
     var done: Int64?
     var total: Int64?
     var anchor: String?
+    /// Limits of the Preferences on the space used by the downloaded files.
+    var limits: [UInt64]?
     var online: Bool?
 }
 

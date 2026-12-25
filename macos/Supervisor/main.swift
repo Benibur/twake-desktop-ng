@@ -11,6 +11,7 @@ final class Supervisor {
     private let executable: URL
     private var running: [String: (service: ServiceProcess, folder: DriveFolder, label: String)] = [:]
     private var watcher: DispatchSourceFileSystemObject?
+    private let version = Supervisor.installed()
 
     init(group: URL, executable: URL) {
         self.group = group
@@ -27,7 +28,19 @@ final class Supervisor {
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.update() }
     }
 
+    /// What tells one installation of this program from another; nil when the application is not there.
+    private static func installed() -> [Int]? {
+        var s = stat()
+        guard let path = Bundle.main.executablePath, stat(path, &s) == 0 else { return nil }
+        return [Int(s.st_dev), Int(s.st_ino), s.st_mtimespec.tv_sec]
+    }
+
     private func update() {
+        if let now = Self.installed(), now != version {
+            logger.notice("the application was updated: starting again")
+            exit(0) // macOS starts the new one
+        }
+        for r in running.values { r.service.log.trim() }
         let accounts: [AccountFolder]
         do { accounts = try AccountFolder.all(in: group) } catch {
             return logger.error("accounts not readable: \(error, privacy: .public)")
@@ -55,10 +68,11 @@ final class Supervisor {
 
     /// Folders of accounts that are no longer there.
     private func forget(allBut known: Set<String>) {
-        NSFileProviderManager.getDomainsWithCompletionHandler { domains, error in
-            if let error { return logger.error("folders not listed: \(error, privacy: .public)") }
-            for d in domains where !known.contains(d.identifier.rawValue) {
-                do { try DriveFolder.remove(d) } catch { logger.error("folder not removed: \(error, privacy: .public)") }
+        DriveFolder.list.async {
+            do {
+                for d in try DriveFolder.declared() where !known.contains(d.identifier.rawValue) { try DriveFolder.remove(d) }
+            } catch {
+                logger.error("folders of removed accounts: \(error, privacy: .public)")
             }
         }
     }
