@@ -10,10 +10,15 @@
 //! - what only this computer knows about an item (`replica_items`): Finder tags, last opening, and « erased »: removed
 //!   from the system's trash while it stays in the Twake trash (nothing is ever deleted for good, ADR 003).
 //!
+//! The system repeats a change until it is answered. Each one is therefore a single transaction: recorded in part, it would
+//! be lost or made twice when the service stops in the middle.
+//!
 //! The tables exist only once [`Store::replica_init`] was called: nothing changes on Linux and Windows.
 
 use crate::store::{
-    NODE_COLS, Node, Store, TMP_ID_PREFIX, bump_seq, hidden_sql, now_f, snapshot_base,
+    NODE_COLS, Node, Store, TMP_ID_PREFIX, bump_seq, create_local_dir, create_local_file,
+    enqueue_restore, enqueue_upload, hidden_sql, live_id, local_move, now_f, set_local_content,
+    snapshot_base, untrash_local,
 };
 use crate::{Error, ROOT_DIR_ID, Result, SHARED_WITH_ME_DIR_ID, SHORTCUT_MIME, TRASH_DIR_ID};
 use rusqlite::{OptionalExtension, params};
@@ -109,6 +114,24 @@ pub struct LocalAttrs {
     /// Name the system gave it in its trash, until it leaves it. The server may have another one there, and the system
     /// goes by its own to put the item back.
     pub trash_name: Option<String>,
+}
+
+/// A content saved on this computer.
+pub struct NewContent<'a> {
+    pub md5: &'a str,
+    pub size: u64,
+    /// Puts its file where the uploads are read from, for the item of this number, and gives its path. Called last: when
+    /// the change fails all the same, removing the file is up to the caller.
+    pub place: &'a dyn Fn(u64) -> Result<String>,
+}
+
+/// Version of the content of `n`: what the system gives back as the base of an edit.
+pub fn content_version(n: &Node) -> String {
+    match &n.md5 {
+        _ if n.is_dir() => "dir".into(),
+        Some(m) => m.clone(),
+        None => format!("rev:{}", n.rev),
+    }
 }
 
 /// SQL: row `a` was deleted on its own (it is at the top of the trash, wherever its folder is).
@@ -357,14 +380,69 @@ impl Store {
     }
 
     /// The user removed `ino` from the system's trash (or deleted it without going through it): no longer shown here,
-    /// still in the Twake trash.
-    pub fn replica_erase(&self, ino: u64) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO replica_items (ino, erased) VALUES (?1, 1) \
-             ON CONFLICT (ino) DO UPDATE SET erased = 1",
-            params![ino as i64],
-        )?;
-        Ok(())
+    /// still in the Twake trash. A folder goes with what it holds, and the system is told so for each item.
+    pub fn replica_erase(&mut self, ino: u64) -> Result<()> {
+        self.transaction(|tx| {
+            tx.execute(
+                "INSERT INTO replica_items (ino, erased) VALUES (?1, 1) \
+                 ON CONFLICT (ino) DO UPDATE SET erased = 1",
+                params![ino as i64],
+            )?;
+            tx.execute(
+                "WITH RECURSIVE d(id, ino) AS (SELECT id, ino FROM nodes WHERE ino = ?1 \
+                   UNION SELECT n.id, n.ino FROM d CROSS JOIN nodes n ON n.vis_parent = d.id) \
+                 INSERT OR REPLACE INTO replica_log (ino, gone) SELECT ino, NULL FROM d",
+                params![ino as i64],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Creates `name` in `parent_id` for `template` (see [`Store::replica_created_for`]; empty: none): a file with its
+    /// content, or a folder without one. Returns its number.
+    pub fn replica_create(
+        &mut self,
+        parent_id: &str,
+        name: &str,
+        template: &str,
+        content: Option<&NewContent>,
+    ) -> Result<u64> {
+        self.transaction(|tx| {
+            // Deleted since the caller looked at it: nobody would ever see the new item.
+            let parent_id = &live_id(tx, parent_id)?;
+            let there: bool = tx
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM nodes WHERE id = ?1)")?
+                .query_row(params![parent_id], |r| r.get(0))?;
+            if !there {
+                return Err(Error::NotFound(format!("folder {parent_id}")));
+            }
+            let ino = match content {
+                Some(_) => create_local_file(tx, parent_id, name)?,
+                None => create_local_dir(tx, parent_id, name)?,
+            };
+            if !template.is_empty() {
+                tx.execute(
+                    "UPDATE replica_items SET template = NULL WHERE template = ?1",
+                    params![template],
+                )?;
+                tx.execute(
+                    "INSERT INTO replica_items (ino, template) VALUES (?1, ?2) \
+                     ON CONFLICT (ino) DO UPDATE SET template = excluded.template",
+                    params![ino as i64, template],
+                )?;
+            }
+            if let Some(c) = content {
+                save(tx, ino, "", c)?;
+            }
+            Ok(ino)
+        })
+    }
+
+    /// Gives `ino` a content, and queues it. `base`: version of the content the edit was made on, empty when it is not
+    /// known. The server may have sent another one since the system showed the file: the planner then sees two versions
+    /// and keeps both. Returns the file of the content this one replaces before it was sent.
+    pub fn replica_save(&mut self, ino: u64, base: &str, c: &NewContent) -> Result<Option<String>> {
+        self.transaction(|tx| save(tx, ino, base, c))
     }
 
     /// Item created for `template`, the identifier the system gives again when it repeats a creation whose answer it
@@ -382,19 +460,6 @@ impl Store {
             Some(i) => self.node_by_ino(i as u64),
             None => Ok(None),
         }
-    }
-
-    pub fn replica_set_template(&self, ino: u64, template: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE replica_items SET template = NULL WHERE template = ?1",
-            params![template],
-        )?;
-        self.conn.execute(
-            "INSERT INTO replica_items (ino, template) VALUES (?1, ?2) \
-             ON CONFLICT (ino) DO UPDATE SET template = excluded.template",
-            params![ino as i64, template],
-        )?;
-        Ok(())
     }
 
     pub fn replica_attrs(&self, n: &Node) -> Result<LocalAttrs> {
@@ -428,14 +493,9 @@ impl Store {
         Ok(())
     }
 
-    /// The content of `ino` has just come on this computer: a download, or a save.
+    /// The content of `ino` has just come on this computer.
     pub fn replica_arrived(&self, ino: u64) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO replica_items (ino, arrived) VALUES (?1, ?2) \
-             ON CONFLICT (ino) DO UPDATE SET arrived = excluded.arrived",
-            params![ino as i64, now_f()],
-        )?;
-        Ok(())
+        arrived(&self.conn, ino)
     }
 
     /// Last time the content of `ino` was of use here (0: not known). The system only tells what the user opens: a file
@@ -455,30 +515,23 @@ impl Store {
     /// know it yet; otherwise the item is restored there, then moved if the server put it somewhere else.
     /// Returns false when the item was not in the trash.
     pub fn local_restore(&mut self, ino: u64, parent_id: &str, name: &str) -> Result<bool> {
-        let n = self
-            .node_by_ino(ino)?
-            .ok_or_else(|| Error::NotFound(format!("ino {ino}")))?;
-        if !n.trashed {
-            return Ok(false);
-        }
-        if n.is_tmp() || !n.remote.trashed {
-            self.transaction(|tx| {
+        self.transaction(|tx| {
+            let n = node(tx, ino)?;
+            if !n.trashed {
+                return Ok(false);
+            }
+            if n.is_tmp() || !n.remote.trashed {
                 tx.execute(
                     "DELETE FROM ops WHERE ino = ?1 AND kind = 'trash' AND state != 'failed'",
                     params![ino as i64],
                 )?;
-                Ok(())
-            })?;
-            self.untrash_local(ino)?;
-            let here = self
-                .node_by_ino(ino)?
-                .ok_or_else(|| Error::NotFound(format!("ino {ino}")))?;
-            if here.parent_id.as_deref() != Some(parent_id) || here.name != name {
-                self.local_move(ino, parent_id, name)?;
+                untrash_local(tx, ino)?;
+                let here = node(tx, ino)?;
+                if here.parent_id.as_deref() != Some(parent_id) || here.name != name {
+                    local_move(tx, ino, parent_id, name)?;
+                }
+                return Ok(true);
             }
-            return Ok(true);
-        }
-        self.transaction(|tx| {
             snapshot_base(tx, ino)?;
             let seq = bump_seq(tx)?;
             tx.execute(
@@ -486,34 +539,50 @@ impl Store {
                  local_seq = ?4 WHERE ino = ?1",
                 params![ino as i64, parent_id, name, seq],
             )?;
-            Ok(())
-        })?;
-        self.enqueue_restore(ino)?;
-        // Waits for the restore (`ops::prepare`), then does nothing if the server restored it at the right place.
-        self.local_move(ino, parent_id, name)?;
-        Ok(true)
+            enqueue_restore(tx, ino)?;
+            // Waits for the restore (`ops::prepare`), then does nothing if the server restored it at the right place.
+            local_move(tx, ino, parent_id, name)?;
+            Ok(true)
+        })
     }
+}
 
-    /// [`Store::set_local_content`] for an edit made on content `base_md5`, which may not be the one the store has: the
-    /// server version arrived after the system showed the file. The planner then sees two versions and keeps both.
-    pub fn set_local_content_from(
-        &mut self,
-        ino: u64,
-        size: u64,
-        md5: &str,
-        base_md5: &str,
-    ) -> Result<()> {
-        self.transaction(|tx| {
-            snapshot_base(tx, ino)?;
-            tx.execute(
-                "UPDATE nodes SET b_rev = ?3, b_md5 = ?2 WHERE ino = ?1 AND b_rev IS NOT NULL \
-                   AND l_md5 IS NULL AND md5 IS NOT ?2",
-                params![ino as i64, base_md5, UNKNOWN_REV],
-            )?;
-            Ok(())
-        })?;
-        self.set_local_content(ino, size, md5)
+fn node(tx: &rusqlite::Transaction<'_>, ino: u64) -> Result<Node> {
+    tx.prepare_cached(&format!("SELECT {NODE_COLS} FROM nodes WHERE ino = ?1"))?
+        .query_row(params![ino as i64], Node::from_row)
+        .optional()?
+        .ok_or_else(|| Error::NotFound(format!("ino {ino}")))
+}
+
+fn arrived(conn: &rusqlite::Connection, ino: u64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO replica_items (ino, arrived) VALUES (?1, ?2) \
+         ON CONFLICT (ino) DO UPDATE SET arrived = excluded.arrived",
+        params![ino as i64, now_f()],
+    )?;
+    Ok(())
+}
+
+/// See [`Store::replica_save`].
+fn save(
+    tx: &rusqlite::Transaction<'_>,
+    ino: u64,
+    base: &str,
+    c: &NewContent,
+) -> Result<Option<String>> {
+    let n = node(tx, ino)?;
+    if !n.is_tmp() && !n.local_content && base != content_version(&n) {
+        snapshot_base(tx, ino)?;
+        tx.execute(
+            "UPDATE nodes SET b_rev = ?2, b_md5 = ?3 WHERE ino = ?1",
+            params![ino as i64, UNKNOWN_REV, base],
+        )?;
     }
+    set_local_content(tx, ino, c.size, c.md5)?;
+    arrived(tx, ino)?;
+    let path = (c.place)(ino)?;
+    let rev = (!n.is_tmp()).then_some(n.rev.as_str());
+    enqueue_upload(tx, ino, rev, &path, c.md5, c.size)
 }
 
 /// True when the system's trash shows `id`, or the folder it is in. The feed of a shared drive only says that an item is
@@ -858,9 +927,13 @@ mod tests {
         s.replica_erase(ino(&s, "d1")).unwrap();
         assert_eq!(names(&s, Place::Trash), [] as [&str; 0]);
         assert_eq!(s.pending_ops().unwrap(), 0, "nothing to send");
+        // Told for what it holds too: the system forgets each of them.
+        let (updated, deleted, t1) = since(&s, &t0);
+        let both = vec![ino(&s, "d1"), ino(&s, "f1")];
+        assert_eq!((updated, deleted), (vec![], both));
         // A change inside does not bring it back.
         apply(&mut s, &[trashed("f1", "3-f", "d1", "b.txt")]);
-        let (updated, deleted, t1) = since(&s, &t0);
+        let (updated, deleted, t1) = since(&s, &t1);
         assert_eq!((updated, deleted), (vec![], vec![ino(&s, "f1")]));
         // Restored from the web: it comes back, and goes to the trash again like any other.
         apply(
@@ -953,9 +1026,17 @@ mod tests {
     fn an_edit_of_an_older_version_makes_a_conflict_copy() {
         let mut s = store();
         let f1 = ino(&s, "f1");
+        let save = |s: &mut Store, md5: &str, base: &str| {
+            let place = |ino: u64| Ok(format!("/p/{ino}-{md5}"));
+            let c = NewContent {
+                md5,
+                size: 4,
+                place: &place,
+            };
+            s.replica_save(f1, base, &c).unwrap()
+        };
         apply(&mut s, &[file_md5("f1", "2-f", "d1", "a.txt", "6-a", "y")]);
-        s.set_local_content_from(f1, 4, "z", "x").unwrap();
-        s.enqueue_upload(f1, Some("2-f"), "/p/1", "z", 4).unwrap();
+        assert_eq!(save(&mut s, "z", "x"), None);
         let (st, _) = s.plan("Alice").unwrap();
         assert_eq!(st.content_conflicts, 1);
         let n = s.node_by_ino(f1).unwrap().unwrap();
@@ -969,14 +1050,24 @@ mod tests {
             copy.iter().any(|n| n.contains("(conflit Alice")),
             "{copy:?}"
         );
-        // On the version the store has: a plain edit.
-        s.set_local_content_from(f1, 4, "w", "y").unwrap();
-        s.enqueue_upload(f1, Some("2-f"), "/p/2", "w", 4).unwrap();
+        // On the version the store has: a plain edit. Saved again before it is sent: one content to send, the last.
+        assert_eq!(save(&mut s, "w", "y"), None);
+        let replaced = format!("/p/{f1}-w");
+        assert_eq!(save(&mut s, "v", "w"), Some(replaced));
         assert_eq!(s.plan("Alice").unwrap().0.content_conflicts, 0);
-        assert_eq!(
-            s.pending_upload(f1).unwrap().unwrap().base_rev.as_deref(),
-            Some("2-f")
-        );
+        let op = s.pending_upload(f1).unwrap().unwrap();
+        assert_eq!((op.base_rev.as_deref(), &*op.md5), (Some("2-f"), "v"));
+    }
+
+    /// The folder went away (deleted elsewhere) since the caller looked at it.
+    #[test]
+    fn nothing_is_created_in_a_folder_that_is_gone() {
+        let mut s = store();
+        assert!(matches!(
+            s.replica_create("d9", "n", "", None),
+            Err(Error::NotFound(_))
+        ));
+        assert_eq!(s.pending_ops().unwrap(), 0);
     }
 
     #[test]
@@ -992,10 +1083,7 @@ mod tests {
             trash_name: None,
         };
         s.replica_set_attrs(&n, &a).unwrap();
-        s.replica_set_template(f1, "tpl-1").unwrap();
         assert_eq!(s.replica_attrs(&n).unwrap(), a);
-        assert_eq!(s.replica_created_for("tpl-1").unwrap().unwrap().ino, f1);
-        assert!(s.replica_created_for("tpl-2").unwrap().is_none());
         assert_eq!(s.pending_ops().unwrap(), 0, "never sent");
         assert_eq!(s.replica_last_use(f1).unwrap(), 12.5);
         assert_eq!(s.replica_last_use(ino(&s, "d1")).unwrap(), 0.0);
@@ -1018,7 +1106,18 @@ mod tests {
             (b.mtime, b.last_used, b.extra),
             (None, a.last_used, a.extra)
         );
-        apply(&mut s, &[gone("f1")]);
+    }
+
+    #[test]
+    fn an_item_is_found_by_the_identifier_it_was_created_for() {
+        let mut s = store();
+        let a = s.replica_create("d1", "A", "tpl-1", None).unwrap();
+        assert_eq!(s.replica_created_for("tpl-1").unwrap().unwrap().ino, a);
+        assert!(s.replica_created_for("tpl-2").unwrap().is_none());
+        // Given again for another item: the last one.
+        let b = s.replica_create("d1", "B", "tpl-1", None).unwrap();
+        assert_eq!(s.replica_created_for("tpl-1").unwrap().unwrap().ino, b);
+        s.local_trash(b, 0.0, false).unwrap();
         assert!(s.replica_created_for("tpl-1").unwrap().is_none());
     }
 }

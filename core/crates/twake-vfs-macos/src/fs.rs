@@ -7,7 +7,7 @@
 //! | `fp.anchor` | | `anchor` |
 //! | `fp.changes` | `anchor`, `limit` | `items`, then `deleted`, `anchor`, `more` |
 //! | `fp.fetch` | `id` | `item`, `path` (a file of the exchange folder, given away); events `{done, total}` |
-//! | `fp.create` | `template`, `parent`, `name`, `dir`, `path`, attributes, `may_exist` | `item`, or null (nothing to match); `fetch` |
+//! | `fp.create` | `template`, `parent`, `name`, `dir`, `path`, `link`, attributes | `item`, or null (no content, nothing to match); `fetch` |
 //! | `fp.modify` | `id`, `fields`, `parent`, `name`, `path`, `base`, attributes | `item` as it is now; `fetch` |
 //! | `fp.delete` | `id`, `recursive` | |
 //! | `fp.evictable` | `items`: numbers of the downloaded ones | `evict`: those to free, least recently opened first |
@@ -20,17 +20,23 @@
 //!
 //! The rule for a change that cannot be made (read-only item, structure of the account): the answer is the item as it is,
 //! and the system puts it back. A content is never lost that way: an edit is always taken, and the engine decides.
+//!
+//! The system repeats a request until it is answered, a creation under the same `template`: each step is recorded whole or
+//! not at all, and done again when it is missing.
 
-use crate::item::{self, content_version, fixed};
+use crate::item::{self, fixed};
 use crate::names::{before_trash, ignored, trash_name};
 use serde_json::{Map, Value, json};
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use twake_core::replica::{Anchor, Place};
+use twake_core::names::{local_name, nfc, same_nfc};
+use twake_core::replica::{Anchor, NewContent, Place};
 use twake_core::settings::{Settings, free_bytes};
 use twake_core::store::{Node, Store};
 use twake_core::transfer::{Counting, Direction, transfers};
@@ -60,8 +66,8 @@ pub mod code {
 const TRASH_HOLD_S: f64 = 1.5;
 /// Attempts of a download cut in the middle, or refused by a server in trouble, as for the content cache.
 const DOWNLOAD_ATTEMPTS: u32 = 3;
-/// Exchange files older than this at start belong to nobody any more.
-const ABANDONED: Duration = Duration::from_secs(600);
+/// An exchange file this old belongs to nobody any more: the process that was to take it is gone.
+const ABANDONED: Duration = Duration::from_secs(3600);
 
 type Answer = Result<Value, RpcError>;
 type Event<'a> = &'a mut dyn FnMut(Value) -> bool;
@@ -87,8 +93,6 @@ pub struct MacFs {
     pending: PathBuf,
     /// Connection used after each engine cycle.
     store: Mutex<Store>,
-    /// Held while a file enters the pending folder and its upload is queued: the sweep would take it for a sent one.
-    files: Mutex<()>,
     news: Mutex<News>,
     /// `news` changed.
     changed: Condvar,
@@ -177,29 +181,39 @@ impl MacFs {
     /// `store`: a connection of its own. The first pull must be done.
     pub fn new(mut store: Store, pending: PathBuf, exchange: PathBuf) -> Result<Self, Error> {
         std::fs::create_dir_all(&exchange)?;
-        for f in std::fs::read_dir(&exchange)?.filter_map(|f| f.ok()) {
-            let old = f
-                .metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > ABANDONED));
+        store.replica_init()?;
+        let news = News::new(store.replica_anchor()?, &Settings::load(&store)?);
+        let fs = Self {
+            exchange: std::fs::canonicalize(exchange)?,
+            pending,
+            store: Mutex::new(store),
+            news: Mutex::new(news),
+            changed: Condvar::new(),
+            next: AtomicU64::new(1),
+        };
+        fs.tidy(ABANDONED);
+        Ok(fs)
+    }
+
+    /// Removes the files of the exchange folder nobody took away.
+    fn tidy(&self, older: Duration) {
+        let Ok(dir) = std::fs::read_dir(&self.exchange) else {
+            return;
+        };
+        for f in dir.filter_map(|f| f.ok()) {
+            // Not the modification date: a clone has the one of the user's file.
+            let old = f.metadata().is_ok_and(|m| {
+                let at = m.ctime() as f64 + m.ctime_nsec() as f64 / 1e9;
+                now_s() - at > older.as_secs_f64()
+            });
             if old {
                 let _ = std::fs::remove_file(f.path());
             }
         }
-        store.replica_init()?;
-        let news = News::new(store.replica_anchor()?, &Settings::load(&store)?);
-        Ok(Self {
-            exchange: std::fs::canonicalize(exchange)?,
-            pending,
-            store: Mutex::new(store),
-            files: Mutex::new(()),
-            news: Mutex::new(news),
-            changed: Condvar::new(),
-            next: AtomicU64::new(1),
-        })
     }
 
-    fn number(&self) -> u64 {
+    /// Distinguishes the files made by this process.
+    fn serial(&self) -> u64 {
         self.next.fetch_add(1, Ordering::Relaxed)
     }
 
@@ -207,17 +221,6 @@ impl MacFs {
     fn discard(&self, store: &Store, path: &str) {
         if !path.is_empty() && !store.path_referenced(path).unwrap_or(true) {
             let _ = std::fs::remove_file(path);
-        }
-    }
-
-    /// macOS keeps the contents: once sent, our copy is of no use.
-    fn sweep(&self, store: &Store) {
-        let _files = self.files.lock().unwrap();
-        let Ok(dir) = std::fs::read_dir(&self.pending) else {
-            return;
-        };
-        for f in dir.filter_map(|f| f.ok()) {
-            self.discard(store, &f.path().to_string_lossy());
         }
     }
 
@@ -263,46 +266,42 @@ impl MacFs {
         read().map(Some).map_err(fault)
     }
 
-    /// `c` becomes the content of `n`, and is queued. `base`: version the edit was made on, when it is known.
-    fn take(
+    /// Runs `change`, that records `c` as the content of an item. The file of `c` leaves the exchange folder for the pending
+    /// one, and is removed when nothing is recorded: the system still has the content, and gives it again.
+    fn record<T>(
         &self,
-        store: &mut Store,
-        n: &Node,
-        base: Option<&str>,
         c: &Received,
-    ) -> Result<(), RpcError> {
-        let _files = self.files.lock().unwrap();
-        // The name the recovery of the pending folder knows (`recovery::reconcile_pending`).
-        let dest = self.pending.join(format!(
-            "{}-{}-{}",
-            n.ino,
-            self.number(),
-            std::process::id()
-        ));
-        std::fs::rename(&c.path, &dest).map_err(|e| fault(e.into()))?;
-        let to = dest.to_string_lossy().into_owned();
-        let queued = (|| {
-            match base {
-                Some(b) if !n.is_tmp() && b != content_version(n) => {
-                    store.set_local_content_from(n.ino, c.size, &c.md5, b)?
-                }
-                _ => store.set_local_content(n.ino, c.size, &c.md5)?,
-            }
-            let rev = (!n.is_tmp()).then_some(n.rev.as_str());
-            store.enqueue_upload(n.ino, rev, &to, &c.md5, c.size)
-        })();
-        match queued {
-            Ok(old) => {
-                if let Some(old) = old {
-                    self.discard(store, &old);
-                }
-                store.replica_arrived(n.ino).map_err(fault)
-            }
-            Err(e) => {
-                let _ = std::fs::remove_file(&dest); // the system still has the content, and tries again
-                Err(fault(e))
-            }
+        change: impl FnOnce(&NewContent) -> Result<T, Error>,
+    ) -> Result<T, RpcError> {
+        let placed = RefCell::new(None);
+        let place = |ino: u64| {
+            // The name the recovery of the pending folder knows (`recovery::reconcile_pending`).
+            let name = format!("{ino}-{}-{}", self.serial(), std::process::id());
+            let to = self.pending.join(name);
+            std::fs::rename(&c.path, &to)?;
+            let path = to.to_string_lossy().into_owned();
+            placed.replace(Some(to));
+            Ok(path)
+        };
+        let done = change(&NewContent {
+            md5: &c.md5,
+            size: c.size,
+            place: &place,
+        });
+        if done.is_err()
+            && let Some(file) = placed.take()
+        {
+            let _ = std::fs::remove_file(file);
         }
+        done.map_err(fault)
+    }
+
+    /// `c` becomes the content of `ino`, and is queued. `base`: version the edit was made on, empty when it is not known.
+    fn take(&self, store: &mut Store, ino: u64, base: &str, c: &Received) -> Result<(), RpcError> {
+        if let Some(old) = self.record(c, |c| store.replica_save(ino, base, c))? {
+            self.discard(store, &old);
+        }
+        Ok(())
     }
 
     /// Keeps what this computer alone knows. Absent parameters leave what was there.
@@ -334,6 +333,7 @@ impl MacFs {
         if let Some(x) = p["exec"].as_bool()
             && !n.is_dir()
             && x != n.executable
+            && !store.is_read_only(&n).map_err(fault)?
         {
             store.set_local_executable(ino, x).map_err(fault)?;
         }
@@ -357,78 +357,71 @@ impl MacFs {
         content: Option<&Received>,
     ) -> Answer {
         let name = p["name"].as_str().ok_or_else(|| err(-32602, "name?"))?;
-        let name = &*twake_core::names::nfc(name);
+        let name = &*nfc(name);
         let dir = p["dir"].as_bool().unwrap_or(false);
         if ignored(name) || p["link"].is_string() {
             return Err(err(code::EXCLUDED, format!("{name}: stays on this Mac")));
         }
         let template = p["template"].as_str().unwrap_or("");
-        // Asked again: the answer did not reach the system.
-        if !template.is_empty()
-            && let Some(n) = store.replica_created_for(template).map_err(fault)?
-        {
+        let trash = p["parent"] == "trash";
+        let again = match template {
+            "" => None,
+            t => store.replica_created_for(t).map_err(fault)?,
+        };
+        let ino = if let Some(n) = again {
+            // The answer did not reach the system, or the service stopped before it.
             if let Some(c) = content
                 && n.md5.as_deref() != Some(&c.md5)
             {
-                self.take(store, &n, None, c)?;
-                self.attributes(store, n.ino, p)?;
-                shared.wake_local();
+                self.take(store, n.ino, "", c)?;
             }
-            return Ok(json!({"item": answer(store, shared, n.ino)?}));
-        }
-        // Created and thrown away before the system had time to tell: created at the root of the trash.
-        let (folder, trash) = match target(store, &p["parent"])? {
-            Target::Folder(f) => (*f, false),
-            Target::Trash => (
-                store
+            n.ino
+        } else {
+            let folder = match target(store, &p["parent"])? {
+                Target::Folder(f) => *f,
+                // Created and thrown away before the system had time to tell: created at the root, then thrown away.
+                Target::Trash => store
                     .node_by_id(ROOT_DIR_ID)
                     .map_err(fault)?
                     .ok_or_else(|| no_such("root"))?,
-                true,
-            ),
-        };
-        if !item::open(store, &folder).map_err(fault)? {
-            return Err(err(
-                code::CANNOT_SYNCHRONIZE,
-                format!("{}: read-only folder", folder.name),
-            ));
-        }
-        // An item the system does not know yet has this name.
-        if !trash && let Some(n) = store.lookup_child(&folder.id, name).map_err(fault)? {
-            let same = match (dir, n.is_dir()) {
-                (true, true) => true, // the system merges the two folders
-                (false, false) => content.is_none_or(|c| n.md5.as_deref() == Some(&c.md5)),
-                _ => false,
             };
-            if same {
-                self.attributes(store, n.ino, p)?;
-                return Ok(json!({"item": answer(store, shared, n.ino)?}));
+            if !item::open(store, &folder).map_err(fault)? {
+                return Err(err(
+                    code::CANNOT_SYNCHRONIZE,
+                    format!("{}: read-only folder", folder.name),
+                ));
             }
-            // Otherwise two items have the same name for a moment: the planner keeps both (conflict copy).
-        }
-        if !dir && content.is_none() {
-            return Ok(json!({"item": null})); // found on disk without its content: nothing to match it with
-        }
-        let ino = if dir {
-            let n = store.create_local_dir(&folder.id, name).map_err(fault)?;
-            n.ino
-        } else {
-            let n = store.create_local_file(&folder.id, name).map_err(fault)?;
-            if let Some(c) = content
-                && let Err(e) = self.take(store, &n, None, c)
-            {
-                let _ = store.local_trash(n.ino, 0.0, false);
-                return Err(e);
+            // An item the system does not know yet has this name.
+            if !trash && let Some(n) = store.lookup_child(&folder.id, name).map_err(fault)? {
+                let same = match (dir, n.is_dir()) {
+                    (true, true) => true, // the system merges the two folders
+                    (false, false) => content.is_none_or(|c| n.md5.as_deref() == Some(&c.md5)),
+                    _ => false,
+                };
+                if same {
+                    self.attributes(store, n.ino, p)?;
+                    return Ok(json!({"item": answer(store, shared, n.ino)?}));
+                }
+                // Otherwise two items have the same name for a moment: the planner keeps both (conflict copy).
             }
-            n.ino
+            let made = match content {
+                _ if dir => store
+                    .replica_create(&folder.id, name, template, None)
+                    .map_err(fault),
+                Some(c) => self.record(c, |c| {
+                    store.replica_create(&folder.id, name, template, Some(c))
+                }),
+                // Found on disk without its content: nothing to match it with.
+                None => return Ok(json!({"item": null})),
+            };
+            made.map_err(|e| match e.code {
+                code::NO_SUCH_ITEM => err(code::NO_SUCH_FOLDER, e.message), // gone just now
+                _ => e,
+            })?
         };
-        if !template.is_empty() {
-            store.replica_set_template(ino, template).map_err(fault)?;
-        }
         self.attributes(store, ino, p)?;
         if trash {
-            store.local_trash(ino, TRASH_HOLD_S, true).map_err(fault)?;
-            self.name_in_trash(store, ino, name.to_owned())?;
+            self.to_trash(store, ino, name)?;
         }
         tracing::info!(ino, dir, "created on this Mac");
         shared.wake_local();
@@ -437,8 +430,14 @@ impl MacFs {
 
     fn modify(&self, store: &mut Store, shared: &Arc<Shared>, p: &Value, event: Event) -> Answer {
         let content = self.receive(p, event)?;
-        let done = self.modify_with(store, shared, p, content.as_ref());
+        let mut done = self.modify_with(store, shared, p, content.as_ref());
         if let Some(c) = &content {
+            // Gone: the system removes the file from the disk, with this edit.
+            if done.as_ref().is_err_and(|e| e.code == code::NO_SUCH_ITEM)
+                && let Err(e) = self.keep(store, shared, p, c)
+            {
+                done = Err(e);
+            }
             let _ = std::fs::remove_file(&c.path);
         }
         let on_disk = content
@@ -467,8 +466,7 @@ impl MacFs {
                 .ok_or_else(|| no_such(ino))
         };
         let n = read(store)?;
-        let name = p["name"].as_str().unwrap_or(&n.name);
-        let name = twake_core::names::nfc(name).into_owned();
+        let name = nfc(p["name"].as_str().unwrap_or(&n.name)).into_owned();
         if has("name") && ignored(&name) {
             return Err(err(code::EXCLUDED, format!("{name}: stays on this Mac")));
         }
@@ -491,9 +489,8 @@ impl MacFs {
                 };
                 self.back_from_trash(store, &n, &folder, &name)?;
             }
-            let n = read(store)?;
-            if n.md5.as_deref() != Some(&c.md5) {
-                self.take(store, &n, p["base"].as_str(), c)?;
+            if read(store)?.md5.as_deref() != Some(&c.md5) {
+                self.take(store, ino, p["base"].as_str().unwrap_or(""), c)?;
                 changed = true;
             }
         }
@@ -504,24 +501,16 @@ impl MacFs {
             let locked = fixed(&n) || (!trashed && store.is_read_only(&n).map_err(fault)?);
             match to {
                 _ if locked => {} // put back by the answer
-                Target::Trash => {
-                    if !trashed {
-                        for path in store.local_trash(ino, TRASH_HOLD_S, true).map_err(fault)? {
-                            self.discard(store, &path);
-                        }
-                        tracing::info!(ino, "to the trash of this Mac");
-                        changed = true;
-                    }
-                    self.name_in_trash(store, ino, name)?;
-                }
+                Target::Trash => changed |= self.to_trash(store, ino, &name)?,
                 Target::Folder(f) if !item::open(store, &f).map_err(fault)? => {}
                 Target::Folder(f) if trashed => {
                     self.back_from_trash(store, &n, &f.id, &name)?;
                     changed = true;
                 }
                 Target::Folder(f) => {
-                    // A name shown as a substitute keeps the server's name when only moved.
-                    let keep = !has("name") || twake_core::names::local_name(&n.name) == name;
+                    // The system may give back the name it shows (a substitute, or its own form of the accents): the
+                    // server's stays (ADR 020).
+                    let keep = !has("name") || same_nfc(&local_name(&n.name), &name);
                     let name = if keep { &n.name } else { &name };
                     let parent = if has("parent") {
                         Some(f.id.as_str())
@@ -544,14 +533,72 @@ impl MacFs {
         Ok(json!({"item": answer(store, shared, ino)?}))
     }
 
-    /// Keeps the name the system gave `ino` in its trash.
-    fn name_in_trash(&self, store: &Store, ino: u64, name: String) -> Result<(), RpcError> {
-        if let Some(n) = store.node_by_ino(ino).map_err(fault)? {
-            let mut a = store.replica_attrs(&n).map_err(fault)?;
-            a.trash_name = Some(name);
-            store.replica_set_attrs(&n, &a).map_err(fault)?;
+    /// Keeps the edit `c` of an item that no longer exists here (deleted by someone else in a shared drive, share
+    /// withdrawn): in a new file, at the same place if possible.
+    fn keep(
+        &self,
+        store: &mut Store,
+        shared: &Shared,
+        p: &Value,
+        c: &Received,
+    ) -> Result<(), RpcError> {
+        if !c.path.exists() {
+            return Ok(()); // taken before the item went away: the engine sees to it
         }
+        let template = format!("gone-{}", p["id"]);
+        let ino = match store.replica_created_for(&template).map_err(fault)? {
+            Some(n) => {
+                if n.md5.as_deref() != Some(&c.md5) {
+                    self.take(store, n.ino, "", c)?;
+                }
+                n.ino
+            }
+            None => {
+                let name = nfc(p["name"].as_str().unwrap_or("fichier")).into_owned();
+                let (folder, name) = match target(store, &p["parent"]) {
+                    Ok(Target::Folder(f)) if item::open(store, &f).map_err(fault)? => (f.id, name),
+                    _ => {
+                        let dir = recovery::recovered_dir(store, None).map_err(fault)?;
+                        let name = recovery::recovered_name(store, &dir, &name, false);
+                        (dir, name.map_err(fault)?)
+                    }
+                };
+                self.record(c, |c| {
+                    store.replica_create(&folder, &name, &template, Some(c))
+                })?
+            }
+        };
+        self.attributes(store, ino, p)?;
+        let path = store.node_by_ino(ino).map_err(fault)?;
+        let path = path.and_then(|n| store.path_of(&n).ok());
+        tracing::warn!(id = %p["id"], ino, "edit of an item that is gone: kept in a new file");
+        let _ = store.log_activity(
+            "recovered",
+            json!({"path": path, "name": p["name"], "size": c.size,
+                "reason": "deleted elsewhere while it was being edited here"}),
+        );
+        shared.wake_local();
         Ok(())
+    }
+
+    /// Puts `ino` in the trash, under the name the system gives it there. False when it already was in it.
+    fn to_trash(&self, store: &mut Store, ino: u64, name: &str) -> Result<bool, RpcError> {
+        let read = |store: &Store| {
+            let n = store.node_by_ino(ino).map_err(fault)?;
+            n.ok_or_else(|| no_such(ino))
+        };
+        let moved = !in_trash(store, &read(store)?)?;
+        if moved {
+            for path in store.local_trash(ino, TRASH_HOLD_S, true).map_err(fault)? {
+                self.discard(store, &path);
+            }
+            tracing::info!(ino, "to the trash of this Mac");
+        }
+        let n = read(store)?;
+        let mut a = store.replica_attrs(&n).map_err(fault)?;
+        a.trash_name = Some(name.to_owned());
+        store.replica_set_attrs(&n, &a).map_err(fault)?;
+        Ok(moved)
     }
 
     /// Out of the trash: the item itself, or out of a folder that stays there.
@@ -567,7 +614,7 @@ impl MacFs {
         let own = before_trash(&n.name);
         let given = store.replica_attrs(n).map_err(fault)?.trash_name;
         let shown = trash_name(&n.name, n.is_dir());
-        let same = |a: &str| twake_core::names::local_name(a) == name;
+        let same = |a: &str| same_nfc(&local_name(a), name);
         let name = if same(own) || (given.is_none() && same(&shown)) {
             own
         } else {
@@ -601,23 +648,41 @@ impl MacFs {
         {
             return Err(err(code::NOT_EMPTY, format!("{}: not empty", n.name)));
         }
-        // Never sent, and not being sent: Twake never hears of it. The engine cannot start to send
-        // it before its content is gone.
-        let sending = shared.inflight.lock().unwrap();
-        let known = !n.is_tmp() || sending.contains(&ino);
-        for path in store.local_trash(ino, TRASH_HOLD_S, known).map_err(fault)? {
-            self.discard(store, &path);
-        }
-        drop(sending);
-        if known {
-            store.replica_erase(ino).map_err(fault)?; // deleted without going through the Mac's trash
-        }
+        self.remove(store, shared, &n)?;
         tracing::info!(ino, "deleted on this Mac (to the Twake trash)");
         shared.wake_local();
         Ok(json!({}))
     }
 
-    /// Waits for the engine to read a newer version of `n`, `None` if it does not come.
+    /// Deletes `n` without going through the Mac's trash.
+    fn remove(&self, store: &mut Store, shared: &Shared, n: &Node) -> Result<(), RpcError> {
+        // Twake does not have this folder: no deletion there takes along what it holds.
+        if n.is_dir() && n.is_tmp() {
+            for child in store.children(&n.id).map_err(fault)? {
+                self.remove(store, shared, &child)?;
+            }
+        }
+        // Never sent, and not being sent: Twake never hears of it. The engine cannot start to send
+        // it before its content is gone.
+        let sending = shared.inflight.lock().unwrap();
+        let Some(n) = store.node_by_ino(n.ino).map_err(fault)? else {
+            return Ok(());
+        };
+        let known = !n.is_tmp() || sending.contains(&n.ino);
+        for path in store
+            .local_trash(n.ino, TRASH_HOLD_S, known)
+            .map_err(fault)?
+        {
+            self.discard(store, &path);
+        }
+        drop(sending);
+        if known {
+            store.replica_erase(n.ino).map_err(fault)?;
+        }
+        Ok(())
+    }
+
+    /// Waits for the engine to read a newer version of `n`.
     fn refreshed(&self, store: &Store, shared: &Shared, n: &Node) -> Result<Node, RpcError> {
         shared.wake(Wake::Api);
         let t0 = Instant::now();
@@ -644,7 +709,7 @@ impl MacFs {
             .ok_or_else(|| no_such(ino))?;
         let to = self
             .exchange
-            .join(format!("out-{}-{}", std::process::id(), self.number()));
+            .join(format!("out-{}-{}", std::process::id(), self.serial()));
         let mut attempt = 1;
         loop {
             match self.content(store, shared, &n, &to, event) {
@@ -846,7 +911,8 @@ impl Vfs for MacFs {
             }
             Err(e) => tracing::error!("changes not told to the system: {e}"),
         }
-        self.sweep(&store);
+        drop(store);
+        self.tidy(ABANDONED);
     }
 
     fn keeps_contents(&self) -> bool {
@@ -860,6 +926,25 @@ impl Vfs for MacFs {
         method: &str,
         p: &Value,
         event: &mut dyn FnMut(Value) -> bool,
+    ) -> Answer {
+        let done = self.dispatch(store, shared, method, p, event);
+        if let Err(e) = &done
+            && (e.code == -32000 || e.code <= -32600)
+        {
+            tracing::error!(method, "{}", e.message); // unexpected: the system tries again, and tells nobody
+        }
+        done
+    }
+}
+
+impl MacFs {
+    fn dispatch(
+        &self,
+        store: &mut Store,
+        shared: &Arc<Shared>,
+        method: &str,
+        p: &Value,
+        event: Event,
     ) -> Answer {
         let limit = p["limit"].as_u64().unwrap_or(500).clamp(1, 5000) as usize;
         match method {

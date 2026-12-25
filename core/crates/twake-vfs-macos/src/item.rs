@@ -2,19 +2,10 @@
 
 use crate::names::trash_name;
 use serde_json::{Value, json};
-use twake_core::replica::Place;
+use twake_core::replica::{Place, content_version};
 use twake_core::store::{Node, Store};
 use twake_core::{ROOT_DIR_ID, Result, SHARED_DRIVES_DIR_ID, names};
 use twake_service::engine::Shared;
-
-/// Version of the content of `n`: what the system gives back as the base of an edit.
-pub fn content_version(n: &Node) -> String {
-    match &n.md5 {
-        _ if n.is_dir() => "dir".into(),
-        Some(m) => m.clone(),
-        None => format!("rev:{}", n.rev),
-    }
-}
 
 /// True for the items that belong to the structure of the account: the root, « Drives partagés » and the root of each
 /// shared drive. They cannot be renamed, moved nor deleted.

@@ -4,6 +4,7 @@ use super::*;
 use std::collections::HashMap;
 use twake_core::cache::ContentCache;
 use twake_core::model::ChangesPage;
+use twake_core::replica::content_version;
 use twake_core::store::Share;
 use twake_core::{PERSONAL_FEED, SHARED_DRIVES_DIR_ID, drive_feed};
 
@@ -120,7 +121,7 @@ impl Mac {
         let p = self
             .dir
             .join("exchange")
-            .join(format!("in-{}", self.fs.number()));
+            .join(format!("in-{}", self.fs.serial()));
         std::fs::write(&p, text).unwrap();
         p.to_string_lossy().into_owned()
     }
@@ -293,6 +294,109 @@ fn a_new_file_is_queued_and_shown_at_once() {
     assert_eq!(m.pending_files(), 1);
 }
 
+/// The service stopped between two steps of a creation: asked again, the missing steps are done.
+#[test]
+fn a_creation_asked_again_is_completed() {
+    let mut m = Mac::new();
+    for name in ["n.txt", "o.txt"] {
+        let p = json!({"template": name, "parent": 1, "name": name, "path": m.gives("n")});
+        m.ok("fp.create", p);
+    }
+    let p = json!({"template": "n.txt", "parent": 1, "name": "n.txt", "path": m.gives("n"),
+        "mtime": 1000.5, "extra": {"tags": "AQI="}});
+    let item = m.ok("fp.create", p)["item"].clone();
+    assert_eq!(
+        (&item["mtime"], &item["extra"]),
+        (&json!(1000.5), &json!({"tags": "AQI="}))
+    );
+    // Thrown away before the system had time to tell.
+    let p = json!({"template": "o.txt", "parent": "trash", "name": "o.txt", "path": m.gives("n")});
+    assert_eq!(m.ok("fp.create", p)["item"]["parent"], "trash");
+    assert_eq!(m.names(json!(1)), ["Docs", "Drives partagés", "n.txt"]);
+}
+
+/// Sent meanwhile, then changed by someone else: what is given again must not take the place of their version.
+#[test]
+fn a_creation_asked_again_does_not_erase_a_newer_version() {
+    let mut m = Mac::new();
+    let d1 = m.ino("d1");
+    let p = |m: &Mac| json!({"template": "t", "parent": d1, "name": "n.txt", "path": m.gives("n")});
+    let new = p(&m);
+    let ino = m.ok("fp.create", new)["item"]["id"].as_u64().unwrap();
+    m.sent(ino);
+    let sent = file_doc("s1", "1-s", "d1", "n.txt", "n", false);
+    m.store.adopt_remote(ino, &doc(&sent)).unwrap();
+    m.server(&[file_doc("s1", "2-s", "d1", "n.txt", "theirs", false)]);
+    let again = p(&m);
+    assert_eq!(m.ok("fp.create", again)["item"]["id"], ino);
+    m.store.plan("Alice").unwrap();
+    let names = m.names(json!(d1));
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(names[1].starts_with("n (conflit Alice"), "{names:?}");
+    let n = m.store.node_by_ino(ino).unwrap().unwrap();
+    assert_eq!(content_version(&n), twake_core::util::md5_base64(b"theirs"));
+}
+
+/// The system gives again a change that was not answered: a part of it left behind would be lost, or made twice.
+#[test]
+fn a_change_is_recorded_whole_or_not_at_all() {
+    for table in ["ops", "replica_items"] {
+        let mut m = Mac::new();
+        m.server(&[file_doc("f2", "2-b", TRASH_DIR_ID, "t.txt", "t", true)]);
+        let (d1, f1, f2) = (m.ino("d1"), m.ino("f1"), m.ino("f2"));
+        let one = twake_core::util::md5_base64(b"one");
+        let changes = |m: &Mac| {
+            [
+                (
+                    "fp.create",
+                    json!({"template": "t1", "parent": d1, "name": "n.txt", "path": m.gives("n")}),
+                ),
+                (
+                    "fp.create",
+                    json!({"template": "t2", "parent": d1, "name": "Sub", "dir": true}),
+                ),
+                (
+                    "fp.modify",
+                    json!({"id": f1, "fields": ["content"], "parent": d1, "name": "a.txt",
+                    "path": m.gives("two"), "base": one}),
+                ),
+            ]
+        };
+        let back = json!({"id": f2, "fields": ["parent"], "parent": d1, "name": "t.txt"});
+        let sql = |m: &mut Mac, sql: &str| {
+            m.store
+                .transaction(|tx| Ok(tx.execute_batch(sql)?))
+                .unwrap()
+        };
+        sql(
+            &mut m,
+            &format!(
+                "CREATE TRIGGER refused BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'no'); END"
+            ),
+        );
+        for (method, p) in changes(&m) {
+            assert_eq!(m.code(method, p), -32000, "{table}");
+        }
+        if table == "ops" {
+            assert_eq!(m.code("fp.modify", back.clone()), -32000);
+            assert_eq!(m.names(json!("trash")), ["t.txt"]);
+        }
+        assert_eq!(m.names(json!(d1)), ["a.txt"], "{table}");
+        let n = m.store.node_by_ino(f1).unwrap().unwrap();
+        assert_eq!((n.md5, n.local_content), (Some(one.clone()), false));
+        assert_eq!(m.queue(), Vec::<String>::new());
+        assert_eq!((m.exchange_files(), m.pending_files()), (0, 0));
+
+        sql(&mut m, "DROP TRIGGER refused");
+        for (method, p) in changes(&m) {
+            m.ok(method, p);
+        }
+        m.ok("fp.modify", back);
+        assert_eq!(m.names(json!(d1)), ["Sub", "a.txt", "n.txt", "t.txt"]);
+        assert_eq!(m.fetched(f1), "two");
+    }
+}
+
 #[test]
 fn what_this_mac_alone_knows_changes_piece_by_piece() {
     let mut m = Mac::new();
@@ -340,9 +444,9 @@ fn an_item_the_system_did_not_know_yet() {
     assert_eq!(folder["item"]["id"], d1);
     let same = json!({"parent": d1, "name": "a.txt", "path": m.gives("one")});
     assert_eq!(m.ok("fp.create", same)["item"]["id"], f1);
-    let bare = json!({"parent": d1, "name": "a.txt", "may_exist": true});
+    let bare = json!({"parent": d1, "name": "a.txt"});
     assert_eq!(m.ok("fp.create", bare)["item"]["id"], f1);
-    let unknown = json!({"parent": d1, "name": "z.txt", "may_exist": true});
+    let unknown = json!({"parent": d1, "name": "z.txt"});
     assert_eq!(m.ok("fp.create", unknown)["item"], Value::Null);
     assert_eq!(m.queue(), Vec::<String>::new());
     // Another content: both are kept.
@@ -486,6 +590,58 @@ fn an_edit_wins_over_a_deletion_made_elsewhere() {
     assert_eq!(m.fetched(f1), "mine");
 }
 
+/// Told that the item no longer exists, the system deletes the file from the disk, with the edit it has just given.
+#[test]
+fn an_edit_of_a_file_that_is_gone_is_kept() {
+    let mut m = Mac::new();
+    let docs = [
+        dir_doc("e1", "1-e", "r1", "Plans", false),
+        file_doc("e2", "1-e", "e1", "p.txt", "plan", false),
+        file_doc("e3", "1-e", "r1", "autre.txt", "x", false),
+    ];
+    m.drive(&drive_feed("s1"), &docs);
+    let (r1, r2, e1) = (m.ino("r1"), m.ino("r2"), m.ino("e1"));
+    let (e2, e3, g2) = (m.ino("e2"), m.ino("e3"), m.ino("g2"));
+    // Someone else deletes them while they are being edited here.
+    let gone = |id: &str| json!({"id": id, "seq": "2", "deleted": true});
+    m.drive(&drive_feed("s1"), &[gone("e2"), gone("e1"), gone("e3")]);
+    m.drive(&drive_feed("s2"), &[gone("g2")]);
+    let edit = |m: &mut Mac, id: u64, parent: u64, name: &str, text: &str| {
+        let p = json!({"id": id, "fields": ["content"], "parent": parent, "name": name,
+            "path": m.gives(text), "base": "x"});
+        assert_eq!(m.code("fp.modify", p), code::NO_SUCH_ITEM);
+    };
+    // The second time, the answer was lost; the third, the file was saved again meanwhile.
+    for text in ["mine", "mine", "mine again"] {
+        edit(&mut m, e3, r1, "autre.txt", text);
+        let list = m.ok("fp.children", json!({"id": r1}))["items"].clone();
+        assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+        assert_eq!(list[0]["name"], "autre.txt");
+        assert_eq!(m.fetched(list[0]["id"].as_u64().unwrap()), text);
+    }
+    assert_eq!(m.queue(), ["upload"]);
+    // Its folder is gone too, or nothing can be created there: « Récupérés ».
+    edit(&mut m, e2, e1, "p.txt", "my plan");
+    edit(&mut m, g2, r2, "r.txt", "my r");
+    let top = m.ok("fp.children", json!({"id": 1}))["items"].clone();
+    let recovered = top
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == "Récupérés")
+        .unwrap()["id"]
+        .clone();
+    let names = m.names(recovered);
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0].starts_with("p (récupéré "), "{names:?}");
+    assert!(names[1].starts_with("r (récupéré "), "{names:?}");
+    assert_eq!(m.exchange_files(), 0);
+    // Nothing to keep in a change without a content.
+    let p = json!({"id": e3, "fields": ["name"], "parent": r1, "name": "b.txt"});
+    assert_eq!(m.code("fp.modify", p), code::NO_SUCH_ITEM);
+    assert_eq!(m.names(json!(r1)), ["autre.txt"]);
+}
+
 #[test]
 fn renames_and_moves() {
     let mut m = Mac::new();
@@ -538,6 +694,7 @@ fn a_read_only_drive_stays_as_it_is() {
         json!({"id": g2, "fields": ["parent"], "parent": 1, "name": "r.txt"}),
         json!({"id": g2, "fields": ["parent"], "parent": "trash", "name": "r.txt"}),
         json!({"id": r1, "fields": ["parent"], "parent": "trash", "name": "Équipe"}),
+        json!({"id": g2, "fields": ["exec"], "parent": r2, "name": "r.txt", "exec": true}),
     ] {
         let before = m.ok("fp.item", json!({"id": p["id"]}));
         assert_eq!(m.ok("fp.modify", p)["item"], before["item"], "put back");
@@ -566,6 +723,24 @@ fn a_name_the_server_alone_can_hold() {
     let p = json!({"id": f2, "fields": ["parent", "name"], "parent": 1, "name": shown});
     m.ok("fp.modify", p);
     assert_eq!(m.store.node_by_ino(f2).unwrap().unwrap().name, "a/b.txt");
+}
+
+/// Sent decomposed by another Mac, for example. The system gives its own form back: not a new name (ADR 020 § 1).
+#[test]
+fn a_decomposed_name_of_the_server_stays() {
+    let (at_twake, here) = ("e\u{301}te\u{301}.txt", "été.txt");
+    let mut m = Mac::new();
+    m.server(&[file_doc("f2", "1-a", "d1", at_twake, "x", false)]);
+    let (d1, f2) = (m.ino("d1"), m.ino("f2"));
+    let to = |m: &mut Mac, parent: Value| {
+        let p = json!({"id": f2, "fields": ["parent", "name"], "parent": parent, "name": here});
+        m.ok("fp.modify", p);
+        m.store.node_by_ino(f2).unwrap().unwrap()
+    };
+    assert_eq!(to(&mut m, json!(1)).name, at_twake);
+    to(&mut m, json!("trash"));
+    m.server(&[file_doc("f2", "2-b", TRASH_DIR_ID, at_twake, "x", true)]);
+    assert_eq!(to(&mut m, json!(d1)).name, at_twake, "put back");
 }
 
 #[test]
@@ -703,6 +878,19 @@ fn emptying_the_trash_deletes_nothing_at_twake() {
     assert_eq!(m.code("fp.item", json!({"id": f1})), code::NO_SUCH_ITEM);
     m.ok("fp.delete", json!({"id": f1}));
     m.ok("fp.delete", json!({"id": 999}));
+
+    // A folder goes in one request: the system wants to hear about each item it held.
+    m.server(&[
+        dir_doc("d1", "2-d", TRASH_DIR_ID, "Docs", true),
+        file_doc("f2", "2-b", "d1", "b.txt", "two", true),
+    ]);
+    let (d1, f2) = (m.ino("d1"), m.ino("f2"));
+    let from = m.ok("fp.anchor", json!({}))["anchor"].clone();
+    m.ok("fp.delete", json!({"id": d1, "recursive": true}));
+    m.fs.changed(&m.store, &[]);
+    let told = m.ok("fp.changes", json!({"anchor": from}))["deleted"].clone();
+    assert_eq!(told, json!([d1, f2]));
+    assert_eq!(m.queue(), Vec::<String>::new());
 }
 
 #[test]
@@ -749,15 +937,52 @@ fn a_file_never_sent_leaves_no_trace_unless_it_is_being_sent() {
     assert_eq!(m.fetched(ino), "o");
 }
 
+/// « Supprimer immédiatement » only names the folder. Twake does not have it: its content is not covered by one
+/// deletion there.
 #[test]
-fn sent_contents_are_dropped() {
+fn a_folder_never_sent_goes_with_what_it_holds() {
     let mut m = Mac::new();
-    let p = json!({"parent": 1, "name": "n.txt", "path": m.gives("n")});
-    let ino = m.ok("fp.create", p)["item"]["id"].as_u64().unwrap();
-    let op = m.store.ops_of(ino).unwrap()[0].id;
-    m.store.op_done(op).unwrap();
-    m.fs.changed(&m.store, &[]);
-    assert_eq!(m.pending_files(), 0);
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let new = |m: &mut Mac, p: Value| m.ok("fp.create", p)["item"]["id"].as_u64().unwrap();
+    let a = new(&mut m, json!({"parent": 1, "name": "A", "dir": true}));
+    let b = new(&mut m, json!({"parent": a, "name": "B", "dir": true}));
+    for (parent, name) in [(b, "n.txt"), (a, "t.txt")] {
+        let p = json!({"parent": parent, "name": name, "path": m.gives(name)});
+        new(&mut m, p);
+    }
+    let v = m.ok("fp.children", json!({"id": a}));
+    let t = v["items"][1]["id"].as_u64().unwrap();
+    // Twake has this one, and that one is in the Mac's trash on its own.
+    let p = json!({"id": f1, "fields": ["parent"], "parent": b, "name": "a.txt"});
+    m.ok("fp.modify", p);
+    let p = json!({"id": t, "fields": ["parent"], "parent": "trash", "name": "t.txt"});
+    m.ok("fp.modify", p);
+    m.ok("fp.delete", json!({"id": a, "recursive": true}));
+
+    assert_eq!(m.names(json!(1)), ["Docs", "Drives partagés"]);
+    assert_eq!(m.names(json!(d1)), Vec::<String>::new());
+    assert_eq!(m.names(json!("trash")), ["t.txt"]);
+    let ops = m.store.ops(true).unwrap();
+    let mut ops: Vec<(u64, &str)> = ops.iter().map(|o| (o.ino, &*o.kind)).collect();
+    ops.sort();
+    assert_eq!(ops, [(f1, "trash"), (t, "trash"), (t, "upload")]);
+    assert_eq!(m.pending_files(), 1);
+    // Neither is left in a folder that no longer exists.
+    let parent = |m: &Mac, ino| m.store.node_by_ino(ino).unwrap().unwrap().parent_id;
+    assert_eq!(parent(&m, t).as_deref(), Some(ROOT_DIR_ID));
+    assert_eq!(parent(&m, f1).as_deref(), Some("d1"));
+}
+
+/// The clone of a file keeps its date: an old file handed over just now is not an abandoned one.
+#[test]
+fn abandoned_exchange_files_are_removed() {
+    let m = Mac::new();
+    let file = File::open(m.gives("old")).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    m.fs.tidy(ABANDONED);
+    assert_eq!(m.exchange_files(), 1);
+    m.fs.tidy(Duration::ZERO);
+    assert_eq!(m.exchange_files(), 0);
 }
 
 #[test]
