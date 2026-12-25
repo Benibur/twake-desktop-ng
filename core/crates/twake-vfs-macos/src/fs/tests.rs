@@ -743,6 +743,47 @@ fn a_decomposed_name_of_the_server_stays() {
     assert_eq!(to(&mut m, json!(d1)).name, at_twake, "put back");
 }
 
+/// macOS takes « a.txt » and « A.txt » for one name. The number one of them has here never goes to Twake (ADR 020 § 6).
+#[test]
+fn a_number_stays_on_this_mac() {
+    let (at_twake, here) = ("A.txt", "A (2).txt");
+    let mut m = Mac::new();
+    m.server(&[
+        file_doc("f2", "1-a", "d1", at_twake, "x", false),
+        file_doc("f3", "1-a", "d1", "a.TXT", "z", false),
+    ]);
+    let (d1, f2, f3) = (m.ino("d1"), m.ino("f2"), m.ino("f3"));
+    assert_eq!(m.names(json!(d1)), [here, "a (3).TXT", "a.txt"]);
+    // Names shown, then known to Twake, once the system has called an item `name`.
+    let named = |m: &mut Mac, id: u64, parent: Value, name: &str| -> [String; 2] {
+        let p = json!({"id": id, "fields": ["parent", "name"], "parent": parent, "name": name});
+        let shown = m.ok("fp.modify", p)["item"]["name"].clone();
+        let n = m.store.node_by_ino(id).unwrap().unwrap();
+        [shown.as_str().unwrap().to_owned(), n.name]
+    };
+    let call = |m: &mut Mac, parent: Value, name: &str| named(m, f2, parent, name);
+    assert_eq!(named(&mut m, f3, json!(d1), "b.txt"), ["b.txt", "b.txt"]);
+    m.sent(f3);
+    // Found on the disk by a system that lost its own list: not another file.
+    let p = json!({"parent": d1, "name": here, "path": m.gives("x")});
+    assert_eq!(m.ok("fp.create", p)["item"]["id"], f2);
+    // Saved as most applications do, a new file in the place of the old one: the system gives the name with it.
+    let p = json!({"id": f2, "fields": ["name", "content"], "parent": d1, "name": here, "path": m.gives("y")});
+    assert_eq!(m.ok("fp.modify", p)["item"]["name"], here);
+    assert_eq!(m.queue(), ["upload"], "nothing to rename");
+    // To the trash, where the server gives it a number of its own, and back.
+    call(&mut m, json!("trash"), here);
+    m.sent(f2);
+    let there = file_doc("f2", "2-b", TRASH_DIR_ID, "A.txt (123456789)", "y", true);
+    m.server(&[there]);
+    assert_eq!(call(&mut m, json!(d1), here), [here, at_twake]);
+    // « a.txt » is gone, and the user gives the name back.
+    m.server(&[file_doc("f1", "2-b", TRASH_DIR_ID, "a.txt", "one", true)]);
+    assert_eq!(call(&mut m, json!(d1), at_twake), [at_twake, at_twake]);
+    // The same name, chosen by the user this time.
+    assert_eq!(call(&mut m, json!(d1), here), [here, here]);
+}
+
 #[test]
 fn the_trash() {
     let mut m = Mac::new();

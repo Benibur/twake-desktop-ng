@@ -132,6 +132,17 @@ fn in_trash(store: &Store, n: &Node) -> Result<bool, RpcError> {
     Ok(above.iter().any(|a| a.trashed || a.id == TRASH_DIR_ID))
 }
 
+/// Name at Twake of `ino`, named `own` there so far, when the system calls it `name`. The system may only give back the one it
+/// shows (with a number, a substitute, or its own form of the accents): the server's stays (ADR 020).
+fn called<'a>(store: &Store, ino: u64, own: &'a str, name: &'a str) -> Result<&'a str, RpcError> {
+    if same_nfc(&local_name(own), name) {
+        store.replica_unnumber(ino).map_err(fault)?;
+        return Ok(own);
+    }
+    let shown = store.replica_name(ino, own).map_err(fault)?;
+    Ok(if same_nfc(&shown, name) { own } else { name })
+}
+
 /// Where a change puts an item.
 enum Target {
     Folder(Box<Node>),
@@ -404,7 +415,7 @@ impl MacFs {
                 ));
             }
             // An item the system does not know yet has this name.
-            if !trash && let Some(n) = store.lookup_child(&folder.id, name).map_err(fault)? {
+            if !trash && let Some(n) = store.replica_child(&folder.id, name).map_err(fault)? {
                 let same = match (dir, n.is_dir()) {
                     (true, true) => true, // the system merges the two folders
                     (false, false) => content.is_none_or(|c| n.md5.as_deref() == Some(&c.md5)),
@@ -520,10 +531,10 @@ impl MacFs {
                     changed = true;
                 }
                 Target::Folder(f) => {
-                    // The system may give back the name it shows (a substitute, or its own form of the accents): the
-                    // server's stays (ADR 020).
-                    let keep = !has("name") || same_nfc(&local_name(&n.name), &name);
-                    let name = if keep { &n.name } else { &name };
+                    let name = match has("name") {
+                        true => called(store, ino, &n.name, &name)?,
+                        false => &n.name,
+                    };
                     let parent = if has("parent") {
                         Some(f.id.as_str())
                     } else {
@@ -626,11 +637,10 @@ impl MacFs {
         let own = before_trash(&n.name);
         let given = store.replica_attrs(n).map_err(fault)?.trash_name;
         let shown = trash_name(&n.name, n.is_dir());
-        let same = |a: &str| same_nfc(&local_name(a), name);
-        let name = if same(own) || (given.is_none() && same(&shown)) {
+        let name = if given.is_none() && same_nfc(&local_name(&shown), name) {
             own
         } else {
-            name
+            called(store, n.ino, own, name)?
         };
         if !store.local_restore(n.ino, parent, name).map_err(fault)? {
             store.local_move(n.ino, parent, name).map_err(fault)?;

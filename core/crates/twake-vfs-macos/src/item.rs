@@ -2,9 +2,10 @@
 
 use crate::names::trash_name;
 use serde_json::{Value, json};
+use twake_core::names::local_name;
 use twake_core::replica::{Place, content_version};
 use twake_core::store::{Node, Store};
-use twake_core::{ROOT_DIR_ID, Result, SHARED_DRIVES_DIR_ID, names};
+use twake_core::{ROOT_DIR_ID, Result, SHARED_DRIVES_DIR_ID};
 use twake_service::engine::Shared;
 
 /// True for the items that belong to the structure of the account: the root, « Drives partagés » and the root of each
@@ -47,16 +48,15 @@ pub fn json(store: &Store, shared: &Shared, n: &Node, place: Place) -> Result<Va
             .node_by_id(ROOT_DIR_ID)?
             .map_or(0.0, |r| r.mtime as f64),
     };
-    let name = match place {
-        Place::Folder(_) => n.name.clone(),
-        Place::Trash => attrs
-            .trash_name
-            .unwrap_or_else(|| trash_name(&n.name, n.is_dir())),
+    let name = match (place, attrs.trash_name) {
+        (Place::Folder(_), _) => store.replica_name(n.ino, &n.name)?,
+        (Place::Trash, Some(given)) => given,
+        (Place::Trash, None) => local_name(&trash_name(&n.name, n.is_dir())).into_owned(),
     };
     let mut v = json!({
         "id": n.ino,
         "parent": match place { Place::Trash => json!("trash"), Place::Folder(p) => json!(p) },
-        "name": names::local_name(&name),
+        "name": name,
         "dir": n.is_dir(),
         "mtime": mtime,
         "exec": n.executable && !n.is_dir(),
