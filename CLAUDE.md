@@ -30,7 +30,8 @@ See `docs/journal.md` (history) and `README.md` / `CONTRIBUTING.md`.
   merges its own PR when CI is green and its domain tests pass on the server (`bin/stream merge <name>`), then tells
   Ben; **security / encryption / tokens / keys PRs wait for Ben's review**. Then `bin/stream done <name>`.
 - **Ben's decisions**: each stream has `docs/points/<name>.md` (from `docs/points/_modele.md`), indexed in
-  `docs/point-d-etape.md`. Format: bullet lists, no tables, no hard line breaks inside paragraphs/bullets.
+  `docs/point-d-etape.md`. Format, statuses and Paseo session header: Ben's skill `points` (`~/.claude/skills/points`);
+  check with `node ~/dev/agent-workflow/carnet/bin/points-check.mjs <file>` before committing.
 - **Shared resources**: heavy tests under `flock /tmp/tdesk-e2e.lock` (bin/test does it); VMs reserved with
   `bin/stream vm reserve|release <vm> <name>` (one stream at a time; never `bin/vm start`, use `resume`). The VM
   scripts refuse (exit 3) a VM held by another stream; caller = `TDESK_STREAM` or the worktree's `stream/<name>`;
