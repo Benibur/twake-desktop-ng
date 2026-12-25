@@ -8,7 +8,9 @@
 //!   enter it at the end of an engine cycle ([`Store::replica_refresh`]), when the tree is consistent again;
 //! - where the system shows an item ([`Place`]): in its folder, or in the system's trash, which shows the Twake trash;
 //! - what only this computer knows about an item (`replica_items`): Finder tags, last opening, and « erased »: removed
-//!   from the system's trash while it stays in the Twake trash (nothing is ever deleted for good, ADR 003).
+//!   from the system's trash while it stays in the Twake trash (nothing is ever deleted for good, ADR 003);
+//! - which contents are on this computer. The system keeps them, and the store only lists them, in the table of the content
+//!   cache but without a file: the application shows the same figures as on Linux and Windows.
 //!
 //! The system repeats a change until it is answered. Each one is therefore a single transaction: recorded in part, it would
 //! be lost or made twice when the service stops in the middle.
@@ -35,7 +37,7 @@ CREATE TABLE IF NOT EXISTS replica_items (
   ino       INTEGER PRIMARY KEY,
   template  TEXT UNIQUE,                    -- identifier the system used before the item had one
   last_used REAL,
-  arrived   REAL,                           -- content downloaded or saved here then
+  arrived   REAL,                           -- content downloaded or saved here then (0: when is not known); NULL: not here
   mtime     REAL,                           -- date this computer gives to the content `mtime_md5`
   mtime_md5 TEXT,
   extra     TEXT,                           -- JSON object only the system's side reads (Finder tags...)
@@ -215,6 +217,8 @@ impl Store {
                 )?;
                 withhold(tx, last)?;
                 number_twins(tx, last)?;
+                // The system reads again by itself a content it holds and that changed at Twake.
+                list_held(tx, "n.local_seq > ?1", last)?;
                 // Restored, here or elsewhere: shown again, and in the trash the next time it goes there.
                 tx.execute(
                     "UPDATE replica_items SET erased = 0, trash_name = NULL \
@@ -551,7 +555,50 @@ impl Store {
 
     /// The content of `ino` has just come on this computer.
     pub fn replica_arrived(&self, ino: u64) -> Result<()> {
-        arrived(&self.conn, ino)
+        arrived(&self.conn, ino)?;
+        list_held(&self.conn, "n.ino = ?1", ino as i64)
+    }
+
+    /// The system holds the contents of the files `inos`, and no other: it listed them at `listed` (Unix seconds). What came
+    /// since then may be missing from the list.
+    pub fn replica_downloaded(&mut self, inos: &[u64], listed: f64) -> Result<()> {
+        self.transaction(|tx| {
+            tx.execute_batch(
+                "CREATE TEMP TABLE IF NOT EXISTS replica_here (ino INTEGER PRIMARY KEY); \
+                 DELETE FROM replica_here;",
+            )?;
+            {
+                let mut st =
+                    tx.prepare_cached("INSERT OR IGNORE INTO replica_here VALUES (?1)")?;
+                for ino in inos {
+                    st.execute(params![*ino as i64])?;
+                }
+            }
+            tx.execute(
+                "INSERT INTO replica_items (ino, arrived) \
+                 SELECT ino, 0 FROM nodes WHERE kind = 'file' AND ino IN (SELECT ino FROM replica_here) \
+                 ON CONFLICT (ino) DO UPDATE SET arrived = 0 WHERE arrived IS NULL",
+                [],
+            )?;
+            tx.execute(
+                "UPDATE replica_items SET arrived = NULL \
+                 WHERE arrived <= ?1 AND ino NOT IN (SELECT ino FROM replica_here)",
+                params![listed],
+            )?;
+            unlist_freed(tx)?;
+            list_held(tx, "n.ino > ?1", 0)
+        })
+    }
+
+    /// The system no longer holds, or is about to free, the contents of the files `inos`.
+    pub fn replica_freed(&mut self, inos: &[u64]) -> Result<()> {
+        self.transaction(|tx| {
+            for ino in inos {
+                tx.prepare_cached("UPDATE replica_items SET arrived = NULL WHERE ino = ?1")?
+                    .execute(params![*ino as i64])?;
+            }
+            unlist_freed(tx)
+        })
     }
 
     /// Last time the content of `ino` was of use here (0: not known). The system only tells what the user opens: a file
@@ -615,6 +662,33 @@ fn arrived(conn: &rusqlite::Connection, ino: u64) -> Result<()> {
         "INSERT INTO replica_items (ino, arrived) VALUES (?1, ?2) \
          ON CONFLICT (ino) DO UPDATE SET arrived = excluded.arrived",
         params![ino as i64, now_f()],
+    )?;
+    Ok(())
+}
+
+/// Enters in the content cache the contents the system holds, among the rows `n` of `nodes` that meet `cond` (on `?1`). No
+/// path: the files are the system's. One the service downloaded for itself keeps its own as long as it is the same content.
+fn list_held(conn: &rusqlite::Connection, cond: &str, arg: i64) -> Result<()> {
+    conn.prepare_cached(&format!(
+        "INSERT INTO cache (id, rev, md5, size, path, last_access) \
+         SELECT n.id, n.rev, n.md5, n.size, '', CAST(max(coalesce(i.last_used, 0), i.arrived) AS INTEGER) \
+         FROM nodes n JOIN replica_items i ON i.ino = n.ino \
+         WHERE {cond} AND i.arrived IS NOT NULL AND n.md5 IS NOT NULL \
+           AND n.id NOT LIKE '{TMP_ID_PREFIX}%' \
+         ON CONFLICT (id) DO UPDATE SET rev = excluded.rev, size = excluded.size, \
+           path = CASE WHEN md5 = excluded.md5 THEN path ELSE '' END, md5 = excluded.md5, \
+           last_access = excluded.last_access"
+    ))?
+    .execute(params![arg])?;
+    Ok(())
+}
+
+/// The reverse of [`list_held`], for all of them.
+fn unlist_freed(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "DELETE FROM cache WHERE path = '' AND id NOT IN (SELECT n.id FROM nodes n \
+           JOIN replica_items i ON i.ino = n.ino WHERE i.arrived IS NOT NULL)",
+        [],
     )?;
     Ok(())
 }
@@ -1325,6 +1399,29 @@ mod tests {
             (b.mtime, b.last_used, b.extra),
             (None, a.last_used, a.extra)
         );
+    }
+
+    /// The service sometimes downloads a content for itself, that the system holds too.
+    #[test]
+    fn a_file_of_the_cache_goes_with_its_content() {
+        let mut s = store();
+        let n = s.node_by_id("f1").unwrap().unwrap();
+        s.cache_put(&crate::store::CacheEntry {
+            id: n.id,
+            rev: n.rev,
+            md5: n.md5.unwrap(),
+            size: n.size,
+            path: "/cache/f1".into(),
+        })
+        .unwrap();
+        s.replica_arrived(n.ino).unwrap();
+        let path = |s: &Store| s.cache_get("f1").unwrap().unwrap().path;
+        assert_eq!(path(&s), "/cache/f1");
+        apply(
+            &mut s,
+            &[file_md5("f1", "2-b", "d1", "a.txt", "6-a", "other")],
+        );
+        assert_eq!(path(&s), "");
     }
 
     #[test]

@@ -2,14 +2,16 @@
 
 use super::*;
 use std::collections::HashMap;
-use std::io::Read;
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::UnixStream;
 use twake_core::api::{Client, Credentials};
 use twake_core::cache::ContentCache;
 use twake_core::model::ChangesPage;
 use twake_core::replica::content_version;
 use twake_core::store::Share;
 use twake_core::{PERSONAL_FEED, SHARED_DRIVES_DIR_ID, drive_feed};
+use twake_service::rpc;
 
 struct Mac {
     dir: PathBuf,
@@ -17,6 +19,9 @@ struct Mac {
     shared: Arc<Shared>,
     fs: Arc<MacFs>,
 }
+
+/// [`rpc::serve`] changes the umask of the whole process for a moment: a folder another test makes then cannot be used.
+static UMASK: Mutex<()> = Mutex::new(());
 
 impl Drop for Mac {
     fn drop(&mut self) {
@@ -44,6 +49,7 @@ impl Mac {
 
     fn with(client: Option<Arc<Client>>) -> Self {
         static N: AtomicU64 = AtomicU64::new(0);
+        let _alone = UMASK.lock();
         let dir = std::env::temp_dir().join(format!(
             "twake-mac-test-{}-{}",
             std::process::id(),
@@ -131,6 +137,18 @@ impl Mac {
             .join(format!("in-{}", self.fs.serial()));
         std::fs::write(&p, text).unwrap();
         p.to_string_lossy().into_owned()
+    }
+
+    /// A call of the application, through the socket.
+    fn api(&self, method: &str, p: Value) -> Value {
+        let socket = self.dir.join("s");
+        if !socket.exists() {
+            let _alone = UMASK.lock();
+            rpc::serve(&socket, self.shared.clone()).unwrap();
+        }
+        let answer = rpc::call(&socket, method, p, false).unwrap();
+        assert!(answer["error"].is_null(), "{method}: {answer}");
+        answer["result"].clone()
     }
 
     fn ino(&self, id: &str) -> u64 {
@@ -1088,6 +1106,7 @@ fn a_content_that_has_just_come_is_not_the_first_freed() {
     // Read by a program: the system does not say that the file was opened.
     let to = m.ok("fp.fetch", json!({"id": f2}))["path"].clone();
     std::fs::remove_file(to.as_str().unwrap()).unwrap();
+    assert_eq!(m.store.cache_usage().unwrap(), (0, 1), "listed at once");
     let limits = json!({"cache_limit_bytes": 2, "min_free_bytes": 0});
     Settings::update(&m.store, &limits).unwrap();
     let p = json!({"items": [f2, f1]});
@@ -1109,18 +1128,14 @@ fn a_content_without_the_server() {
     assert_eq!(m.code("fp.fetch", json!({"id": d1})), code::NO_SUCH_ITEM);
 }
 
-/// A Twake server that sends a content without ever finishing.
-fn endless() -> Arc<Client> {
+/// A Twake server that answers one request.
+fn twake(answer: impl FnOnce(TcpStream) + Send + 'static) -> Arc<Client> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let instance = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         let (mut s, _) = listener.accept().unwrap();
         let _ = s.read(&mut [0; 4096]);
-        let mut sent = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\n\r\n");
-        while sent.is_ok() {
-            sent = s.write_all(&[b'x'; 1000]);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        answer(s);
     });
     let access_token = "t".into();
     let c = Credentials {
@@ -1132,12 +1147,43 @@ fn endless() -> Arc<Client> {
 
 #[test]
 fn a_download_given_up() {
-    let mut m = Mac::with(Some(endless()));
+    let endless = twake(|mut s| {
+        let mut sent = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\n\r\n");
+        while sent.is_ok() {
+            sent = s.write_all(&[b'x'; 1000]);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let mut m = Mac::with(Some(endless));
     let p = json!({"id": m.ino("f1")});
     let done =
         m.fs.call(&mut m.store, &m.shared, "fp.fetch", &p, &mut |_| false);
     assert_eq!(done.unwrap_err().code, code::CANCELLED);
     assert_eq!(m.exchange_files(), 0);
+}
+
+/// « Garder la mienne » once the conflict copy was sent: the service needs its content, and the system has the only one.
+#[test]
+fn a_conflict_settled_leaves_nothing_in_the_content_cache() {
+    fn files(dir: &Path) -> usize {
+        let all = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path());
+        all.map(|f| if f.is_dir() { files(&f) } else { 1 }).sum()
+    }
+    let mut m = Mac::with(Some(twake(|mut s| {
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nmine";
+        s.write_all(answer).unwrap();
+    })));
+    let copy = "a (conflit).txt";
+    m.server(&[file_doc("f2", "1-a", "d1", copy, "mine", false)]);
+    let (f1, f2) = (m.ino("f1"), m.ino("f2"));
+    m.ok("fp.evictable", json!({"items": [f1, f2]}));
+    let id = m
+        .store
+        .add_conflict("both_modified", f1, f2, "a.txt", copy)
+        .unwrap();
+    m.api("conflicts.resolve", json!({"id": id, "choice": "mine"}));
+    assert_eq!(files(&m.dir.join("cache")), 0);
+    assert_eq!(m.fetched(f1), "mine");
 }
 
 #[test]
@@ -1177,4 +1223,200 @@ fn watchers_hear_about_changes() {
     assert_eq!(second["anchor"], third["anchor"]);
     assert_ne!(second["limits"], third["limits"]);
     t.join().unwrap();
+}
+
+/// macOS chooses where the folder is, and the user allows it in the Settings: only the supervisor knows.
+#[test]
+fn tells_the_application_where_the_folder_is() {
+    let mut m = Mac::new();
+    m.server(&[
+        file_doc("f2", "1-a", "d1", "A.txt", "two", false),
+        dir_doc("d2", "1-d", "d1", "a:b", false),
+        file_doc("f3", "1-a", "d2", "c.txt", "three", false),
+    ]);
+    assert_eq!(m.api("status", json!({}))["folder"], Value::Null);
+    let place = |m: &Mac, id: &str| m.api("item.info", json!({"id": id}))["local_path"].clone();
+    assert_eq!(place(&m, "f1"), Value::Null);
+
+    // The application follows the state of the service: it hears about the folder too.
+    let mut events = UnixStream::connect(m.dir.join("s")).unwrap();
+    events
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    writeln!(events, r#"{{"id": 1, "method": "subscribe"}}"#).unwrap();
+    let mut events = BufReader::new(events).lines();
+    let mut told = |enabled: bool| loop {
+        let v: Value = serde_json::from_str(&events.next().unwrap().unwrap()).unwrap();
+        if v["params"]["status"]["folder"]["enabled"] == enabled {
+            return v["params"]["status"]["folder"].clone();
+        }
+    };
+
+    let root = "/Users/u/Library/CloudStorage/TwakeDrive-Pro";
+    let folder = json!({"path": root, "enabled": false, "error": null});
+    m.ok("fp.folder", folder.clone());
+    assert_eq!(told(false), folder);
+    assert_eq!(place(&m, "f1"), Value::Null, "nothing to open there yet");
+    let folder = json!({"path": root, "enabled": true, "error": null});
+    m.ok("fp.folder", folder.clone());
+    assert_eq!(told(true), folder);
+    let status = m.api("status", json!({}));
+    assert_eq!(
+        (&status["folder"], &status["pid"]),
+        (&folder, &json!(std::process::id()))
+    );
+
+    // Under the names of the Finder, both ways.
+    for (id, path) in [
+        ("f1", "Docs/a.txt"),
+        ("f2", "Docs/A (2).txt"),
+        ("f3", "Docs/a:b/c.txt"),
+    ] {
+        let local = format!("{root}/{path}");
+        let shown = m.names(json!(m.ino(if id == "f3" { "d2" } else { "d1" })));
+        assert!(
+            shown.contains(&path.rsplit('/').next().unwrap().to_owned()),
+            "{shown:?}"
+        );
+        assert_eq!(place(&m, id), json!(local));
+        assert_eq!(m.api("item.info", json!({"local_path": local}))["id"], id);
+    }
+    let found = m.api("search.names", json!({"q": "A.txt"}))["items"].clone();
+    let paths: Vec<_> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["local_path"])
+        .collect();
+    assert!(
+        paths.contains(&&json!(format!("{root}/Docs/A (2).txt"))),
+        "{paths:?}"
+    );
+}
+
+/// macOS keeps the contents. The application shows which ones are there all the same.
+#[test]
+fn tells_the_application_what_is_on_this_mac() {
+    let mut m = Mac::new();
+    m.server(&[file_doc("f2", "1-a", "d1", "b.txt", "two", false)]);
+    let (d1, f1, f2) = (m.ino("d1"), m.ino("f1"), m.ino("f2"));
+    let here = |m: &Mac| -> Vec<String> {
+        let list = m.api("tree.list", json!({"path": "/Docs", "files": true}));
+        let list = list.as_array().unwrap().iter();
+        list.filter(|i| i["offline_state"] == "up_to_date")
+            .map(|i| i["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(here(&m), none);
+    m.ok("fp.evictable", json!({"items": [d1, f1, 999]}));
+    assert_eq!(here(&m), ["a.txt"]);
+    assert_eq!(m.store.cache_usage().unwrap(), (3, 1));
+    let state = |m: &Mac, id: &str| m.api("item.info", json!({"id": id}))["state"].clone();
+    assert_eq!(
+        (state(&m, "f1"), state(&m, "f2")),
+        (json!("cached"), json!("online"))
+    );
+    let list = m.api("cache.list", json!({}));
+    assert_eq!(
+        (&list[0]["path"], &list[1]),
+        (&json!("/Docs/a.txt"), &Value::Null)
+    );
+
+    // Changed at Twake: the system reads it again by itself.
+    m.server(&[file_doc("f1", "2-b", "d1", "a.txt", "one more", false)]);
+    assert_eq!(here(&m), ["a.txt"]);
+    assert_eq!(m.store.cache_usage().unwrap(), (8, 1));
+    // Changed here, then sent.
+    let p = json!({"id": f2, "fields": ["content"], "path": m.gives("deux")});
+    m.ok("fp.modify", p);
+    assert_eq!(here(&m), ["a.txt", "b.txt"]);
+    m.sent(f2);
+    let sent = file_doc("f2", "2-b", "d1", "b.txt", "deux", false);
+    m.store.adopt_remote(f2, &doc(&sent)).unwrap();
+    m.server(&[sent]);
+    assert_eq!(here(&m), ["a.txt", "b.txt"]);
+    // The system has just listed its files, without the one that was arriving meanwhile.
+    m.ok("fp.evictable", json!({"items": [f1]}));
+    assert_eq!(here(&m), ["a.txt", "b.txt"]);
+    // Freed by the system, on its own.
+    m.store.replica_downloaded(&[f1], now_s() + 1.0).unwrap();
+    assert_eq!(here(&m), ["a.txt"]);
+    m.server(&[file_doc("f2", "3-c", "d1", "b.txt", "trois", false)]);
+    assert_eq!(
+        here(&m),
+        ["a.txt"],
+        "another version does not bring it back"
+    );
+}
+
+/// « Toujours disponible hors ligne » on a folder: macOS applies it to what the folder holds, now or later.
+#[test]
+fn kept_offline_with_its_folder() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    m.api("pin", json!({"path": "/Docs"}));
+    let pinned =
+        |m: &mut Mac, id: u64| m.ok("fp.item", json!({"id": id}))["item"]["pinned"].clone();
+    assert_eq!(pinned(&mut m, d1), true);
+    assert_eq!(
+        pinned(&mut m, f1),
+        false,
+        "comes with the folder: only the folder changes when it ends"
+    );
+    let docs = |m: &Mac| m.api("tree.list", json!({"path": "/"}))[0].clone();
+    assert_eq!(docs(&m)["offline_state"], "downloading");
+    m.ok("fp.evictable", json!({"items": [d1, f1]}));
+    assert_eq!(docs(&m)["offline_state"], "up_to_date");
+}
+
+/// « Libérer de l'espace » in the application: macOS does it.
+#[test]
+fn frees_what_the_application_asks() {
+    let mut m = Mac::new();
+    m.server(&[file_doc("f2", "1-a", "d1", "b.txt", "two", false)]);
+    let (f1, f2) = (m.ino("f1"), m.ino("f2"));
+    let items = json!({"items": [f1, f2]});
+    let evict = |m: &mut Mac| m.ok("fp.evictable", items.clone())["evict"].clone();
+    assert_eq!(evict(&mut m), json!([]));
+    let limits = |m: &Mac| m.fs.news.lock().unwrap().limits;
+    let before = limits(&m);
+    // The limits are for the supervisor to apply, not for a cache that is not there.
+    m.api(
+        "settings.set",
+        json!({"cache_limit_bytes": 0, "min_free_bytes": 0}),
+    );
+    assert_eq!(m.store.cache_usage().unwrap().1, 2);
+    m.api("settings.set", json!({"cache_limit_bytes": 5000}));
+
+    let done = m.api("cache.evict", json!({"path": "/Docs/a.txt"}));
+    assert_eq!(done, json!({"evicted_files": 1, "evicted_bytes": 3}));
+    assert_ne!(
+        limits(&m),
+        before,
+        "the supervisor asks again when it changes"
+    );
+    assert_eq!(evict(&mut m), json!([f1]));
+    assert_eq!(m.store.cache_usage().unwrap().1, 1);
+    assert_eq!(
+        evict(&mut m),
+        json!([]),
+        "asked once: macOS may refuse, for an open file"
+    );
+    assert_eq!(m.store.cache_usage().unwrap().1, 2);
+    // Everything, but what is kept offline, and what Twake does not have yet.
+    m.api("pin", json!({"path": "/Docs/a.txt"}));
+    let p = json!({"parent": 1, "name": "n.txt", "path": m.gives("n")});
+    let new = m.ok("fp.create", p)["item"]["id"].clone();
+    m.api("cache.evict", json!({"all": true}));
+    let all = m.ok("fp.evictable", json!({"items": [f1, f2, new]}));
+    assert_eq!(all["evict"], json!([f2]));
+    assert_eq!(m.store.cache_usage().unwrap(), (3, 1), "f1");
+    m.api("unpin", json!({"path": "/Docs/a.txt"}));
+    let p = json!({"id": f1, "fields": ["content"], "parent": m.ino("d1"), "name": "a.txt", "path": m.gives("changed"),
+        "base": m.ok("fp.item", json!({"id": f1}))["item"]["content"]});
+    m.ok("fp.modify", p);
+    m.api("cache.evict", json!({"all": true}));
+    let all = m.ok("fp.evictable", json!({"items": [f1]}));
+    assert_eq!(all["evict"], json!([]), "not sent yet");
 }

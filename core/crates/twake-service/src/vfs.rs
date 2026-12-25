@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
 use twake_core::Error;
+use twake_core::names::local_name;
 use twake_core::store::{Node, Store};
 
 /// The virtual file system that shows the tree to the operating system.
@@ -23,6 +24,20 @@ pub trait Vfs: Send + Sync {
     /// nothing in the content cache, downloads nothing ahead and evicts nothing.
     fn keeps_contents(&self) -> bool {
         false
+    }
+
+    /// The user asks to free the contents of the items `ids`, of which the content cache has no file: they are the
+    /// system's ([`Vfs::keeps_contents`]).
+    fn free(&self, _ids: &[String]) {}
+
+    /// Name of `n` in its folder, as the system shows it.
+    fn shown_name(&self, _store: &Store, n: &Node) -> Result<String, Error> {
+        Ok(local_name(&n.name).into_owned())
+    }
+
+    /// Item the system shows under `name` in the folder `dir`.
+    fn shown_child(&self, store: &Store, dir: &Node, name: &str) -> Result<Option<Node>, Error> {
+        store.lookup_child(&dir.id, name)
     }
 
     /// A method of the local API that belongs to this file system. `event` sends a notification to the caller before
@@ -59,7 +74,7 @@ pub fn item_state(store: &Store, shared: &Shared, node: &Node) -> Result<&'stati
     let present = node.size == 0
         || store
             .cache_valid_for(node)?
-            .is_some_and(|e| Path::new(&e.path).exists());
+            .is_some_and(|e| shared.vfs.keeps_contents() || Path::new(&e.path).exists());
     Ok(match (present, pinned) {
         (true, true) => "pinned",
         (true, false) => "cached",

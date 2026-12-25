@@ -26,7 +26,8 @@ pub fn open(store: &Store, n: &Node) -> Result<bool> {
 /// - `content`: version of the content; `meta`: version of everything else;
 /// - `uploaded`: false while the server does not have this content (the system must keep it); `uploading`: being sent;
 /// - `read_only`: this account cannot change the item, nor put anything in it for a folder;
-/// - `fixed` (see [`fixed`]), `pinned` (« Toujours disponible hors ligne »);
+/// - `fixed` (see [`fixed`]), `pinned` (« Toujours disponible hors ligne », asked for this very item: the system applies it
+///   to what a folder holds);
 /// - `used`, `extra`: what this computer alone knows, given back as it came;
 /// - `state`: `conflict`, `pending` or null, for the badges.
 pub fn json(store: &Store, shared: &Shared, n: &Node, place: Place) -> Result<Value> {
@@ -63,7 +64,7 @@ pub fn json(store: &Store, shared: &Shared, n: &Node, place: Place) -> Result<Va
         "uploaded": !local,
         "read_only": !open(store, n)?,
         "fixed": fixed(n),
-        "pinned": store.is_pinned(n)?,
+        "pinned": n.pinned,
         "used": attrs.last_used,
         "extra": attrs.extra.as_deref().and_then(|e| serde_json::from_str::<Value>(e).ok()),
         "state": state,

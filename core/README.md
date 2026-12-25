@@ -416,7 +416,12 @@ drive ne comptent pas pour le reste) ; avant, c'était `error` / `error_kind: dr
 | `cache.keep_fresh` | `{id \| path \| local_path, duration_s?: 7 jours (≤ 90 j, 0 = retirer)}` | `{id, until}` : document modifié récemment dans l'éditeur ; ses nouvelles versions (sauvegardes du Document Server) sont téléchargées dans le cache aussitôt, et son contenu n'est pas évincé, jusqu'à `until`. `cache.evict` retire la marque |
 | `item.info` (Windows) | `{path \| local_path \| id}` | `twake-vfs` : mêmes champs que `twake-sync` (depuis le 2026-12-15, nuit), `available` = fichier fantôme hydraté ou fichier local ; `local_path` est résolu par l'identité du fichier fantôme. `edit.begin`, `edit.end`, `cache.keep_fresh` : mêmes contrats (verrou levé à la fermeture de la connexion au tube ; « garder à jour » = hydratation aussitôt de la nouvelle version) |
 
-**macOS (`twake-vfs-macos serve`, ADR 035)** : même contrat sur un socket Unix du dossier du groupe d'applications, avec en plus les méthodes `fp.*` de l'extension File Provider et du superviseur, décrites en tête de `crates/twake-vfs-macos/src/fs.rs`. macOS garde les contenus : `cache.*` n'y a rien à faire.
+**macOS (`twake-vfs-macos serve`, ADR 035)** : même contrat sur un socket Unix du dossier du groupe d'applications, avec en plus les méthodes `fp.*` de l'extension File Provider et du superviseur, décrites en tête de `crates/twake-vfs-macos/src/fs.rs`. Différences :
+- `status` donne en plus `pid` et `folder` : `{path, enabled, error}`, ce que le superviseur sait du dossier Twake Drive (`null` tant qu'il ne l'a pas dit). C'est macOS qui choisit `path`, et l'utilisateur qui autorise le dossier dans les Réglages (`enabled`). Un changement déclenche un événement `status`.
+- `local_path` suit les noms du Finder, numéros compris, et vaut `null` tant que le dossier n'est pas autorisé.
+- macOS garde les contenus. `cache.list`, `cache_bytes`, `tree.list` et `item.info` les comptent quand même : le service note ce qu'il donne à macOS, et le superviseur lui en apporte la liste complète toutes les dix minutes.
+- `cache.evict` répond avec ce qui sera libéré, puis le superviseur demande à macOS de le faire ; un fichier ouvert reste. `settings.set` répond donc toujours `evicted_files: 0`.
+- `pin` ne marque que l'élément lui-même : macOS l'applique à ce que le dossier contient.
 
 **Windows (`twake-vfs run`, ADR 024)** : même contrat sur un **tube nommé** réservé à l'utilisateur (SID et SYSTEM ;
 clients distants refusés), `\\.\pipe\twake-desktop-ng.<SID>.<pid>` créé avec `FILE_FLAG_FIRST_PIPE_INSTANCE`, nom

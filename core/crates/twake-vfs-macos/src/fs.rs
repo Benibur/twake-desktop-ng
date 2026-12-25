@@ -10,8 +10,12 @@
 //! | `fp.create` | `template`, `parent`, `name`, `dir`, `path`, `link`, attributes | `item`, or null (no content, nothing to match); `fetch` |
 //! | `fp.modify` | `id`, `fields`, `parent`, `name`, `path`, `base`, attributes | `item` as it is now; `fetch` |
 //! | `fp.delete` | `id`, `recursive` | |
-//! | `fp.evictable` | `items`: numbers of the downloaded ones | `evict`: those to free, least recently opened first |
+//! | `fp.evictable` | `items`: numbers of all the downloaded ones | `evict`: those to free, least recently opened first |
 //! | `fp.watch` | | events `{anchor, limits, online}` until the caller leaves; other `limits`: ask `fp.evictable` again |
+//! | `fp.folder` | `path`, `enabled` (the user allows it), `error` | |
+//!
+//! The supervisor alone sees the folder: the application learns from the service where it is (`folder` of `status`) and what
+//! it holds (`fp.evictable` lists it, for `cache.list` and the like).
 //!
 //! Attributes: `mtime`, `used` (last opening), `exec`, `extra` (JSON object; only the keys given change, null removes one).
 //!
@@ -28,6 +32,7 @@ use crate::item::{self, fixed};
 use crate::names::{before_trash, ignored, trash_name};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -69,6 +74,8 @@ const TRASH_HOLD_S: f64 = 1.5;
 const DOWNLOAD_ATTEMPTS: u32 = 3;
 /// An exchange file this old belongs to nobody any more: the process that was to take it is gone.
 const ABANDONED: Duration = Duration::from_secs(3600);
+/// Time the supervisor may take to list the downloaded files: one that came meanwhile may be missing from its list.
+const LISTING_S: f64 = 60.0;
 
 type Answer = Result<Value, RpcError>;
 type Event<'a> = &'a mut dyn FnMut(Value) -> bool;
@@ -77,14 +84,20 @@ type Event<'a> = &'a mut dyn FnMut(Value) -> bool;
 #[derive(Clone, PartialEq)]
 struct News {
     anchor: String,
-    limits: [u64; 3],
+    /// The Preferences, then the number of times the user asked to free something.
+    limits: [u64; 4],
 }
 
 impl News {
-    fn new(anchor: Anchor, s: &Settings) -> Self {
+    fn new(anchor: Anchor, s: &Settings, asked: u64) -> Self {
         Self {
             anchor: anchor.to_string(),
-            limits: [s.cache_limit_bytes, s.min_free_bytes, s.evict_after_days],
+            limits: [
+                s.cache_limit_bytes,
+                s.min_free_bytes,
+                s.evict_after_days,
+                asked,
+            ],
         }
     }
 }
@@ -98,6 +111,10 @@ pub struct MacFs {
     /// `news` changed.
     changed: Condvar,
     next: AtomicU64,
+    /// Items (server ids) the user asked to free, until the supervisor takes them.
+    to_free: Mutex<HashSet<String>>,
+    /// What the supervisor says of the folder; null as long as it said nothing.
+    folder: Mutex<Value>,
 }
 
 fn no_such(what: impl std::fmt::Display) -> RpcError {
@@ -204,7 +221,7 @@ impl MacFs {
     pub fn new(mut store: Store, pending: PathBuf, exchange: PathBuf) -> Result<Self, Error> {
         std::fs::create_dir_all(&exchange)?;
         store.replica_init()?;
-        let news = News::new(store.replica_anchor()?, &Settings::load(&store)?);
+        let news = News::new(store.replica_anchor()?, &Settings::load(&store)?, 0);
         let fs = Self {
             exchange: std::fs::canonicalize(exchange)?,
             pending,
@@ -212,6 +229,8 @@ impl MacFs {
             news: Mutex::new(news),
             changed: Condvar::new(),
             next: AtomicU64::new(1),
+            to_free: Mutex::default(),
+            folder: Mutex::default(),
         };
         fs.tidy(ABANDONED);
         Ok(fs)
@@ -825,14 +844,21 @@ impl MacFs {
         }
     }
 
-    /// Which of the downloaded `items` to free, to respect the Preferences: as the content cache does on Linux.
-    fn evictable(&self, store: &Store, p: &Value) -> Answer {
+    /// Which of the downloaded `items` to free: those the user asked for, then what it takes to respect the Preferences, as
+    /// the content cache does on Linux.
+    fn evictable(&self, store: &mut Store, p: &Value) -> Answer {
         let s = Settings::load(store).map_err(fault)?;
         let now = now_s();
+        let items = p["items"].as_array().into_iter().flatten().map(ino_of);
+        let items = items.collect::<Result<Vec<u64>, _>>()?;
+        store
+            .replica_downloaded(&items, now - LISTING_S)
+            .map_err(fault)?;
+        let asked = std::mem::take(&mut *self.to_free.lock().unwrap());
+        let mut evict = Vec::new();
         let mut total: u64 = 0;
         let mut can: Vec<(f64, u64, u64)> = Vec::new();
-        for i in p["items"].as_array().into_iter().flatten() {
-            let ino = ino_of(i)?;
+        for ino in items {
             let Some(n) = store.node_by_ino(ino).map_err(fault)? else {
                 continue;
             };
@@ -843,9 +869,14 @@ impl MacFs {
             if store.is_pinned(&n).map_err(fault)? {
                 continue;
             }
+            let only_copy = n.is_tmp() || n.local_content;
+            if !only_copy && asked.contains(&n.id) {
+                evict.push(ino);
+                continue;
+            }
             total += n.size;
-            if n.is_tmp() || n.local_content {
-                continue; // the only copy
+            if only_copy {
+                continue;
             }
             let used = store.replica_last_use(ino).map_err(fault)?;
             can.push((used, ino, n.size));
@@ -853,7 +884,6 @@ impl MacFs {
         can.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut free = free_bytes(&self.pending).unwrap_or(u64::MAX);
         let old = now - s.evict_after_days as f64 * 86400.0;
-        let mut evict = Vec::new();
         for (used, ino, size) in can {
             let stale = s.evict_after_days > 0 && used < old;
             if !(stale || total > s.cache_limit_bytes || free < s.min_free_bytes) {
@@ -863,7 +893,25 @@ impl MacFs {
             free = free.saturating_add(size);
             evict.push(ino);
         }
+        if !evict.is_empty() {
+            // The next list has those the system refuses to free (open files).
+            store.replica_freed(&evict).map_err(fault)?;
+        }
         Ok(json!({"evict": evict}))
+    }
+
+    /// What the supervisor knows of the folder: macOS chooses its path, and the user allows it in the Settings.
+    fn set_folder(&self, shared: &Shared, p: &Value) -> Answer {
+        let enabled = p["enabled"] == true;
+        let folder = json!({"path": p["path"], "enabled": enabled, "error": p["error"]});
+        let path = p["path"].as_str().filter(|_| enabled).map(PathBuf::from);
+        *shared.mountpoint.lock().unwrap() = path;
+        let mut known = self.folder.lock().unwrap();
+        if *known != folder {
+            tracing::info!(%folder, "folder");
+            *known = folder;
+        }
+        Ok(json!({}))
     }
 
     /// Tells the caller what the system should look at, until it leaves.
@@ -922,10 +970,11 @@ impl Vfs for MacFs {
         let mut store = self.store.lock().unwrap();
         let now = store
             .replica_refresh()
-            .and_then(|anchor| Ok(News::new(anchor, &Settings::load(&store)?)));
+            .and_then(|anchor| Ok((anchor, Settings::load(&store)?)));
         match now {
-            Ok(now) => {
+            Ok((anchor, settings)) => {
                 let mut news = self.news.lock().unwrap();
+                let now = News::new(anchor, &settings, news.limits[3]);
                 if *news != now {
                     *news = now;
                     self.changed.notify_all();
@@ -937,8 +986,30 @@ impl Vfs for MacFs {
         self.tidy(ABANDONED);
     }
 
+    fn figures(&self) -> Map<String, Value> {
+        let mut figures = Map::new();
+        // The application restarts the service by stopping it: the supervisor starts it again.
+        figures.insert("pid".into(), json!(std::process::id()));
+        figures.insert("folder".into(), self.folder.lock().unwrap().clone());
+        figures
+    }
+
     fn keeps_contents(&self) -> bool {
         true
+    }
+
+    fn free(&self, ids: &[String]) {
+        self.to_free.lock().unwrap().extend(ids.iter().cloned());
+        self.news.lock().unwrap().limits[3] += 1;
+        self.changed.notify_all();
+    }
+
+    fn shown_name(&self, store: &Store, n: &Node) -> Result<String, Error> {
+        store.replica_name(n.ino, &n.name)
+    }
+
+    fn shown_child(&self, store: &Store, dir: &Node, name: &str) -> Result<Option<Node>, Error> {
+        store.replica_child(&dir.id, name)
     }
 
     fn call(
@@ -1016,6 +1087,7 @@ impl MacFs {
             "fp.delete" => self.delete(store, shared, p),
             "fp.evictable" => self.evictable(store, p),
             "fp.watch" => self.watch(shared, event),
+            "fp.folder" => self.set_folder(shared, p),
             _ => Err(err(-32601, format!("method not found: {method}"))),
         }
     }
