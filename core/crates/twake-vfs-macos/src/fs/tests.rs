@@ -151,6 +151,21 @@ impl Mac {
         answer["result"].clone()
     }
 
+    /// The state of the service, each time the application is told about it.
+    fn states(&self) -> impl Iterator<Item = Value> + use<> {
+        self.api("status", json!({})); // the socket is there
+        let mut events = UnixStream::connect(self.dir.join("s")).unwrap();
+        events
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        writeln!(events, r#"{{"id": 1, "method": "subscribe"}}"#).unwrap();
+        BufReader::new(events)
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap())
+            .map(|v| v["params"]["status"].clone())
+            .filter(|s| !s.is_null())
+    }
+
     fn ino(&self, id: &str) -> u64 {
         self.store.node_by_id(id).unwrap().unwrap().ino
     }
@@ -1283,17 +1298,10 @@ fn tells_the_application_where_the_folder_is() {
     assert_eq!(place(&m, "f1"), Value::Null);
 
     // The application follows the state of the service: it hears about the folder too.
-    let mut events = UnixStream::connect(m.dir.join("s")).unwrap();
-    events
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    writeln!(events, r#"{{"id": 1, "method": "subscribe"}}"#).unwrap();
-    let mut events = BufReader::new(events).lines();
-    let mut told = |enabled: bool| loop {
-        let v: Value = serde_json::from_str(&events.next().unwrap().unwrap()).unwrap();
-        if v["params"]["status"]["folder"]["enabled"] == enabled {
-            return v["params"]["status"]["folder"].clone();
-        }
+    let mut states = m.states();
+    let mut told = |enabled: bool| {
+        let mut folders = states.by_ref().map(|s| s["folder"].clone());
+        folders.find(|f| f["enabled"] == enabled).unwrap()
     };
 
     let root = "/Users/u/Library/CloudStorage/TwakeDrive-Pro";
@@ -1392,6 +1400,30 @@ fn tells_the_application_what_is_on_this_mac() {
         ["a.txt"],
         "another version does not bring it back"
     );
+}
+
+/// macOS downloads and frees by itself, nothing happens in the engine: the application is told what it takes on the disk.
+#[test]
+fn tells_the_application_the_space_used() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let mut states = m.states();
+    let mut told = |figures: [u64; 5]| {
+        let names = [
+            "cache_bytes",
+            "cache_files",
+            "pinned_bytes",
+            "pinned_files",
+            "pinned_roots",
+        ];
+        let mut states = states.by_ref().map(|s| names.map(|n| s[n].as_u64()));
+        states.find(|s| *s == figures.map(Some)).unwrap()
+    };
+    told([0, 0, 0, 0, 0]);
+    m.ok("fp.evictable", json!({"items": [d1, f1]}));
+    told([3, 1, 0, 0, 0]);
+    m.api("pin", json!({"path": "/Docs"}));
+    told([3, 1, 3, 1, 1]);
 }
 
 /// « Toujours disponible hors ligne » on a folder: macOS applies it to what the folder holds, now or later.

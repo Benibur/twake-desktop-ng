@@ -446,7 +446,9 @@ deux lectures. Types d'entrées : `offline_read`, `offline`, `online`, `conflict
 `pin`, `unpin`, `pause`, `resume`, `pinned_downloaded` ; depuis l'intégration du lot 6 : `uploaded` (`size`, `new`),
 `created` (dossier), `renamed`, `trashed` (modification locale arrivée sur le serveur), `downloaded` (nouvelle version
 d'un fichier épinglé, donc modifié sur le serveur), `evicted` (`files`, `bytes`), `resync`. Un changement de `transfer`
-ou d'`error_kind` déclenche aussi un événement `status`. Depuis le 2026-12-15 : `renamed` et `moved` portent `from`
+ou d'`error_kind` déclenche aussi un événement `status`, de même (service Linux et macOS) qu'un changement de l'espace
+occupé : `cache_bytes` et `cache_files` (tout ce qui est gardé ici, épinglé compris), `pinned_bytes`, `pinned_files`,
+`pinned_roots`. Depuis le 2026-12-15 : `renamed` et `moved` portent `from`
 (ancien chemin), `moved` aussi `from_drive`, `to_drive`, `same_id` (déplacement entre drives), `downloaded` porte `by` ;
 nouveaux types `name_warning` (`name`, `reasons` : `windows`, `case`, `clashes_with`), `recovered`, `upload_lost`,
 `share_removed` (`name`, `kind`, `recovered`), `prefetch_suspended` / `prefetch_resumed`, `conflict` avec

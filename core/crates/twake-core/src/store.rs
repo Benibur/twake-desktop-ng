@@ -1248,6 +1248,13 @@ impl Store {
         Ok(())
     }
 
+    /// Another number each time another connection has changed the database.
+    pub fn version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
     /// Total size of the content cache (bytes) and number of entries.
     pub fn cache_usage(&self) -> Result<(u64, u64)> {
         Ok(self.conn.query_row(

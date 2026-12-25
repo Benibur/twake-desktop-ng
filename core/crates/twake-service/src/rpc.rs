@@ -20,14 +20,14 @@
 
 use crate::engine::{Shared, Wake};
 use crate::vfs::item_state;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use twake_core::planner::Resolution;
 use twake_core::settings::Settings;
 use twake_core::store::{CacheEntry, Node, Store};
@@ -144,6 +144,41 @@ fn write_line(out: &mut UnixStream, v: &Value) -> std::io::Result<()> {
     out.write_all(s.as_bytes())
 }
 
+/// What the contents kept on this computer take. Counting goes through everything pinned (0.2 s for 100,000 files): it is
+/// done again only once the database has changed, and takes a tenth of the time at most.
+#[derive(Default)]
+struct Kept {
+    /// Version of the database counted, and when it may be counted again.
+    counted: Option<(i64, Instant)>,
+    figures: Map<String, Value>,
+}
+
+impl Kept {
+    fn figures(&mut self, store: &Store) -> Map<String, Value> {
+        let version = store.version().unwrap_or(0);
+        if self
+            .counted
+            .is_none_or(|(v, next)| v != version && Instant::now() >= next)
+        {
+            let t0 = Instant::now();
+            let (cache_bytes, cache_files) = store.cache_usage().unwrap_or((0, 0));
+            let (pinned_roots, pinned_files) = store.pinned_counts().unwrap_or((0, 0));
+            self.figures = Map::from_iter(
+                [
+                    ("cache_bytes", cache_bytes),
+                    ("cache_files", cache_files),
+                    ("pinned_bytes", store.pinned_bytes().unwrap_or(0)),
+                    ("pinned_files", pinned_files),
+                    ("pinned_roots", pinned_roots),
+                ]
+                .map(|(k, v)| (k.to_owned(), json!(v))),
+            );
+            self.counted = Some((version, Instant::now() + t0.elapsed() * 9));
+        }
+        self.figures.clone()
+    }
+}
+
 /// Pushes `event` notifications (new activity entries, status changes) until the client
 /// disconnects. The activity table is the event source: nothing is lost between polls.
 fn stream_events(
@@ -158,6 +193,7 @@ fn stream_events(
     };
     let mut last_status = String::new();
     let mut last_conflicts = String::new();
+    let mut kept = Kept::default();
     loop {
         for a in store.activity_since(last, 100).unwrap_or_default() {
             last = a.id;
@@ -189,7 +225,7 @@ fn stream_events(
                 last_conflicts = key;
             }
         }
-        let st = status_value(store, shared);
+        let st = status_value(store, shared, &mut kept);
         let key = json!([
             st["state"],
             st["pending_ops"],
@@ -199,7 +235,8 @@ fn stream_events(
             st["transfer"],
             st["error_kind"],
             st["warning_kind"],
-            st["folder"]
+            st["folder"],
+            kept.figures
         ])
         .to_string();
         if key != last_status {
@@ -214,7 +251,7 @@ fn stream_events(
     }
 }
 
-fn status_value(store: &Store, shared: &Shared) -> Value {
+fn status_value(store: &Store, shared: &Shared, kept: &mut Kept) -> Value {
     let mut st = shared.status.lock().unwrap().clone();
     // Live values (the engine's snapshot may be a few seconds old).
     let paused = shared.paused.load(Ordering::Relaxed);
@@ -253,9 +290,7 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
         } else if shared.net.os_down() {
             o.insert("state".into(), json!("offline"));
         }
-        let (pinned_roots, pinned_files) = store.pinned_counts().unwrap_or((0, 0));
-        o.insert("pinned_roots".into(), json!(pinned_roots));
-        o.insert("pinned_files".into(), json!(pinned_files));
+        o.extend(kept.figures(store));
         if let Some(t) = twake_core::transfer::transfers().snapshot() {
             o.insert("transfer".into(), t);
         } else {
@@ -610,7 +645,7 @@ fn dispatch(
     event: &mut dyn FnMut(Value) -> bool,
 ) -> Result<Value, RpcError> {
     Ok(match method {
-        "status" => status_value(store, shared),
+        "status" => status_value(store, shared, &mut Kept::default()),
         "activity" => {
             let limit = params["limit"].as_u64().unwrap_or(50).min(500) as usize;
             let entries = match params["after_id"].as_i64() {

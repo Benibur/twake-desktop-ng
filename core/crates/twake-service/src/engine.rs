@@ -45,7 +45,7 @@ pub struct Shared {
     pub cache: Arc<ContentCache>,
     pub client: Option<Arc<Client>>,
     /// Figures for the UI merged into the status: `last_sync_at`, `offline_since`, `quota`,
-    /// `items`, `pinned_bytes` (JSON object, updated by the engine).
+    /// `items` (JSON object, updated by the engine).
     pub figures: Mutex<serde_json::Value>,
     /// Incremented at each pause/resume: a timed pause only resumes its own pause.
     pub pause_gen: std::sync::atomic::AtomicU64,
@@ -660,15 +660,12 @@ impl Engine {
                         self.shared
                             .set_figure("last_sync_at", serde_json::json!(twake_core_now()));
                         if st.pulled + st.pushed + st.fetched > 0 || first {
-                            // Tree size and pinned bytes: full scans, only when something changed.
+                            // Tree size: a full scan, only when something changed.
                             if let Ok(t) = store.tree_stats() {
                                 self.shared.set_figure(
                                     "items",
                                     serde_json::json!(t.visible_files + t.visible_dirs),
                                 );
-                            }
-                            if let Ok(b) = store.pinned_bytes() {
-                                self.shared.set_figure("pinned_bytes", serde_json::json!(b));
                             }
                         }
                         let pending = store.pending_ops().unwrap_or(0);
