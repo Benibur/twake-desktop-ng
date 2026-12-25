@@ -79,6 +79,8 @@ pub fn retry_delay(attempts: i64, retry_after: Option<u64>) -> f64 {
 pub struct Ctx<'a> {
     /// Uploaded pending files move into this cache.
     pub cache: Option<&'a ContentCache>,
+    /// Uploaded pending files are removed: the file system keeps the contents itself (macOS).
+    pub remove_sent: bool,
     /// Concurrent requests per batch of file ops.
     pub parallel: usize,
     /// Inodes being sent right now (xattr state "syncing").
@@ -91,6 +93,7 @@ impl Default for Ctx<'_> {
     fn default() -> Self {
         Self {
             cache: None,
+            remove_sent: false,
             parallel: 4,
             inflight: None,
             who: "local".into(),
@@ -1127,6 +1130,9 @@ fn apply(
                     }
                     Err(e) => tracing::warn!("could not move {} into the cache: {e}", op.path),
                 }
+            }
+            if ctx.remove_sent && !store.path_referenced(&op.path)? {
+                let _ = std::fs::remove_file(&op.path);
             }
             let name = doc.name.clone().unwrap_or_default();
             tracing::info!(id = %doc.id, rev = %doc.rev, name = %name, bytes = doc.size.unwrap_or(0), "uploaded");
@@ -2310,6 +2316,33 @@ mod tests {
                 "{deleted} deleted"
             );
             assert!(s.ops(false).unwrap().is_empty());
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    /// Without a cache, the file sent stays (the Windows service sees to it) unless the file
+    /// system keeps the contents itself (macOS).
+    #[test]
+    fn a_sent_content_is_removed_on_request() {
+        for remove_sent in [false, true] {
+            let dir = std::env::temp_dir().join(format!(
+                "twake-ops-sent-{}-{remove_sent}",
+                std::process::id()
+            ));
+            let mut s = Store::open_in_memory().unwrap();
+            crate::store::tests::initial(&mut s);
+            let (_, p) = new_local_file(&mut s, &dir);
+            let (base, _log) = testserver::start(Arc::new(|_| {
+                let md5 = md5_base64(b"hello");
+                (201, file_json("srv1", "1-s", "n.txt", 5, &md5))
+            }));
+            let ctx = Ctx {
+                remove_sent,
+                ..Ctx::default()
+            };
+            run_pending(&client(base), &mut s, &ctx).unwrap();
+            assert!(s.ops(false).unwrap().is_empty());
+            assert_eq!(p.exists(), !remove_sent);
             std::fs::remove_dir_all(dir).ok();
         }
     }

@@ -254,6 +254,7 @@ impl Engine {
         let cached = !self.shared.vfs.keeps_contents();
         let ctx = ops::Ctx {
             cache: cached.then_some(&*self.shared.cache),
+            remove_sent: !cached,
             parallel: self.parallel,
             inflight: Some(self.shared.inflight.clone()),
             who: who.clone(),
