@@ -1177,7 +1177,7 @@ fn apply(
             }
             e => Err(e),
         },
-        (Req::Move { name, .. }, Ok(doc)) => {
+        (Req::Move { name, parent, .. }, Ok(doc)) => {
             store.op_done(op.id)?;
             // Where it was on the server (activity `from`).
             let before = store.node_by_ino(op.ino)?;
@@ -1202,6 +1202,13 @@ fn apply(
                 op.ino,
                 serde_json::json!({"from": from}),
             );
+            // Renamed or moved again here while this one was being sent (undone, for instance):
+            // it had joined the op that is now done.
+            if let Some(n) = before
+                && (n.name != *name || n.parent_id.as_ref() != Some(parent))
+            {
+                store.local_move(op.ino, n.parent_id.as_deref().unwrap_or_default(), &n.name)?;
+            }
             Ok(Outcome::Done)
         }
         (Req::Move { name, .. }, Err(e)) => match e {
@@ -1224,9 +1231,14 @@ fn apply(
         },
         // ---------------------------------------------------------------- executable bit
         (Req::Meta { executable, .. }, Ok(doc)) => {
+            let before = store.node_by_ino(op.ino)?;
             store.op_done(op.id)?;
             store.adopt_remote(op.ino, &doc)?;
             tracing::info!(id = %doc.id, executable, "executable bit sent");
+            // Changed again here while this one was being sent.
+            if let Some(n) = before.filter(|n| n.executable != *executable) {
+                store.set_local_executable(op.ino, n.executable)?;
+            }
             Ok(Outcome::Done)
         }
         (Req::Meta { .. }, Err(e)) => match e {
@@ -2074,6 +2086,106 @@ mod tests {
         let n = s.node_by_ino(ino).unwrap().unwrap();
         assert_eq!((n.id.as_str(), n.md5.as_deref()), ("srv1", Some(&*again)));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// An item changed again on this device while its previous change is being sent (a slow network,
+    /// or a big file sent in the same batch): the server has what was sent, the user wants something
+    /// else. The newer change was lost, either never sent or undone by the answer.
+    #[test]
+    fn a_change_made_while_the_previous_one_is_sent_is_sent_too() {
+        const ROOT: &str = crate::ROOT_DIR_ID;
+        const TRASH: &str = crate::TRASH_DIR_ID;
+        type Change = fn(&mut Store, u64);
+        let renamed: Change = |s, i| s.local_move(i, "d1", "b.txt").unwrap();
+        let program: Change = |s, i| s.set_local_executable(i, true).unwrap();
+        let deleted: Change = |s, i| drop(s.local_trash(i, 0.0, true).unwrap());
+        // What is being sent, what the user does meanwhile, and the end: folder, name, executable.
+        let cases: [(Change, Change, (&str, &str, bool)); 6] = [
+            (
+                renamed,
+                |s, i| s.local_move(i, "d1", "c.txt").unwrap(),
+                ("d1", "c.txt", false),
+            ),
+            (
+                renamed,
+                |s, i| s.local_move(i, "d1", "a.txt").unwrap(),
+                ("d1", "a.txt", false),
+            ),
+            (
+                renamed,
+                |s, i| s.local_move(i, ROOT, "b.txt").unwrap(),
+                (ROOT, "b.txt", false),
+            ),
+            (renamed, program, ("d1", "b.txt", true)),
+            (renamed, deleted, (TRASH, "b.txt", false)),
+            (
+                program,
+                |s, i| s.set_local_executable(i, false).unwrap(),
+                ("d1", "a.txt", false),
+            ),
+        ];
+        for (n, (sent, meanwhile, end)) in cases.into_iter().enumerate() {
+            let dir =
+                std::env::temp_dir().join(format!("twake-ops-newer-{}-{n}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = dir.join("twake.db");
+            let mut s = Store::open(&db).unwrap();
+            crate::store::tests::initial(&mut s);
+            let ino = s.node_by_id("f1").unwrap().unwrap().ino;
+            sent(&mut s, ino);
+
+            // The file at Twake: its revision, and the attributes the requests change.
+            let file = serde_json::json!({"type": "file", "name": "a.txt", "dir_id": "d1",
+                "size": "1", "md5sum": "x", "executable": false, "trashed": false});
+            let server = Arc::new(Mutex::new((1, file)));
+            let (server2, first) = (server.clone(), Mutex::new(true));
+            let (base, _log) = testserver::start(Arc::new(move |req| {
+                if std::mem::take(&mut *first.lock().unwrap()) {
+                    // The file system, on its own connection.
+                    meanwhile(&mut Store::open(&db).unwrap(), ino);
+                }
+                let (rev, file) = &mut *server2.lock().unwrap();
+                if req
+                    .header("if-match")
+                    .is_some_and(|r| r != format!("{rev}-f"))
+                {
+                    return (412, b"{}".to_vec());
+                }
+                let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+                match &*req.method {
+                    "DELETE" => (file["trashed"], file["dir_id"]) = (true.into(), TRASH.into()),
+                    _ => {
+                        for (k, v) in body["data"]["attributes"].as_object().unwrap() {
+                            file[k] = v.clone();
+                        }
+                    }
+                }
+                *rev += 1;
+                let doc = serde_json::json!({"data": {"type": "io.cozy.files", "id": "f1",
+                    "meta": {"rev": format!("{rev}-f")}, "attributes": file}});
+                (200, doc.to_string().into_bytes())
+            }));
+            let c = client(base);
+            for _ in 0..3 {
+                run_pending(&c, &mut s, &Ctx::default()).unwrap();
+            }
+            let here = s.node_by_ino(ino).unwrap().unwrap();
+            let here = (
+                here.parent_id.as_deref().unwrap(),
+                &*here.name,
+                here.executable,
+            );
+            assert_eq!(here, end, "case {n}, here");
+            let file = &server.lock().unwrap().1;
+            let there = (
+                file["dir_id"].as_str().unwrap(),
+                file["name"].as_str().unwrap(),
+                file["executable"] == true,
+            );
+            assert_eq!(there, end, "case {n}, at Twake");
+            assert!(s.ops(false).unwrap().is_empty(), "case {n}");
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     /// A file saved while the server is in trouble, then deleted, on its own or with its folder: the
