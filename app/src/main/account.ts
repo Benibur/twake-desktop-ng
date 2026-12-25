@@ -3,7 +3,8 @@
 // the service that reads the tokens and writes the refreshed ones back.
 // Schema: core/README.md « Compte et jetons » (Linux: Secret Service item with the attributes
 // application=twake-desktop-ng, kind=oauth-account; Windows: Credential Manager, generic
-// credential "twake-desktop-ng/account"; secret = JSON below).
+// credential "twake-desktop-ng/account"; macOS: Keychain, generic password with this service name;
+// secret = JSON below).
 import { execFile } from 'node:child_process';
 
 /** JSON stored in the secret store (snake_case, as read by twake-core `secrets::Account`). */

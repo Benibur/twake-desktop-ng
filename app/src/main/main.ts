@@ -13,15 +13,17 @@ import type { ActivityEntry, Conflict, FilesQueryEntry, MethodName, SearchHit, S
 import { hitsOfServerSearch } from '../shared/remote-search';
 import { IPC } from '../shared/ipc';
 import type { AccountConfig, AccountView, AppsList, Bounds, PrefsTab, RpcReply, TwakeApp, UiAction, UiConfig, UiState, ViewName, WizardEvent, WizardStage } from '../shared/ipc';
-import { deviceName, driveMoveNotice, statusView } from '../shared/present';
+import { deviceName, driveMoveNotice, statusView, TRASH_NOTICE } from '../shared/present';
 import { buildLinuxMenu, buildPanelContextMenu, mostImportant, tooltip } from '../shared/trayMenu';
 import type { TrayAction, TrayItem } from '../shared/trayMenu';
 import { AccountStore, binaryRunner } from './account';
 import { ConfigStore } from './config';
 import { findSyncBinary } from './service';
 import type { ServiceMode } from './service';
+import { MacAgent, macInstallation } from './service-macos';
+import { DockIcon, macMenu } from './desktop-macos';
 import { AccountRuntime } from './account-runtime';
-import { accountIdOf, accountOfPath, accountOfUrl, accountPaths, defaultLabel, defaultMountPoint, folderConflict, newAccount, sameSpace } from './accounts';
+import { accountIdOf, accountOfPath, accountOfUrl, accountPaths, defaultLabel, defaultMountPoint, folderConflict, labelConflict, newAccount, sameSpace } from './accounts';
 import { setSyncService } from '../office/mount';
 import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
@@ -81,15 +83,19 @@ function log(event: string, data: Record<string, unknown> = {}) {
 }
 
 const config = new ConfigStore(USER_DATA);
+/** macOS package (ADR 035): the service comes with the Finder extension, in « Twake Drive.app ». */
+const MAC = process.platform === 'darwin' ? macInstallation(process.resourcesPath) : null;
 // The sync service binary: it also stores the OAuth accounts in the OS secret store
 // (`twake-sync --instance <space> account save`), where each account's service reads its own (core/README.md).
-const SYNC_BIN = findSyncBinary(flag('sync-bin') ?? process.env.TDESK_SYNC_BIN, process.resourcesPath);
+const SYNC_BIN = findSyncBinary(flag('sync-bin') ?? process.env.TDESK_SYNC_BIN ?? (MAC ? path.join(MAC.programs, 'twake-vfs-macos') : undefined), process.resourcesPath);
 const runner = SYNC_BIN ? binaryRunner(SYNC_BIN) : async () => ({ code: 127, stdout: '', stderr: 'twake-sync introuvable (paquet incomplet ?)' });
 // The app installs and starts the real services, unless another service was chosen explicitly
 // (mock, or a socket started by a test).
-const MANAGED = !SERVICE && !Object.keys(SERVICES).length && (process.platform === 'linux' || process.platform === 'win32') && !!SYNC_BIN;
-/** Several accounts (ADR 034): Linux and the tests; the Windows service follows with the windows stream. */
+const MANAGED = !SERVICE && !Object.keys(SERVICES).length && (process.platform === 'linux' || process.platform === 'win32' || !!MAC) && !!SYNC_BIN;
+/** Several accounts (ADR 034): Linux, macOS and the tests; the Windows service follows with the windows stream. */
 const MULTI_SUPPORTED = process.platform !== 'win32' || !MANAGED;
+/** The first version for macOS leaves the documents to the applications of the Mac (ADR 035). */
+const OFFICE = process.platform !== 'darwin';
 const HOME = os.homedir();
 // Tests: accounts given by the e2e (no wizard). TDESK_TEST_ACCOUNT: one account (historical slot);
 // TDESK_TEST_ACCOUNTS: several ([{url, name, deviceName, label?, mountPoint?}]).
@@ -123,13 +129,27 @@ function specOf(a: AccountConfig): string | undefined {
   return a.legacy ? SERVICE : undefined;
 }
 
+/** macOS: the supervisor that runs the services of all the accounts (service-macos.ts). */
+const mac = MANAGED && MAC ? {
+  installation: MAC,
+  agent: new MacAgent({
+    installation: MAC, version: app.getVersion(), stateFile: path.join(USER_DATA, 'agent.json'), log,
+    answers: () => accountList().some(r => r.hub.connected),
+    loginItem: {
+      status: () => app.getLoginItemSettings({ type: 'agentService', serviceName: MAC.agent }).status,
+      set: on => app.setLoginItemSettings({ openAtLogin: on, type: 'agentService', serviceName: MAC.agent }),
+    },
+  }),
+} : undefined;
+
 function createRuntime(a: AccountConfig): AccountRuntime {
   const r = new AccountRuntime(a, {
-    userData: USER_DATA, home: HOME, syncBin: SYNC_BIN, managed: MANAGED, serviceSpec: specOf(a),
+    userData: USER_DATA, home: HOME, syncBin: SYNC_BIN, managed: MANAGED, mac, serviceSpec: specOf(a),
     serviceMode: (process.env.TDESK_SERVICE_MODE as ServiceMode | undefined) || undefined, test: TEST,
     testTokenFile: testTokenFile(a), animateMock: process.env.TDESK_MOCK_ANIMATE === '1', log,
     changed: x => { x.appWindows?.setServiceOffline(!!x.hub.status?.offline); broadcastState(); },
     event: (x, ev) => onServiceEvent(x, ev),
+    placed: (x, mountPoint) => { const c = config.patchAccount(x.id, { mountPoint }); if (c) x.update(c); },
   });
   runtimes.set(a.id, r);
   return r;
@@ -168,7 +188,7 @@ function officeAccount() {
   }
   return r.officeToken;
 }
-setInterval(() => { for (const r of runtimes.values()) void r.refreshOfficeToken(); }, 60_000).unref();
+if (OFFICE) setInterval(() => { for (const r of runtimes.values()) void r.refreshOfficeToken(); }, 60_000).unref();
 /** The office editor talks to the service of the document's account (item.info, edit locks, ADR 016). */
 function useOfficeAccount(r: AccountRuntime | undefined) {
   officeRt = r ?? primary();
@@ -179,6 +199,7 @@ function useOfficeAccount(r: AccountRuntime | undefined) {
 }
 function openOffice(file: string) {
   const abs = path.resolve(file);
+  if (!OFFICE) return void shell.openPath(abs);
   useOfficeAccount(accountOfPath(abs, accountList().map(r => ({ r, mountPoint: r.config.mountPoint })))?.r);
   office?.open({ path: abs }).catch(e => { log('office-open-failed', { file, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir « ${path.basename(file)} » : ${(e as Error).message}`); });
 }
@@ -188,6 +209,7 @@ function onServiceEvent(r: AccountRuntime, ev: ServiceEvent) {
   if (ev.type === 'activity') {
     if (ev.entry.kind === 'conflict') notifyConflict(r, ev.entry);
     else if (ev.entry.kind === 'moved_to_drive') notifyDriveMove(r, ev.entry);
+    else if (ev.entry.kind === 'trash_emptied') notifyTrashEmptied(r);
   }
   // Windows of this account, and the merged views ('all').
   for (const w of BrowserWindow.getAllWindows()) {
@@ -217,6 +239,17 @@ function notifyDriveMove(r: AccountRuntime, entry: ActivityEntry) {
   n.on('click', () => openView('activity', { account: r.id }));
   n.show();
   log('notification', { kind: 'moved_to_drive', account: r.id, path: entry.data.path, drive: entry.data.drive });
+}
+
+/** The user has emptied the Trash of the Mac, and the Finder has said that the files are gone for good: not those of
+ *  Twake Drive (ADR 035). Explained once. */
+function notifyTrashEmptied(r: AccountRuntime) {
+  if (config.get().trashExplained || !Notification.isSupported()) return;
+  config.set({ trashExplained: true });
+  const n = new Notification({ ...TRASH_NOTICE, icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) });
+  n.on('click', () => openView('activity', { account: r.id }));
+  n.show();
+  log('notification', { kind: 'trash_emptied', account: r.id });
 }
 
 async function restartService(r?: AccountRuntime) {
@@ -307,6 +340,12 @@ const SIZES: Record<ViewName, { width: number; height: number; title: string }> 
   launcher: { width: 840, height: 600, title: 'Lanceur — Twake Desktop NG' },
 };
 
+const dock = process.platform === 'darwin' ? new DockIcon(app.dock!) : undefined;
+/** macOS: one menu bar for all the windows, with the menus of the one that has the focus. */
+function menuBar(own?: MenuItemConstructorOptions[]) {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(macMenu({ preferences: () => { if (runtimes.size) openView('preferences'); }, own })));
+}
+
 function rendererUrl(view: ViewName): { url?: string; file?: string; query: Record<string, string> } {
   const query = { view };
   if (process.env.VITE_DEV_SERVER_URL) return { url: `${process.env.VITE_DEV_SERVER_URL}?view=${view}`, query };
@@ -332,10 +371,13 @@ function openView(view: ViewName, args: Record<string, string> = {}): BrowserWin
   const w = new BrowserWindow({
     width: size.width, height: size.height, title: size.title, show: false,
     resizable: !panel && view !== 'wizard', frame: !panel, skipTaskbar: panel, alwaysOnTop: panel,
+    // macOS: above the application in use, full screen included, without taking its place in the menu bar.
+    ...(panel && process.platform === 'darwin' ? { type: 'panel' } : {}),
     icon: nativeImage.createFromBuffer(iconPng(64)), autoHideMenuBar: true, backgroundColor: '#ffffff',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   w.setMenu(null);
+  if (!panel) dock?.follow(w);
   windows.set(view, w);
   const wcId = w.webContents.id;
   windowArgs.set(wcId, args);
@@ -343,7 +385,7 @@ function openView(view: ViewName, args: Record<string, string> = {}): BrowserWin
   const target = rendererUrl(view);
   if (target.url) void w.loadURL(target.url); else void w.loadFile(target.file!, { query: target.query });
   w.once('ready-to-show', () => { if (panel) positionPanel(w); w.show(); if (!panel) present(w); });
-  if (panel && !TEST) w.on('blur', () => w.hide());
+  if (panel && !TEST) w.on('blur', () => { w.hide(); panelLeftAt = Date.now(); });
   w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) void openUrl(url); return { action: 'deny' }; });
   w.on('closed', () => { windows.delete(view); windowArgs.delete(wcId); windowViews.delete(wcId); if (view === 'wizard') closeAuthView(); });
   log('window-open', { view, args });
@@ -355,6 +397,7 @@ function openView(view: ViewName, args: Record<string, string> = {}): BrowserWin
  *  raise it where a plain focus request may be refused. */
 function present(w: BrowserWindow) {
   if (w.isMinimized()) w.restore();
+  if (process.platform === 'darwin' && w !== windows.get('panel')) app.focus({ steal: true }); // the menu bar and the keyboard come with it
   w.show(); w.focus();
   if (process.platform === 'linux' && !TEST) {
     w.setAlwaysOnTop(true); w.moveTop();
@@ -421,7 +464,7 @@ let lastMenu: TrayItem[] = [];
 function trayInput() {
   const p = primary();
   return {
-    status: p?.hub.status ?? null, connected: p?.hub.connected ?? false, activity: p?.hub.activity ?? [], onboarding: !p,
+    status: p?.hub.status ?? null, connected: p?.hub.connected ?? false, activity: p?.hub.activity ?? [], onboarding: !p, endsWithApp: mac?.agent.attached,
     accounts: multi() ? accountList().map(r => ({ id: r.id, label: r.config.label, folder: path.basename(r.config.mountPoint), status: r.hub.status, connected: r.hub.connected, activity: r.hub.activity })) : undefined,
   };
 }
@@ -445,10 +488,18 @@ function trayKind() {
   return statusView(p.hub.status, p.hub.connected, p.hub.conflicts).kind;
 }
 
+/** macOS: 18 points high, drawn twice as fine for the Retina screens. */
+function trayImage(kind = trayKind()) {
+  if (process.platform !== 'darwin') return nativeImage.createFromBuffer(iconPng(22, kind));
+  const image = nativeImage.createFromBuffer(iconPng(18, kind));
+  image.addRepresentation({ scaleFactor: 2, width: 36, height: 36, buffer: iconPng(36, kind) });
+  return image;
+}
+
 function updateTray() {
   if (!tray) return;
   const input = trayInput();
-  tray.setImage(nativeImage.createFromBuffer(iconPng(process.platform === 'darwin' ? 18 : 22, trayKind())));
+  tray.setImage(trayImage());
   tray.setToolTip(tooltip(input));
   lastMenu = TRAY_MODE === 'menu' ? buildLinuxMenu(input) : buildPanelContextMenu(input);
   const menu = Menu.buildFromTemplate(toElectronMenu(lastMenu));
@@ -459,7 +510,7 @@ function updateTray() {
 let trayContextMenu: Menu | undefined;
 
 function createTray() {
-  tray = new Tray(nativeImage.createFromBuffer(iconPng(22)));
+  tray = new Tray(trayImage('ok'));
   if (TRAY_MODE === 'panel') {
     tray.on('click', () => togglePanel());
     tray.on('right-click', () => { if (trayContextMenu) tray!.popUpContextMenu(trayContextMenu); });
@@ -468,9 +519,14 @@ function createTray() {
   log('tray-created', { mode: TRAY_MODE });
 }
 
+/** When the panel was last hidden because it lost the focus. */
+let panelLeftAt = 0;
+
 function togglePanel() {
   const w = windows.get('panel');
   if (w && !w.isDestroyed() && w.isVisible()) { w.hide(); return; }
+  // macOS: this click on the icon has just taken the focus from the open panel, which is what it asks for.
+  if (process.platform === 'darwin' && Date.now() - panelLeftAt < 300) return;
   openView('panel');
 }
 
@@ -498,6 +554,17 @@ async function trayAction(a: TrayAction, account?: string) {
 }
 
 // ---------------------------------------------------------------- actions
+/** The Twake Drive folder of an account, when it can be opened. macOS: as the service says (the folder is known before the
+ *  user allows it, and an app that looks into it itself has to ask them). */
+function folderOf(r: AccountRuntime): string | null {
+  const f = r.hub.status?.folder;
+  if (f || mac) return f?.enabled && f.path ? f.path : null;
+  return fs.existsSync(r.config.mountPoint) ? r.config.mountPoint : null;
+}
+
+/** System Settings, on the list where the user allows « Twake Drive » (macOS; Apple documents no address for it). */
+const EXTENSION_SETTINGS = 'x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.fileprovider-nonui';
+
 /** The account an action is for: the one named by the action, else the window's (none for 'all'), else the primary. */
 function accountOfAction(a: UiAction, sender?: Electron.WebContents): { r?: AccountRuntime; all: boolean } {
   if (a.account) return { r: runtimes.get(a.account), all: false };
@@ -513,10 +580,12 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
   switch (a.type) {
     case 'open-drive':
       return each('Ouvrir le dossier de…', x => {
-        const mp = x.config.mountPoint;
-        if (fs.existsSync(mp)) return openFolder(mp);
+        const folder = folderOf(x);
+        if (folder) return openFolder(folder);
+        if (x.hub.status?.folder?.path) return shell.openExternal(EXTENSION_SETTINGS); // macOS: there, not allowed yet
         return openUrl(x.appUrl('drive'));
       });
+    case 'open-extension-settings': return shell.openExternal(EXTENSION_SETTINGS);
     // The home application rather than the space's root address: the session code is read by the applications.
     case 'apps': case 'open-twake': return each('Ouvrir Twake web de…', x => openUrl(x.appUrl('home')));
     case 'open-prefs': return void openView('preferences', { ...(a.tab ? { tab: a.tab } : {}), ...(r ? { account: r.id } : {}) });
@@ -545,6 +614,7 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
     case 'open-path': {
       const x = r ?? primary();
       if (!x) return undefined;
+      if (mac) { const folder = folderOf(x); return folder ? shell.openPath(path.join(folder, a.path)) : undefined; }
       const p = path.join(x.config.mountPoint, a.path);
       if (OFFICE_EXT.test(p) && office) return openOffice(p);
       return fs.existsSync(p) ? shell.openPath(p) : undefined;
@@ -565,12 +635,24 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
       const patch: Partial<AccountConfig> = {};
       if (a.label?.trim()) patch.label = a.label.trim().slice(0, 40);
       if (a.color && /^#[0-9a-f]{6}$/i.test(a.color)) patch.color = a.color;
+      const x = runtimes.get(a.id);
+      const renamed = !!x && patch.label !== undefined && patch.label !== x.config.label;
+      // macOS: the folder bears the label in the Finder.
+      const clash = renamed && process.platform === 'darwin' && placeConflict(x, x.config.mountPoint, patch.label!);
+      if (clash) return { error: clash };
       const c = config.patchAccount(a.id, patch);
-      if (c) { runtimes.get(a.id)?.update(c); appWindowsRetitle(runtimes.get(a.id)); writeMountsIndex(); broadcastState(); }
+      if (c) { x?.update(c); appWindowsRetitle(x); writeMountsIndex(); broadcastState(); }
+      if (renamed && mac) void x.ensureService();
       return c;
     }
     case 'move-account': { config.moveAccount(a.id, a.to); for (const c of config.accounts()) runtimes.get(c.id)?.update(c); appWindowsRetitle(); writeMountsIndex(); broadcastState(); return config.accounts().map(c => c.id); }
   }
+}
+
+/** Why an account cannot have this folder and label, next to the others. macOS makes the folder, from the label. */
+function placeConflict(r: AccountRuntime, mountPoint: string, label: string): string | null {
+  const others = accountList().filter(x => x !== r).map(x => x.config);
+  return process.platform === 'darwin' ? labelConflict(label, others) : folderConflict(mountPoint, others);
 }
 
 /** Folder in the file manager / URL in the browser, brought to the front (system.ts, launchRaised). */
@@ -697,7 +779,7 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
   }
   const webSession = await r.appWindows?.signOut().catch(e => { log('apps-signout-error', { error: String(e) }); return 'error'; });
   r.forgetApps();
-  if (local && !acc.legacy) fs.rmSync(r.paths.appsDir, { recursive: true, force: true });
+  if ((local || mac) && !acc.legacy) fs.rmSync(r.paths.appsDir, { recursive: true, force: true });
   removing.delete(r.id);
   return { webSession };
 }
@@ -727,7 +809,13 @@ function attachAppWindows(r: AccountRuntime) {
     partition: r.paths.partition, appIdSuffix: r.config.legacy ? undefined : r.id,
     rpc: (method, params) => r.client.call(method, params as never), serviceConnected: () => r.client.connected, apiFetch: (p, i) => r.deviceFetch(p, i),
     mountPoint: () => (r.config.legacy && process.env.TDESK_MOUNT_POINT) || r.config.mountPoint,
-    openOffice: t => { useOfficeAccount(r); office?.open(t).catch(e => { log('office-open-failed', { id: t.id, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir le document : ${(e as Error).message}`); }); },
+    openOffice: !OFFICE ? undefined : t => { useOfficeAccount(r); office?.open(t).catch(e => { log('office-open-failed', { id: t.id, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir le document : ${(e as Error).message}`); }); },
+    opened: dock && ((w, menus) => {
+      dock.follow(w);
+      w.on('focus', () => menuBar(menus));
+      w.on('blur', () => menuBar());
+      w.once('closed', () => menuBar());
+    }),
     openExternal: u => void openUrl(u), openMain: () => void openMain(r.id), appName: slug => withLabel(r.appName(slug), r),
     accountBand: () => (multi() && runtimes.get(r.id) ? {
       label: r.config.label, color: r.config.color, host: r.config.url.replace(/^https?:\/\//, ''),
@@ -946,7 +1034,7 @@ function registerIpc() {
     const acc = windowAccount(e.sender.id);
     const r = acc === 'all' ? undefined : rt(acc);
     const own: Partial<AccountConfig> = {};
-    if (patch.mountPoint !== undefined) own.mountPoint = patch.mountPoint;
+    if (patch.mountPoint !== undefined && !mac) own.mountPoint = patch.mountPoint; // macOS chooses the folder (`placed`)
     if (patch.offlineMode !== undefined) own.offlineMode = patch.offlineMode;
     if (patch.autoLoginOffered !== undefined) own.autoLoginOffered = patch.autoLoginOffered;
     if (r && Object.keys(own).length) { const c = config.patchAccount(r.id, own); if (c) r.update(c); writeMountsIndex(); }
@@ -957,7 +1045,7 @@ function registerIpc() {
     return configFor(acc);
   });
   ipcMain.handle(IPC.action, (e, a: UiAction) => uiAction(a, e.sender));
-  ipcMain.handle(IPC.disk, e => { const r = rt(windowAccount(e.sender.id)); return diskInfo(r?.config.mountPoint ?? HOME); });
+  ipcMain.handle(IPC.disk, e => { const r = rt(windowAccount(e.sender.id)); return diskInfo((!mac && r?.config.mountPoint) || HOME); });
   ipcMain.handle(IPC.net, e => netCheck(rt(windowAccount(e.sender.id))?.config.url));
   ipcMain.handle(IPC.apps, e => listApps(windowAccount(e.sender.id)));
   ipcMain.handle(IPC.wizCheck, async (_e, addr: string) => {
@@ -982,9 +1070,9 @@ function registerIpc() {
   ipcMain.handle(IPC.wizStartService, async (e, mountPoint: string, label?: string) => {
     const r = rt(windowArgs.get(e.sender.id)?.account ?? primary()?.id);
     if (!r) return { ok: false, error: 'aucun compte' };
-    const clash = folderConflict(mountPoint, accountList().filter(x => x !== r).map(x => x.config));
+    const clash = placeConflict(r, mountPoint, label?.trim() || r.config.label);
     if (clash) return { ok: false, error: clash };
-    const c = config.patchAccount(r.id, { mountPoint, ...(label?.trim() ? { label: label.trim().slice(0, 40) } : {}) });
+    const c = config.patchAccount(r.id, { ...(mac ? {} : { mountPoint }), ...(label?.trim() ? { label: label.trim().slice(0, 40) } : {}) });
     if (c) r.update(c);
     writeMountsIndex();
     broadcastState();
@@ -999,11 +1087,11 @@ function registerIpc() {
   ipcMain.handle(IPC.wizFinish, async (e, c: { mountPoint: string; offlineMode: UiConfig['offlineMode']; pinned: string[]; launchAtLogin: boolean }) => {
     const r = rt(windowArgs.get(e.sender.id)?.account ?? primary()?.id);
     if (!r) return;
-    const ac = config.patchAccount(r.id, { mountPoint: c.mountPoint, offlineMode: c.offlineMode });
+    const ac = config.patchAccount(r.id, { ...(mac ? {} : { mountPoint: c.mountPoint }), offlineMode: c.offlineMode });
     if (ac) r.update(ac);
     config.set({ launchAtLogin: c.launchAtLogin });
     applyLaunchAtLogin(c.launchAtLogin);
-    if (MANAGED && r.installedOn() !== c.mountPoint) await r.ensureService();
+    if (MANAGED && (mac ? !r.installedOn() : r.installedOn() !== c.mountPoint)) await r.ensureService();
     // The first start does the initial sync of the tree before opening its socket.
     if (MANAGED && !(await r.waitConnected(180000))) log('service-not-connected', { account: r.id });
     // "Tout garder hors ligne" = pin the Drive root; otherwise pin the chosen folders.
@@ -1016,8 +1104,11 @@ function registerIpc() {
   });
 }
 
+/** macOS keeps the login items of the installed app (the user can also remove it in System Settings). */
+const LOGIN_ITEM = process.platform === 'darwin' && app.isPackaged && !TEST;
+
 function applyLaunchAtLogin(enabled: boolean) {
-  if (TEST) return; // never touch the session of the machine running the tests
+  if (TEST || process.platform === 'darwin' && !LOGIN_ITEM) return; // never touch the session of the machine running the tests
   try { setLaunchAtLogin(enabled, launchCommand(), o => app.setLoginItemSettings(o)); } catch (e) { log('autostart-failed', { error: String(e) }); }
 }
 
@@ -1107,11 +1198,13 @@ app.on('second-instance', (_e, args) => {
 });
 // macOS: click on the Dock icon (also when windows are open: the Home window comes to the front). macOS also sends
 // 'activate' at launch: ignored for a moment after the start (a session autostart with --hidden opens nothing).
+// While an account is being connected, the click only brings the wizard back.
 let readyAt = 0;
 app.on('activate', () => {
   if (!readyAt || Date.now() - readyAt < 3000 || RELAUNCH_X11) return;
   log('activate');
-  openHome();
+  const wizard = windows.get('wizard');
+  if (wizard) present(wizard); else openHome();
 });
 app.on('window-all-closed', () => { /* keep running in the tray */ });
 // SIGTERM (end of the session, systemctl, pkill) and Ctrl+C: quit like "Quitter" does. Electron's own handling
@@ -1120,20 +1213,45 @@ if (process.platform !== 'win32' && !RELAUNCH_X11) {
   for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => { log('signal', { signal: sig }); app.quit(); });
 }
 
+/** macOS: run from the disk image or the downloads, the app would register with the system a service and a Finder
+ *  extension that leave with it (ADR 035). It moves itself to the Applications folder, or does not run. */
+async function inApplications(): Promise<boolean> {
+  if (!mac || TEST || app.isInApplicationsFolder()) return true;
+  log('not-in-applications', { app: mac.installation.app });
+  app.focus({ steal: true });
+  const { response } = await dialog.showMessageBox({
+    type: 'question', buttons: ['Déplacer dans Applications', 'Quitter'], defaultId: 0, cancelId: 1,
+    message: 'Installer Twake Desktop NG dans le dossier Applications ?',
+    detail: 'Votre Twake Drive ne peut apparaître dans le Finder que si l\'application est dans le dossier Applications de ce Mac.',
+  });
+  // (on success, the app starts again from there)
+  try { if (response === 0 && app.moveToApplicationsFolder()) return false; }
+  catch (e) {
+    log('move-failed', { error: String(e) });
+    dialog.showErrorBox('Impossible de déplacer Twake Desktop NG', 'Faites glisser vous-même l\'application dans le dossier Applications, puis ouvrez-la à nouveau.');
+  }
+  app.quit();
+  return false;
+}
+
 app.whenReady().then(async () => {
   if (RELAUNCH_X11) return; // this process is exiting (see RELAUNCH_X11)
   readyAt = Date.now();
   log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE ?? 'managed', trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED, accounts: config.accounts().map(a => a.id) });
+  if (dock) menuBar();
+  if (!(await inApplications())) return;
   registerIpc();
   for (const a of config.accounts()) createRuntime(a);
   useOfficeAccount(primary());
-  office = new OfficeManager({
-    userData: USER_DATA, appRoot: path.join(__dirname, '..', '..'), distMain: __dirname, account: officeAccount,
-    mountPoint: () => process.env.TDESK_MOUNT_POINT || (officeRt ?? primary())?.config.mountPoint || '', collaborative: () => config.get().officeCollaborative !== false,
-    userName: () => (officeRt ?? primary())?.config.name || os.userInfo().username, icon: iconPng(64),
-    log: (event, data) => log(event, { component: 'office', ...data }), test: TEST,
-  });
-  await office.start().catch(e => log('office-start-failed', { error: String(e) }));
+  if (OFFICE) {
+    office = new OfficeManager({
+      userData: USER_DATA, appRoot: path.join(__dirname, '..', '..'), distMain: __dirname, account: officeAccount,
+      mountPoint: () => process.env.TDESK_MOUNT_POINT || (officeRt ?? primary())?.config.mountPoint || '', collaborative: () => config.get().officeCollaborative !== false,
+      userName: () => (officeRt ?? primary())?.config.name || os.userInfo().username, icon: iconPng(64),
+      log: (event, data) => log(event, { component: 'office', ...data }), test: TEST,
+    });
+    await office.start().catch(e => log('office-start-failed', { error: String(e) }));
+  }
   for (const r of accountList()) attachAppWindows(r);
   // Drive and the Home application (« Accueil », P56) usable offline even if never opened online here: prefetched in
   // the background (lot 8), a while after the start, then every 6 hours (one light request per application when its
@@ -1150,16 +1268,20 @@ app.whenReady().then(async () => {
   startUpdater({ userData: USER_DATA, channel: config.get().updateChannel, log, enabled: !TEST });
   const p = primary();
   void p?.secrets.describe().then(() => broadcastState()).catch(() => {});
-  if (p && config.get().launchAtLogin) applyLaunchAtLogin(true); // keeps the autostart command current
+  const login = LOGIN_ITEM ? app.getLoginItemSettings() : undefined;
+  if (!p) void mac?.agent.release(); // the last account was removed, and its end not seen
+  else if (login) config.set({ launchAtLogin: login.openAtLogin }); // what the user has chosen in System Settings counts
+  else if (config.get().launchAtLogin) applyLaunchAtLogin(true); // keeps the autostart command current
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
   else if (!p) openView('wizard');
   else if (openedFiles.length) { /* "Ouvrir avec Twake Desktop NG": only the editor */ }
   else if (LAUNCHER_ARG) launcher!.show('cli');
-  else if (!argv.includes('--hidden') && !TEST) openHome(); // started by the user (not the session autostart): « Accueil »
+  else if (!argv.includes('--hidden') && !login?.wasOpenedAtLogin && !TEST) openHome(); // started by the user (not the session autostart): « Accueil »
   else if (process.platform === 'linux' && !(await hasTrayHost())) {
     // Pure GNOME without the AppIndicator extension: no tray icon, show the main window anyway.
     openMain();
   }
+  dock?.settle();
   if (TEST) {
     const byId = (id?: string) => (id ? runtimes.get(id) : primary());
     (globalThis as Record<string, unknown>).__tdesk = {
@@ -1227,4 +1349,4 @@ app.whenReady().then(async () => {
   }
 });
 
-app.on('before-quit', () => { launcher?.dispose(); office?.dispose(); for (const r of runtimes.values()) void r.stop(); log('quit'); });
+app.on('before-quit', () => { launcher?.dispose(); office?.dispose(); mac?.agent.stop(); for (const r of runtimes.values()) void r.stop(); log('quit'); });

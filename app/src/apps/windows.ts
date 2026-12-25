@@ -22,6 +22,7 @@
 //  - Signing out (P47): the web session is ended on the server from a Twake page (its application token), then the
 //    partition and the copies are emptied.
 import { BaseWindow, BrowserWindow, clipboard, Menu, nativeImage, net, session, WebContentsView } from 'electron';
+import type { MenuItemConstructorOptions } from 'electron';
 import { Readable } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -68,8 +69,10 @@ export interface AppWindowsDeps {
   apiFetch?: (path: string, init?: RequestInit) => Promise<Response>;
   serviceConnected: () => boolean;
   mountPoint: () => string;
-  /** Opens a document in the office editor of Twake Desktop NG. */
-  openOffice: (t: { path?: string; id?: string }) => void;
+  /** Opens a document in the office editor of Twake Desktop NG. Absent (macOS, first version): Drive keeps its own. */
+  openOffice?: (t: { path?: string; id?: string }) => void;
+  /** A window was made. macOS: its menus go to the menu bar, its icon to the Dock. */
+  opened?: (w: BaseWindow, menus: MenuItemConstructorOptions[]) => void;
   openExternal: (url: string) => void;
   /** Automatic sign-in (ADR 025): `url` with a fresh session code, or null when none can be made (narrow token of an
    *  install made before ADR 025, offline…). Absent: never used. */
@@ -175,7 +178,7 @@ class AppWindow {
     this.accState = d.accountBand?.() ?? null;
     this.layout();
     this.base.on('resize', () => this.layout());
-    this.base.setMenu(this.menu());
+    this.base.setMenu(Menu.buildFromTemplate(this.menus())); // no effect on macOS: one menu bar for the whole app (`opened`)
     this.base.setMenuBarVisibility(true);
     const wc = this.view.webContents;
     wc.on('page-title-updated', () => this.updateTitle());
@@ -249,23 +252,29 @@ class AppWindow {
     this.setBand({ kind: 'needs-network', text: `Hors ligne : ${this.d.appName(this.slug)} a besoin du réseau. La fenêtre se rechargera seule au retour du réseau.` });
   }
 
-  private menu() {
+  menus(): MenuItemConstructorOptions[] {
     const wc = () => this.view.webContents;
-    return Menu.buildFromTemplate([
-      { label: 'Navigation', submenu: [
-        { label: 'Précédent', accelerator: 'Alt+Left', click: () => { if (wc().navigationHistory.canGoBack()) wc().navigationHistory.goBack(); } },
-        { label: 'Suivant', accelerator: 'Alt+Right', click: () => { if (wc().navigationHistory.canGoForward()) wc().navigationHistory.goForward(); } },
-        { label: 'Recharger', accelerator: 'CmdOrCtrl+R', click: () => this.reload() },
-        { label: 'Accueil de l\'application', click: () => void wc().loadURL(this.home) },
-      ] },
+    const mac = process.platform === 'darwin'; // ⌥← and ⌥→ move from word to word in a text field; « Fenêtre » is the app's
+    const navigation: MenuItemConstructorOptions[] = [
+      { label: 'Précédent', accelerator: mac ? 'Command+[' : 'Alt+Left', click: () => { if (wc().navigationHistory.canGoBack()) wc().navigationHistory.goBack(); } },
+      { label: 'Suivant', accelerator: mac ? 'Command+]' : 'Alt+Right', click: () => { if (wc().navigationHistory.canGoForward()) wc().navigationHistory.goForward(); } },
+      { label: 'Recharger', accelerator: 'CmdOrCtrl+R', click: () => this.reload() },
+      { label: 'Accueil de l\'application', click: () => void wc().loadURL(this.home) },
+    ];
+    const address: MenuItemConstructorOptions[] = [
+      { label: 'Ouvrir dans le navigateur', click: () => { const u = wc().getURL(); if (/^https:/.test(u)) this.d.openExternal(u); } },
+      { label: 'Copier l\'adresse', click: () => clipboard.writeText(wc().getURL()) },
+    ];
+    if (mac) return [{ label: 'Navigation', submenu: [...navigation, { type: 'separator' }, ...address] }];
+    return [
+      { label: 'Navigation', submenu: navigation },
       { label: 'Fenêtre', submenu: [
-        { label: 'Ouvrir dans le navigateur', click: () => { const u = wc().getURL(); if (/^https:/.test(u)) this.d.openExternal(u); } },
-        { label: 'Copier l\'adresse', click: () => clipboard.writeText(wc().getURL()) },
+        ...address,
         { type: 'separator' },
         { label: 'Twake Desktop NG', click: () => this.d.openMain() },
         { label: 'Fermer', accelerator: 'CmdOrCtrl+W', click: () => this.base.close() },
       ] },
-    ]);
+    ];
   }
 
   reload() {
@@ -821,6 +830,7 @@ export class AppWindows {
     }
     const w = new AppWindow(slug, home, this, this.d);
     this.wins.set(slug, w);
+    this.d.opened?.(w.base, w.menus());
     w.base.show();
     w.setBand(this.restingBand(w));
     this.d.log('app-window-open', { slug });
@@ -888,7 +898,7 @@ export class AppWindows {
     const s = this.space();
     if (!s) return { action: 'deny' };
     // Ctrl+click on an Office document in Drive: a new tab on the editor route → our editor.
-    if (fileRouteOf(url)?.kind === 'onlyoffice' && slugOfHost(s, safeHost(url)) === 'drive') { this.checkOfficeRoute(w, url, { preventDefault: () => {} } as Electron.Event); return { action: 'deny' }; }
+    if (this.d.openOffice && fileRouteOf(url)?.kind === 'onlyoffice' && slugOfHost(s, safeHost(url)) === 'drive') { this.checkOfficeRoute(w, url, { preventDefault: () => {} } as Electron.Event); return { action: 'deny' }; }
     const t = classifyNavigation(s, w.slug, url);
     const slug = slugOfHost(s, safeHost(url));
     if (slug) this.open(slug, url);
@@ -905,7 +915,8 @@ export class AppWindows {
   /** Drive route that opens an Office document (its web editor, or its viewer) → Twake Desktop NG's editor; the
    *  Drive window goes back to where it was. Other files, and other formats (odt…), stay in Drive. */
   checkOfficeRoute(w: AppWindow, url: string, e?: Electron.Event) {
-    if (w.slug !== 'drive') return;
+    const { openOffice } = this.d;
+    if (w.slug !== 'drive' || !openOffice) return;
     const r = fileRouteOf(url);
     if (!r) return;
     const known = this.drive?.docs.get(r.id)?.attributes.name as string | undefined;
@@ -921,7 +932,7 @@ export class AppWindows {
       const p = item ? (item.local_path || path.join(this.d.mountPoint(), ...item.path.split('/').filter(Boolean))) : null;
       this.stats.officeOpened++;
       this.d.log('app-office-open', { id: r.id, route: r.kind, via: p ? 'mount' : 'api' });
-      this.d.openOffice(p && fs.existsSync(p) ? { path: p } : { id: r.id });
+      openOffice(p && fs.existsSync(p) ? { path: p } : { id: r.id });
     })();
   }
 

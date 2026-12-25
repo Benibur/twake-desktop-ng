@@ -1,15 +1,17 @@
 // macOS integration of the app (ADR 035), testable on Linux: what the package says of itself, the places of an account in
-// the container of the app group, the supervisor kept running, the accounts recorded for it.
+// the container of the app group, the supervisor kept running, the accounts recorded for it, the menu bar and the Dock.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountRuntime } from '../../src/main/account-runtime';
 import { defaultMountPoint, labelConflict } from '../../src/main/accounts';
+import { DockIcon, macMenu } from '../../src/main/desktop-macos';
 import { MacAgent, MacServiceManager, macInstallation, macPaths } from '../../src/main/service-macos';
 import type { AgentStatus, MacInstallation } from '../../src/main/service-macos';
 import { buildScenario } from '../../src/service/mock/scenarios';
 import type { AccountConfig } from '../../src/shared/ipc';
+import { statusView } from '../../src/shared/present';
 
 let dir: string, mac: MacInstallation;
 beforeEach(() => {
@@ -268,14 +270,35 @@ describe('accounts recorded for the supervisor', () => {
     expect(await silent.m.state()).toBe('inactive');
   });
 
-  it('the runtime of an account uses the places of macOS, and keeps the folder macOS gives', async () => {
-    const { agent } = fake();
+  function runtime() {
     const cfg = { ...alice, color: '#000', mountPoint: '/predicted', offlineMode: 'on_demand', legacy: true, deviceName: 'd' } as AccountConfig;
     const placed: string[] = [];
     const rt = new AccountRuntime(cfg, {
-      userData: dir, home: dir, syncBin: '/nowhere/twake-vfs-macos', managed: true, mac: { installation: mac, agent }, test: false,
+      userData: dir, home: dir, syncBin: '/nowhere/twake-vfs-macos', managed: true, mac: { installation: mac, agent: fake().agent }, test: false,
       log: () => {}, changed: () => {}, event: () => {}, placed: (r, mountPoint) => { placed.push(mountPoint); r.update({ ...cfg, mountPoint }); },
     });
+    return { rt, placed };
+  }
+
+  it('a new account: its service is starting, not stopped, until it has read the list of the files', async () => {
+    vi.useFakeTimers();
+    try {
+      const { rt } = runtime();
+      await rt.ensureService();
+      expect(statusView(rt.hub.status, rt.hub.connected).kind).toBe('starting');
+      // It never answers: said in the end.
+      vi.advanceTimersByTime(10 * 60_000);
+      expect(statusView(rt.hub.status, rt.hub.connected).kind).toBe('stopped');
+      // It answered, then stopped while still starting.
+      rt.client.emit('event', { type: 'status', status: buildScenario('starting', 0).status });
+      rt.client.emit('connection', false);
+      expect(statusView(rt.hub.status, rt.hub.connected).kind).toBe('stopped');
+      await rt.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('the runtime of an account uses the places of macOS, and keeps the folder macOS gives', async () => {
+    const { rt, placed } = runtime();
     expect(rt.service).toBeInstanceOf(MacServiceManager);
     expect(rt.paths).toMatchObject(macPaths(mac.container, alice.id));
     expect(rt.client.transport.describe()).toContain(macPaths(mac.container, alice.id).socket);
@@ -286,5 +309,70 @@ describe('accounts recorded for the supervisor', () => {
     told('/given');
     expect(placed).toEqual(['/given']);
     await rt.stop();
+  });
+});
+
+describe('menu bar', () => {
+  const menu = macMenu({ preferences: () => {}, own: [{ label: 'Navigation' }] });
+
+  it('the menus of the window that has the focus take their place among those of the app', () => {
+    expect(menu.map(m => m.label)).toEqual(['Twake Desktop NG', 'Édition', 'Navigation', 'Fenêtre']);
+  });
+
+  it('copies and pastes in the text fields: macOS does it only through the menu', () => {
+    const edit = menu[1].submenu as { role?: string }[];
+    expect(edit.map(i => i.role)).toEqual(expect.arrayContaining(['cut', 'copy', 'paste', 'selectAll', 'undo', 'redo']));
+  });
+
+  it('every item is in French: without a label of ours, macOS shows the English one', () => {
+    for (const { submenu } of macMenu({ preferences: () => {} })) {
+      for (const i of submenu as { type?: string; label?: string }[]) if (i.type !== 'separator') expect(i.label).toBeTruthy();
+    }
+  });
+});
+
+describe('icon in the Dock', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const makeWindow = () => {
+    let closed = () => {};
+    return { once: (_event: 'closed', then: () => void) => { closed = then; }, close: () => closed() };
+  };
+  const makeDock = () => {
+    const seen: string[] = [];
+    return { seen, icon: new DockIcon({ show: () => seen.push('show'), hide: () => seen.push('hide') }) };
+  };
+
+  it('stays as long as a window is open', () => {
+    const { seen, icon } = makeDock(), a = makeWindow(), b = makeWindow();
+    icon.follow(a);
+    icon.follow(b);
+    a.close();
+    vi.runAllTimers();
+    expect(seen).toEqual(['show']);
+    b.close();
+    vi.runAllTimers();
+    expect(seen).toEqual(['show', 'hide']);
+    icon.follow(makeWindow());
+    expect(seen).toEqual(['show', 'hide', 'show']);
+  });
+
+  it('does not blink when a window replaces another one', () => {
+    const { seen, icon } = makeDock(), wizard = makeWindow();
+    icon.follow(wizard);
+    wizard.close();
+    icon.follow(makeWindow());
+    vi.runAllTimers();
+    expect(seen).toEqual(['show']);
+  });
+
+  it('started with the session, without any window: no icon', () => {
+    const { seen, icon } = makeDock();
+    icon.settle();
+    expect(seen).toEqual(['hide']);
+    icon.follow(makeWindow());
+    icon.settle();
+    expect(seen).toEqual(['hide', 'show']);
   });
 });

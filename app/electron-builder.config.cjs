@@ -169,6 +169,8 @@ module.exports = {
     icon: 'dist/icons/icon.icns',
     category: 'public.app-category.productivity',
     minimumSystemVersion: '15.0',
+    // The app speaks French only: what macOS adds to its menus and dialogs does too.
+    extendInfo: { CFBundleDevelopmentRegion: 'fr', CFBundleLocalizations: ['fr'] },
     signIgnore: ['/Contents/Helpers/'],
     entitlements: macContents && path.join(macContents, '../electron.entitlements'),
     entitlementsInherit: macContents && path.join(macContents, '../electron-helpers.entitlements'),

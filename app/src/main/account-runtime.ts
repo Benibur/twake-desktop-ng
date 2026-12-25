@@ -54,6 +54,9 @@ function forInstance(run: Runner, url: string): Runner {
   return (args, stdin) => run(['--instance', url, ...args], stdin);
 }
 
+/** macOS: what the service of a new account may take to read the list of the files, before it answers. */
+const FIRST_SYNC_MS = 5 * 60_000;
+
 /** French names for the applications whose manifest name is English. */
 export const APP_NAMES_FR: Record<string, string> = { home: 'Accueil', settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
 
@@ -105,7 +108,9 @@ export class AccountRuntime {
     this.client.on('connection', connected => {
       this.hub.connected = connected;
       d.log('service-connection', { account: this.id, connected, transport: this.client.transport.describe() });
-      if (connected) void this.refresh(); else d.changed(this);
+      if (connected) return void this.refresh();
+      this.stoppedWhileStarting();
+      d.changed(this);
     });
     this.client.on('event', ev => this.onEvent(ev));
   }
@@ -185,11 +190,26 @@ export class AccountRuntime {
       const r = await this.service.install(mp);
       this.installedMountPoint = mp;
       this.d.log('service-ready', { account: this.id, mode: r.mode, detail: r.detail, mountPoint: mp });
+      if (this.d.mac) this.showStarting();
       return { ok: true, mode: r.mode };
     } catch (e) {
       this.d.log('service-error', { account: this.id, error: String(e) });
       return { ok: false, error: (e as Error).message };
     }
+  }
+
+  /** The service of a new account answers once it has read the list of the files: until then it is starting, not stopped. */
+  private showStarting() {
+    if (this.hub.status || this.client.connected) return;
+    this.hub.status = { state: 'starting', pending_ops: 0, conflicts: 0, offline: false, paused: false, cache_bytes: 0, cache_files: 0, cache_limit_bytes: 10 * 1024 ** 3 };
+    this.d.changed(this);
+    setTimeout(() => { if (!this.client.connected) this.stoppedWhileStarting(); }, FIRST_SYNC_MS).unref();
+  }
+
+  private stoppedWhileStarting() {
+    if (this.hub.status?.state !== 'starting') return;
+    this.hub.status = null;
+    this.d.changed(this);
   }
 
   installedOn(): string | undefined { return this.installedMountPoint; }

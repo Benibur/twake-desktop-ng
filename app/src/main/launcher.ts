@@ -88,7 +88,8 @@ export class Launcher {
       webPreferences: { preload: this.d.preload, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
     });
     w.setMenu(null);
-    if (process.platform === 'darwin') w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    // (skipTransformProcessType: the other windows and the icon in the Dock would leave for a moment)
+    if (process.platform === 'darwin') w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     this.loaded = false;
     w.webContents.once('did-finish-load', () => { this.loaded = true; });
     this.d.load(w);
