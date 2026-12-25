@@ -77,7 +77,7 @@ final class TwakeExtension: NSObject, NSFileProviderReplicatedExtension {
             } catch {
                 // macOS asks for each item of a folder that has just been deleted.
                 let expected = [Refusal.noSuchItem, Refusal.excluded, Refusal.cancelled].contains((error as? Refusal)?.code)
-                logger.log(level: expected ? .info : .error, "\(what, privacy: .public): \(String(describing: error), privacy: .public)")
+                logger.log(level: expected ? .info : .error, "\(what, privacy: .public): \(brief(error), privacy: .public)")
                 fail(error)
             }
         }
@@ -139,11 +139,10 @@ final class TwakeExtension: NSObject, NSFileProviderReplicatedExtension {
                    fail: { completionHandler(nil, [], false, systemError($0, on: id, in: parent)) }) { [self] progress in
             let copy = try handOver(url)
             defer { copy.map { try? FileManager.default.removeItem(at: $0) } }
-            let mayExist = options.contains(.mayAlreadyExist)
-            let ask = try Create(template, fields, path: copy?.path, mayExist: mayExist)
+            let ask = try Create(template, fields, path: copy?.path)
             let answer: Outcome = try service.call("fp.create", ask, progress: progress)
-            // Nil without an error makes macOS delete the item from the disk.
-            guard answer.item != nil || mayExist else { throw Refusal(code: Refusal.cannotSynchronize, message: "no content") }
+            // Nil without an error makes macOS delete the item from the disk: only when it asks about one it may already have.
+            guard answer.item != nil || options.contains(.mayAlreadyExist) else { throw Refusal(code: Refusal.cannotSynchronize, message: "no content") }
             completionHandler(answer.item.map(Item.init), [], answer.fetch, nil)
         }
     }
@@ -179,6 +178,9 @@ final class TwakeExtension: NSObject, NSFileProviderReplicatedExtension {
     }
 }
 
+/// Items given at once: what macOS suggests makes many small answers.
+private func many(_ suggested: Int?) -> Int { min((suggested ?? 200) * 10, 2000) }
+
 /// The items of a folder, or of the trash.
 private final class Folder: NSObject, NSFileProviderEnumerator {
     private let owner: TwakeExtension
@@ -190,7 +192,7 @@ private final class Folder: NSObject, NSFileProviderEnumerator {
 
     /// macOS asks for the next page on another enumerator: a page only holds the number of the last item given.
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
-        let limit = min((observer.suggestedPageSize ?? 200) * 10, 2000)
+        let limit = many(observer.suggestedPageSize)
         owner.run("list \(id.rawValue)", fail: { [id] in observer.finishEnumeratingWithError(systemError($0, on: id)) }) { [owner, id] _ in
             let after = UInt64(String(decoding: page.rawValue, as: UTF8.self)) ?? 0
             let answer: Page = try owner.service.call("fp.children", Children(id: Place(id), after: after, limit: limit))
@@ -220,7 +222,7 @@ private final class WorkingSet: NSObject, NSFileProviderEnumerator {
     }
 
     func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
-        let limit = min((observer.suggestedBatchSize ?? 200) * 10, 2000)
+        let limit = many(observer.suggestedBatchSize)
         owner.run("changes", fail: { observer.finishEnumeratingWithError(systemError($0, on: .workingSet)) }) { [owner] _ in
             let from = String(decoding: anchor.rawValue, as: UTF8.self)
             let answer: Changed = try owner.service.call("fp.changes", Changes(anchor: from, limit: limit))

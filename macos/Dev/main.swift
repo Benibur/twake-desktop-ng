@@ -22,15 +22,6 @@ func describe(_ e: Error) -> String {
     return "\(n.domain) \(n.code) \(n.localizedDescription)" + (cause.map { " <- \($0.domain) \($0.code)" } ?? "")
 }
 
-func wait<T>(_ call: (@escaping (T?, Error?) -> Void) -> Void) throws -> T? {
-    let done = DispatchSemaphore(value: 0)
-    var value: T?, failed: Error?
-    call { value = $0; failed = $1; done.signal() }
-    guard done.wait(timeout: .now() + 100) == .success else { throw Failure(text: "no answer from macOS") }
-    if let failed { throw failed }
-    return value
-}
-
 let fm = FileManager.default
 let agent = SMAppService.agent(plistName: "\(Bundle.main.bundleIdentifier!).supervisor.plist")
 
@@ -39,14 +30,18 @@ func text(_ f: Fields, _ key: String) throws -> String {
     return s
 }
 
-func folder(_ f: Fields) throws -> AccountFolder {
+func container() throws -> URL {
     guard let group = groupContainer() else { throw Failure(text: "no app group container") }
-    return AccountFolder(group: group, id: try text(f, "account"))
+    return group
 }
 
+func folder(_ f: Fields) throws -> AccountFolder { AccountFolder(group: try container(), id: try text(f, "account")) }
+
+func domains() throws -> [NSFileProviderDomain] { try wait(NSFileProviderManager.getDomainsWithCompletionHandler) ?? [] }
+
 func domain(_ f: Fields) throws -> NSFileProviderDomain {
-    let id = try text(f, "account"), all: [NSFileProviderDomain] = try wait(NSFileProviderManager.getDomainsWithCompletionHandler) ?? []
-    guard let d = all.first(where: { $0.identifier.rawValue == id }) else { throw Failure(text: "\(id): no such folder") }
+    let id = try text(f, "account")
+    guard let d = try domains().first(where: { $0.identifier.rawValue == id }) else { throw Failure(text: "\(id): no such folder") }
     return d
 }
 
@@ -70,7 +65,7 @@ func look(_ u: URL) throws -> Fields {
     let time = { (t: timespec) in Double(t.tv_sec) + Double(t.tv_nsec) / 1e9 }
     return ["dir": s.st_mode & S_IFMT == S_IFDIR, "link": s.st_mode & S_IFMT == S_IFLNK, "size": Int(s.st_size), "mode": Int(s.st_mode & 0o777),
             "mtime": time(s.st_mtimespec), "atime": time(s.st_atimespec), "birth": time(s.st_birthtimespec), "flags": Int(s.st_flags),
-            "downloaded": s.st_flags & 0x4000_0000 == 0, "ino": s.st_ino]
+            "downloaded": s.st_flags & UInt32(SF_DATALESS) == 0, "ino": s.st_ino]
 }
 
 func xattrs(_ u: URL) throws -> [String: String] {
@@ -126,7 +121,7 @@ func perform(_ op: String, _ f: Fields) throws -> Any {
     switch op {
     // Accounts and supervisor
     case "account": // records an account, with its tokens
-        let a = try folder(f), account = Account(id: a.id, url: try text(f, "url"), label: try text(f, "label"))
+        let a = try folder(f), account = Account(label: try text(f, "label"))
         try fm.createDirectory(at: a.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         if let tokens = f["token"] as? String { guard fm.createFile(atPath: a.token.path, contents: Data(tokens.utf8), attributes: [.posixPermissions: 0o600]) else { throw Failure(text: "token file") } }
         try JSONEncoder().encode(account).write(to: a.settings, options: .atomic)
@@ -145,20 +140,15 @@ func perform(_ op: String, _ f: Fields) throws -> Any {
         let params = AnyValue(f["params"] ?? Fields()), answer: AnyValue = try Service(path: try folder(f).socket.path).call(try text(f, "method"), params)
         return answer.value
     case "log": // end of a file of the group container
-        guard let group = groupContainer() else { throw Failure(text: "no app group container") }
-        let d = try Data(contentsOf: group.appending(path: try text(f, "file")))
+        let d = try Data(contentsOf: try container().appending(path: try text(f, "file")))
         return String(decoding: d.suffix(f["bytes"] as? Int ?? 20_000), as: UTF8.self)
-    case "container":
-        guard let group = groupContainer() else { throw Failure(text: "no app group container") }
-        return try fm.subpathsOfDirectory(atPath: group.path).sorted()
+    case "container": return try fm.subpathsOfDirectory(atPath: try container().path).sorted()
     case "discard": // removes a file or folder of the group container
-        guard let group = groupContainer() else { throw Failure(text: "no app group container") }
-        try fm.removeItem(at: group.appending(path: try text(f, "file")))
+        try fm.removeItem(at: try container().appending(path: try text(f, "file")))
 
     // Folders, as macOS knows them
     case "domains":
-        let all: [NSFileProviderDomain] = try wait(NSFileProviderManager.getDomainsWithCompletionHandler) ?? []
-        return all.map { ["id": $0.identifier.rawValue, "name": $0.displayName, "enabled": $0.userEnabled, "trash": $0.supportsSyncingTrash] as Fields }
+        return try domains().map { ["id": $0.identifier.rawValue, "name": $0.displayName, "enabled": $0.userEnabled, "trash": $0.supportsSyncingTrash] as Fields }
     case "remove":
         let d = try domain(f), mode: NSFileProviderManager.DomainRemovalMode = f["all"] as? Bool == true ? .removeAll : .preserveDirtyUserData
         let kept: URL? = try wait { NSFileProviderManager.remove(d, mode: mode, completionHandler: $0) }
@@ -182,7 +172,7 @@ func perform(_ op: String, _ f: Fields) throws -> Any {
         return true
     case "stable": // everything known so far is on the disk and at the service
         let m = try manager(f)
-        let _: Bool? = try wait { done in m.waitForStabilization { done(true, $0) } }
+        try wait { m.waitForStabilization(completionHandler: $0) }
         return true
     case "show": return NSWorkspace.shared.open(try url(f))
     case "reveal": NSWorkspace.shared.activateFileViewerSelecting([try url(f)])

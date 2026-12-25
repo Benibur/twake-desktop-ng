@@ -17,25 +17,25 @@ enum Reply {
     case silence
 }
 
-final class FakeService: @unchecked Sendable {
+/// Held by the test alone: the socket goes with it.
+final class FakeService {
     let path: String
-    private let listener: Int32
-    private let reply: (Asked) -> Reply
-    private let lock = NSLock()
-    private var requests: [Asked] = []
-    private var open: Set<Int32> = []
-    private var accepted = 0
+    /// Whoever gives a path removes the socket: two services may follow one another on it.
+    private let own: Bool
+    private let clients: Clients
+    private let listening: DispatchSourceRead
+    private let closed = DispatchSemaphore(value: 0)
+    private var stopped = false
 
     /// Short whatever the temporary folder: a socket path holds in 104 bytes.
     static func newPath() -> String {
         FileManager.default.temporaryDirectory.appending(path: "tw-\(UUID().uuidString.prefix(8))").path
     }
 
-    init(_ path: String = FakeService.newPath(), reply: @escaping (Asked) -> Reply) throws {
-        self.path = path
-        self.reply = reply
+    init(_ given: String? = nil, reply: @escaping (Asked) -> Reply) throws {
+        let path = given ?? FakeService.newPath(), clients = Clients(reply)
         unlink(path)
-        listener = socket(AF_UNIX, SOCK_STREAM, 0)
+        let listener = socket(AF_UNIX, SOCK_STREAM, 0)
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(path.utf8) + [0]) }
@@ -43,28 +43,49 @@ final class FakeService: @unchecked Sendable {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         guard bound == 0, listen(listener, 16) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        Thread { [self] in
-            while case let fd = accept(listener, nil, nil), fd >= 0 {
-                var on: Int32 = 1
-                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-                lock.withLock { accepted += 1; _ = open.insert(fd) }
-                Thread { self.serve(fd) }.start()
-            }
-        }.start()
+        listening = DispatchSource.makeReadSource(fileDescriptor: listener, queue: DispatchQueue(label: "accept"))
+        listening.setEventHandler { clients.add(accept(listener, nil, nil)) }
+        listening.setCancelHandler { [closed] in
+            close(listener)
+            closed.signal()
+        }
+        listening.resume()
+        (self.path, self.clients, own) = (path, clients, given == nil)
     }
 
-    deinit { stop() }
+    deinit {
+        stop()
+        if own { unlink(path) }
+    }
 
-    var asked: [Asked] { lock.withLock { requests } }
-    var connections: Int { lock.withLock { accepted } }
+    var asked: [Asked] { clients.lock.withLock { clients.requests } }
+    var connections: Int { clients.lock.withLock { clients.accepted } }
     /// Connections the client has not closed.
-    var held: Int { lock.withLock { open.count } }
+    var held: Int { clients.lock.withLock { clients.open.count } }
 
     /// As when the service stops: its socket file stays, its connections are closed.
     func stop() {
-        shutdown(listener, SHUT_RDWR)
-        close(listener)
-        lock.withLock { open.forEach { shutdown($0, SHUT_RDWR) } }
+        guard !stopped else { return }
+        stopped = true
+        listening.cancel()
+        closed.wait()
+        clients.lock.withLock { clients.open.forEach { shutdown($0, SHUT_RDWR) } }
+    }
+}
+
+private final class Clients: @unchecked Sendable {
+    let lock = NSLock()
+    var requests: [Asked] = [], open: Set<Int32> = [], accepted = 0
+    private let reply: (Asked) -> Reply
+
+    init(_ reply: @escaping (Asked) -> Reply) { self.reply = reply }
+
+    func add(_ fd: Int32) {
+        guard fd >= 0 else { return }
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        lock.withLock { accepted += 1; _ = open.insert(fd) }
+        Thread { self.serve(fd) }.start()
     }
 
     private func serve(_ fd: Int32) {

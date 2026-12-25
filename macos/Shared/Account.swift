@@ -2,17 +2,15 @@
 import CryptoKit
 import Foundation
 
-/// An account, as the application records it in `accounts/<id>/account.json`.
+/// What the application records of an account in `accounts/<id>/account.json`.
 struct Account: Codable, Equatable {
-    /// Host of the space, `:port` written `_port` (`accountIdOf`, app/src/main/accounts.ts): also the domain identifier.
-    let id: String
-    var url: String
     var label: String
 }
 
 struct AccountFolder: Equatable {
     /// Container of the app group.
     let group: URL
+    /// Host of the space, `:port` written `_port` (`accountIdOf`, app/src/main/accounts.ts): also the domain identifier.
     let id: String
 
     var root: URL { group.appending(path: "accounts/\(id)", directoryHint: .isDirectory) }

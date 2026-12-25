@@ -60,6 +60,7 @@ private struct Text: Codable, Equatable { var text: String }
 
     @Test func theServiceRestartedBetweenTwoCalls() throws {
         let path = FakeService.newPath(), service = Service(path: path)
+        defer { unlink(path) }
         let first = try FakeService(path) { _ in .result("{}") }
         let _: Nothing = try service.call("a", Nothing())
         first.stop()
@@ -76,6 +77,7 @@ private struct Text: Codable, Equatable { var text: String }
 
     @Test func aServiceThatIsStartingIsWaitedFor() throws {
         let path = FakeService.newPath()
+        defer { unlink(path) }
         var fake: FakeService?
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) { fake = try? FakeService(path) { _ in .result("{}") } }
         let _: Nothing = try Service(path: path, patience: 5).call("a", Nothing())

@@ -2,20 +2,6 @@
 import FileProvider
 import Foundation
 
-/// Waits for the answer of a call made to macOS, a minute at most. Never inside another answer: they come one by one.
-func wait<T>(_ call: (@escaping (T?, Error?) -> Void) -> Void) throws -> T? {
-    let done = DispatchSemaphore(value: 0)
-    var value: T?, failure: Error?
-    call { value = $0; failure = $1; done.signal() }
-    guard done.wait(timeout: .now() + 60) == .success else { throw CocoaError(.xpcConnectionInterrupted) }
-    if let failure { throw failure }
-    return value
-}
-
-func wait(_ call: (@escaping (Error?) -> Void) -> Void) throws {
-    let _: Void? = try wait { done in call { done(nil, $0) } }
-}
-
 final class DriveFolder {
     /// Folders are declared and removed one at a time, in the order the accounts come and go.
     static let list = DispatchQueue(label: "folders")
@@ -76,7 +62,7 @@ final class DriveFolder {
                 last = now
             }
         } catch {
-            if last != nil && !watching.isCancelled { logger.error("\(self.account.id, privacy: .public): service lost: \(String(describing: error), privacy: .public)") }
+            if last != nil && !watching.isCancelled { logger.error("\(self.account.id, privacy: .public): service lost: \(brief(error), privacy: .public)") }
         }
     }
 
@@ -103,7 +89,7 @@ final class DriveFolder {
             try generation.write(to: mark, atomically: true, encoding: .utf8)
             logger.notice("\(self.account.id, privacy: .public): folder declared")
         } catch {
-            logger.error("\(self.account.id, privacy: .public): folder not declared: \(error, privacy: .public)")
+            logger.error("\(self.account.id, privacy: .public): folder not declared: \(brief(error), privacy: .public)")
         }
     }
 
@@ -119,15 +105,18 @@ final class DriveFolder {
         logger.notice("\(domain.identifier.rawValue, privacy: .public): folder removed, \(kept ? "unsent files kept beside" : "nothing left", privacy: .public)")
     }
 
+    /// After one of these errors, macOS leaves the item alone until told. Signing in again starts the service afresh.
     private func tellReachable() {
-        manager?.signalErrorResolved(NSFileProviderError(.serverUnreachable)) { e in
-            if let e { logger.error("signalErrorResolved: \(e, privacy: .public)") }
+        for code in [NSFileProviderError.serverUnreachable, .notAuthenticated, .cannotSynchronize] {
+            manager?.signalErrorResolved(NSFileProviderError(code)) { e in
+                if let e { logger.error("signalErrorResolved: \(brief(e), privacy: .public)") }
+            }
         }
     }
 
     private func tellChanged() {
         manager?.signalEnumerator(for: .workingSet) { e in
-            if let e { logger.error("signalEnumerator: \(e, privacy: .public)") }
+            if let e { logger.error("signalEnumerator: \(brief(e), privacy: .public)") }
         }
     }
 
@@ -156,12 +145,12 @@ final class DriveFolder {
             let answer: Evict = try service.call("fp.evictable", Evictable(items: files))
             for id in answer.evict {
                 manager.evictItem(identifier: NSFileProviderItemIdentifier(String(id))) { e in
-                    if let e { logger.error("item \(id) not freed: \(e, privacy: .public)") }
+                    if let e { logger.error("item \(id) not freed: \(brief(e), privacy: .public)") }
                 }
             }
             logger.info("\(self.account.id, privacy: .public): \(files.count) files on this Mac, \(answer.evict.count) to free")
         } catch {
-            logger.error("\(self.account.id, privacy: .public): freeing: \(String(describing: error), privacy: .public)")
+            logger.error("\(self.account.id, privacy: .public): freeing: \(brief(error), privacy: .public)")
         }
     }
 }

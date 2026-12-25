@@ -40,7 +40,7 @@ final class Supervisor {
         for r in running.values { r.service.log.trim() }
         let accounts: [AccountFolder]
         do { accounts = try AccountFolder.all(in: group) } catch {
-            return logger.error("accounts not readable: \(error, privacy: .public)")
+            return logger.error("accounts not readable: \(brief(error), privacy: .public)")
         }
         for a in accounts {
             guard let label = try? a.account().label, running[a.id]?.label != label else { continue }
@@ -69,7 +69,7 @@ final class Supervisor {
             do {
                 for d in try DriveFolder.declared() where !known.contains(d.identifier.rawValue) { try DriveFolder.remove(d) }
             } catch {
-                logger.error("folders of removed accounts: \(error, privacy: .public)")
+                logger.error("folders of removed accounts: \(brief(error), privacy: .public)")
             }
         }
     }

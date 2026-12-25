@@ -4,15 +4,19 @@ import Foundation
 final class ServiceProcess {
     private let account: AccountFolder
     private let executable: URL
+    /// Does something after a number of seconds.
+    private let after: (TimeInterval, @escaping () -> Void) -> Void
     private let queue: DispatchQueue
     private var process: Process?
     let log: Log
     private var stopped = false
-    private var wait: TimeInterval = 1
+    private var pause: TimeInterval = 1
 
-    init(_ account: AccountFolder, executable: URL) {
+    init(_ account: AccountFolder, executable: URL,
+         after: @escaping (TimeInterval, @escaping () -> Void) -> Void = { DispatchQueue.global().asyncAfter(deadline: .now() + $0, execute: $1) }) {
         self.account = account
         self.executable = executable
+        self.after = after
         queue = DispatchQueue(label: "service \(account.id)")
         log = Log(url: account.log)
     }
@@ -40,25 +44,25 @@ final class ServiceProcess {
             p.standardInput = Pipe()
             p.standardOutput = FileHandle.nullDevice
             p.standardError = try log.opened()
-            p.terminationHandler = { [weak self] p in self?.queue.async { self?.ended(p, after: Date().timeIntervalSince(started)) } }
+            p.terminationHandler = { [weak self] p in self?.queue.async { self?.ended(p, lasted: Date().timeIntervalSince(started)) } }
             try p.run()
             process = p
             logger.notice("service \(self.account.id, privacy: .public) started, pid \(p.processIdentifier)")
         } catch {
-            logger.error("service \(self.account.id, privacy: .public) not started: \(error, privacy: .public)")
-            again(after: 0)
+            logger.error("service \(self.account.id, privacy: .public) not started: \(brief(error), privacy: .public)")
+            again(lasted: 0)
         }
     }
 
-    private func ended(_ p: Process, after seconds: TimeInterval) {
+    private func ended(_ p: Process, lasted seconds: TimeInterval) {
         logger.error("service \(self.account.id, privacy: .public) ended, status \(p.terminationStatus), after \(Int(seconds)) s")
         process = nil
-        again(after: seconds)
+        again(lasted: seconds)
     }
 
-    private func again(after seconds: TimeInterval) {
-        wait = seconds > 60 ? 1 : min(wait * 2, 60)
-        queue.asyncAfter(deadline: .now() + wait) { self.launch() }
+    private func again(lasted seconds: TimeInterval) {
+        pause = seconds > 60 ? 1 : min(pause * 2, 60)
+        after(pause) { self.start() }
     }
 }
 

@@ -57,7 +57,7 @@ private final class Observer: NSObject, NSFileProviderEnumerationObserver, NSFil
     }
 }
 
-private typealias Changed = (item: NSFileProviderItem?, fetch: Bool, error: Error?)
+private typealias Done = (item: NSFileProviderItem?, fetch: Bool, error: Error?)
 private let request = NSFileProviderRequest(), version = NSFileProviderItemVersion(contentVersion: Data("md5".utf8), metadataVersion: Data("1".utf8))
 private func code(_ e: Error?) -> NSFileProviderError.Code? { (e as? NSFileProviderError)?.code }
 
@@ -105,7 +105,7 @@ private func code(_ e: Error?) -> NSFileProviderError.Code? { (e as? NSFileProvi
         }
         let url = try s.file("de l'utilisateur"), new = Given("tmp-1")
         new.changed = [.contents, .contentModificationDate, .lastUsedDate, .fileSystemFlags]
-        let got: Changed? = given { done in
+        let got: Done? = given { done in
             _ = s.ext.createItem(basedOn: new, fields: .contents, contents: url, options: [], request: request) { done(($0, $2, $3)) }
         }
         #expect(got?.item?.itemIdentifier.rawValue == "42" && got?.fetch == false && read == "de l'utilisateur")
@@ -116,7 +116,7 @@ private func code(_ e: Error?) -> NSFileProviderError.Code? { (e as? NSFileProvi
     /// Nil without an error tells macOS to delete the file of the user.
     @Test func aFileIsNeverDeletedForLackOfAnAnswer() throws {
         let s = try Setting { _ in .result(#"{"item":null,"fetch":false}"#) }
-        func create(_ options: NSFileProviderCreateItemOptions) -> Changed? {
+        func create(_ options: NSFileProviderCreateItemOptions) -> Done? {
             let new = Given("tmp-1")
             new.changed = [.contentModificationDate, .lastUsedDate, .fileSystemFlags]
             return given { done in _ = s.ext.createItem(basedOn: new, fields: [], contents: nil, options: options, request: request) { done(($0, $2, $3)) } }
@@ -129,7 +129,7 @@ private func code(_ e: Error?) -> NSFileProviderError.Code? { (e as? NSFileProvi
         let s = try Setting(patience: 0.2) { _ in .hangUp }
         s.fake.stop()
         let url = try s.file("en cours")
-        let got: Changed? = given { done in
+        let got: Done? = given { done in
             _ = s.ext.modifyItem(Given("42"), baseVersion: version, changedFields: .contents, contents: url, options: [], request: request) { done(($0, $2, $3)) }
         }
         #expect(code(got?.error) == .serverUnreachable) // macOS keeps the change, and tries again
@@ -140,7 +140,7 @@ private func code(_ e: Error?) -> NSFileProviderError.Code? { (e as? NSFileProvi
         let s = try Setting { _ in .result("{}") }
         try FileManager.default.removeItem(at: s.exchange)
         let url = try s.file("x")
-        let got: Changed? = given { done in
+        let got: Done? = given { done in
             _ = s.ext.modifyItem(Given("42"), baseVersion: version, changedFields: .contents, contents: url, options: [], request: request) { done(($0, $2, $3)) }
         }
         #expect(code(got?.error) == .serverUnreachable && s.fake.asked.isEmpty)
@@ -148,7 +148,7 @@ private func code(_ e: Error?) -> NSFileProviderError.Code? { (e as? NSFileProvi
 
     @Test func aChangeAsksForAnotherReading() throws {
         let s = try Setting { _ in .result(#"{"item":\#(answer(["name": "Autre.odt"])),"fetch":true}"#) }
-        let got: Changed? = given { done in
+        let got: Done? = given { done in
             _ = s.ext.modifyItem(Given("42"), baseVersion: version, changedFields: .filename, contents: nil, options: [], request: request) { done(($0, $2, $3)) }
         }
         #expect(got?.item?.filename == "Autre.odt" && got?.fetch == true)

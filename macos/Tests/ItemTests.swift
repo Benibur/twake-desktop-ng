@@ -123,16 +123,16 @@ private func json(_ v: some Encodable) throws -> NSDictionary {
         let g = Given("__fp/fs/docID(9)", name: "script.sh")
         g.changed = [.contents, .filename, .parentItemIdentifier, .contentModificationDate, .lastUsedDate, .fileSystemFlags]
         (g.date, g.flags) = (Date(timeIntervalSince1970: 3), [.userReadable, .userExecutable])
-        let sent = try json(Create(g, .fileSystemFlags, path: "/x", mayExist: true))
-        #expect(sent == ["template": "__fp/fs/docID(9)", "parent": 1, "name": "script.sh", "dir": false, "may_exist": true, "path": "/x", "mtime": 3, "used": 3,
+        let sent = try json(Create(g, .fileSystemFlags, path: "/x"))
+        #expect(sent == ["template": "__fp/fs/docID(9)", "parent": 1, "name": "script.sh", "dir": false, "path": "/x", "mtime": 3, "used": 3,
                          "exec": true, "extra": ["hidden": NSNull(), "hideExtension": NSNull()]] as NSDictionary)
         g.contentType = .folder
-        let folder = try json(Create(g, [], path: nil, mayExist: false))
+        let folder = try json(Create(g, [], path: nil))
         #expect(folder["dir"] as? Bool == true && folder["exec"] as? Bool == false) // every folder can be entered
         (g.contentType, g.target) = (.symbolicLink, "ailleurs")
-        #expect(try json(Create(g, [], path: nil, mayExist: false))["link"] as? String == "ailleurs")
+        #expect(try json(Create(g, [], path: nil))["link"] as? String == "ailleurs")
         g.target = nil
-        #expect(try json(Create(g, [], path: nil, mayExist: false))["link"] as? String == "") // still a link
+        #expect(try json(Create(g, [], path: nil))["link"] as? String == "") // still a link
     }
 
     @Test func anItemThatIsNotOurs() {

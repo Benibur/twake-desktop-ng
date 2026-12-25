@@ -27,30 +27,53 @@ private final class Setting {
     var arguments: [String] { lines("arguments") }
 }
 
+/// What is put off, for the tests to do it when they want.
+private final class Later {
+    private let lock = NSLock()
+    private var all: [(seconds: TimeInterval, body: () -> Void)] = []
+
+    func add(_ seconds: TimeInterval, _ body: @escaping () -> Void) { lock.withLock { all.append((seconds, body)) } }
+    var seconds: [TimeInterval] { lock.withLock { all.map(\.seconds) } }
+    func doLast() { lock.withLock { all.last }?.body() }
+}
+
 private func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
 
 @Suite struct SupervisorTests {
     @Test func aServiceThatStopsIsStartedAgain() throws {
-        let s = try Setting(), service = ServiceProcess(s.account, executable: s.program)
+        let s = try Setting(), later = Later(), service = ServiceProcess(s.account, executable: s.program, after: later.add)
         service.start()
         #expect(eventually { s.pids.count == 1 })
         kill(try #require(s.pids.first), SIGKILL)
+        #expect(eventually { later.seconds.count == 1 })
+        later.doLast()
         #expect(eventually { s.pids.count == 2 && alive(s.pids[1]) })
         service.stop()
         #expect(!alive(s.pids[1]))
-        Thread.sleep(forTimeInterval: 2.5) // longer than the wait before a new start
-        #expect(s.pids.count == 2)
         #expect(s.arguments.first == "serve --data-dir \(s.account.data.path) --socket \(s.account.socket.path) --token-file \(s.account.token.path)")
     }
 
-    /// 2 s, then 4 s, and so on: a service that cannot start does not take the processor.
+    /// A service that cannot start does not take the processor.
     @Test func aServiceThatKeepsStoppingIsStartedLessAndLess() throws {
-        let s = try Setting("exit 1"), service = ServiceProcess(s.account, executable: s.program)
+        let s = try Setting("exit 1"), later = Later(), service = ServiceProcess(s.account, executable: s.program, after: later.add)
         service.start()
-        Thread.sleep(forTimeInterval: 3.5)
-        #expect(s.pids.count == 2)
+        for n in 1...7 {
+            #expect(eventually { later.seconds.count == n })
+            if n < 7 { later.doLast() }
+        }
+        #expect(later.seconds == [2, 4, 8, 16, 32, 60, 60] && s.pids.count == 7)
+        #expect(try String(contentsOf: s.account.log, encoding: .utf8) == String(repeating: "started\n", count: 7))
+    }
+
+    @Test func aServiceStoppedMeanwhileIsNotStartedAgain() throws {
+        let s = try Setting("exit 1"), later = Later(), service = ServiceProcess(s.account, executable: s.program, after: later.add)
+        service.start()
+        #expect(eventually { later.seconds.count == 1 })
+        try FileManager.default.removeItem(at: s.account.log)
         service.stop()
-        #expect(eventually { (try? String(contentsOf: s.account.log, encoding: .utf8)) == "started\nstarted\n" })
+        later.doLast()
+        service.stop() // comes after the start asked just before
+        #expect(!FileManager.default.fileExists(atPath: s.account.log.path), "a start opens the log")
     }
 
     @Test func theLogDoesNotGrowForEver() throws {
@@ -68,9 +91,8 @@ private func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
     @Test func theAccountsOfTheMac() throws {
         let s = try Setting(), group = s.account.group
         #expect(try AccountFolder.all(in: group).isEmpty) // a folder without `account.json` is being made, or erased
-        let account = Account(id: s.account.id, url: "https://alice.example.org", label: "Alice")
-        try JSONEncoder().encode(account).write(to: s.account.settings)
-        #expect(try AccountFolder.all(in: group) == [s.account] && s.account.account() == account)
+        try #"{"label":"Alice","url":"https://alice.example.org"}"#.write(to: s.account.settings, atomically: true, encoding: .utf8)
+        #expect(try AccountFolder.all(in: group) == [s.account] && s.account.account().label == "Alice")
     }
 
     /// 104 bytes with the final zero, whatever the account.
@@ -79,5 +101,12 @@ private func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
         let long = AccountFolder(group: group, id: String(repeating: "a", count: 200) + ".example.org_18080")
         #expect(long.socket.path.utf8.count < 104)
         #expect(long.socket != AccountFolder(group: group, id: "alice.example.org").socket)
+    }
+
+    /// The names of the user's files stay out of the system log, that any program run by an administrator can read.
+    @Test func anErrorIsToldWithoutItsText() {
+        #expect(brief(Refusal(code: Refusal.excluded, message: "secret.odt: stays on this Mac")) == "refused, -32020")
+        let missing = CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: "/x/secret.odt", NSUnderlyingErrorKey: POSIXError(.ENOENT)])
+        #expect(brief(missing) == "NSCocoaErrorDomain 4, from NSPOSIXErrorDomain 2")
     }
 }

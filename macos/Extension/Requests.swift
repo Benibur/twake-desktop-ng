@@ -13,7 +13,7 @@ struct Page: Decodable { let items: [FileItem], next: UInt64? }
 struct Changed: Decodable { let items: [FileItem], deleted: [UInt64], anchor: String, more: Bool }
 struct AnchorNow: Decodable { let anchor: String }
 struct Fetched: Decodable { let item: FileItem, path: String }
-/// `item`: null when nothing matches (`may_exist`). `fetch`: macOS must read the content again.
+/// `item`: null for a file given without its content, when nothing matches. `fetch`: macOS must read the content again.
 struct Outcome: Decodable { let item: FileItem?, fetch: Bool }
 
 struct Create: Encodable {
@@ -21,7 +21,6 @@ struct Create: Encodable {
     let parent: Place
     let name: String
     let dir: Bool
-    let may_exist: Bool
     /// Target of a symbolic link: the service refuses it, and the link stays on this Mac.
     let link: String?
     let path: String?
@@ -30,13 +29,12 @@ struct Create: Encodable {
     let exec: Bool
     let extra: ExtraChange
 
-    init(_ item: NSFileProviderItem, _ fields: NSFileProviderItemFields, path: String?, mayExist: Bool) throws {
+    init(_ item: NSFileProviderItem, _ fields: NSFileProviderItemFields, path: String?) throws {
         let type = item.contentType ?? .data
         template = item.itemIdentifier.rawValue
         parent = try Place(item.parentItemIdentifier)
         name = item.filename
         dir = type.conforms(to: .directory)
-        may_exist = mayExist
         link = type.conforms(to: .symbolicLink) ? (item.symlinkTargetPath ?? nil) ?? "" : nil
         self.path = path
         mtime = (item.contentModificationDate ?? nil)?.timeIntervalSince1970
