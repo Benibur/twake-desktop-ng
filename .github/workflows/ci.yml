@@ -21,8 +21,8 @@ jobs:
         run: tail -n 200 "$RUNNER_TEMP"/test/*.log
 
   rust:
-    # Rust core (twake-core, twake-service, twake-sync) on Linux, in the documented build container (tdesk-rust:22.04,
-    # infra/rust): rustfmt, clippy -D warnings, unit tests. Same commands as `bin/test rust-fmt rust-clippy rust-unit`.
+    # Rust crates (core/) on Linux, in the documented build container (tdesk-rust:22.04, infra/rust): rustfmt, clippy
+    # -D warnings, unit tests. Same commands as `bin/test rust-fmt rust-clippy rust-unit`.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

@@ -30,8 +30,8 @@ plist() { # <file> <key type value>...
   local file="$1"; shift; rm -f "$file"; plutil -create xml1 "$file"
   while [ $# -gt 0 ]; do plutil -insert "$1" "-$2" "$3" "$file"; shift 3; done
 }
-common=(CFBundleShortVersionString string $version CFBundleVersion string "$(date +%Y%m%d.%H%M%S)" CFBundleInfoDictionaryVersion string 6.0
-  CFBundleSupportedPlatforms json '["MacOSX"]' LSMinimumSystemVersion string $min TwakeGroup string "$group")
+common=(CFBundleShortVersionString string "$version" CFBundleVersion string "$(date +%Y%m%d.%H%M%S)" CFBundleInfoDictionaryVersion string 6.0
+  CFBundleSupportedPlatforms json '["MacOSX"]' LSMinimumSystemVersion string "$min" TwakeGroup string "$group")
 plist "$app/Contents/Info.plist" "${common[@]}" CFBundleIdentifier string "$app_id" CFBundleName string "$app_name" \
   CFBundleDisplayName string "$app_name" CFBundleExecutable string TwakeDesktopDev CFBundlePackageType string APPL LSUIElement bool true
 plist "$ext/Contents/Info.plist" "${common[@]}" CFBundleIdentifier string "$app_id.fileprovider" CFBundleName string "$ext_name" \
