@@ -20,15 +20,19 @@ import type { AccountPaths } from './accounts';
 import { AutoLogin } from './autologin';
 import { ServiceManager } from './service';
 import type { ManagedService, ServiceMode } from './service';
+import { MacServiceManager, macPaths } from './service-macos';
+import type { MacAgent, MacInstallation } from './service-macos';
 import { WindowsServiceManager } from './service-windows';
 
 export interface RuntimeDeps {
   userData: string;
   home?: string;
-  /** twake-sync (Linux) / twake-vfs.exe (Windows), null when missing. */
+  /** twake-sync (Linux) / twake-vfs.exe (Windows) / twake-vfs-macos, null when missing. */
   syncBin: string | null;
   /** The app installs and starts the real services (no explicit --service). */
   managed: boolean;
+  /** macOS package: what it says of itself, and the supervisor common to all the accounts. */
+  mac?: { installation: MacInstallation; agent: MacAgent };
   /** Explicit service of this account: `mock:<scenario>` or `socket:<path>` (tests, development). */
   serviceSpec?: string;
   serviceMode?: ServiceMode;
@@ -41,6 +45,8 @@ export interface RuntimeDeps {
   changed: (rt: AccountRuntime) => void;
   /** A service event, after the runtime took it into account (notifications, forwarding to the windows). */
   event: (rt: AccountRuntime, ev: ServiceEvent) => void;
+  /** macOS: the Twake Drive folder is not where the configuration says. */
+  placed?: (rt: AccountRuntime, mountPoint: string) => void;
 }
 
 /** `twake-sync --instance <space> account …`: the account's own item of the secret store. */
@@ -71,7 +77,7 @@ export class AccountRuntime {
 
   constructor(private cfg: AccountConfig, private readonly d: RuntimeDeps) {
     const home = d.home ?? os.homedir();
-    this.paths = accountPaths(cfg, home, d.userData);
+    this.paths = { ...accountPaths(cfg, home, d.userData), ...(d.mac && macPaths(d.mac.installation.container, cfg.id)) };
     const run: Runner = d.syncBin ? binaryRunner(d.syncBin) : async () => ({ code: 127, stdout: '', stderr: 'twake-sync introuvable (paquet incomplet ?)' });
     this.secrets = new AccountStore(forInstance(run, cfg.url));
     this.mockSocket = path.join(d.userData, 'run', cfg.legacy ? 'mock-service.sock' : `mock-${cfg.id}.sock`);
@@ -83,7 +89,9 @@ export class AccountRuntime {
       : this.paths.socket;
     this.client = new ServiceClient(new SocketTransport(socket));
     if (d.managed && d.syncBin) {
-      this.service = process.platform === 'win32'
+      this.service = d.mac
+        ? new MacServiceManager({ bin: d.syncBin, container: d.mac.installation.container, agent: d.mac.agent, account: () => this.cfg, log: d.log, probe: () => this.probe() })
+        : process.platform === 'win32'
         ? new WindowsServiceManager({ bin: d.syncBin, userData: d.userData, log: d.log, probe: () => this.probe() })
         : new ServiceManager({
           bin: d.syncBin, userData: d.userData, log: d.log, mode: d.serviceMode,
@@ -144,14 +152,21 @@ export class AccountRuntime {
     try {
       const [status, activity, conflicts] = await Promise.all([this.client.call('status'), this.client.call('activity', { limit: 50 }), this.client.call('conflicts.list')]);
       Object.assign(this.hub, { status, activity, conflicts });
+      this.followFolder();
       this.d.changed(this);
     } catch (e) { this.d.log('service-refresh-failed', { account: this.id, error: String(e) }); }
+  }
+
+  private followFolder() {
+    const place = this.hub.status?.folder?.path;
+    if (place && place !== this.cfg.mountPoint) this.d.placed?.(this, place);
   }
 
   private onEvent(ev: ServiceEvent) {
     if (ev.type === 'status') {
       const prev = this.hub.status;
       this.hub.status = ev.status;
+      this.followFolder();
       if (!prev || prev.conflicts !== ev.status.conflicts) void this.client.call('conflicts.list').then(c => { this.hub.conflicts = c; this.d.changed(this); }).catch(() => {});
     } else if (ev.type === 'activity') {
       this.hub.activity = [ev.entry, ...this.hub.activity.filter(a => a.id !== ev.entry.id)].slice(0, 50);

@@ -1,0 +1,283 @@
+// macOS integration of the app (ADR 035), testable on Linux: what the package says of itself, the places of an account in
+// the container of the app group, the supervisor kept running, the accounts recorded for it.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AccountRuntime } from '../../src/main/account-runtime';
+import { defaultMountPoint, labelConflict } from '../../src/main/accounts';
+import { MacAgent, MacServiceManager, macInstallation, macPaths } from '../../src/main/service-macos';
+import type { AgentStatus, MacInstallation } from '../../src/main/service-macos';
+import { buildScenario } from '../../src/service/mock/scenarios';
+import type { AccountConfig } from '../../src/shared/ipc';
+
+let dir: string, mac: MacInstallation;
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-mac-'));
+  mac = { app: '/Applications/Twake Desktop NG.app', container: path.join(dir, 'group'), agent: 'x.supervisor.plist', programs: '/nowhere' };
+});
+afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+describe('installation', () => {
+  it('reads what the package says of itself, nothing without a macOS package', () => {
+    const resources = path.join(dir, 'Twake Desktop NG.app', 'Contents', 'Resources');
+    expect(macInstallation(undefined, '/Users/u')).toBeNull();
+    expect(macInstallation(resources, '/Users/u')).toBeNull();
+    fs.mkdirSync(resources, { recursive: true });
+    fs.writeFileSync(path.join(resources, 'macos.json'), '{"group":"TEAM.app.example","agent":"app.example.supervisor.plist"}');
+    expect(macInstallation(resources, '/Users/u')).toEqual({
+      app: path.join(dir, 'Twake Desktop NG.app'),
+      container: '/Users/u/Library/Group Containers/TEAM.app.example',
+      agent: 'app.example.supervisor.plist',
+      programs: path.join(dir, 'Twake Desktop NG.app/Contents/Helpers/Twake Drive.app/Contents/MacOS'),
+    });
+  });
+
+  it('places of an account: the same as the supervisor\'s (macos/Shared/Account.swift)', () => {
+    expect(macPaths('/g', 'alice.example.org')).toEqual({
+      dataDir: '/g/accounts/alice.example.org/data', cacheDir: '/g/accounts/alice.example.org/data',
+      socket: '/g/s/cf290f3a', serviceLog: '/g/logs/alice.example.org.log',
+    });
+  });
+});
+
+describe('folder and label', () => {
+  it('macOS gives the place of the folder, named after the application and the label', () => {
+    expect(defaultMountPoint('/Users/b', 'Pro Client', true, 'darwin')).toBe('/Users/b/Library/CloudStorage/TwakeDrive-ProClient');
+  });
+
+  it('two labels macOS would take for one are refused', () => {
+    const others = [{ label: 'Équipe Pro' }];
+    for (const same of ['Équipe Pro', 'équipe pro', 'ÉquipePro', 'Équipe Pro'.normalize('NFD')]) expect(labelConflict(same, others)).toMatch(/^Ce libellé .*« Équipe Pro »/);
+    expect(labelConflict('Équipe', others)).toBeNull();
+  });
+});
+
+/** An agent whose macOS is played by the test. */
+function fake(o: { status?: AgentStatus; app?: string; version?: string } = {}) {
+  const f = {
+    status: o.status ?? 'not-registered' as AgentStatus,
+    /** What macOS answers to a registration. */
+    allowed: 'enabled' as AgentStatus,
+    asked: [] as string[],
+    pid: null as number | null,
+    looked: 0,
+    answers: false,
+    killed: [] as number[],
+    attached: [] as { stopped: boolean; end: () => void }[],
+    clock: 1_000_000,
+  };
+  const agent = new MacAgent({
+    installation: { ...mac, app: o.app ?? mac.app }, version: o.version ?? '1', stateFile: path.join(dir, 'agent.json'), superviseMs: 0, now: () => f.clock,
+    loginItem: { status: () => f.status, set: on => { f.asked.push(on ? 'register' : 'unregister'); f.status = on ? f.allowed : 'not-registered'; } },
+    supervisor: async () => { f.looked++; return f.pid; },
+    answers: () => f.answers,
+    kill: pid => { f.killed.push(pid); f.pid = null; },
+    attach: ended => { const a = { stopped: false, end: ended }; f.attached.push(a); return { stop: () => { a.stopped = true; } }; },
+  });
+  return { agent, f };
+}
+
+describe('supervisor kept running', () => {
+  it('registered once, by this version, from this place', async () => {
+    const { agent, f } = fake();
+    expect(await agent.ensure()).toBe('agent');
+    expect(f.asked).toEqual(['register']);
+    f.pid = 42;
+    expect(await agent.check()).toBe('ok');
+    expect(await agent.ensure()).toBe('agent');
+    expect(f.asked).toEqual(['register']);
+
+    // The application is started again: nothing to do.
+    const again = fake({ status: 'enabled' });
+    again.f.pid = 42;
+    await again.agent.ensure();
+    expect(again.f.asked).toEqual([]);
+  });
+
+  it('macOS keeps the place it had, and the program it saw: registered again when the application moves or changes', async () => {
+    await fake().agent.ensure();
+    for (const other of [{ app: '/Users/u/Applications/Twake Desktop NG.app' }, { app: '/Users/u/Applications/Twake Desktop NG.app', version: '2' }]) {
+      const { agent, f } = fake({ status: 'enabled', ...other });
+      f.pid = 42;
+      expect(await agent.ensure()).toBe('agent');
+      expect(f.asked).toEqual(['unregister', 'register']);
+    }
+  });
+
+  it('macOS says it is enabled but starts nothing: registered again, later and later', async () => {
+    const { agent, f } = fake();
+    await agent.ensure();
+    f.asked.length = 0;
+    const until = async (step: string) => { for (let s = 0; s < 3600; s++, f.clock += 1000) if (await agent.check() === step) return s; return -1; };
+    expect(await agent.check()).toBe('waiting');
+    expect(await until('registered')).toBe(12);
+    expect(f.asked).toEqual(['unregister', 'register']);
+    expect(await until('registered')).toBe(24);
+    f.pid = 42;
+    expect(await agent.check()).toBe('ok');
+    f.pid = null;
+    expect(await until('registered')).toBe(12);
+  });
+
+  it('a service answers: its supervisor runs, no program is started to know', async () => {
+    const { agent, f } = fake();
+    await agent.ensure();
+    f.looked = 0;
+    f.answers = true;
+    expect(await agent.check()).toBe('ok');
+    expect(f.looked).toBe(0);
+    f.answers = false;
+    expect(await agent.check()).toBe('waiting');
+    expect(f.looked).toBe(1);
+  });
+
+  it('the user does not want it in the background: it runs with the application', async () => {
+    const { agent, f } = fake();
+    f.allowed = 'requires-approval';
+    expect(await agent.ensure()).toBe('attached');
+    expect(agent.attached).toBe(true);
+    expect(await agent.check()).toBe('attached');
+    expect(f.attached).toHaveLength(1);
+    // It ended on its own: started again.
+    f.attached[0].end();
+    expect(await agent.check()).toBe('attached');
+    expect(f.attached).toHaveLength(2);
+    // Allowed since then in the Settings: macOS started one, that waits for this one to leave.
+    f.status = 'enabled';
+    expect(await agent.check()).toBe('agent');
+    expect(f.attached[1].stopped).toBe(true);
+    expect(agent.attached).toBe(false);
+    expect(f.asked).toEqual(['register']);
+    // Refused again. The one it had left ends late: that does not concern the new one.
+    f.status = 'requires-approval';
+    expect(await agent.check()).toBe('attached');
+    f.attached[1].end();
+    expect(await agent.check()).toBe('attached');
+    expect(f.attached).toHaveLength(3);
+    agent.stop();
+    expect(f.attached[2].stopped).toBe(true);
+  });
+
+  it('macOS refuses to register it: it runs with the application, asked once', async () => {
+    const { agent, f } = fake();
+    f.allowed = 'not-found';
+    expect(await agent.ensure()).toBe('attached');
+    expect(await agent.check()).toBe('attached');
+    expect(f.asked).toEqual(['register']);
+    expect(f.attached).toHaveLength(1);
+  });
+
+  it('« Relancer le service » : macOS starts the supervisor again', async () => {
+    const { agent, f } = fake();
+    await agent.ensure();
+    f.pid = 42;
+    await agent.restart();
+    expect(f.killed).toEqual([42]);
+  });
+
+  it('unregistered with the last account, once nothing is left of it', async () => {
+    const { agent, f } = fake();
+    await agent.ensure();
+    f.asked.length = 0;
+    fs.mkdirSync(path.join(mac.container, 'accounts', '.erased-1'), { recursive: true });
+    await agent.release();
+    expect(f.asked).toEqual([]);
+    fs.rmSync(path.join(mac.container, 'accounts', '.erased-1'), { recursive: true });
+    await agent.release();
+    expect(f.asked).toEqual(['unregister']);
+    expect(await agent.check()).toBe('idle');
+    // Another account later.
+    expect(await agent.ensure()).toBe('agent');
+  });
+});
+
+describe('accounts recorded for the supervisor', () => {
+  const alice = { id: 'alice.example.org', label: 'Alice', url: 'https://alice.example.org' };
+  const file = () => path.join(mac.container, 'accounts', alice.id, 'account.json');
+  function manager(account = alice, running: { pid: number } | null = null) {
+    const did: string[] = [];
+    const m = new MacServiceManager({
+      bin: '/nowhere/twake-vfs-macos', container: mac.container, account: () => account, probe: async () => running, erasedWithinMs: 2000,
+      kill: pid => { did.push(`kill ${pid}`); },
+      agent: {
+        ensure: async () => { did.push('ensure'); return 'agent'; },
+        running: async () => { did.push('running'); fs.mkdirSync(mac.container, { recursive: true }); return null; },
+        restart: async () => { did.push('restart'); },
+        release: async () => { did.push('release'); },
+      },
+    });
+    return { m, did };
+  }
+
+  it('records the account, then has the supervisor run', async () => {
+    const { m, did } = manager({ ...alice, label: ' Pro/Client ' });
+    expect((await m.install()).mode).toBe('agent');
+    // The container is made by macOS, for one of our programs.
+    expect(did).toEqual(['running', 'ensure']);
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8'))).toEqual({ label: 'Pro Client', url: alice.url });
+    expect(fs.readdirSync(path.join(mac.container, 'accounts'))).toEqual([alice.id]);
+    expect(fs.statSync(path.dirname(file())).mode & 0o777).toBe(0o700);
+  });
+
+  it('writes the record again only when it changed', async () => {
+    await manager().m.install();
+    const before = fs.statSync(file()).ino;
+    await manager().m.install();
+    expect(fs.statSync(file()).ino).toBe(before);
+    await manager({ ...alice, label: 'Perso' }).m.install();
+    expect(JSON.parse(fs.readFileSync(file(), 'utf8')).label).toBe('Perso');
+  });
+
+  it('a removed account: only its record goes, the supervisor erases the rest', async () => {
+    const { m, did } = manager();
+    await m.install();
+    did.length = 0;
+    const place = path.dirname(file()), accounts = path.dirname(place);
+    // The supervisor looks when something changes in `accounts/`, not in the folder of one account.
+    const seen = new Promise<void>(resolve => {
+      const w = fs.watch(accounts, () => {
+        if (fs.existsSync(file())) return;
+        w.close();
+        expect(did).toEqual([]);
+        fs.rmSync(place, { recursive: true });
+        resolve();
+      });
+    });
+    await m.uninstall();
+    await seen;
+    expect(did).toEqual(['release']);
+    expect(fs.readdirSync(accounts)).toEqual([]);
+    await m.uninstall(); // nothing recorded: nothing to do
+  });
+
+  it('« Relancer le service »: the one that answers, else the supervisor', async () => {
+    const answers = manager(alice, { pid: 7 }), silent = manager();
+    await answers.m.restart();
+    expect(answers.did).toEqual(['kill 7']);
+    await silent.m.restart();
+    expect(silent.did).toEqual(['restart']);
+    expect(await answers.m.state()).toBe('running (pid 7)');
+    expect(await silent.m.state()).toBe('inactive');
+  });
+
+  it('the runtime of an account uses the places of macOS, and keeps the folder macOS gives', async () => {
+    const { agent } = fake();
+    const cfg = { ...alice, color: '#000', mountPoint: '/predicted', offlineMode: 'on_demand', legacy: true, deviceName: 'd' } as AccountConfig;
+    const placed: string[] = [];
+    const rt = new AccountRuntime(cfg, {
+      userData: dir, home: dir, syncBin: '/nowhere/twake-vfs-macos', managed: true, mac: { installation: mac, agent }, test: false,
+      log: () => {}, changed: () => {}, event: () => {}, placed: (r, mountPoint) => { placed.push(mountPoint); r.update({ ...cfg, mountPoint }); },
+    });
+    expect(rt.service).toBeInstanceOf(MacServiceManager);
+    expect(rt.paths).toMatchObject(macPaths(mac.container, alice.id));
+    expect(rt.client.transport.describe()).toContain(macPaths(mac.container, alice.id).socket);
+
+    const told = (path: string | null) => rt.client.emit('event', { type: 'status', status: { ...buildScenario('up_to_date', 0).status, folder: { path, enabled: false, error: null } } });
+    told(null);
+    told('/given');
+    told('/given');
+    expect(placed).toEqual(['/given']);
+    await rt.stop();
+  });
+});

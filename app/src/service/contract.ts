@@ -74,6 +74,11 @@ export interface SyncStatus {
   quota?: { used_bytes: number; total_bytes?: number };
   /** Local local-database size. */
   db_bytes?: number;
+  /** macOS: where the system put the Twake Drive folder (null until it does), whether the user allows it in System
+   *  Settings, why macOS refused it. */
+  folder?: { path: string | null; enabled: boolean; error: string | null } | null;
+  /** Process of the service (Windows, macOS). */
+  pid?: number;
 }
 
 /** Activity log entry (table `activity` of the service). */
