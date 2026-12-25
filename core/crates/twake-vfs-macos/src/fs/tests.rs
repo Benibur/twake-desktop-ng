@@ -864,6 +864,34 @@ fn a_name_already_taken_in_the_trash() {
     assert_eq!(m.names(json!("trash")), ["a.txt", "c.txt"]);
 }
 
+/// « Remettre » is a move and nothing else: the item comes with the name the Finder gave it in the trash.
+#[test]
+fn put_back_by_the_finder_under_its_own_name() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let given = "a 19.28.02.txt";
+    let trash = json!({"id": f1, "fields": ["parent", "name"], "parent": "trash", "name": given});
+    let back = json!({"id": f1, "fields": ["parent"], "parent": d1, "name": given});
+    // Before Twake heard of it.
+    m.ok("fp.modify", trash.clone());
+    assert_eq!(m.ok("fp.modify", back.clone())["item"]["name"], "a.txt");
+    assert_eq!(m.queue(), Vec::<String>::new());
+    // After.
+    m.ok("fp.modify", trash.clone());
+    m.sent(f1);
+    let there = file_doc("f1", "2-b", TRASH_DIR_ID, "a.txt (123456789)", "one", true);
+    m.store.adopt_trashed(f1, &doc(&there)).unwrap();
+    m.server(&[there]);
+    assert_eq!(m.ok("fp.modify", back.clone())["item"]["name"], "a.txt");
+    let n = m.store.node_by_ino(f1).unwrap().unwrap();
+    assert_eq!((n.name.as_str(), n.trashed), ("a.txt", false));
+    // Another « a.txt » came meanwhile: both stay, under two names.
+    m.ok("fp.modify", trash);
+    m.server(&[file_doc("f9", "1-a", "d1", "a.txt", "new", false)]);
+    assert_eq!(m.ok("fp.modify", back)["item"]["name"], given);
+    assert_eq!(m.names(json!(d1)), [given, "a.txt"]);
+}
+
 /// The server adds a number to a name already taken in its trash. After the extension, it would hide the type.
 #[test]
 fn a_name_made_unique_by_the_server_in_its_trash() {
@@ -885,12 +913,16 @@ fn a_name_made_unique_by_the_server_in_its_trash() {
         let p = json!({"id": m.ino(id), "fields": ["parent"], "parent": d1, "name": name});
         assert_eq!(m.ok("fp.modify", p)["item"]["name"], own);
     }
-    // Trashed here, such a name is the user's own.
-    m.server(&[file_doc("f5", "1-a", "d1", "n (123456789)", "x", false)]);
+    // Trashed here, such a name is the user's own, with or without the time the Finder adds in the trash.
+    let own = "n (123456789)";
+    m.server(&[file_doc("f5", "1-a", "d1", own, "x", false)]);
     let f5 = m.ino("f5");
-    for to in [json!("trash"), json!(d1)] {
-        let p = json!({"id": f5, "fields": ["parent"], "parent": to, "name": "n (123456789)"});
-        assert_eq!(m.ok("fp.modify", p)["item"]["name"], "n (123456789)");
+    for given in [own, "n (123456789) 19.28.02"] {
+        for to in [json!("trash"), json!(d1)] {
+            let p = json!({"id": f5, "fields": ["parent"], "parent": to, "name": given});
+            m.ok("fp.modify", p);
+        }
+        assert!(m.names(json!(d1)).contains(&own.to_owned()), "{given}");
     }
 }
 

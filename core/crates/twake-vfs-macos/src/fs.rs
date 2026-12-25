@@ -656,12 +656,27 @@ impl MacFs {
         parent: &str,
         name: &str,
     ) -> Result<(), RpcError> {
-        // The server restores under the former name: nothing to rename when it is the one wanted, or when the system
-        // only has the one of the Twake trash.
-        let own = before_trash(&n.name);
         let given = store.replica_attrs(n).map_err(fault)?.trash_name;
-        let shown = trash_name(&n.name, n.is_dir());
-        let name = if given.is_none() && same_nfc(&local_name(&shown), name) {
+        // The number is the user's when the item had it before it came to the trash of Twake.
+        let own = match before_trash(&n.name) {
+            own if given
+                .as_ref()
+                .is_some_and(|g| g.contains(&n.name[own.len()..])) =>
+            {
+                &n.name
+            }
+            own => own,
+        };
+        // The Finder puts an item back by a mere move, under the name it has in the trash (« a 19.28.02.txt » when there
+        // was an « a.txt » there already). The server restores its own: that is the one wanted, unless it is taken now.
+        let taken = given.is_some()
+            && store
+                .replica_child(parent, &local_name(own))
+                .map_err(fault)?
+                .is_some();
+        let there =
+            given.unwrap_or_else(|| local_name(&trash_name(&n.name, n.is_dir())).into_owned());
+        let name = if same_nfc(&there, name) && !taken {
             own
         } else {
             called(store, n.ino, own, name)?
