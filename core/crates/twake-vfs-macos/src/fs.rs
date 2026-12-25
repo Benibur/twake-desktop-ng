@@ -695,6 +695,7 @@ impl MacFs {
         };
         if in_trash(store, &n)? {
             store.replica_erase(ino).map_err(fault)?; // stays in the Twake trash (ADR 003)
+            tracing::info!(ino, "erased from the trash of the Mac");
             // The Finder announces a deletion for good: the application says what happens at Twake.
             let mut last = self.emptied.lock().unwrap();
             let now = now_s();
