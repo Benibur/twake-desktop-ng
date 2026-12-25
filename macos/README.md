@@ -1,21 +1,27 @@
 # Twake Drive dans le Finder (macOS)
 
-Squelette du portage macOS, selon l'[ADR 035](../docs/decisions/035-macos-service-permanent-extension-relais.md). Vocabulaire : [`GLOSSARY.md`](../GLOSSARY.md).
+Ce que l'application contient de propre à macOS, selon l'[ADR 035](../docs/decisions/035-macos-service-permanent-extension-relais.md). Vocabulaire : [`GLOSSARY.md`](../GLOSSARY.md).
 
 ## Ce que contient ce dossier
 - `Extension/` : l'extension File Provider. Elle traduit chaque demande de macOS en une requête au service, sans rien garder.
 - `Supervisor/` : le superviseur, lancé par macOS avec la session. Il tient un service par compte, déclare les dossiers Twake Drive, dit à macOS quand quelque chose a changé et lui fait libérer des fichiers. Il range derrière un compte retiré ou une application jetée.
 - `Shared/` : ce que les deux partagent (emplacements des comptes, client de l'API locale, journal).
-- `Dev/` : une application de développement, qui remplace l'application Electron tant que celle-ci n'est pas empaquetée pour macOS. Elle enregistre un compte et fait dans le dossier ce qu'un utilisateur y ferait. **À ne pas livrer** : qui peut ouvrir son socket peut se servir du dossier.
+- `Dev/` : une application d'essai, qui prend la place de l'application Electron. Elle enregistre un compte et fait dans le dossier ce qu'un utilisateur y ferait. **À ne pas livrer** : qui peut ouvrir son socket peut se servir du dossier.
 - `Tests/` : tests Swift de l'extension et du superviseur, contre un faux service sur un vrai socket.
 - Le service lui-même est en Rust : `core/crates/twake-vfs-macos`. Les méthodes `fp.*` sont décrites en tête de `src/fs.rs`.
 
 ## Construire et installer
 - Il faut un Mac Apple Silicon sous macOS 15 ou plus, Xcode, Rust, et un certificat Apple : sans équipe Apple, pas de dossier commun à l'application et à son extension.
-- `SIGN_ID=<identité codesign> TEAM=<équipe Apple> macos/build.sh` construit, signe et installe « Twake Desktop NG Dev » dans `~/Applications`. Avec `--no-install`, il s'arrête à la construction.
-- Sans certificat (CI) : `SIGN_ID=- TEAM=UNSIGNED macos/build.sh --no-install`. Le résultat est complet mais macOS ne lancera pas l'extension.
+- **L'application complète** : `SIGN_ID=<identité codesign> TEAM=<équipe Apple> bin/build macos` donne un `.dmg` et un `.zip` dans `.tdesk-out/packages/macos/<version>`. Sans certificat (CI) : `SIGN_ID=- TEAM=UNSIGNED bin/build macos`. Le résultat est complet mais macOS ne lancera pas l'extension.
+- **L'application d'essai** : `SIGN_ID=… TEAM=… macos/build.sh` construit, signe et installe « Twake Desktop NG Dev » dans `~/Applications`. Avec `--no-install`, il s'arrête à la construction. Avec `--package`, il ne fait que ce que l'application Electron emporte.
 - La première fois, macOS demande d'activer l'extension : Réglages > Général > Ouverture et extensions. L'activation tient tant que les identifiants et l'équipe ne changent pas.
 - Après une mise à jour, le superviseur se relance seul en moins d'une minute : il voit que son programme a changé sur le disque.
+
+## Ce que l'application contient
+- `Contents/Helpers/Twake Drive.app` : le superviseur, le service et l'extension. C'est une application à part parce que le Finder donne aux dossiers le nom de l'application qui contient l'extension. Elle seule a le droit de déclarer un dossier à macOS.
+- `Contents/Library/LaunchAgents/<application>.supervisor.plist` : l'agent que macOS lance avec la session. Seule l'application de l'utilisateur peut l'inscrire, macOS cherchant ce fichier chez elle.
+- `Contents/Resources/macos.json` : le nom du groupe d'applications et celui de l'agent, que l'application Electron ne peut pas deviner.
+- **Les identifiants de signature du service et du superviseur ne doivent plus jamais changer** : le premier ouvre le Trousseau, le second est celui que macOS accepte de lancer.
 
 ## Tester
 - `bin/test macos-rust macos-swift macos-build` : Rust, Swift, construction sans signature. Ces suites ne tournent que sur un Mac et ne font pas partie de `fast` ni de `all`.

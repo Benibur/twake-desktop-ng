@@ -166,6 +166,14 @@ export function drawIcon(size: number, kind: ViewKind = 'ok'): Buffer {
   return out;
 }
 
+/** PNG of the application icon on macOS: the mark inside the margin of Apple's icon grid (824 px out of 1024). */
+export function macIconPng(size: number): Buffer {
+  const margin = Math.floor((size * 100) / 1024), inner = size - 2 * margin;
+  const mark = drawIcon(inner), out = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < inner; y++) mark.copy(out, ((y + margin) * size + margin) * 4, y * inner * 4, (y + 1) * inner * 4);
+  return encodePng(out, size, size);
+}
+
 const cache = new Map<string, Buffer>();
 export function iconPng(size: number, kind: ViewKind = 'ok'): Buffer {
   const key = `${size}:${kind}`;
