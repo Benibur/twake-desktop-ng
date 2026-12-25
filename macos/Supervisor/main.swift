@@ -94,9 +94,15 @@ final class Supervisor {
     }
 }
 
-guard let group = groupContainer(), let executable = Bundle.main.url(forAuxiliaryExecutable: "twake-vfs-macos") else {
+guard let group = groupContainer(), let executable = Bundle.main.url(forAuxiliaryExecutable: "twake-vfs-macos"), let alone = Alone(in: group) else {
     logger.fault("no app group container, or no service in the application")
     exit(78) // EX_CONFIG
+}
+// The application asks which supervisor runs.
+if CommandLine.arguments.contains("--pid") {
+    guard let pid = alone.holder else { exit(1) }
+    print(pid)
+    exit(0)
 }
 // The user does not want it in the background: the application runs it itself, and holds its input. It leaves with it.
 if CommandLine.arguments.contains("--attached") {
@@ -105,14 +111,11 @@ if CommandLine.arguments.contains("--attached") {
         exit(0)
     }
 }
-// Two supervisors would start two services for one account.
-let lock = open(group.appending(path: "supervisor.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-    logger.error("another supervisor is running")
-    Thread.sleep(forTimeInterval: 10) // macOS starts it again at once otherwise
-    exit(75) // EX_TEMPFAIL
+let supervisor = Supervisor(group: group, executable: executable)
+guard alone.wait() else {
+    logger.fault("supervisor.lock: \(errno)")
+    exit(71) // EX_OSERR
 }
 logger.notice("started, pid \(getpid())")
-let supervisor = Supervisor(group: group, executable: executable)
 supervisor.follow()
 RunLoop.main.run()

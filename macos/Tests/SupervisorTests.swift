@@ -150,12 +150,35 @@ private func make(_ files: URL...) throws {
         #expect(i.state == .thrownAway, "erased")
     }
 
+    /// A second supervisor waits for the first one to leave, and the application can ask which one runs.
+    @Test func oneSupervisorAtATime() throws {
+        let s = try Setting(), group = s.account.group, alone = try #require(Alone(in: group))
+        #expect(alone.holder == nil)
+        // The lock does not tell apart two parts of one program: another one takes it.
+        let first = Process(), input = Pipe()
+        first.executableURL = URL(filePath: "/usr/bin/perl")
+        first.arguments = ["-MFcntl=:DEFAULT,:flock,:seek", "-e", #"""
+            open(my $f, "+<", $ARGV[0]) or die; my $l = pack("q q l s s", 0, 0, 0, F_WRLCK, SEEK_SET); fcntl($f, F_SETLK, $l) or die; <STDIN>
+            """#, group.appending(path: "supervisor.lock").path]
+        first.standardInput = input
+        try first.run()
+        #expect(eventually { alone.holder == first.processIdentifier })
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { if alone.wait() { done.signal() } }
+        #expect(done.wait(timeout: .now() + 0.2) == .timedOut)
+        try input.fileHandleForWriting.close()
+        #expect(done.wait(timeout: .now() + 5) == .success)
+        first.waitUntilExit()
+        #expect(first.terminationStatus == 0)
+    }
+
     /// 104 bytes with the final zero, whatever the account.
     @Test func theSocketPathIsShort() {
         let group = URL(filePath: "/Users/\(String(repeating: "u", count: 28))/Library/Group Containers/KUT463DS29.app.twake.desktop.ng")
         let long = AccountFolder(group: group, id: String(repeating: "a", count: 200) + ".example.org_18080")
         #expect(long.socket.path.utf8.count < 104)
-        #expect(long.socket != AccountFolder(group: group, id: "alice.example.org").socket)
+        // The application computes the same: app/tests/unit/macos.test.ts.
+        #expect(AccountFolder(group: URL(filePath: "/g"), id: "alice.example.org").socket.path == "/g/s/cf290f3a")
     }
 
     /// The names of the user's files stay out of the system log, that any program run by an administrator can read.

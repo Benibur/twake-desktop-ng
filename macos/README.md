@@ -40,6 +40,7 @@ Ce que l'application contient de propre à macOS, selon l'[ADR 035](../docs/deci
 - **Application mise à jour** : le superviseur voit que son programme a changé et se relance ; les services suivent.
 - **Application déplacée** : tout continue, mais macOS cherche toujours le superviseur à l'ancien endroit. Ouverte depuis son nouvel emplacement, l'application doit désinscrire puis réinscrire l'agent.
 - **Activité en arrière-plan refusée par l'utilisateur** : l'application lance elle-même le superviseur avec `--attached` et garde son entrée ouverte. Il s'arrête avec elle.
+- **Un seul superviseur à la fois** : un second attend que le premier parte, puis prend sa place aussitôt. `TwakeSupervisor --pid` donne le numéro de celui qui tourne (code de sortie 1 s'il n'y en a pas) ; l'application s'en sert pour savoir s'il faut réparer l'agent.
 - **Superviseur inscrit mais absent** : macOS ne lance que le programme qui a la même signature (identifiant et équipe) qu'à la première inscription. Sinon il échoue une première fois, efface sa fiche une dizaine de secondes plus tard, puis échoue sans fin. Le remède : désinscrire et réinscrire l'agent après ce délai. `launchctl print gui/<uid>/<id>.supervisor` montre `spawn failed`, et le journal de `launchd` dit « Launch Constraint Violation ».
 
 ## Les noms que macOS confond
