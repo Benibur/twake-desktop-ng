@@ -45,11 +45,14 @@ export function formatDuration(s: number): string {
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
 
 export type ViewKind = 'ok' | 'sync' | 'offline' | 'conflict' | 'error' | 'warning' | 'paused' | 'stopped' | 'starting';
-export interface Banner { tone: 'info' | 'warn' | 'err'; text: string; action?: { id: 'resume' | 'conflicts' | 'free-space' | 'restart-service' | 'reconnect' | 'refused'; label: string } }
+export interface Banner { tone: 'info' | 'warn' | 'err'; text: string; action?: { id: 'resume' | 'conflicts' | 'free-space' | 'restart-service' | 'reconnect' | 'refused' | 'enable-extension'; label: string } }
 export interface StatusView { kind: ViewKind; title: string; sub: string; banner?: Banner }
+
+const STARTING: StatusView = { kind: 'starting', title: 'Démarrage…', sub: 'Lecture de l\'état de votre Drive' };
 
 /** Header of the panel / Activity window / first tray menu line. */
 export function statusView(status: SyncStatus | null, connected: boolean, conflicts: Conflict[] = [], now = Date.now() / 1000): StatusView {
+  if (!connected && status?.state === 'starting') return STARTING;
   if (!connected || !status) {
     return {
       kind: 'stopped', title: 'Service arrêté', sub: 'Le service de synchronisation ne répond pas',
@@ -94,6 +97,18 @@ export function statusView(status: SyncStatus | null, connected: boolean, confli
         : { tone: 'err', text: status.error || 'Le service a rencontré une erreur. Il réessaiera automatiquement.' },
     };
   }
+  // macOS shows the folder once the user has allowed the extension of the Finder (ADR 035).
+  if (status.folder && !status.folder.enabled) {
+    return status.folder.error && !status.folder.path
+      ? {
+        kind: 'error', title: 'Twake Drive absent du Finder', sub: status.folder.error,
+        banner: { tone: 'err', text: 'macOS n\'a pas pu ajouter le dossier Twake Drive au Finder.', action: { id: 'restart-service', label: 'Réessayer' } },
+      }
+      : {
+        kind: 'warning', title: 'Twake Drive à activer', sub: 'macOS attend votre accord',
+        banner: { tone: 'warn', text: 'Vos fichiers apparaîtront dans le Finder dès que l\'extension Twake Drive sera activée dans les Réglages Système.', action: { id: 'enable-extension', label: 'Ouvrir les Réglages Système' } },
+      };
+  }
   if (status.conflicts > 0) {
     const one = conflicts.length === 1 ? conflicts[0] : undefined;
     return {
@@ -115,7 +130,7 @@ export function statusView(status: SyncStatus | null, connected: boolean, confli
       sub: t ? `${t.uploads === 0 ? 'Téléchargement' : t.downloads ? 'Transfert' : 'Envoi'} de ${formatBytes(t.total_bytes)}${t.eta_s ? ` · environ ${formatDuration(t.eta_s)}` : ''}` : 'Recherche des modifications',
     };
   }
-  if (status.state === 'starting') return { kind: 'starting', title: 'Démarrage…', sub: 'Lecture de l\'état de votre Drive' };
+  if (status.state === 'starting') return STARTING;
   if (status.failed_ops) {
     // Changes refused for good by the server: kept on this device, never silent.
     return {
@@ -219,6 +234,13 @@ export function describeActivity(e: ActivityEntry, now = Date.now() / 1000): Row
     case 'refused_cancelled': return r(`Modifications refusées abandonnées${e.data.recovered ? ' · vos versions sont dans « Récupérés »' : ''}`, 'info', driveName(e));
     case 'share_removed': return r(`Partage retiré${e.data.recovered ? ` · ${plural(Number(e.data.recovered), 'fichier mis', 'fichiers mis')} dans « Récupérés »` : ''}`, 'info', String(e.data.name ?? ''));
     case 'drive_changes_dropped': return r(droppedText(e), 'info', driveName(e));
+    // macOS (ADR 035).
+    case 'trash_emptied': return r('Vos fichiers restent dans la corbeille de Twake Drive', 'info', 'Corbeille du Mac vidée');
+    // A content that could not go where it was meant to: kept where it was (`in_place`: a stop of the service had left it
+    // out of the queue), beside, or in « Récupérés ».
+    case 'recovered': return r(e.data.in_place ? 'Modification retrouvée · sera envoyée'
+      : path?.startsWith('/Récupérés/') ? 'Votre version est conservée dans « Récupérés »'
+      : 'Supprimé ailleurs pendant sa modification ici · votre version est conservée', 'info');
     default: return r(e.kind, 'info', name || e.kind);
   }
 }
@@ -285,6 +307,13 @@ export function driveMoveNotice(e: ActivityEntry): { title: string; body: string
     body: 'Les membres de ce drive partagé y ont désormais accès. Son historique des versions n\'a pas suivi.',
   };
 }
+
+/** Desktop notification the first time the Mac's trash is emptied: the Finder has just announced a deletion for good, and
+ *  nothing is erased at Twake (ADR 003, ADR 035). */
+export const TRASH_NOTICE = {
+  title: 'Vos fichiers restent dans la corbeille de Twake Drive',
+  body: 'Vider la corbeille du Mac ne les supprime pas de votre espace Twake : vous pouvez encore les y restaurer.',
+};
 
 /** A change refused for good by the server (`ops.list {all}`, state `failed`), for the « Modifications refusées »
  *  list of the main window (P26): what the change was, and why it was refused, in French. */

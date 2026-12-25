@@ -2,7 +2,7 @@
 // and on the "small" dataset of the test stack.
 import type { ActivityEntry, Conflict, PendingOp, SyncStatus } from '../contract';
 
-export const SCENARIOS = ['up_to_date', 'syncing', 'offline', 'conflict', 'error', 'paused', 'starting', 'refused', 'drive_down'] as const;
+export const SCENARIOS = ['up_to_date', 'syncing', 'offline', 'conflict', 'error', 'paused', 'starting', 'refused', 'drive_down', 'to_enable'] as const;
 export type ScenarioName = (typeof SCENARIOS)[number];
 
 const MB = 1024 * 1024;
@@ -151,6 +151,9 @@ export function buildScenario(name: ScenarioName, now: number): ScenarioData {
         activity: [{ at: min(12), kind: 'drive_unavailable', data: { drive: 'Drive Équipe', sharing_id: 'sh-equipe', status: 502 } }, ...okActivity.slice(0, 3)],
         ops: [], conflicts: [],
       };
+    case 'to_enable':
+      // macOS: the user has not allowed the extension of the Finder yet (ADR 035).
+      return { status: { ...base, folder: { path: '/Users/ben/Library/CloudStorage/TwakeDrive-Ben', enabled: false, error: null } }, activity: okActivity, ops: [], conflicts: [] };
     case 'paused':
       return {
         status: { ...base, state: 'paused', paused: true, pending_ops: 2, paused_until: now + 112 * 60 },

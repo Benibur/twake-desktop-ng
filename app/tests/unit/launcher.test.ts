@@ -115,6 +115,11 @@ describe('commands', () => {
     expect(newDocumentFile('', 'docx', n => taken.has(n))).toBe('Sans titre (3).docx');
     expect(newDocumentFile('a/b.docx', 'docx', () => false)).toBe('a-b.docx');
   });
+  it('without the office editor (macOS, first version): no new document, everything else', () => {
+    const ids = commands({ ...ctx, office: false }).map(c => c.id);
+    expect(ids).toEqual(commands(ctx).map(c => c.id).filter(id => !id.startsWith('new-')));
+    expect(ids).toContain('drive-folder');
+  });
 });
 
 describe('local state', () => {

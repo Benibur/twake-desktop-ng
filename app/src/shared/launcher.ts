@@ -219,7 +219,8 @@ export type CommandId = 'pause' | 'resume' | 'prefs' | 'launcher-prefs' | 'drive
 
 export interface Command { id: CommandId; name: string; sub: string; keywords: string[]; ext?: 'docx' | 'xlsx' | 'pptx' }
 
-export interface CommandContext { paused: boolean; conflicts: number; fileManager: string; connected: boolean }
+/** `office`: false without the office editor (macOS, first version). */
+export interface CommandContext { paused: boolean; conflicts: number; fileManager: string; connected: boolean; office?: boolean }
 
 /** Commands of Twake Desktop NG offered by the launcher (`>` or mixed with the other results). */
 export function commands(c: CommandContext): Command[] {
@@ -227,9 +228,11 @@ export function commands(c: CommandContext): Command[] {
     c.paused
       ? { id: 'resume', name: 'Reprendre la synchronisation', sub: 'Twake Desktop NG', keywords: ['reprendre', 'continuer', 'synchro', 'resume'] }
       : { id: 'pause', name: 'Mettre la synchronisation en pause', sub: 'Twake Desktop NG · jusqu\'à reprise', keywords: ['pause', 'suspendre', 'arreter', 'synchro'] },
-    { id: 'new-docx', name: 'Nouveau document texte', sub: 'Éditeur Twake · dans le dossier choisi', keywords: ['nouveau document', 'texte', 'word', 'docx', 'creer'], ext: 'docx' },
-    { id: 'new-xlsx', name: 'Nouvelle feuille de calcul', sub: 'Éditeur Twake · dans le dossier choisi', keywords: ['nouveau tableur', 'tableau', 'excel', 'xlsx', 'creer'], ext: 'xlsx' },
-    { id: 'new-pptx', name: 'Nouvelle présentation', sub: 'Éditeur Twake · dans le dossier choisi', keywords: ['nouveau diaporama', 'powerpoint', 'pptx', 'creer'], ext: 'pptx' },
+    ...(c.office === false ? [] : [
+      { id: 'new-docx', name: 'Nouveau document texte', sub: 'Éditeur Twake · dans le dossier choisi', keywords: ['nouveau document', 'texte', 'word', 'docx', 'creer'], ext: 'docx' },
+      { id: 'new-xlsx', name: 'Nouvelle feuille de calcul', sub: 'Éditeur Twake · dans le dossier choisi', keywords: ['nouveau tableur', 'tableau', 'excel', 'xlsx', 'creer'], ext: 'xlsx' },
+      { id: 'new-pptx', name: 'Nouvelle présentation', sub: 'Éditeur Twake · dans le dossier choisi', keywords: ['nouveau diaporama', 'powerpoint', 'pptx', 'creer'], ext: 'pptx' },
+    ] satisfies Command[]),
     { id: 'drive-folder', name: 'Ouvrir le dossier Twake Drive', sub: `dans ${c.fileManager}`, keywords: ['dossier', 'drive', 'fichiers', 'explorateur', 'finder'] },
     { id: 'activity', name: 'Afficher l\'activité', sub: 'Derniers envois et changements', keywords: ['activite', 'historique', 'journal'] },
     { id: 'prefs', name: 'Ouvrir les préférences', sub: 'Hors ligne, cache, réseau, compte', keywords: ['preferences', 'reglages', 'parametres', 'options'] },

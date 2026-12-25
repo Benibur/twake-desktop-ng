@@ -14,7 +14,7 @@ import type { SearchHit, SnippetPart } from '../../service/contract';
 import { mergeContentHits } from '../../shared/remote-search';
 import {
   browseQuery, commands, completion, emptyHistory, highlight, newDocumentName, parseQuery, rank, recentEntries, relevance,
-  stateView, unreachable,
+  shortcutKeys as keyNames, stateView, unreachable,
 } from '../../shared/launcher';
 import type { Command, ItemKind, UsageHistory } from '../../shared/launcher';
 import { formatBytes, formatRelative } from '../../shared/present';
@@ -64,7 +64,9 @@ function Snippet({ parts }: { parts: SnippetPart[] }) {
   return <span className="snip" data-testid="launcher-snippet">{parts.map((p, i) => p.hl ? <b className="m" key={i}>{p.text}</b> : <React.Fragment key={i}>{p.text}</React.Fragment>)}</span>;
 }
 
-const Kbd = ({ k }: { k: string }) => <span className="kbd">{k}</span>;
+/** (the launcher takes ⌘ as well as Ctrl) */
+const MAC = navigator.platform.startsWith('Mac');
+const Kbd = ({ k }: { k: string }) => <span className="kbd">{MAC && k === 'Ctrl' ? '⌘' : k}</span>;
 const Keys = ({ keys }: { keys: string[] }) => <span className="keys">{keys.map((k, i) => <Kbd key={i} k={k} />)}</span>;
 
 function AppIcon({ app, size = 28 }: { app: TwakeApp; size?: number }) {
@@ -195,7 +197,7 @@ export function Launcher({ state }: { state: UiState }) {
   }, [raw, state.connected]);
 
   // ------------------------------------------------------------ items
-  const cmdList = useMemo(() => commands({ paused: !!s?.paused, conflicts: s?.conflicts ?? 0, fileManager: fm, connected: state.connected }), [s?.paused, s?.conflicts, fm, state.connected]);
+  const cmdList = useMemo(() => commands({ paused: !!s?.paused, conflicts: s?.conflicts ?? 0, fileManager: fm, connected: state.connected, office: state.platform !== 'darwin' }), [s?.paused, s?.conflicts, fm, state.connected, state.platform]);
   const appItems = useCallback((text: string): AppItem[] => apps.apps.flatMap(a => {
     const r = relevance(a.name, text, [a.slug, a.slug === 'drive' ? 'fichiers' : '']);
     return r === null ? [] : [{ key: `app:${a.slug}`, kind: 'app' as const, name: a.name, relevance: r, app: a }];
@@ -414,7 +416,7 @@ export function Launcher({ state }: { state: UiState }) {
           </div>
           <div className="prev" data-testid="launcher-preview">
             {notice && <div className={`l-notice ${notice.tone ?? ''}`} data-testid="launcher-notice">{notice.text}</div>}
-            {!raw ? <Help shortcut={shortcutKeys} /> : current ? <Preview it={current} offline={offline} fm={fm} createDir={createDir} q={q.text}
+            {!raw ? <Help shortcut={shortcutKeys} platform={state.platform} /> : current ? <Preview it={current} offline={offline} fm={fm} createDir={createDir} q={q.text}
               actions={{ primary: () => void primary(), secondary: () => void secondary(), tertiary: () => void tertiary(), pin: () => void togglePin(), enter: tab }} /> : null}
           </div>
         </div>
@@ -561,20 +563,20 @@ function Preview({ it, offline, fm, createDir, q, actions }: { it: Item; offline
   );
 }
 
-function Help({ shortcut }: { shortcut: string | null }) {
+function Help({ shortcut, platform }: { shortcut: string | null; platform: string }) {
   return (
     <div className="help-card" data-testid="launcher-help">
       <b>Chercher plus vite</b>
       <div className="small muted">Sans préfixe, tout est cherché ensemble : dossiers, fichiers, applications, commandes. Un préfixe restreint :</div>
       <div className="help">
         <span className="kbd">/</span><span>un <b>dossier</b> : parcourir le Drive au clavier, <Kbd k="Tab" /> pour entrer, <Kbd k="⌫" /> pour remonter</span>
-        <span className="kbd">&gt;</span><span>une <b>application</b> ou une <b>commande</b> : nouveau document, pause, préférences…</span>
+        <span className="kbd">&gt;</span><span>une <b>application</b> ou une <b>commande</b> : {platform !== 'darwin' && 'nouveau document, '}pause, préférences…</span>
         <span className="kbd dim">#</span><span className="muted">un tag — bientôt</span>
         <span className="kbd dim">@</span><span className="muted">une personne — bientôt</span>
         <span className="kbd dim">?</span><span className="muted">une question à l'assistant — bientôt</span>
       </div>
       <div className="small muted hint"><Icon icon={Magnifier} size={13} /> Marche aussi hors ligne : l'arborescence vient de la base locale.</div>
-      <div className="small muted hint">{shortcut ? <>Raccourci <Keys keys={shortcut.split('+').map(k => (k === 'Control' ? 'Ctrl' : k === 'Space' ? 'Espace' : k))} /> · </> : null}<Kbd k="Ctrl" /> <Kbd k="D" /> garder hors ligne · <Kbd k="Échap" /> fermer</div>
+      <div className="small muted hint">{shortcut ? <>Raccourci <Keys keys={keyNames(shortcut, platform)} /> · </> : null}<Kbd k="Ctrl" /> <Kbd k="D" /> garder hors ligne · <Kbd k="Échap" /> fermer</div>
     </div>
   );
 }

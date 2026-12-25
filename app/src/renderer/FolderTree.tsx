@@ -37,7 +37,9 @@ export function FolderTree(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.version]);
   if (!roots && failures > 40) {
-    return <div className="notice" data-testid="tree-unavailable">Le service de synchronisation n'est pas joignable : vous pourrez choisir les dossiers plus tard dans les Préférences, ou par le clic droit › « Toujours conserver sur cet appareil » dans le gestionnaire de fichiers.</div>;
+    // The Finder does not have this command yet.
+    const menu = document.documentElement.dataset.os !== 'mac';
+    return <div className="notice" data-testid="tree-unavailable">Le service de synchronisation n'est pas joignable : vous pourrez choisir les dossiers plus tard dans les Préférences{menu ? ', ou par le clic droit › « Toujours conserver sur cet appareil » dans le gestionnaire de fichiers' : ''}.</div>;
   }
   if (!roots) return <div className="notice" data-testid="tree-loading">{failures ? 'Le service de synchronisation démarre : synchronisation de l\'arborescence…' : 'Chargement de l\'arborescence…'}</div>;
   return <div className="tree sect" data-testid="folder-tree">{roots.map(n => <TreeRow key={n.id} node={n} depth={0} {...props} />)}</div>;

@@ -98,7 +98,8 @@ export interface ActivityEntry {
    * per drive), drive_writable, refused_cancelled ({drive, changes, recovered}), recovered, moved_out_kept,
    * drive_read_only ({drive, sharing_id, held}: seen in the sharings, pending changes held), share_read_only /
    * share_writable ({name}: a shared folder), drive_changes_dropped ({drive, folders: [path], renames: [{path, from}],
-   * recovered, recovered_in}: a removed drive took folders created and renames made on this device, P51). PROPOSED
+   * recovered, recovered_in}: a removed drive took folders created and renames made on this device, P51),
+   * trash_emptied (macOS: the user emptied the Mac's trash, nothing is erased at Twake). PROPOSED
    * (mock): prefetch_suspended.
    */
   kind: string;
