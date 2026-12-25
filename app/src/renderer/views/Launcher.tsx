@@ -186,7 +186,8 @@ export function Launcher({ state }: { state: UiState }) {
 
   // Opening state: recently modified files when the history is empty.
   useEffect(() => {
-    if (!state.connected || raw) return;
+    if (!state.connected) { setRecentFiles([]); return; } // perhaps the account was removed
+    if (raw) return;
     void twake().rpc('files.query', { view: 'recent', limit: 6 }).then(r => setRecentFiles(r.map(f => ({
       id: f.id, path: f.path, name: f.name, type: f.type, size: f.size, mtime: f.mtime, dir_id: f.dir_id, mime: f.mime,
       state: f.available ? 'cached' : 'online', pinned: !!f.pinned, available: !!f.available, score: 500,
