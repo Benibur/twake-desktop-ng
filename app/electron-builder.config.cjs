@@ -170,7 +170,11 @@ module.exports = {
     category: 'public.app-category.productivity',
     minimumSystemVersion: '15.0',
     // The app speaks French only: what macOS adds to its menus and dialogs does too.
-    extendInfo: { CFBundleDevelopmentRegion: 'fr', CFBundleLocalizations: ['fr'] },
+    extendInfo: {
+      CFBundleDevelopmentRegion: 'fr', CFBundleLocalizations: ['fr'],
+      // macOS asks the user only when they forbid the background activity: the service then acts in the name of the app.
+      NSFileProviderDomainUsageDescription: 'Twake Desktop NG ouvre les fichiers de votre Twake Drive dans le Finder.',
+    },
     signIgnore: ['/Contents/Helpers/'],
     entitlements: macContents && path.join(macContents, '../electron.entitlements'),
     entitlementsInherit: macContents && path.join(macContents, '../electron-helpers.entitlements'),
