@@ -2,6 +2,9 @@
 
 use super::*;
 use std::collections::HashMap;
+use std::io::Read;
+use std::net::TcpListener;
+use twake_core::api::{Client, Credentials};
 use twake_core::cache::ContentCache;
 use twake_core::model::ChangesPage;
 use twake_core::replica::content_version;
@@ -36,6 +39,10 @@ impl Mac {
     /// /Docs (d1) with a.txt (f1, « one »), the trash, and two shared drives: Équipe (r1, writable) and Lecture
     /// (r2, read-only) with r.txt (g2).
     fn new() -> Self {
+        Self::with(None)
+    }
+
+    fn with(client: Option<Arc<Client>>) -> Self {
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "twake-mac-test-{}-{}",
@@ -86,7 +93,7 @@ impl Mac {
             db,
             pending,
             Arc::new(ContentCache::new(&dir.join("cache")).unwrap()),
-            None,
+            client,
             fs.clone(),
         ));
         Mac {
@@ -1100,6 +1107,37 @@ fn a_content_without_the_server() {
     assert_eq!(m.exchange_files(), 0);
     let d1 = m.ino("d1");
     assert_eq!(m.code("fp.fetch", json!({"id": d1})), code::NO_SUCH_ITEM);
+}
+
+/// A Twake server that sends a content without ever finishing.
+fn endless() -> Arc<Client> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let instance = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = s.read(&mut [0; 4096]);
+        let mut sent = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\n\r\n");
+        while sent.is_ok() {
+            sent = s.write_all(&[b'x'; 1000]);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let access_token = "t".into();
+    let c = Credentials {
+        instance,
+        access_token,
+    };
+    Arc::new(Client::new(&c).unwrap())
+}
+
+#[test]
+fn a_download_given_up() {
+    let mut m = Mac::with(Some(endless()));
+    let p = json!({"id": m.ino("f1")});
+    let done =
+        m.fs.call(&mut m.store, &m.shared, "fp.fetch", &p, &mut |_| false);
+    assert_eq!(done.unwrap_err().code, code::CANCELLED);
+    assert_eq!(m.exchange_files(), 0);
 }
 
 #[test]
