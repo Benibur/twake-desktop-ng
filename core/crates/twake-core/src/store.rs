@@ -1838,6 +1838,9 @@ impl Store {
                     .filter(|p| !p.is_empty()),
             );
             drop(st);
+            if is_dir {
+                leave_folder(&tx, ino, &id)?;
+            }
             tx.execute("DELETE FROM nodes WHERE ino = ?1", params![ino as i64])?;
         } else if id.starts_with(TMP_ID_PREFIX) {
             // Keep the creation; trash right after it (ops run in queue order).
@@ -2841,16 +2844,17 @@ pub(crate) fn clean_if_synced(tx: &rusqlite::Transaction<'_>, ino: u64) -> Resul
 
 /// `rm -r`: when directory `dir_id` is deleted locally, the held trash ops of its locally
 /// deleted descendants are dropped (the directory's trash covers them). Their rows stay
-/// `l_trashed` until the directory's trash is acknowledged.
+/// `l_trashed` until the directory's trash is acknowledged. Not those moved into it here: the
+/// server has them somewhere else.
 fn collapse_children(tx: &rusqlite::Transaction<'_>, dir_id: &str) -> Result<usize> {
     let n = tx.execute(
         "WITH RECURSIVE d(id) AS ( \
            SELECT ?1 \
            UNION SELECT n.id FROM d CROSS JOIN nodes n ON n.vis_parent = d.id \
-             WHERE n.kind = 'directory' AND n.l_trashed = 1) \
+             WHERE n.kind = 'directory' AND n.l_trashed = 1 AND n.l_parent_id IS NULL) \
          DELETE FROM ops WHERE kind = 'trash' AND state = 'pending' AND remote_id IS NULL \
            AND ino IN (SELECT n.ino FROM d CROSS JOIN nodes n ON n.vis_parent = d.id \
-                       WHERE n.l_trashed = 1)",
+                       WHERE n.l_trashed = 1 AND n.l_parent_id IS NULL)",
         params![dir_id],
     )?;
     if n > 0 {
@@ -2861,6 +2865,24 @@ fn collapse_children(tx: &rusqlite::Transaction<'_>, dir_id: &str) -> Result<usi
         );
     }
     Ok(n)
+}
+
+/// The folder `ino`, never sent, goes away. The items deleted from it whose content or deletion
+/// is still to send would wait for it for ever: a server item goes back to its place on the
+/// server, a new one to the folder above.
+fn leave_folder(tx: &rusqlite::Transaction<'_>, ino: u64, id: &str) -> Result<()> {
+    let seq = bump_seq(tx)?;
+    tx.execute(
+        "UPDATE nodes SET l_parent_id = NULL, l_name = NULL, local_seq = ?2 \
+         WHERE l_parent_id = ?1 AND l_trashed = 1",
+        params![id, seq],
+    )?;
+    tx.execute(
+        "UPDATE nodes SET parent_id = (SELECT parent_id FROM nodes WHERE ino = ?2), local_seq = ?3 \
+         WHERE parent_id = ?1 AND trashed = 1",
+        params![id, ino as i64, seq],
+    )?;
+    Ok(())
 }
 
 /// True when the file `id` exists and has no local change (no base snapshot, no local
@@ -3871,6 +3893,41 @@ pub(crate) mod tests {
             "children clean: {f3:?}"
         );
         assert_eq!(s.tree_stats().unwrap().visible_files, 0);
+    }
+
+    /// `mv a.txt F; rm -r F` before anything is sent: the deletion of F does not take a.txt along
+    /// at Twake, which still has it in Docs.
+    #[test]
+    fn rm_r_deletes_what_was_moved_in_just_before() {
+        for sent in [true, false] {
+            let mut s = Store::open_in_memory().unwrap();
+            initial(&mut s);
+            let folder = if sent {
+                let d = dir("d2", "1-d", ROOT_DIR_ID, "F", "/F", "6-a");
+                let p = page(&format!(r#"{{"last_seq":"6-a","results":[{d}]}}"#));
+                s.apply_page("personal", &p).unwrap();
+                s.node_by_id("d2").unwrap().unwrap()
+            } else {
+                s.create_local_dir(ROOT_DIR_ID, "F").unwrap()
+            };
+            let f1 = s.node_by_id("f1").unwrap().unwrap().ino;
+            s.local_move(f1, &folder.id, "b.txt").unwrap();
+            s.local_trash(f1, 1.5, false).unwrap();
+            s.local_trash(folder.ino, 1.5, false).unwrap();
+            let ops = s.ops(true).unwrap();
+            let mut ops: Vec<(u64, &str)> = ops.iter().map(|o| (o.ino, &*o.kind)).collect();
+            ops.sort();
+            let mut expected = vec![(f1, "trash")];
+            if sent {
+                expected.push((folder.ino, "trash"));
+            }
+            assert_eq!(ops, expected, "folder sent: {sent}");
+            // The server refuses the deletion: the file is back where it was.
+            s.untrash_local(f1).unwrap();
+            if !sent {
+                assert_eq!(s.resolve("/Docs/a.txt").unwrap().unwrap().ino, f1);
+            }
+        }
     }
 
     #[test]
