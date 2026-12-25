@@ -56,7 +56,7 @@ Ce que l'application contient de propre à macOS, selon l'[ADR 035](../docs/deci
 - **Champs non modifiés.** macOS ne remplit que les champs modifiés d'un élément. Lire les autres donne du vide : les renvoyer effacerait les étiquettes, les dates, etc.
 - **Corbeille.** Le Finder retrouve un élément par le nom qu'il lui a donné dans la corbeille. Un nom changé par le service empêche « Remettre ».
 - **« Remettre »** n'est actif que pour ce que le Finder a jeté lui-même, pas pour ce qu'une application a jeté.
-- **Compte retiré avec des modifications non envoyées** : macOS les laisse dans un dossier daté à côté de l'ancien (`~/Library/CloudStorage/… (25-12-2026 04:04)`). Les fichiers temporaires d'Office suffisent à le faire apparaître. L'application devra le dire à l'utilisateur.
+- **Compte retiré avec des modifications non envoyées** : macOS les laisse dans un dossier daté à côté de l'ancien (`~/Library/CloudStorage/… (25-12-2026 04:04)`). Les fichiers temporaires d'Office suffisent à le faire apparaître, pas les `.DS_Store`. Le Finder ne montre pas ce dossier de lui-même : l'application dit où il est et propose de l'ouvrir.
 - **Réponses de macOS au superviseur** : elles arrivent une par une. En attendre une à l'intérieur d'une autre bloque jusqu'au délai de garde.
 - **Emplacement du dossier** : macOS le choisit et le connaît avant même que l'utilisateur ait activé l'extension. Le superviseur le dit au service (`fp.folder`), avec l'activation ; l'application le lit dans `status.folder`.
 - **Date de dernière ouverture** : macOS la donne 0,3 s après une ouverture dans le Finder. Un programme qui lit le fichier ne la change pas.

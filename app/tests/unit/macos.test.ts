@@ -202,7 +202,7 @@ describe('supervisor kept running', () => {
 });
 
 describe('accounts recorded for the supervisor', () => {
-  const alice = { id: 'alice.example.org', label: 'Alice', url: 'https://alice.example.org' };
+  const alice = { id: 'alice.example.org', label: 'Alice', url: 'https://alice.example.org', mountPoint: '/nowhere/TwakeDrive-Alice' };
   const file = () => path.join(mac.container, 'accounts', alice.id, 'account.json');
   function manager(account = alice, running: { pid: number } | null = null) {
     const did: string[] = [];
@@ -217,6 +217,21 @@ describe('accounts recorded for the supervisor', () => {
       },
     });
     return { m, did };
+  }
+  /** Plays the supervisor, once. It looks when something changes in `accounts/`, not in the folder of one account: takes
+   *  the folder of a removed account out of the Finder, then erases the account. */
+  function supervisor(takeOut: () => void) {
+    const accounts = path.join(mac.container, 'accounts');
+    fs.utimesSync(accounts, 0, 0);
+    return new Promise<void>((resolve, reject) => {
+      const timer = setInterval(() => {
+        if (fs.statSync(accounts).mtimeMs === 0 || fs.existsSync(file())) return;
+        clearInterval(timer);
+        try { takeOut(); } catch (e) { reject(e); }
+        fs.rmSync(path.dirname(file()), { recursive: true });
+        resolve();
+      }, 5);
+    });
   }
 
   it('records the account, then has the supervisor run', async () => {
@@ -242,22 +257,28 @@ describe('accounts recorded for the supervisor', () => {
     const { m, did } = manager();
     await m.install();
     did.length = 0;
-    const place = path.dirname(file()), accounts = path.dirname(place);
-    // The supervisor looks when something changes in `accounts/`, not in the folder of one account.
-    const seen = new Promise<void>(resolve => {
-      const w = fs.watch(accounts, () => {
-        if (fs.existsSync(file())) return;
-        w.close();
-        expect(did).toEqual([]);
-        fs.rmSync(place, { recursive: true });
-        resolve();
-      });
-    });
+    const erased = supervisor(() => expect(did).toEqual([]));
     await m.uninstall();
-    await seen;
+    await erased;
     expect(did).toEqual(['release']);
-    expect(fs.readdirSync(accounts)).toEqual([]);
+    expect(fs.readdirSync(path.join(mac.container, 'accounts'))).toEqual([]);
     await m.uninstall(); // nothing recorded: nothing to do
+  });
+
+  it('a removed account: says where macOS left what was not sent', async () => {
+    const drives = path.join(dir, 'CloudStorage');
+    const account = { ...alice, mountPoint: path.join(drives, 'TwakeDrive-Élise'.normalize('NFC')) };
+    fs.mkdirSync(path.join(drives, 'TwakeDrive-Élise (24-12-2026 10:00)'), { recursive: true }); // from an earlier removal
+    const removed = async (left?: string) => {
+      const { m } = manager(account);
+      await m.install();
+      void supervisor(() => { if (left) fs.mkdirSync(path.join(drives, left)); });
+      return m.uninstall();
+    };
+    const left = 'TwakeDrive-Élise (25-12-2026 23:52)'.normalize('NFD');
+    expect(await removed(left)).toBe(path.join(drives, left));
+    expect(await removed('TwakeDrive-Élisa (25-12-2026 23:53)')).toBeUndefined();
+    expect(await removed()).toBeUndefined();
   });
 
   it('« Relancer le service »: the one that answers, else the supervisor', async () => {

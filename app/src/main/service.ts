@@ -115,7 +115,8 @@ export interface ManagedService {
   readonly bin: string;
   install(mountPoint: string): Promise<{ mode: string; detail: string }>;
   restart(mountPoint: string): Promise<void>;
-  uninstall(): Promise<void>;
+  /** macOS: the folder where the system left what was not sent, if there is one. */
+  uninstall(): Promise<string | void>;
   state(): Promise<string>;
 }
 

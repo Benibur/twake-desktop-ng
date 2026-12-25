@@ -737,7 +737,7 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
   // end of the web session, up to ~20 s) must not leave the account half removed — e.g. a database of the old space
   // in the historical slot, which the service of the next account there would refuse.
   // The service stops first: it must not refresh the token being revoked.
-  if (r.service) await r.service.uninstall().catch(e => log('service-error', { account: r.id, error: String(e) }));
+  const left = await r.service?.uninstall().catch(e => log('service-error', { account: r.id, error: String(e) }));
   const sec = await r.secrets.load().catch(e => { log('secrets-error', { account: r.id, error: String(e) }); return null; });
   await r.secrets.clear().catch(e => log('secrets-error', { account: r.id, error: String(e) }));
   removing.add(r.id);
@@ -770,6 +770,7 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
     for (const [id, args] of windowArgs) if (args.account === r.id) windowArgs.set(id, { ...args, account: primary()!.id });
   }
   broadcastState();
+  if (left) tellWhatIsLeft(acc.label, left);
   // Network part: the device is removed from the account's connected devices, then the web session of the
   // application windows (kept since the wizard, ADR 018) is ended on the server with the application token of a
   // Twake page (P47), and the partition emptied.
@@ -782,6 +783,25 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
   if ((local || mac) && !acc.legacy) fs.rmSync(r.paths.appsDir, { recursive: true, force: true });
   removing.delete(r.id);
   return { webSession };
+}
+
+/** macOS keeps what was not sent, or never is (temporary files), in a folder that the Finder does not show by itself. */
+function tellWhatIsLeft(label: string, folder: string) {
+  const message = `Des fichiers du compte « ${label} » n'existent que sur ce Mac`;
+  const detail = `Ils n'ont pas été envoyés à Twake. Vous les trouverez dans ${folder.replace(HOME, '~')}.`;
+  const open = () => void shell.openPath(folder);
+  const ask = (w: BrowserWindow) => void dialog.showMessageBox(w, { type: 'info', buttons: ['Ouvrir le dossier', 'Fermer'], defaultId: 0, cancelId: 1, message, detail })
+    .then(x => { if (x.response === 0) open(); });
+  // In a window: on its own, the question would stop the whole application until the answer.
+  const w = windows.get('wizard') ?? windows.get('preferences');
+  if (w?.isVisible()) ask(w);
+  else if (w) w.once('show', () => ask(w));
+  else if (Notification.isSupported()) {
+    const n = new Notification({ title: message, body: detail });
+    n.on('click', open);
+    n.show();
+  }
+  log('files-left', { folder, told: w ? 'window' : 'notification' });
 }
 
 /** A new account takes the historical slot, which no account holds: a database left there (removal interrupted by an

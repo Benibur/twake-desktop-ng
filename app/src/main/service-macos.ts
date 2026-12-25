@@ -212,7 +212,7 @@ export interface MacServiceOptions {
   /** The service, for its `account` commands: the supervisor starts its own copy. */
   bin: string;
   container: string;
-  account: () => { id: string; label: string; url: string };
+  account: () => { id: string; label: string; url: string; mountPoint: string };
   probe: () => Promise<{ pid?: number } | null>;
   agent: Pick<MacAgent, 'ensure' | 'running' | 'restart' | 'release'>;
   kill?: (pid: number) => void;
@@ -261,15 +261,24 @@ export class MacServiceManager implements ManagedService {
     else await this.o.agent.restart();
   }
 
-  /** What was not sent to Twake stays on the Mac, in a dated folder that macOS makes. */
-  async uninstall(): Promise<void> {
+  /** What was not sent to Twake stays on the Mac, in a dated folder that macOS makes beside the former one: its path. */
+  async uninstall(): Promise<string | undefined> {
     if (this.recorded() === null) return;
+    const before = this.dated();
     fs.renameSync(this.record, this.passage);
     fs.rmSync(this.passage);
     const until = Date.now() + (this.o.erasedWithinMs ?? 30_000);
     while (fs.existsSync(this.folder) && Date.now() < until) await wait(100);
-    this.log('service-uninstall', { erased: !fs.existsSync(this.folder) });
+    const left = this.dated().find(p => !before.includes(p));
+    this.log('service-uninstall', { erased: !fs.existsSync(this.folder), left });
     await this.o.agent.release();
+    return left;
+  }
+
+  /** « <folder> (25-12-2026 23:52) ». */
+  private dated(): string[] {
+    const { mountPoint } = this.o.account(), dir = path.dirname(mountPoint), start = `${path.basename(mountPoint)} (`.normalize('NFC');
+    try { return fs.readdirSync(dir).filter(name => name.normalize('NFC').startsWith(start)).map(name => path.join(dir, name)); } catch { return []; }
   }
 
   async state(): Promise<string> {
