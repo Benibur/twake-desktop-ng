@@ -1575,3 +1575,15 @@ Demande de Ben : amener `twake-vfs-windows` au niveau de `twake-sync` (drives pa
 - **Impasses** : `[IO.Directory]::Delete` saute les fichiers fantômes (remplacé par `rd /s /q`) ; attendre « à jour » ne suffit pas sous Windows (un cycle en cours peut finir « à jour » sans un changement que le balayage suivant verra) : `item.info` avec `settle` force un balayage, et le banc en attend deux (la notification du système peut arriver après le début du premier) ; le port 8251 était pris, le tunnel prend le premier libre de 8252 à 8269.
 - **Performances** : seuils (a), (c), (d) tenus ; (b) redémarrage 4,1 à 9,2 s, mais `main` mesuré dans les mêmes conditions donne 4,1 à 7,5 s : serveur chargé ce jour-là, à remesurer au calme (`environnement/mesures-performances.md`).
 - **Pas fait** : multi-compte sous Windows (ADR 034 le confie à ce chantier, mais la consigne de Ben était de ne pas y toucher ici) ; collisions de casse venant du serveur ; Q1 (lecture seule) attend la réponse de Ben.
+
+## 2026-12-24 — Service commun : le moteur et l'API locale du service Linux deviennent une bibliothèque
+
+Préparation du service macOS (lot 10, ADR 035 proposé), sans copier de code. Branche `stream/service-commun`, question pour Ben dans `points/service-commun.md`.
+
+- **Fait** : `engine.rs`, `rpc.rs` et `search_rpc.rs` passent de `twake-sync` à la nouvelle bibliothèque `core/crates/twake-service`. Le moteur ne connaît plus le cache du noyau : il parle à une interface de deux fonctions (`Vfs`), que `KernelCache` fournit sous Linux. `item_state` est déplacé sans modification.
+- **Vérifié** : `bin/test rust-unit` (159), `rust-fmt`, `rust-clippy` et `lint`. Puis les suites de bout en bout, `main` et la branche côte à côte contre un cozy-stack local (Docker sur un Mac, pas le serveur de développement) : `read`, `write`, `tree`, `conflicts`, `cache`, `sharing`, `names`, `recovery`, `editlock`, `nm`, `drives`, `keyring`, `inval`, `bigfile`, `revoke` et les 56 scénarios de `edge` réussissent des deux côtés.
+- **Trois échecs passagers sur la branche, expliqués par les tests ou la machine** :
+  - `cache` lit `status` juste après le montage et attend « à jour » alors que le premier cycle peut encore tourner. Quatre échecs sur les cinq premiers passages de la branche, aucun sur `main`, puis trois passages sur trois réussis des deux côtés. Une sonde lancée sur les deux versions montre la même course (`main` 7 fois sur 15, branche 5 fois sur 15).
+  - `bigfile` veut trois valeurs différentes de progression ; ici les 256 Mo partaient en 2,4 s, soit deux relevés. Avec 1 Go (`SIZE_MB=1024`), 17 valeurs sur `main` et 14 sur la branche.
+  - `edge` : EDGE-MV-10 cherche « 412 » dans le journal et l'a trouvé dans un nom de fichier temporaire ; EDGE-TR-02 (1 000 fichiers effacés) a échoué quand les deux versions chargeaient le même serveur, qui répondait 503. Les deux réussissent une version à la fois.
+- **Pas vérifié** : les paquets, l'application (`bin/e2e app-real`) et la CI de GitHub, rien n'étant poussé.
