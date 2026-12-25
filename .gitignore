@@ -12,6 +12,10 @@ app/test-results/
 app/vendor/
 app/release/
 
+# macos/build.sh, swift test
+macos/build/
+macos/.build/
+
 # Secrets and signing material never belong in the repository (test secrets live in ~/.config/tdesk/)
 .env.*
 !.env.example

@@ -2,9 +2,6 @@
 // It keeps nothing: macOS ends its process at any time, and may run several at once (ADR 035).
 import FileProvider
 import Foundation
-import os
-
-private let logger = Logger(subsystem: "app.twake.desktop.ng", category: "extension")
 
 /// The error macOS expects for `error`. `id`: the item of the request; `parent`: the folder it puts it in.
 func systemError(_ error: Error, on id: NSFileProviderItemIdentifier, in parent: NSFileProviderItemIdentifier? = nil) -> Error {
@@ -66,7 +63,7 @@ final class TwakeExtension: NSObject, NSFileProviderReplicatedExtension {
         return q
     }
 
-    /// Runs `body` away from the thread of macOS; what it throws goes to `fail`. No file name in the log: only numbers.
+    /// Runs `body` away from the thread of macOS; what it throws goes to `fail`.
     @discardableResult
     fileprivate func run(_ what: String, on queue: OperationQueue? = nil, fail: @escaping (Error) -> Void,
                          _ body: @escaping (Progress) throws -> Void) -> Progress {

@@ -2,9 +2,6 @@
 // speaks to macOS for them.
 import FileProvider
 import Foundation
-import os
-
-let logger = Logger(subsystem: "app.twake.desktop.ng", category: "supervisor")
 
 final class Supervisor {
     private let group: URL

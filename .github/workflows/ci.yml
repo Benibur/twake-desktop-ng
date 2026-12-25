@@ -32,6 +32,24 @@ jobs:
         if: always()
         run: tail -n 100 "$RUNNER_TEMP"/test/*.log
 
+  macos:
+    # macOS side (ADR 035): sync service, File Provider extension, supervisor. Built and tested without a certificate
+    # (ADR 012): what macOS itself does with the extension is only tried on a Mac that has one (macos/README.md).
+    # Does not block a pull request while the port is under way.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Service, Swift tests, build
+        run: TDESK_TEST_OUT="$RUNNER_TEMP/test" bin/test macos-rust macos-swift macos-build
+      - name: Logs
+        if: always()
+        run: tail -n 100 "$RUNNER_TEMP"/test/*.log
+
   e2e-temoin:
     # Harness self-test: graphical Linux container (Xvfb, FUSE, tray, network cut) driving the
     # "témoin" Electron app against the public Twake test platform.
