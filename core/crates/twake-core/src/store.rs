@@ -2065,6 +2065,28 @@ impl Store {
             .query_row(params![ino as i64], |r| r.get::<_, i64>(0).map(|n| n > 0))?)
     }
 
+    /// True while `ino`, or an item below it, has a content or a creation to send.
+    pub fn unsent_below(&self, ino: u64) -> Result<bool> {
+        let any: bool = self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM ops WHERE kind IN ('upload', 'mkdir') AND state = 'pending')",
+            )?
+            .query_row([], |r| r.get(0))?;
+        if !any {
+            return Ok(false);
+        }
+        Ok(self
+            .conn
+            .prepare_cached(
+                "WITH RECURSIVE d(id, ino) AS (SELECT id, ino FROM nodes WHERE ino = ?1 \
+                   UNION SELECT n.id, n.ino FROM d CROSS JOIN nodes n ON n.vis_parent = d.id) \
+                 SELECT EXISTS (SELECT 1 FROM d CROSS JOIN ops o ON o.ino = d.ino \
+                   WHERE o.kind IN ('upload', 'mkdir') AND o.state = 'pending')",
+            )?
+            .query_row(params![ino as i64], |r| r.get(0))?)
+    }
+
     /// True when some op still references this content file (never delete it then).
     pub fn path_referenced(&self, path: &str) -> Result<bool> {
         Ok(self.conn.query_row(
