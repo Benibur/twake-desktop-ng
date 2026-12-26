@@ -14,6 +14,7 @@ import { app, Notification, nativeImage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { autoUpdater } from 'electron-updater';
+import type { AppUpdater } from 'electron-updater';
 import { iconPng } from './icons';
 
 export interface UpdateSettings { feed: string; token: string | null; channel: string }
@@ -45,6 +46,25 @@ export function packageKind(env = process.env, resources = process.resourcesPath
   try { return fs.readFileSync(path.join(resources, 'package-type'), 'utf8').trim() || null; } catch { return null; }
 }
 
+/** Feed, token, channel and install policy of an updater (the app's autoUpdater, or one built by the tests). */
+export function configureUpdater(u: AppUpdater, settings: UpdateSettings, kind: string, log: Log): void {
+  u.logger = {
+    info: (m: unknown) => log('updater', { level: 'info', msg: String(m) }),
+    warn: (m: unknown) => log('updater', { level: 'warn', msg: String(m) }),
+    error: (m: unknown) => log('updater', { level: 'error', msg: String(m) }),
+    debug: () => {},
+  };
+  u.setFeedURL({ provider: 'generic', url: `${settings.feed}/${settings.channel}`, channel: settings.channel });
+  u.channel = settings.channel;
+  u.allowDowngrade = false; // setting the channel turns it on
+  u.requestHeaders = { Authorization: `Bearer ${settings.token}` };
+  u.autoDownload = true;
+  // AppImage, NSIS (per-user, no admin): silent replacement at quit. deb/rpm: the install asks for the admin
+  // password: only on a click. NSIS builds are not signed yet (ADR 012): electron-updater only checks the
+  // signature when the build declares a publisherName, which ours does not; the SHA-512 of test.yml is checked.
+  u.autoInstallOnAppQuit = kind === 'AppImage' || kind === 'nsis';
+}
+
 export function startUpdater(opts: { userData: string; channel: string; log: Log; enabled: boolean }): void {
   const { log } = opts;
   if (!opts.enabled || !app.isPackaged) { log('update-disabled', { reason: app.isPackaged ? 'test mode' : 'not packaged' }); return; }
@@ -55,21 +75,7 @@ export function startUpdater(opts: { userData: string; channel: string; log: Log
   if (!settings.token) { log('update-disabled', { reason: 'no feed token', feed: settings.feed }); return; }
   if (!kind) { log('update-disabled', { reason: 'unknown package kind' }); return; }
 
-  autoUpdater.logger = {
-    info: (m: unknown) => log('updater', { level: 'info', msg: String(m) }),
-    warn: (m: unknown) => log('updater', { level: 'warn', msg: String(m) }),
-    error: (m: unknown) => log('updater', { level: 'error', msg: String(m) }),
-    debug: () => {},
-  };
-  autoUpdater.setFeedURL({ provider: 'generic', url: `${settings.feed}/${settings.channel}`, channel: settings.channel });
-  autoUpdater.channel = settings.channel;
-  autoUpdater.allowDowngrade = false; // setting the channel turns it on
-  autoUpdater.requestHeaders = { Authorization: `Bearer ${settings.token}` };
-  autoUpdater.autoDownload = true;
-  // AppImage, NSIS (per-user, no admin): silent replacement at quit. deb/rpm: the install asks for the admin
-  // password: only on a click. NSIS builds are not signed yet (ADR 012): electron-updater only checks the
-  // signature when the build declares a publisherName, which ours does not; the SHA-512 of test.yml is checked.
-  autoUpdater.autoInstallOnAppQuit = kind === 'AppImage' || kind === 'nsis';
+  configureUpdater(autoUpdater, settings, kind, log);
   log('update-enabled', { feed: settings.feed, channel: settings.channel, kind, version: app.getVersion() });
 
   autoUpdater.on('update-available', info => log('update-available', { version: info.version }));
