@@ -1460,6 +1460,21 @@ fn tells_the_application_the_space_used() {
     told([3, 1, 3, 1, 1]);
 }
 
+/// The server has nothing new, or a cycle ends before anyone looks: the application still says when it was, and what it holds.
+#[test]
+fn tells_the_application_of_each_synchronization() {
+    let m = Mac::new();
+    let mut states = m.states();
+    for (at, items) in [(1, 2), (2, 2), (2, 3)] {
+        *m.shared.status.lock().unwrap() =
+            json!({"state": "up_to_date", "last_sync_at": at, "items": items});
+        states
+            .by_ref()
+            .find(|s| s["last_sync_at"] == at && s["items"] == items)
+            .unwrap();
+    }
+}
+
 /// « Toujours disponible hors ligne » on a folder: macOS applies it to what the folder holds, now or later.
 #[test]
 fn kept_offline_with_its_folder() {

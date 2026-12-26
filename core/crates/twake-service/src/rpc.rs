@@ -202,6 +202,8 @@ fn stream_events(
             st["error_kind"],
             st["warning_kind"],
             st["folder"],
+            st["last_sync_at"],
+            st["items"],
             st["cache_bytes"],
             st["cache_files"],
             st["pinned_bytes"],
