@@ -37,6 +37,7 @@ import os
 import signal
 import socket
 import sqlite3
+import stat
 import ssl
 import subprocess
 import sys
@@ -194,7 +195,7 @@ class Service:
     def sock(self):
         return f"{self.data}/twake-sync.sock"
 
-    def start(self, token=None, extra=(), realtime=False):
+    def start(self, token=None, extra=(), realtime=False, umask=None):
         self.token = token or self.token
         self.n += 1
         self.log = f"{OUT}/e-mount-{self.n}.log"
@@ -203,7 +204,8 @@ class Service:
         env = dict(os.environ, TWAKE_TOKEN_FILE=self.token)
         self.proc = subprocess.Popen(
             ["twake-sync", "--data-dir", self.data, "--cache-dir", self.cache, "mount", MNT, "--poll", "0",
-             *([] if realtime else ["--no-realtime"]), *extra], stdout=open(self.log, "w"), stderr=subprocess.STDOUT, env=env)
+             *([] if realtime else ["--no-realtime"]), *extra], stdout=open(self.log, "w"), stderr=subprocess.STDOUT, env=env,
+            preexec_fn=(lambda: os.umask(umask)) if umask is not None else None)
         for _ in range(100):
             if os.path.ismount(MNT) and os.path.exists(self.sock):
                 return
@@ -1348,6 +1350,37 @@ def mt03(t):
     t.check(API.ls(t.rpath) == [], "server: nothing created")
     if made:
         t.check(False, "symlink created in the mount (ignored items must be refused or stay local)")
+
+
+# ------------------------------------------------------------------------- security (risk: security)
+def loose_modes(root):
+    """Paths below root (included) readable or writable by group or others, with their mode."""
+    out = []
+    for d, ds, fs in os.walk(root):
+        for p in [d] + [os.path.join(d, x) for x in fs]:
+            try:
+                m = os.lstat(p).st_mode
+            except OSError:
+                continue
+            if m & 0o077 and not stat.S_ISSOCK(m):
+                out.append(f"{p} {oct(m & 0o777)}")
+    return out
+
+
+@scenario("EDGE-SE-01", "security", "data and cache folders created by the service under umask 022: private (700 / 600), pending content included", tags=("restart",))
+def se01(t):
+    fid = API.create(t.id, "lu.txt", "contenu en cache")
+    os.makedirs("/tmp/e-perm", mode=0o755, exist_ok=True)
+    with swapped("/tmp/e-perm/data", "/tmp/e-perm/cache", umask=0o022):
+        SVC.pause()
+        wf(t.p("en attente.txt"), "contenu pas encore envoyé")  # stays in the pending folder
+        t.check(rf(t.p("lu.txt")) == "contenu en cache", "a file read (cached)")
+        loose = loose_modes("/tmp/e-perm/data") + loose_modes("/tmp/e-perm/cache")
+        t.check(not loose, "nothing readable by other users: " + ("; ".join(loose[:8]) or "ok"))
+        sock = os.stat(SVC.sock).st_mode & 0o777
+        t.check(sock == 0o600, f"API socket 600 ({oct(sock)})")
+        SVC.resume(); SVC.settle()
+    t.check(API.info(fid) is not None, "server file untouched")
 
 
 # ------------------------------------------------------------------------------- perf (risk: perf)
