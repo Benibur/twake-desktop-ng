@@ -36,4 +36,4 @@ Point relevé en cours de route : sur Debian et Fedora, `kernel.yama.ptrace_scop
 
 - Un fichier n'est plus lu par le fils mais par le service (ouverture et taille seulement) : coût nul, et un tube nommé ou un fichier spécial n'est jamais lu.
 - Sous Windows, le service modifie la liste d'accès de son propre exécutable (ajout du conteneur en lecture et exécution) au premier usage ; le profil AppContainer reste dans le profil de l'utilisateur ; le désinstallateur le retire (`DeleteAppContainerProfile`, `app/packaging/windows/installer.nsh`, 2026-12-24).
-- Pas encore branché dans le service Windows (`twake-vfs`) : c'est l'étape 2 du chantier, qui utilisera ce bac à sable tel quel.
+- Branché dans le service Windows (`twake-vfs`) à l'étape 2 du chantier (2026-12-23), tel quel ; vérifié dans la VM par le scénario `search` de `app/tests/e2e/vm-windows.mjs` (2026-12-24).
