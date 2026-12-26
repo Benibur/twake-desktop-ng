@@ -5,6 +5,7 @@
 import { _electron as electron } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 
 const OUT = process.env.OUT || '/out';
@@ -291,6 +292,47 @@ async function testWizard() {
     check('Assistant : déroulé complet', false, String(e.message || e).split('\n')[0]);
     await shot(app, '*', '01-assistant-erreur.png');
   } finally { await close(app); }
+}
+
+/** The sign-in step of the wizard shows whole, with its buttons. No test server needed: a space simulated here serves
+ *  pages as tall as those of cozy-stack in this frame, their button at the same height (measured on 2026-12-26). */
+async function testSignInSize() {
+  console.log('\n# Assistant : les pages de connexion tiennent dans la fenêtre (espace simulé)');
+  const answers = {
+    '/public/prelogin': { name: 'Essai' },
+    '/auth/register': { client_id: 'c', client_secret: 's', registration_access_token: 'r', client_name: 'Essai' },
+  };
+  const html = (form, height, button) => `<!doctype html><body style="margin:0;height:${height}px">${form}<button id="go" style="position:absolute;top:${button - 40}px;height:40px">OK</button></form>`;
+  const space = http.createServer((req, res) => {
+    const at = req.url.split('?')[0], json = answers[at];
+    res.writeHead(200, { 'Content-Type': json ? 'application/json' : 'text/html; charset=utf-8' });
+    res.end(json ? JSON.stringify(json) : at === '/consent' ? html('<form action="/auth/authorize">', 468, 423) : html('<form id="login-form" action="/consent">', 341, 325));
+  });
+  await new Promise(r => space.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${space.address().port}`;
+  const app = await launch('signin', { TDESK_SERVICE: 'mock:up_to_date' });
+  try {
+    const wiz = await page(app, 'wizard');
+    await wiz.getByTestId('address').fill(url);
+    await wiz.getByTestId('address-continue').click();
+    for (const [stage, name] of [['login', 'Connexion'], ['consent', 'Accord']]) {
+      await wiz.locator(`[data-testid="auth-step"][data-stage="${stage}"]`).waitFor({ timeout: 15000 });
+      await sleep(500);
+      const inner = app.context().pages().find(p => p.url().startsWith(url));
+      const [go, frame] = await inner.evaluate(() => [document.getElementById('go').getBoundingClientRect().bottom, innerHeight]);
+      const [hidden, back, height] = await wiz.evaluate(() => {
+        const m = document.querySelector('.wiz-main');
+        return [m.scrollHeight - m.clientHeight, Math.round(m.querySelector('.wiz-foot button').getBoundingClientRect().bottom), innerHeight];
+      });
+      check(`${name} : le bouton de la page et « Retour » visibles sans défiler`, go <= frame && hidden <= 0 && back <= height,
+        `bouton à ${go} sur ${frame}, « Retour » à ${back} sur ${height}, ${hidden} à défiler`);
+      await shot(app, 'wizard', `01-assistant-7-${stage === 'login' ? 'connexion' : 'accord'}-taille.png`);
+      if (stage === 'login') await inner.locator('#go').click();
+    }
+  } catch (e) {
+    check('Pages de connexion : déroulé complet', false, String(e.message || e).split('\n')[0]);
+    await shot(app, '*', '01-assistant-7-erreur.png');
+  } finally { await close(app); space.close(); }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -975,7 +1017,7 @@ async function testMultiFlow() {
   }
 }
 
-const suites = { wizard: testWizard, tray: testTrayMenu, panel: testPanel, prefs: testPreferences, conflicts: testConflicts, refused: testRefused, reauth: testReauth, flow: testFlow, multi: testMulti, multiflow: testMultiFlow };
+const suites = { wizard: testWizard, signin: testSignInSize, tray: testTrayMenu, panel: testPanel, prefs: testPreferences, conflicts: testConflicts, refused: testRefused, reauth: testReauth, flow: testFlow, multi: testMulti, multiflow: testMultiFlow };
 for (const [name, fn] of Object.entries(suites)) if (!ONLY || ONLY.split(',').includes(name)) await fn();
 
 const ok = results.every(r => r.ok);

@@ -76,8 +76,8 @@ jobs:
 
   e2e-app:
     # Electron UI end-to-end in the graphical container, against the mock service: tray menu over
-    # D-Bus, Activity window, anchored panel, preferences, conflict dialog. The OAuth wizard suite
-    # needs the password of the test instance "ui" and only runs on the server (bin/e2e app).
+    # D-Bus, Activity window, anchored panel, preferences, conflict dialog, size of the sign-in step. The OAuth
+    # wizard suite needs the password of the test instance "ui" and only runs on the server (bin/e2e app).
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -90,7 +90,7 @@ jobs:
       - name: Build the tdesk-e2e image
         run: bin/e2e build
       - name: Run the UI end-to-end tests (mock service)
-        run: ONLY=tray,panel,prefs,conflicts,multi bin/e2e app "$RUNNER_TEMP/e2e-app"
+        run: ONLY=signin,tray,panel,prefs,conflicts,multi bin/e2e app "$RUNNER_TEMP/e2e-app"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -300,7 +300,8 @@ const windowArgs = new Map<number, Record<string, string>>();
 const windowViews = new Map<number, ViewName>();
 const SIZES: Record<ViewName, { width: number; height: number; title: string }> = {
   main: { width: 560, height: 720, title: 'Twake Desktop NG' },
-  wizard: { width: 800, height: 580, title: 'Bienvenue dans Twake Desktop NG' },
+  // Its content, title bar not included: the sign-in page of the space shows whole, with its button.
+  wizard: { width: 800, height: 700, title: 'Bienvenue dans Twake Desktop NG' },
   panel: { width: 380, height: 600, title: 'Twake Desktop NG' },
   activity: { width: 440, height: 620, title: 'Activité — Twake Desktop NG' },
   preferences: { width: 900, height: 660, title: 'Préférences — Twake Desktop NG' },
@@ -329,10 +330,12 @@ function openView(view: ViewName, args: Record<string, string> = {}): BrowserWin
     return existing;
   }
   const size = SIZES[view];
-  const panel = view === 'panel';
+  const panel = view === 'panel', wizard = view === 'wizard';
   const w = new BrowserWindow({
-    width: size.width, height: size.height, title: size.title, show: false,
-    resizable: !panel && view !== 'wizard', frame: !panel, skipTaskbar: panel, alwaysOnTop: panel,
+    // The wizard cannot be made larger by hand: it takes what it needs, less on a small screen (40: title bar).
+    width: size.width, height: wizard ? Math.min(size.height, screen.getPrimaryDisplay().workAreaSize.height - 40) : size.height,
+    useContentSize: wizard, title: size.title, show: false,
+    resizable: !panel && !wizard, frame: !panel, skipTaskbar: panel, alwaysOnTop: panel,
     icon: nativeImage.createFromBuffer(iconPng(64)), autoHideMenuBar: true, backgroundColor: '#ffffff',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
