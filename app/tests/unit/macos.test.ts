@@ -35,11 +35,12 @@ vi.mock('electron', () => electron);
 
 import { AccountRuntime } from '../../src/main/account-runtime';
 import { defaultMountPoint, labelConflict } from '../../src/main/accounts';
-import { DockIcon, cannotOpen, inApplications, macMenu, tellWhatIsLeft } from '../../src/main/desktop-macos';
+import { DockIcon, TrashNotice, cannotOpen, inApplications, macMenu, tellWhatIsLeft } from '../../src/main/desktop-macos';
 import { MacAgent, MacServiceManager, macInstallation, macOpener, macPaths } from '../../src/main/service-macos';
 import type { AgentStatus, MacInstallation } from '../../src/main/service-macos';
 import { RpcError } from '../../src/service/client';
 import type { ServiceClient } from '../../src/service/client';
+import type { ActivityEntry } from '../../src/service/contract';
 import { buildScenario } from '../../src/service/mock/scenarios';
 import type { AccountConfig } from '../../src/shared/ipc';
 import { statusView } from '../../src/shared/present';
@@ -131,6 +132,29 @@ describe('files that a removed account leaves on this Mac', () => {
     expect(await t.opened()).toBe(0);
     electron.seen.notification!.then.click!();
     expect(await t.opened()).toBe(1);
+  });
+});
+
+describe('the Trash of the Mac was emptied', () => {
+  it('explained once, even if it was while the application was not running, and until macOS has shown it', () => {
+    Object.assign(electron.seen, { did: [], notification: undefined });
+    let given = false, opened = 0;
+    const start = () => new TrashNotice({ given: () => given, shown: () => { given = true; } });
+    const emptied = [{ id: 7, at: 1, kind: 'trash_emptied', data: {} }] as ActivityEntry[], open = () => { opened++; };
+    const notice = start();
+    notice.look([], open);
+    expect(electron.seen.did).toEqual([]);
+    notice.look(emptied, open); // what the service answers when the application connects to it
+    notice.look(emptied, open);
+    expect(electron.seen.did).toEqual(['notified']);
+    electron.seen.notification!.then.click!();
+    expect(opened).toBe(1);
+    // macOS has not shown it: said at the next start.
+    start().look(emptied, open);
+    expect(electron.seen.did).toEqual(['notified', 'notified']);
+    electron.seen.notification!.then.show!();
+    start().look(emptied, open);
+    expect(electron.seen.did).toEqual(['notified', 'notified']);
   });
 });
 

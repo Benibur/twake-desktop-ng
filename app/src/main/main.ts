@@ -13,7 +13,7 @@ import type { ActivityEntry, Conflict, FilesQueryEntry, MethodName, SearchHit, S
 import { hitsOfServerSearch } from '../shared/remote-search';
 import { IPC } from '../shared/ipc';
 import type { AccountConfig, AccountView, AppsList, Bounds, PrefsTab, RpcReply, TwakeApp, UiAction, UiConfig, UiState, ViewName, WizardEvent, WizardStage } from '../shared/ipc';
-import { deviceName, driveMoveNotice, statusView, TRASH_NOTICE } from '../shared/present';
+import { deviceName, driveMoveNotice, statusView } from '../shared/present';
 import { buildLinuxMenu, buildPanelContextMenu, mostImportant, tooltip } from '../shared/trayMenu';
 import type { TrayAction, TrayItem } from '../shared/trayMenu';
 import { AccountStore, binaryRunner } from './account';
@@ -21,7 +21,7 @@ import { ConfigStore } from './config';
 import { findSyncBinary } from './service';
 import type { ServiceMode } from './service';
 import { MacAgent, macInstallation, macOpener, macShow } from './service-macos';
-import { cannotOpen, DockIcon, EXTENSION_SETTINGS, inApplications, macMenu, menuBarIcon, tellWhatIsLeft } from './desktop-macos';
+import { cannotOpen, DockIcon, EXTENSION_SETTINGS, inApplications, macMenu, menuBarIcon, tellWhatIsLeft, TrashNotice } from './desktop-macos';
 import { AccountRuntime } from './account-runtime';
 import { accountIdOf, accountOfPath, accountOfUrl, accountPaths, defaultLabel, defaultMountPoint, folderConflict, labelConflict, newAccount, sameSpace } from './accounts';
 import { setSyncService } from '../office/mount';
@@ -147,13 +147,21 @@ const mac = MANAGED && MAC_PACKAGE ? {
 const ownerOf = (p: string) => accountOfPath(p, accountList().map(r => ({ r, mountPoint: r.config.mountPoint })))?.r;
 /** Opens the folders and the files of the user. */
 const opener = mac ? macOpener(p => ownerOf(p)?.client, shell, cannotOpen) : shell;
+const trashNotice = new TrashNotice({
+  given: () => !!config.get().trashExplained,
+  shown: () => { config.set({ trashExplained: true }); log('notification', { kind: 'trash_emptied' }); },
+});
 
 function createRuntime(a: AccountConfig): AccountRuntime {
   const r = new AccountRuntime(a, {
     userData: USER_DATA, home: HOME, syncBin: SYNC_BIN, managed: MANAGED, mac, serviceSpec: specOf(a),
     serviceMode: (process.env.TDESK_SERVICE_MODE as ServiceMode | undefined) || undefined, test: TEST,
     testTokenFile: testTokenFile(a), animateMock: process.env.TDESK_MOCK_ANIMATE === '1', log,
-    changed: x => { x.appWindows?.setServiceOffline(!!x.hub.status?.offline); broadcastState(); },
+    changed: x => {
+      x.appWindows?.setServiceOffline(!!x.hub.status?.offline);
+      trashNotice.look(x.hub.activity, () => openView('activity', { account: x.id }));
+      broadcastState();
+    },
     event: (x, ev) => onServiceEvent(x, ev),
     placed: (x, mountPoint) => { const c = config.patchAccount(x.id, { mountPoint }); if (c) x.update(c); },
   });
@@ -215,7 +223,6 @@ function onServiceEvent(r: AccountRuntime, ev: ServiceEvent) {
   if (ev.type === 'activity') {
     if (ev.entry.kind === 'conflict') notifyConflict(r, ev.entry);
     else if (ev.entry.kind === 'moved_to_drive') notifyDriveMove(r, ev.entry);
-    else if (ev.entry.kind === 'trash_emptied') notifyTrashEmptied(r);
   }
   // Windows of this account, and the merged views ('all').
   for (const w of BrowserWindow.getAllWindows()) {
@@ -245,17 +252,6 @@ function notifyDriveMove(r: AccountRuntime, entry: ActivityEntry) {
   n.on('click', () => openView('activity', { account: r.id }));
   n.show();
   log('notification', { kind: 'moved_to_drive', account: r.id, path: entry.data.path, drive: entry.data.drive });
-}
-
-/** The user has emptied the Trash of the Mac, and the Finder has said that the files are gone for good: not those of
- *  Twake Drive (ADR 035). Explained once. */
-function notifyTrashEmptied(r: AccountRuntime) {
-  if (config.get().trashExplained || !Notification.isSupported()) return;
-  config.set({ trashExplained: true });
-  const n = new Notification({ ...TRASH_NOTICE, icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) });
-  n.on('click', () => openView('activity', { account: r.id }));
-  n.show();
-  log('notification', { kind: 'trash_emptied', account: r.id });
 }
 
 async function restartService(r?: AccountRuntime) {

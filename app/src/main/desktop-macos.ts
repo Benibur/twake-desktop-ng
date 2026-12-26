@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { RpcError } from '../service/client';
 import { RPC_ERRORS } from '../service/contract';
+import type { ActivityEntry } from '../service/contract';
+import { TRASH_NOTICE } from '../shared/present';
 import type { ViewKind } from '../shared/present';
 import { iconPng } from './icons';
 
@@ -46,6 +48,23 @@ export function tellWhatIsLeft(o: { label: string; folder: string; window?: Brow
   } else if (Notification.isSupported()) {
     const n = new Notification({ title: message, body: detail });
     n.on('click', () => o.open());
+    n.show();
+  }
+}
+
+/** The user has emptied the Trash of the Mac, perhaps while the app was not running, and the Finder has said that the files
+ *  are gone for good: not those of Twake Drive (ADR 035). Explained once: again at the next start if macOS did not show it. */
+export class TrashNotice {
+  private tried = false;
+
+  constructor(private readonly o: { given: () => boolean; shown: () => void }) {}
+
+  look(activity: ActivityEntry[], open: () => void) {
+    if (this.tried || !activity.some(e => e.kind === 'trash_emptied') || this.o.given() || !Notification.isSupported()) return;
+    this.tried = true;
+    const n = new Notification({ ...TRASH_NOTICE, icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) });
+    n.on('click', open);
+    n.on('show', () => this.o.shown());
     n.show();
   }
 }
