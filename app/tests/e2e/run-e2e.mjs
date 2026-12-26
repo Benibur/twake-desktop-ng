@@ -430,6 +430,12 @@ async function testTrayMenu() {
     await main.getByTestId('main-actions').getByRole('button', { name: 'Préférences' }).click();
     await page(app, 'preferences');
     check('Fenêtre principale → « Préférences »', true);
+    // End of the session: the signal goes through « Quitter » (the log says so), not through Electron's own handling.
+    const proc = app.process(), ended = new Promise(r => proc.once('exit', (code, signal) => r(signal ?? code)));
+    proc.kill('SIGTERM');
+    const how = await Promise.race([ended, sleep(8000).then(() => 'toujours là')]);
+    const events = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8').match(/"event":"(signal|quit)"/g);
+    check('Fin de session (SIGTERM) : l\'application quitte comme avec « Quitter »', how === 0 && events?.length === 2, `${how} ${events}`);
   } catch (e) {
     check('Menu de la barre système : déroulé complet', false, String(e.message || e).split('\n')[0]);
     await shot(app, '*', '99-erreur-tray.png');
