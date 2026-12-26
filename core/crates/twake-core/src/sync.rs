@@ -75,7 +75,12 @@ impl Drives {
             self.ask(client, store, page_size);
         }
         let (drive, first) = self.asked.pop_front()?;
-        let stats = pull_feed_from(client, store, &drive_feed(&drive), page_size, first);
+        let feed = drive_feed(&drive);
+        let stats = pull_feed_from(client, store, &feed, page_size, first).inspect_err(|e| {
+            if matches!(e, Error::NotFound(_) | Error::Http { status: 403, .. }) {
+                let _ = store.meta_set(&refused_key(&feed), "1");
+            }
+        });
         Some((drive, stats))
     }
 
@@ -85,14 +90,13 @@ impl Drives {
             .left
             .drain(..n)
             .map(|d| {
-                let since = store.last_seq(&drive_feed(&d)).ok().flatten();
+                let since = readable_from(store, &drive_feed(&d)).ok().flatten();
                 (d, since)
             })
             .collect();
-        let pages = crate::util::in_parallel(&drives, |(drive, since)| match since.as_deref() {
-            // The first pull of a drive begins with other requests.
-            None | Some("0") => Ok(None),
+        let pages = crate::util::in_parallel(&drives, |(drive, since)| match since {
             Some(since) => client.changes(Some(drive), since, page_size).map(Some),
+            None => Ok(None),
         });
         for ((drive, since), page) in drives.into_iter().zip(pages) {
             let first = since
@@ -101,6 +105,20 @@ impl Drives {
             self.asked.push_back((drive, first));
         }
     }
+}
+
+/// Set in `meta` while the server refuses the drive of this feed.
+fn refused_key(feed: &str) -> String {
+    format!("refused:{feed}")
+}
+
+/// Where to go on reading the feed of a drive. None when whether the drive opens is to be asked
+/// first: it was never read, or it was refused at the last round (its next page, up to 5 000
+/// changes, would be asked again at every round for nothing).
+fn readable_from(store: &Store, feed: &str) -> Result<Option<String>> {
+    let refused = store.meta_get(&refused_key(feed))?;
+    let refused = refused.is_some_and(|s| !s.is_empty());
+    Ok(store.last_seq(feed)?.filter(|s| s != "0" && !refused))
 }
 
 /// Pulls every pending change of one feed (personal drive or `drive:<id>`).
@@ -142,12 +160,15 @@ fn pull_feed_from(
     let read = |store: &mut Store, stats: &mut PullStats, list, first| {
         read_feed(client, store, feed, page_size, list, first, stats)
     };
-    // First pull of a drive: where its feed stood when it began, kept until it is complete.
-    let began = format!("first_pull:{feed}");
     if let Some(d) = drive
-        && since == "0"
+        && readable_from(store, feed)?.is_none()
     {
         check_opens(client, store, d)?;
+        store.meta_set(&refused_key(feed), "")?;
+    }
+    // First pull of a drive: where its feed stood when it began, kept until it is complete.
+    let began = format!("first_pull:{feed}");
+    if drive.is_some() && since == "0" {
         store.meta_set(&began, &client.changes(drive, "now", 1)?.last_seq)?;
     }
     match store.meta_get(&began)?.filter(|s| !s.is_empty()) {
@@ -769,6 +790,43 @@ mod tests {
             assert!(s.resolve("/Drives partagés/E/D1").unwrap().is_none());
             assert_eq!(s.last_seq("drive:S1").unwrap().as_deref(), seq);
         }
+    }
+
+    /// A drive refused at the last round, that an earlier version read a part of: its next page (up to 5 000 changes) is
+    /// not asked again at every round, only whether the drive opens. Once it does, its rounds are those of any drive.
+    #[test]
+    fn a_refused_drive_is_not_read_again_before_it_opens() {
+        let opens = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let open = opens.clone();
+        let handler: Arc<testserver::Handler> = Arc::new(move |req| match req.target.as_str() {
+            t if t.contains("since=1-d&") => (200, drive_page("3-d", 0, &["D1", "f1"])),
+            t if t.contains("/_changes?") => (200, drive_page("3-d", 0, &[])),
+            _ if !open.load(std::sync::atomic::Ordering::Relaxed) => refused(),
+            t if t.contains("/D1?") => (200, drive_folder("1")),
+            _ => drive_root(),
+        });
+        let (base, log) = testserver::start(handler);
+        let c = client(&base);
+        let mut s = drive_store(Some("1-d"));
+        let round = |s: &mut Store| {
+            let mut drives = Drives::to_pull(s).unwrap();
+            drives.pull_next(&c, s, 100).unwrap().1
+        };
+        for requests in [
+            vec!["since=1-d", "D1", "droot"],
+            vec!["droot"],
+            vec!["droot"],
+        ] {
+            let e = round(&mut s).unwrap_err();
+            assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+            assert_eq!(asked(&log), requests);
+        }
+        opens.store(true, std::sync::atomic::Ordering::Relaxed);
+        for requests in [vec!["droot", "since=1-d", "D1"], vec!["since=3-d"]] {
+            round(&mut s).unwrap();
+            assert_eq!(asked(&log), requests);
+        }
+        assert!(s.resolve("/Drives partagés/E/D1/a.txt").unwrap().is_some());
     }
 
     #[test]
