@@ -10,6 +10,7 @@ import type { ActivityEntry } from '../service/contract';
 import { TRASH_NOTICE } from '../shared/present';
 import type { ViewKind } from '../shared/present';
 import { iconPng } from './icons';
+import { notify } from './notify';
 
 /** System Settings, on the list where the user allows « Twake Drive » (Apple documents no address for it). */
 export const EXTENSION_SETTINGS = 'x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.fileprovider-nonui';
@@ -49,11 +50,7 @@ export function tellWhatIsLeft(o: { label: string; folder: string; window?: Brow
     const ask = () => void dialog.showMessageBox(w, { type: 'info', buttons: ['Ouvrir le dossier', 'Fermer'], defaultId: 0, cancelId: 1, message, detail })
       .then(x => { if (x.response === 0) o.open(); });
     if (w.isVisible()) ask(); else w.once('show', ask);
-  } else if (Notification.isSupported()) {
-    const n = new Notification({ title: message, body: detail });
-    n.on('click', () => o.open());
-    n.show();
-  }
+  } else notify({ title: message, body: detail }, { click: () => o.open() });
 }
 
 /** The user has emptied the Trash of the Mac, perhaps while the app was not running, and the Finder has said that the files
@@ -64,12 +61,8 @@ export class TrashNotice {
   constructor(private readonly o: { given: () => boolean; shown: () => void }) {}
 
   look(activity: ActivityEntry[], open: () => void) {
-    if (this.tried || !activity.some(e => e.kind === 'trash_emptied') || this.o.given() || !Notification.isSupported()) return;
-    this.tried = true;
-    const n = new Notification({ ...TRASH_NOTICE, icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) });
-    n.on('click', open);
-    n.on('show', () => this.o.shown());
-    n.show();
+    if (this.tried || !activity.some(e => e.kind === 'trash_emptied') || this.o.given()) return;
+    this.tried = notify({ ...TRASH_NOTICE, icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) }, { click: open, show: () => this.o.shown() });
   }
 }
 
