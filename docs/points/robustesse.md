@@ -12,9 +12,9 @@ _Fichier de décisions entre Ben et la session du chantier « robustesse » (cr�
 
 ## État
 
-- Tests aléatoires en place (`tests/core/fuzz.py`, catalogue § 2 bis) : `bin/test core-fuzz` (court, dans `bin/test core`), `core-fuzz-long` (nuit), `core-soak` (30 min de longue durée). Ils ont trouvé six bogues (BUG-FUZZ-1 à 6), corrigés dans des PR séparées et fusionnées (#21, #22, #24, #29, #30, #31), chacun avec un test unitaire et un scénario `EDGE-*`.
-- Manques du catalogue comblés par des scénarios : EDGE-CR-03, CR-04, ER-04, SD-14, OF-03, OF-04, SE-01, TR-03, DL-08. Bogues trouvés : BUG-EDGE-9 (#25) et BUG-EDGE-10 (#26), fusionnés ; BUG-EDGE-11 (#27, sécurité, voir Q3).
-- Mise à jour interrompue au téléchargement : test Vitest (Q2, PR #38).
+- Tests aléatoires en place (`tests/core/fuzz.py`, catalogue § 2 bis) : `bin/test core-fuzz` (court, dans `bin/test core`), `core-fuzz-long` (nuit), `core-soak` (30 min de longue durée). Ils ont trouvé sept bogues (BUG-FUZZ-1 à 7), corrigés dans des PR séparées et fusionnées (#21, #22, #24, #29, #30, #31, #39), chacun avec un test unitaire et un scénario `EDGE-*`. Le dernier (2026-12-26) : un fichier mis à la corbeille depuis Drive web juste avant d'être enregistré sur le poste disparaissait du poste et bloquait sa synchro ; il est maintenant restauré avec la version locale.
+- Manques du catalogue comblés par des scénarios : EDGE-CR-03, CR-04, ER-04, SD-14, OF-03, OF-04, SE-01, TR-03, DL-08. Bogues trouvés : BUG-EDGE-9 (#25) et BUG-EDGE-10 (#26), fusionnés ; BUG-EDGE-11 (#27, sécurité, relue par Ben et fusionnée, Q3).
+- Mise à jour interrompue au téléchargement : test Vitest (Q2, PR #38, fusionnée).
 - Exécution de nuit : prête (Q1), rapport sur https://tests.tdesk.dev.sonadresse.com ; le minuteur s'installe quand `bin/nightly` est sur `main` (PR #28).
 - Reste ouvert : la cause de l'état incohérent de BUG-FUZZ-5 (correction partielle) ; EDGE-MV-11 qui échoue 1 fois sur 7 ; un arrêt pendant l'installation d'une mise à jour AppImage (Q2) ; le rejeu sous Windows (chantier « windows »).
 - L'historique détaillé est dans `journal.md` et dans le catalogue (§ 4, bogues).

@@ -5,11 +5,11 @@ couvrir les risques de régression et explorer tous les cas particuliers »). Co
 ajouter un test, `bin/test`) : [conventions.md](conventions.md). À tenir à jour à chaque test ajouté ou bogue trouvé._
 
 **En bref.** 23 suites, de quelques secondes (tests unitaires) à 45 minutes (tout `bin/test all`), plus les suites
-des VM et l'exécution de nuit. Le moteur de synchro a une batterie de **cas particuliers** (`tests/core/edge.py`, 65
+des VM et l'exécution de nuit. Le moteur de synchro a une batterie de **cas particuliers** (`tests/core/edge.py`, 66
 scénarios `EDGE-*`, instances jetables `edge` ou `robust`) et, depuis le 2026-12-24, des **tests aléatoires dirigés par
 un modèle** (`tests/core/fuzz.py`, § 2 bis : deux postes et Drive web en même temps, pannes et arrêts brutaux,
-invariant « aucun contenu perdu », réduction automatique des cas). Ensemble ils ont trouvé **17 bogues** (§ 4 :
-BUG-EDGE-1 à 11, BUG-FUZZ-1 à 6), chacun corrigé avec son scénario devenu test de non-régression et, quand le chemin
+invariant « aucun contenu perdu », réduction automatique des cas). Ensemble ils ont trouvé **18 bogues** (§ 4 :
+BUG-EDGE-1 à 11, BUG-FUZZ-1 à 7), chacun corrigé avec son scénario devenu test de non-régression et, quand le chemin
 le permet, un test unitaire. Les erreurs serveur (5xx, 429, réponses coupées ou perdues) ont un banc d'injection
 (mandataire Python dans le conteneur). Les manques les plus risqués restants : gros arbres côté Windows, cas
 Windows/macOS insensibles à la casse, notes Twake, mise à jour interrompue pendant l’installation, aucun jeton dans les journaux (§ 3).
@@ -121,8 +121,8 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-DL-05 | perte de données | modifié, supprimé sur le serveur, remodifié avant la synchro | ✅ |
 | EDGE-DL-06 | perte de données | fichier modifié sur le serveur depuis la dernière relève, puis lu à la demande : la nouvelle version, entière, pas EIO | ✅ (BUG-FUZZ-2 corrigé, 2026-12-24) |
 | EDGE-DL-07 | perte de données | fichier renommé puis supprimé localement pendant qu'il est modifié sur le serveur : revient sous le nom du serveur | ✅ (BUG-FUZZ-3 corrigé, 2026-12-24) |
-| EDGE-DL-09 | perte de données | fichier mis à la corbeille sur le serveur juste avant d'être écrit sur le poste (la mise à jour faite à l'ouverture apporte la corbeille) : restauré à sa place avec la modification locale | ✅ (BUG-FUZZ-7 corrigé, 2026-12-26) |
 | EDGE-DL-08 | perte de données | fichier réenregistré (réécrit, puis complété) pendant l'envoi de sa version précédente (débit sortant bridé) : la dernière version arrive sur le serveur, rien ne reste en file | ✅ (2026-12-24) |
+| EDGE-DL-09 | perte de données | fichier mis à la corbeille sur le serveur juste avant d'être écrit sur le poste (la mise à jour faite à l'ouverture apporte la corbeille) : restauré à sa place avec la modification locale | ✅ (BUG-FUZZ-7 corrigé, 2026-12-26) |
 | EDGE-TY-01 | types | fichier remplacé localement par un dossier du même nom | ✅ |
 | EDGE-TY-02 | types | fichier remplacé sur le serveur par un dossier du même nom | ✅ |
 | EDGE-TY-03 | types | même nom créé des deux côtés : fichier ici, dossier sur le serveur | ✅ |
@@ -191,7 +191,7 @@ Lancer (instance vide **`robust`**, `bin/stack reset robust`) :
 - Rapport : `<dossier>/fuzz/report.html` (un tableau par cas : graine, verdict, invariants violés, recette réduite, journaux) et `report.json`.
 - Exécution de nuit (`bin/nightly`, minuteur systemd utilisateur `infra/nightly/`, installé par `bin/nightly install`) : chaque nuit à 2 h, **seulement si `main` a changé** depuis la dernière exécution, `core-fuzz-long` puis `core-soak` sur la dernière version de `main`, dans un worktree détaché `~/dev/twake-desktop-wt/_nightly`. Rapport publié sans secret (résumé, `report.html`, recettes réduites ; tout fichier qui ressemble à un jeton est retiré) sur https://tests.tdesk.dev.sonadresse.com (derrière Authelia) ; sorties complètes, privées, dans `~/.local/state/tdesk-nightly/runs` (7 dernières). `bin/nightly status` : minuteur, dernier commit testé ; `bin/nightly run --force` : relancer sans changement de `main`.
 
-Bogues trouvés (§ 4) : BUG-FUZZ-1 (EDGE-MV-10), BUG-FUZZ-2 (EDGE-DL-06), BUG-FUZZ-3 (EDGE-DL-07), dès les graines 1 et 2 ; BUG-FUZZ-4 (EDGE-ER-05) et BUG-FUZZ-5 (cause pas encore trouvée) par la première campagne longue (graine 31) ; BUG-FUZZ-6 (EDGE-MV-11) par l'exécution courte suivante. Faux positifs de l'oracle corrigés en route : copie de conflit renommée par un acteur, lecture préalable d'un renommage par-dessus un fichier hors ligne.
+Bogues trouvés (§ 4) : BUG-FUZZ-1 (EDGE-MV-10), BUG-FUZZ-2 (EDGE-DL-06), BUG-FUZZ-3 (EDGE-DL-07), dès les graines 1 et 2 ; BUG-FUZZ-4 (EDGE-ER-05) et BUG-FUZZ-5 (cause pas encore trouvée) par la première campagne longue (graine 31) ; BUG-FUZZ-6 (EDGE-MV-11) par l'exécution courte suivante ; BUG-FUZZ-7 (EDGE-DL-09) par une exécution courte du 2026-12-26. Faux positifs de l'oracle corrigés en route : copie de conflit renommée par un acteur, lecture préalable d'un renommage par-dessus un fichier hors ligne.
 
 ## 2 bis. Les mêmes cas particuliers sous Windows : `tests/windows/edge_win.py`
 
