@@ -175,6 +175,7 @@ pub(crate) mod testserver {
         }
     }
 
+    /// Status 0: the connection is cut, the answer is lost.
     pub type Handler = dyn Fn(&Request) -> (u16, Vec<u8>) + Send + Sync;
     /// A handler that also sets response headers.
     pub type HandlerH = dyn Fn(&Request) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync;
@@ -258,6 +259,9 @@ pub(crate) mod testserver {
                     body,
                 };
                 let (status, extra, body) = handler(&req);
+                if status == 0 {
+                    return;
+                }
                 let extra: String = extra.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
                 let head = format!(
                     "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/json\r\n{extra}Connection: close\r\n\r\n",

@@ -77,11 +77,14 @@ step "resolve (RPC) \"mine\": the local version becomes a new version of b.txt, 
 CPID=$(xid "$R/$COPY")
 rpc conflicts.resolve "{\"id\": $CID, \"choice\": \"mine\"}" | grep -q '"resolved"' && pass "resolved" || fail "resolve"
 settle 20 || fail "settle"
-[ "$($API content "$BID")" = "local b" ] && pass "server b.txt = local version (same id: server version kept in history)" || fail "server b = $($API content "$BID")"
+[ "$($API content "$BID")" = "local b" ] && pass "server b.txt = local version (same id)" || fail "server b = $($API content "$BID")"
+# The version history alone would not keep it: the server drops a version replaced within 15 minutes of the previous one.
+KEPT=$($API kept "$BID" $'serveur b\n') && pass "replaced server version still on the server: $KEPT" || fail "replaced server version lost: neither in the history nor in the trash"
+[ "${KEPT#trash * }" = "b (version écartée $TODAY).txt" ] && [ ! -e "$R/${KEPT#trash * }" ] && pass "set aside in the Twake trash, never in the folder" || fail "not set aside in the trash: $(ls "$R" | tr '\n' ' ')"
 [ "$(jget "$($API info "$CPID")" trashed)" = True ] && pass "copy in the Twake trash (restorable)" || fail "copy not trashed"
 sleep 1.1; [ ! -e "$R/$COPY" ] && pass "copy gone locally" || fail "copy still visible"
 [ "$(rpc conflicts.list | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["result"]))')" = 0 ] && pass "no open conflict left" || fail "conflict still open"
-TRASHED="$CPID"
+TRASHED="$CPID $(echo "$KEPT" | cut -d' ' -f2)"
 
 step "resolve \"server\" and \"keep_both\""
 CID_ID=$(xid "$R/c.txt"); $API put "$CID_ID" $'serveur c\n' > /dev/null; printf 'local c\n' > "$R/c.txt"

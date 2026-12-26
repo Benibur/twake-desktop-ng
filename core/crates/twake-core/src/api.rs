@@ -476,6 +476,14 @@ impl Client {
         Ok(Self::check(resp)?.json()?)
     }
 
+    /// Copies file `id` next to itself under `name` (`POST /files/:id/copy?Name=…`), on the
+    /// server only. A name already taken gets a suffix there (« nom (2) »).
+    pub fn copy(&self, drive: Option<&str>, id: &str, name: &str) -> Result<JsonApiFile> {
+        let url = format!("{}/{}/copy", self.files_base(drive), id);
+        let resp = self.send(self.http.post(url).query(&[("Name", name)]))?;
+        Ok(Self::check(resp)?.json()?)
+    }
+
     /// Renames and/or moves `id` (`PATCH /files/:id`), only if its revision is still `if_match`.
     pub fn rename_move(
         &self,
@@ -598,7 +606,7 @@ impl Client {
     }
 
     /// Moves `id` to the Twake trash (`DELETE /files/:id`), only if its revision is still
-    /// `if_match`. Returns the trashed document.
+    /// `if_match` (empty: whatever its revision). Returns the trashed document.
     pub fn trash(&self, drive: Option<&str>, id: &str, if_match: &str) -> Result<JsonApiFile> {
         let url = format!("{}/{}", self.files_base(drive), id);
         let resp = self.send(self.http.delete(url).header("If-Match", if_match))?;

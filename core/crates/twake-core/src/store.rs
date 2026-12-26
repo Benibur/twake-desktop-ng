@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS ops (
   attempts   INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
   created_at INTEGER NOT NULL,
-  remote_id  TEXT,                          -- 'trash' of an item no longer in nodes
+  remote_id  TEXT,                          -- 'trash' of an item no longer in nodes; 'upload': see Op
   not_before REAL NOT NULL DEFAULT 0        -- held until (Unix seconds): rm -r collapsing
 );
 CREATE INDEX IF NOT EXISTS ops_state ON ops (state, id);
@@ -392,7 +392,9 @@ pub struct Op {
     pub state: String,
     pub attempts: i64,
     pub last_error: Option<String>,
-    /// Server id to trash when the item is gone from `nodes` (replaced by a rename-over).
+    /// `trash`: server id to trash when the item is gone from `nodes` (replaced by a
+    /// rename-over). `upload`: the server version it replaces is first copied to the Twake trash
+    /// under this name (conflict resolved with our version).
     pub remote_id: Option<String>,
     pub not_before: f64,
 }
@@ -1905,6 +1907,12 @@ impl Store {
             .ok_or_else(|| crate::Error::NotFound(format!("ino {dst_ino}")))?;
         let tx = self.conn.transaction()?;
         let mut obsolete = Vec::new();
+        // The server version that an upload of the target had to set aside: still to do.
+        let aside: Option<String> = tx.query_row(
+            "SELECT max(remote_id) FROM ops WHERE ino = ?1 AND kind = 'upload'",
+            params![dst_ino as i64],
+            |r| r.get(0),
+        )?;
         // Target: pending uploads are superseded; its other pending ops (move/trash) now
         // apply to the source row, which carries its identity.
         {
@@ -2019,16 +2027,16 @@ impl Store {
         let base = if dst_tmp { None } else { Some(b_rev) };
         // The source content becomes a new version of the target.
         let updated = tx.execute(
-            "UPDATE ops SET base_rev = ?2 WHERE ino = ?1 AND state = 'pending' AND kind = 'upload'",
-            params![src_ino as i64, base],
+            "UPDATE ops SET base_rev = ?2, remote_id = ?3 WHERE ino = ?1 AND state = 'pending' AND kind = 'upload'",
+            params![src_ino as i64, base, aside],
         )?;
         if updated == 0 {
             let (path, md5, size) =
                 content.ok_or_else(|| crate::Error::Other("rename-over: no content".into()))?;
             tx.execute(
-                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
-                 VALUES ('upload', ?1, ?2, ?3, ?4, ?5, ?6)",
-                params![src_ino as i64, base, path, md5, size as i64, now()],
+                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at, remote_id) \
+                 VALUES ('upload', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![src_ino as i64, base, path, md5, size as i64, now(), aside],
             )?;
         }
         tx.commit()?;
@@ -2452,6 +2460,27 @@ impl Store {
         self.conn.execute(
             "UPDATE ops SET not_before = ?2 WHERE id = ?1",
             params![id, until],
+        )?;
+        Ok(())
+    }
+
+    /// Marks the queued upload of `ino`: the server version it replaces is first copied to the
+    /// Twake trash under `name`. The mark stays through the errors and the later saves.
+    pub fn mark_set_aside(&self, ino: u64, name: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ops SET remote_id = ?2 \
+             WHERE ino = ?1 AND kind = 'upload' AND state IN ('pending', 'failed', 'refused')",
+            params![ino as i64, name],
+        )?;
+        Ok(())
+    }
+
+    /// The version replaced by the upload `id` is in the Twake trash: only the upload is left,
+    /// not tried yet.
+    pub fn set_aside_done(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ops SET remote_id = NULL, attempts = 0, last_error = NULL WHERE id = ?1",
+            params![id],
         )?;
         Ok(())
     }
@@ -3900,6 +3929,37 @@ pub(crate) mod tests {
             ("upload", src.ino, Some("1-f"))
         );
         assert_eq!(s.resolve("/Docs/a.txt").unwrap().unwrap().id, "f1");
+    }
+
+    /// An editor saves by renaming a new file over the one whose server version is still to set
+    /// aside (conflict resolved with our version): it still is.
+    #[test]
+    fn rename_over_keeps_the_version_to_set_aside() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let target = s.node_by_id("f1").unwrap().unwrap();
+        s.enqueue_upload(target.ino, Some("1-f"), "/w/1", "m1", 3)
+            .unwrap();
+        s.mark_set_aside(target.ino, "aside").unwrap();
+        let queued = |s: &Store, ino: u64| {
+            let op = s.pending_upload(ino).unwrap().unwrap();
+            (op.path, op.remote_id)
+        };
+        // The new file is still to send…
+        let tmp = s.create_local_file("d1", "a.txt.tmp").unwrap();
+        s.enqueue_upload(tmp.ino, None, "/w/2", "m2", 3).unwrap();
+        s.replace_target(tmp.ino, target.ino, None).unwrap();
+        assert_eq!(queued(&s, tmp.ino), ("/w/2".into(), Some("aside".into())));
+        // … or was on the server already.
+        let p = page(&format!(
+            r#"{{"last_seq":"6-a","results":[{}]}}"#,
+            file("f2", "1-g", "d1", "b.txt", "6-a")
+        ));
+        s.apply_page("personal", &p).unwrap();
+        let src = s.node_by_id("f2").unwrap().unwrap();
+        s.replace_target(src.ino, tmp.ino, Some(("/w/3", "x", 3)))
+            .unwrap();
+        assert_eq!(queued(&s, src.ino), ("/w/3".into(), Some("aside".into())));
     }
 
     #[test]

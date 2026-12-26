@@ -11,6 +11,11 @@
 //! created before its content, a folder is trashed after its content moved out). A 409 in a
 //! batch (two renames racing for a name) is retried alone afterwards.
 //!
+//! An upload that replaces a server version the user chose to drop (conflict resolved with
+//! ours, [`Op::remote_id`]) has it **set aside** first: copied on the server, the copy moved to
+//! the Twake trash. The version history is no substitute: by default cozy-stack drops a version
+//! replaced less than 15 minutes after the last one it kept.
+//!
 //! Errors: network → the op stays pending, the run stops (replayed later); transient server
 //! errors (5xx, 429, 408) → the op stays pending, held with an exponential backoff (2 s, 4 s …
 //! 10 min, or the server's `Retry-After`), logged once in the activity (`sync_retry`), the
@@ -484,6 +489,9 @@ fn run_batch(
             Some(fresh) if fresh.state == op.state => fresh,
             _ => continue,
         };
+        let Some(op) = set_aside_first(client, store, op, stats, retry)? else {
+            continue;
+        };
         match prepare(store, &op) {
             Ok(Prep::Skip(o)) => count(stats, o, &op, retry),
             Ok(Prep::Send(req)) => sends.push((op, req)),
@@ -559,6 +567,77 @@ fn count(stats: &mut RunStats, o: Outcome, op: &Op, retry: &mut Vec<Op>) {
         Outcome::Retry => stats.retrying += 1,
         Outcome::Refused => stats.refused += 1,
     }
+}
+
+/// Sets aside the server version that the upload `op` replaces, if it has to, and returns the op
+/// to send. `None` when it could not: the upload does not leave (it would lose that version), with
+/// the outcome it would have had itself for the same answer.
+fn set_aside_first(
+    client: &Client,
+    store: &Store,
+    op: Op,
+    stats: &mut RunStats,
+    retry: &mut Vec<Op>,
+) -> Result<Option<Op>> {
+    let Some(name) = op.remote_id.as_deref().filter(|_| op.kind == "upload") else {
+        return Ok(Some(op));
+    };
+    let outcome = match set_aside(client, store, &op, name) {
+        // Read again: a newer save may have joined the op meanwhile.
+        Ok(()) => return store.op(op.id),
+        Err(e) if e.is_network() => {
+            store.op_net_error(op.id, &e.to_string())?;
+            return Err(e); // the run stops
+        }
+        Err(e) if e.is_unavailable() => retry_later(store, &op, &e)?,
+        Err(Error::Http {
+            status: s @ (403 | 413),
+            body,
+        }) => on_forbidden(store, &op, s, &body)?,
+        Err(e) => {
+            fail_permanently(store, &op, &format!("replaced version not set aside: {e}"))?;
+            Outcome::Failed
+        }
+    };
+    count(stats, outcome, &op, retry);
+    Ok(None)
+}
+
+/// Copies the file of `op` next to itself under `name`, on the server, and moves the copy to the
+/// Twake trash (restored from there, it comes back next to the file). The mark is then removed.
+fn set_aside(client: &Client, store: &Store, op: &Op, name: &str) -> Result<()> {
+    let Some(node) = store.node_by_ino(op.ino)?.filter(|n| !n.is_tmp()) else {
+        return Ok(()); // nothing to replace on the server
+    };
+    let drive = drive_of(&node.feed);
+    // An earlier attempt may have made the copy and stopped there (answer lost, service killed):
+    // the pull since then shows it next to the file.
+    let folder = node.remote.parent_id.as_deref().unwrap_or_default();
+    let left = store.children(folder)?.into_iter().find(|n| {
+        n.ino != node.ino
+            && !n.is_dir()
+            && !n.is_tmp()
+            && n.remote.md5 == node.remote.md5
+            && same_or_suffixed(&n.remote.name, name, false)
+    });
+    let copy = match left {
+        Some(n) => n.id,
+        None => match client.copy(drive, &node.id, name) {
+            Ok(f) => f.into_doc()?.id,
+            // Trashed or deleted on the server since the last pull: the upload finds it out (the
+            // mark stays, for a file that comes back from the trash). Or a server without this
+            // route: the upload leaves as it did before.
+            Err(Error::NotFound(_)) => return Ok(()),
+            Err(e) => return Err(e),
+        },
+    };
+    match client.trash(drive, &copy, "") {
+        Ok(_) | Err(Error::NotFound(_)) => {}
+        Err(e) if e.is_network() || e.is_unavailable() => return Err(e),
+        Err(e) => tracing::warn!(id = %copy, "copy of the replaced version not trashed: {e}"),
+    }
+    tracing::info!(id = %node.id, %copy, name, "replaced version set aside in the Twake trash");
+    store.set_aside_done(op.id)
 }
 
 /// Transient server error (5xx, 429, 408): the op stays pending, held for a backoff; the
@@ -1662,6 +1741,169 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.refused_ops().unwrap(), 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Name given to the replaced server version in the tests below.
+    const ASIDE: &str = "a (version écartée 2026-12-14).txt";
+
+    /// Our content of `id`, queued over a server version that is to be set aside first (conflict
+    /// resolved with ours).
+    fn upload_over(s: &mut Store, id: &str, dir: &std::path::Path) -> Op {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = dir.join("mine");
+        std::fs::write(&p, b"mine").unwrap();
+        let md5 = md5_base64(b"mine");
+        let n = s.node_by_id(id).unwrap().unwrap();
+        s.set_local_content(n.ino, 4, &md5).unwrap();
+        s.enqueue_upload(n.ino, Some(&n.rev), p.to_str().unwrap(), &md5, 4)
+            .unwrap();
+        s.mark_set_aside(n.ino, ASIDE).unwrap();
+        s.pending_upload(n.ino).unwrap().unwrap()
+    }
+
+    /// A server that copies, trashes and replaces files, after `statuses` for the first requests
+    /// (0: answer lost, 200: normal answer). Returns the requests: method, target, If-Match.
+    fn aside_server(statuses: &[u16]) -> (Client, Arc<Mutex<Vec<String>>>) {
+        let statuses = statuses.to_vec();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen2 = seen.clone();
+        let (base, _) = testserver::start(Arc::new(move |req| {
+            let mut seen = seen2.lock().unwrap();
+            let rev = req.header("if-match").unwrap_or("");
+            let line = format!("{} {} {rev}", req.method, req.target);
+            seen.push(line.trim_end().to_owned());
+            if let Some(&status) = statuses.get(seen.len() - 1).filter(|s| **s != 200) {
+                return (status, br#"{"errors":[{}]}"#.to_vec());
+            }
+            let md5 = req.header("content-md5").unwrap_or("x");
+            let answer = |id: &str| file_json(id, "2-n", "n.txt", req.body.len(), md5);
+            match req.method.as_str() {
+                "POST" => (201, answer("copy")),
+                "DELETE" => (200, answer("copy")),
+                _ => (200, answer(req.target.rsplit('/').next().unwrap())),
+            }
+        }));
+        (client(base), seen)
+    }
+
+    /// Conflict resolved with our version: the server version we replace is copied, and the copy
+    /// trashed, before the upload. The version history may not keep it: cozy-stack drops a version
+    /// replaced less than 15 minutes after the last one it kept.
+    #[test]
+    fn replaced_version_is_set_aside_before_the_upload() {
+        for (id, rev, routes) in [
+            ("f1", "1-f", "/files"),
+            ("dfile", "1-x", "/sharings/drives/S1"),
+        ] {
+            let (c, seen) = aside_server(&[]);
+            let mut s = Store::open_in_memory().unwrap();
+            with_member_drive(&mut s, false);
+            // A file of ours with the name and the content of the copy, not sent yet, is not it.
+            let n = s.node_by_id(id).unwrap().unwrap();
+            let own = s.create_local_file(&n.parent_id.unwrap(), ASIDE).unwrap();
+            s.set_local_content(own.ino, n.size, &n.md5.unwrap())
+                .unwrap();
+            let dir = std::env::temp_dir().join(format!("twake-aside-{}", std::process::id()));
+            upload_over(&mut s, id, &dir);
+            let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+            assert_eq!((st.done, s.ops(false).unwrap().len()), (1, 0));
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [
+                    format!(
+                        "POST {routes}/{id}/copy?Name=a+%28version+%C3%A9cart%C3%A9e+2026-12-14%29.txt"
+                    ),
+                    format!("DELETE {routes}/copy"),
+                    format!("PUT {routes}/{id} {rev}"),
+                ]
+            );
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    /// Nothing is sent as long as the replaced version is not safe. The copy made by an attempt
+    /// whose answer was lost is found next to the file, not made twice, even after a new save.
+    /// Once done, it is not done again, and the failures before it do not count for the upload.
+    #[test]
+    fn upload_waits_for_the_replaced_version_to_be_set_aside() {
+        let (c, seen) = aside_server(&[0, 503, 503, 200, 412]);
+        let mut s = Store::open_in_memory().unwrap();
+        crate::store::tests::initial(&mut s);
+        let dir = std::env::temp_dir().join(format!("twake-aside-wait-{}", std::process::id()));
+        let op = upload_over(&mut s, "f1", &dir);
+        let run = |s: &mut Store| {
+            s.op_hold(op.id, 0.0).unwrap();
+            run_pending(&c, s, &Ctx::default())
+        };
+        assert!(run(&mut s).unwrap_err().is_network());
+        let copy = crate::store::tests::file("copy", "1-c", "d1", ASIDE, "9-a");
+        let pulled = format!(r#"{{"last_seq":"9-a","results":[{copy}]}}"#);
+        s.apply_page("personal", &crate::store::tests::page(&pulled))
+            .unwrap();
+        s.enqueue_upload(op.ino, None, &op.path, &op.md5, op.size)
+            .unwrap();
+        assert_eq!(run(&mut s).unwrap().retrying, 1);
+        assert_eq!(run(&mut s).unwrap().retrying, 1);
+        assert_eq!(run(&mut s).unwrap().replan, 1);
+        assert_eq!(run(&mut s).unwrap().done, 1);
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].starts_with("POST /files/f1/copy?"), "{}", seen[0]);
+        assert_eq!(
+            seen[1..],
+            [
+                "DELETE /files/copy",
+                "DELETE /files/copy",
+                "DELETE /files/copy",
+                "PUT /files/f1 1-f",
+                "PUT /files/f1 1-f"
+            ]
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The replaced version cannot be copied (rights, quota…): the upload does not leave, it waits
+    /// or fails as if it had been refused itself, and the version is still to set aside.
+    #[test]
+    fn upload_stays_when_the_replaced_version_cannot_be_set_aside() {
+        for (status, id, state) in [
+            (403, "f1", "failed"),
+            (403, "dfile", "refused"),
+            (413, "f1", "pending"),
+            (422, "f1", "failed"),
+        ] {
+            let (c, seen) = aside_server(&[status]);
+            let mut s = Store::open_in_memory().unwrap();
+            with_member_drive(&mut s, false);
+            let dir = std::env::temp_dir().join(format!("twake-aside-no-{}", std::process::id()));
+            let op = upload_over(&mut s, id, &dir);
+            assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().done, 0);
+            assert_eq!(seen.lock().unwrap().len(), 1, "{status}: only the copy");
+            assert_eq!(s.ops(false).unwrap()[0].state, state, "{status}");
+            // Saved again, the rights or the room back.
+            s.enqueue_upload(op.ino, None, &op.path, &op.md5, op.size)
+                .unwrap();
+            s.requeue_refused(None).unwrap();
+            assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().done, 1);
+            assert_eq!(seen.lock().unwrap().len(), 4, "{status}: copied first");
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    /// 404 on the copy: the file is gone from its folder, or the server does not know this route.
+    /// The upload leaves and finds it out; the version is still to set aside if the file is back.
+    #[test]
+    fn upload_leaves_when_the_server_finds_nothing_to_copy() {
+        let (c, seen) = aside_server(&[404, 412]);
+        let mut s = Store::open_in_memory().unwrap();
+        crate::store::tests::initial(&mut s);
+        let dir = std::env::temp_dir().join(format!("twake-aside-404-{}", std::process::id()));
+        upload_over(&mut s, "f1", &dir);
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().replan, 1);
+        assert_eq!(run_pending(&c, &mut s, &Ctx::default()).unwrap().done, 1);
+        let seen = seen.lock().unwrap();
+        let methods: Vec<_> = seen.iter().map(|r| r.split(' ').next().unwrap()).collect();
+        assert_eq!(methods, ["POST", "PUT", "POST", "DELETE", "PUT"]);
         std::fs::remove_dir_all(dir).ok();
     }
 
