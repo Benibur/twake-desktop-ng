@@ -1225,6 +1225,27 @@ def cr01(t):
     t.same_tree()
 
 
+
+@scenario("EDGE-ER-06", "errors", "creation done on the server but its answer lost (502), sent again: the file is adopted, not created twice, also when renamed meanwhile (BUG-FUZZ-9)",
+          tags=("net",))
+def er06(t):
+    with proxied() as px:
+        # Same name: used to come back as a « (conflit …) » copy of itself.
+        px.fail("POST", "y.txt", 502, forward=True)
+        wf(t.p("y.txt"), "contenu unique de y")
+        t.check(wait_for(lambda: px.injected, 10), "the creation of y.txt is answered 502 after it is made")
+        # Renamed before it is sent again: used to leave a second file under the old name.
+        px.fail("POST", "Note.txt", 502, forward=True)
+        wf(t.p("Note.txt"), "contenu unique de Note")
+        t.check(wait_for(lambda: len(px.injected) >= 2, 10), "the creation of Note.txt is answered 502 after it is made")
+        os.rename(t.p("Note.txt"), t.p("x.txt"))
+        SVC.settle(60); SVC.kick(); SVC.settle()
+        files = {p: API.content(fid).decode(errors="replace") for p, (typ, fid, _) in API.tree(t.id).items() if typ == "file"}
+        t.check(sorted(files) == ["/x.txt", "/y.txt"], f"server: one file each, under the local names ({sorted(files)})")
+        t.check(sorted(files.values()) == ["contenu unique de Note", "contenu unique de y"], f"server: their contents ({files})")
+        t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
+        t.same_tree()
+
 @scenario("EDGE-CR-02", "crash", "service killed (-9) with a queue of tree changes (paused), then restarted",
           tags=("restart",))
 def cr02(t):

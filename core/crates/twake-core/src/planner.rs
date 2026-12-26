@@ -628,6 +628,8 @@ impl Store {
 
     /// Items created or renamed locally whose visible name is also taken by another item
     /// (typically one that arrived from the server): the local one gets a conflict suffix.
+    /// Not a creation already sent whose twin (same content) came from the feed: that is our
+    /// own creation, its answer lost; the queue adopts it (BUG-FUZZ-9).
     fn fix_name_clashes(&mut self, who: &str, stats: &mut PlanStats) -> Result<()> {
         let rows: Vec<(i64, String, String)> = {
             let sql = format!(
@@ -637,7 +639,9 @@ impl Store {
                    AND EXISTS (SELECT 1 FROM nodes b WHERE b.vis_parent = {p} \
                      AND b.vis_name = {n} AND coalesce(b.l_trashed, b.trashed) = 0 \
                      AND b.ino != a.ino AND b.id NOT LIKE 'tmp-%' AND b.l_name IS NULL \
-                     AND b.l_parent_id IS NULL)",
+                     AND b.l_parent_id IS NULL \
+                     AND NOT (a.id LIKE 'tmp-%' AND EXISTS (SELECT 1 FROM ops o WHERE o.ino = a.ino \
+                       AND o.kind = 'upload' AND o.sent_at > 0 AND o.md5 = b.md5 AND o.size = b.size)))",
                 p = "a.vis_parent",
                 n = "a.vis_name"
             );
