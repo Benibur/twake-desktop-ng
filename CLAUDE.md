@@ -15,7 +15,9 @@ espace Twake", instances like `ben.twake.app`). "Cozy" is only the name of the u
 ## Status (2026-12-23)
 Specification phase over: lots 1-9 implemented on Linux and Windows (sync engine `core/`, Electron app `app/`, Office
 editor, Twake apps/PWA, packages and updates), macOS postponed (ADR 011). 27 ADRs in `docs/decisions/`; tests
-catalogue `docs/tests/catalogue.md`; `bin/test fast|core|e2e|all`; CI on GitHub (7 jobs). Next streams: local
+catalogue `docs/tests/catalogue.md`; `bin/test fast|core|e2e|all`; CI on GitHub (7 jobs). Several Twake accounts per
+computer (ADR 034, `docs/specs/multi-compte.md`): Linux and app done 2026-12-24 (one `twake-sync@<id>.service` per
+account; the "historical slot" keeps pre-ADR paths), Windows service part left to the windows stream. Next streams: local
 full-text index (`docs/specs/index-plein-texte.md`), personal E2E vault (`docs/specs/chiffrement-e2e-perso.md`).
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
 See `docs/journal.md` (history) and `README.md` / `CONTRIBUTING.md`.
@@ -28,7 +30,9 @@ See `docs/journal.md` (history) and `README.md` / `CONTRIBUTING.md`.
   merges its own PR when CI is green and its domain tests pass on the server (`bin/stream merge <name>`), then tells
   Ben; **security / encryption / tokens / keys PRs wait for Ben's review**. Then `bin/stream done <name>`.
 - **Ben's decisions**: each stream has `docs/points/<name>.md` (from `docs/points/_modele.md`), indexed in
-  `docs/point-d-etape.md`. Format: bullet lists, no tables, no hard line breaks inside paragraphs/bullets.
+  `docs/point-d-etape.md`. The file is organised by theme and kept up to date (reorganising is fine, ids are never
+  renumbered). Format, statuses and Paseo session header: Ben's skill `points` (`~/.claude/skills/points`);
+  check with `node ~/dev/agent-workflow/carnet/bin/points-check.mjs <file>` before committing.
 - **Shared resources**: heavy tests under `flock /tmp/tdesk-e2e.lock` (bin/test does it); VMs reserved with
   `bin/stream vm reserve|release <vm> <name>` (one stream at a time; never `bin/vm start`, use `resume`). The VM
   scripts refuse (exit 3) a VM held by another stream; caller = `TDESK_STREAM` or the worktree's `stream/<name>`;

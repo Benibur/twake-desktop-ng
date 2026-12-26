@@ -7,10 +7,13 @@
 #                                 tray menu over D-Bus, panel, preferences and conflicts against the mock
 #                                 service, refused changes (P26, mock), re-authorization of an older install
 #                                 (narrow token of ui), then "flow": first run with the REAL twake-sync started by the app
-#                                 (ONLY=wizard,tray,panel,prefs,conflicts,refused,reauth,flow); screenshots copied to
+#                                 then several accounts (ADR 034): mock services ("multi") and the wizard twice on the
+#                                 instances perso and pro with two real twake-sync ("multiflow")
+#                                 (ONLY=wizard,tray,panel,prefs,conflicts,refused,reauth,flow,multi,multiflow); screenshots copied to
 #                                 app/screenshots/ (default out: /tmp/tdesk-e2e-app)
 #        bin/e2e app-real [outdir] Electron UI and its service client against the REAL twake-sync (core/, built
-#                                 in tdesk-rust:22.04), mounting the Drive of instance ui (default out: /tmp/tdesk-e2e-real)
+#                                 in tdesk-rust:22.04), mounting the Drive of instance ui, then two accounts (perso, pro)
+#                                 with two real services in one app (default out: /tmp/tdesk-e2e-real)
 #        bin/e2e office [outdir]  embedded office editor (lot 7) against the test stack: real twake-sync mounting the
 #                                 Drive of instance claire (folder /OTL-app-<stamp>), OnlyOffice 10.0.0 of the stack,
 #                                 real network cut; ONLY=assets,online,offline,switch,div,lock,crash (default: all);
@@ -71,6 +74,10 @@ case "${1:-help}" in
     rc=0
     # Passed by name (-e VAR): the value stays out of the docker command line.
     export TDESK_UI_PASSWORD="$UI_PASSWORD"
+    # Several accounts (ADR 034, suites multi and multiflow): the dedicated instances perso and pro (bin/stack reset multi).
+    TDESK_PERSO_PASSWORD="$(sed -n 's/^PASSWORD_perso=//p' "$HOME/.config/tdesk/stack.env" 2>/dev/null || true)"
+    TDESK_PRO_PASSWORD="$(sed -n 's/^PASSWORD_pro=//p' "$HOME/.config/tdesk/stack.env" 2>/dev/null || true)"
+    export TDESK_PERSO_PASSWORD TDESK_PRO_PASSWORD
     # ADR 025: host helper reading the e-mail codes in Mailpit (the container cannot reach it); narrow account of an
     # install made before ADR 025, for the re-authorization suite (revoked by the test).
     rm -rf "$OUT/rpc"; mkdir -p "$OUT/rpc"
@@ -78,7 +85,7 @@ case "${1:-help}" in
     HELPER=$!
     trap 'touch "$OUT/rpc/stop"; wait $HELPER 2>/dev/null || true; rm -f "$OUT/narrow.json"' EXIT
     if [ -z "${ONLY:-}" ] || [[ ",$ONLY," == *,reauth,* ]]; then ( umask 077; bin/stack account "${INST%%.*}" > "$OUT/narrow.json" ) || true; fi
-    run -w /repo/app -e ONLY="${ONLY:-}" -e TDESK_UI_PASSWORD -e TDESK_E2E_INSTANCE="$INST" \
+    run -w /repo/app -e ONLY="${ONLY:-}" -e TDESK_UI_PASSWORD -e TDESK_PERSO_PASSWORD -e TDESK_PRO_PASSWORD -e TDESK_E2E_INSTANCE="$INST" \
       -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" node tests/e2e/run-e2e.mjs || rc=$?
     mkdir -p app/screenshots && cp "$OUT"/screenshots/*.png app/screenshots/ 2>/dev/null || true
     echo "report: $OUT/report.md"
@@ -90,10 +97,12 @@ case "${1:-help}" in
     ( cd app && pnpm build )
     # Full account (client secret + refresh token, settings scope for the quota), as the wizard stores it.
     bin/stack account ui > "$OUT/token.json"
+    # Several accounts (ADR 034): the dedicated instances perso and pro (bin/stack reset multi).
+    for n in perso pro; do bin/stack account "$n" > "$OUT/token-$n.json" 2>/dev/null || rm -f "$OUT/token-$n.json"; done
     rc=0
     run -w /repo/app -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" "$IMG" \
       node tests/integration/real-service.mjs || rc=$?
-    rm -f "$OUT/token.json"
+    rm -f "$OUT/token.json" "$OUT/token-perso.json" "$OUT/token-pro.json"
     mkdir -p app/screenshots && cp "$OUT"/screenshots/*.png app/screenshots/ 2>/dev/null || true
     echo "report: $OUT/report-real.md"
     exit "$rc"

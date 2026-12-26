@@ -6,6 +6,9 @@
 # - Context menu: « Toujours conserver sur cet appareil » (JSON-RPC `pin`) and « Libérer de
 #   l'espace » (`cache.evict`: unpins and removes the downloaded contents), on the service socket
 #   ~/.local/share/twake-desktop/twake-sync.sock (mode 600, JSON-RPC 2.0, one object per line).
+# - Several accounts (ADR 034): one service per account; the socket of an item is the one of the account whose
+#   Twake Drive folder holds it, read in ~/.local/share/twake-desktop/mounts.json (written by the app: folder,
+#   socket and label of each account, no secret).
 #
 # Installed in ~/.local/share/nautilus-python/extensions/ (see app/linux/README.md); emblem icons in
 # ~/.local/share/icons/hicolor/scalable/emblems/twake-*.svg.
@@ -24,8 +27,9 @@ from gi.repository import GLib, GObject, Nautilus  # noqa: E402
 
 XATTR_STATE = 'user.twake.state'
 XATTR_ID = 'user.twake.id'
-SOCKET = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'),
-                      'twake-desktop', 'twake-sync.sock')
+DATA = os.path.join(os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share'), 'twake-desktop')
+SOCKET = os.path.join(DATA, 'twake-sync.sock')
+MOUNTS = os.path.join(DATA, 'mounts.json')
 
 EMBLEMS = {
     'online': 'twake-online',      # in Twake only, downloaded when opened
@@ -58,12 +62,29 @@ def _xattr(path, name):
         return None
 
 
-def rpc(method, params, timeout=5.0):
-    """One JSON-RPC call on the service socket; returns the result or raises RuntimeError."""
+def socket_for(path):
+    """Socket of the service of the account whose folder holds `path` (deepest folder first); the single-account
+    socket when mounts.json is missing or names no folder holding it."""
+    try:
+        with open(MOUNTS, encoding='utf-8') as fh:
+            mounts = json.load(fh)
+    except (OSError, ValueError):
+        return SOCKET
+    best = None
+    for m in mounts if isinstance(mounts, list) else []:
+        root = os.path.normpath(str(m.get('mount') or ''))
+        if root and (path == root or path.startswith(root + os.sep)) and m.get('socket'):
+            if best is None or len(root) > len(best[0]):
+                best = (root, m['socket'])
+    return best[1] if best else SOCKET
+
+
+def rpc(method, params, timeout=5.0, sock=SOCKET):
+    """One JSON-RPC call on a service socket; returns the result or raises RuntimeError."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
-        s.connect(SOCKET)
+        s.connect(sock)
         s.sendall((json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params}) + '\n').encode())
         buf = b''
         while not buf.endswith(b'\n'):
@@ -132,7 +153,7 @@ class TwakeDesktopExtension(GObject.GObject, Nautilus.InfoProvider, Nautilus.Men
         errors = []
         for f, p in targets:
             try:
-                rpc(method, {'id': _xattr(p, XATTR_ID)})
+                rpc(method, {'id': _xattr(p, XATTR_ID)}, sock=socket_for(p))
             except (OSError, RuntimeError, ValueError) as e:
                 errors.append(f'{os.path.basename(p)} : {e}')
         for f, _ in targets:

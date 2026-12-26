@@ -7,32 +7,28 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ServiceClient, RpcError } from '../service/client';
-import { SocketTransport } from '../service/transport';
-import { defaultSocketPath, METHODS } from '../service/contract';
-import type { ActivityEntry, Conflict, MethodName, SearchHit, ServiceEvent, SyncStatus } from '../service/contract';
+import { RpcError } from '../service/client';
+import { METHODS } from '../service/contract';
+import type { ActivityEntry, Conflict, FilesQueryEntry, MethodName, SearchHit, SearchNamesResult, SearchQueryResult, ServiceEvent, SyncStatus } from '../service/contract';
 import { hitsOfServerSearch } from '../shared/remote-search';
-import { MockService, serveMock } from '../service/mock/server';
-import type { ScenarioName } from '../service/mock/scenarios';
 import { IPC } from '../shared/ipc';
-import type { AppsList, Bounds, PrefsTab, RpcReply, TwakeApp, UiAction, UiConfig, UiState, ViewName, WizardEvent, WizardStage } from '../shared/ipc';
+import type { AccountConfig, AccountView, AppsList, Bounds, PrefsTab, RpcReply, TwakeApp, UiAction, UiConfig, UiState, ViewName, WizardEvent, WizardStage } from '../shared/ipc';
 import { deviceName, driveMoveNotice, statusView } from '../shared/present';
-import { buildLinuxMenu, buildPanelContextMenu, tooltip } from '../shared/trayMenu';
+import { buildLinuxMenu, buildPanelContextMenu, mostImportant, tooltip } from '../shared/trayMenu';
 import type { TrayAction, TrayItem } from '../shared/trayMenu';
 import { AccountStore, binaryRunner } from './account';
 import { ConfigStore } from './config';
-import { findSyncBinary, ServiceManager } from './service';
-import type { ManagedService, ServiceMode } from './service';
-import { WindowsServiceManager } from './service-windows';
+import { findSyncBinary } from './service';
+import type { ServiceMode } from './service';
+import { AccountRuntime } from './account-runtime';
+import { accountIdOf, accountOfPath, accountOfUrl, accountPaths, defaultLabel, defaultMountPoint, folderConflict, newAccount, sameSpace } from './accounts';
 import { setSyncService } from '../office/mount';
 import { iconPng } from './icons';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
-import { AutoLogin } from './autologin';
-import { slugOfUrl, spaceHosts } from '../apps/hosts';
 import { diskInfo, filesToOpen, hasTrayHost, launchRaised, netCheck, OFFICE_EXT, setLaunchAtLogin, systemChecks } from './system';
 import { OfficeManager, registerOfficeSchemes } from '../office';
-import { APPS_PARTITION, AppWindows } from '../apps/windows';
+import { AppWindows } from '../apps/windows';
 import { startUpdater } from './updater';
 import { Launcher } from './launcher';
 
@@ -40,7 +36,11 @@ import { Launcher } from './launcher';
 const argv = process.argv.slice(1);
 const flag = (name: string) => argv.find(a => a.startsWith(`--${name}=`))?.split('=').slice(1).join('=');
 const TEST = process.env.TDESK_TEST === '1';
-const SERVICE = flag('service') ?? process.env.TDESK_SERVICE ?? `socket:${defaultSocketPath(os.homedir())}`;
+// Explicit service (`mock:<scenario>`, `socket:<path>`): tests and development; the app then manages no service.
+// Several accounts: TDESK_SERVICES = {"<account id>": "mock:…" | "socket:…"}; without an entry, a mock scenario applies
+// to every account and a socket to the first account (historical slot) only.
+const SERVICE = flag('service') ?? process.env.TDESK_SERVICE;
+const SERVICES: Record<string, string> = (() => { try { return JSON.parse(process.env.TDESK_SERVICES || '{}'); } catch { return {}; } })();
 const TRAY_MODE: 'menu' | 'panel' = (flag('tray-mode') ?? process.env.TDESK_TRAY_MODE ?? (process.platform === 'linux' ? 'menu' : 'panel')) === 'panel' ? 'panel' : 'menu';
 const OPEN = flag('open') ?? process.env.TDESK_OPEN;
 // `--launcher`: show the launcher (GNOME custom shortcut under Wayland, src/main/launcher.ts). Single instance: also
@@ -81,185 +81,200 @@ function log(event: string, data: Record<string, unknown> = {}) {
 }
 
 const config = new ConfigStore(USER_DATA);
-// The sync service binary: it also stores the OAuth account in the OS secret store
-// (`twake-sync account save`), where the service reads it (one schema, core/README.md).
+// The sync service binary: it also stores the OAuth accounts in the OS secret store
+// (`twake-sync --instance <space> account save`), where each account's service reads its own (core/README.md).
 const SYNC_BIN = findSyncBinary(flag('sync-bin') ?? process.env.TDESK_SYNC_BIN, process.resourcesPath);
-const secrets = new AccountStore(SYNC_BIN ? binaryRunner(SYNC_BIN) : async () => ({ code: 127, stdout: '', stderr: 'twake-sync introuvable (paquet incomplet ?)' }));
-// The app installs and starts the real service, unless another service was chosen explicitly
+const runner = SYNC_BIN ? binaryRunner(SYNC_BIN) : async () => ({ code: 127, stdout: '', stderr: 'twake-sync introuvable (paquet incomplet ?)' });
+// The app installs and starts the real services, unless another service was chosen explicitly
 // (mock, or a socket started by a test).
-const MANAGED = !flag('service') && !process.env.TDESK_SERVICE && (process.platform === 'linux' || process.platform === 'win32') && !!SYNC_BIN;
-/** The service's own view of itself (Windows: pid, exe, root), null when it does not answer. */
-const probeService = async () => {
-  if (!client.connected) return null;
-  const s = await Promise.race([client.call('status'), new Promise<null>(r => setTimeout(() => r(null), 3000))]);
-  return s as { pid?: number; exe?: string; root?: string } | null;
-};
-const serviceManager: ManagedService | undefined = !SYNC_BIN ? undefined
-  : process.platform === 'win32' ? new WindowsServiceManager({ bin: SYNC_BIN, userData: USER_DATA, log, probe: probeService })
-  : new ServiceManager({
-    bin: SYNC_BIN, userData: USER_DATA, log,
-    mode: (process.env.TDESK_SERVICE_MODE as ServiceMode | undefined) || undefined,
-  });
-if (TEST && process.env.TDESK_TEST_ACCOUNT && !config.get().account) config.set({ account: JSON.parse(process.env.TDESK_TEST_ACCOUNT) });
-
-/** The stored account with its tokens (OS secret store; tests without a secret store: the e2e token file). */
-async function loadAccountSecrets() {
-  let sec = await secrets.load().catch(() => null);
-  if (!sec && TEST && process.env.TDESK_TEST_TOKEN_FILE) {
-    try { sec = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8')); } catch { /* none */ }
-  }
-  return sec;
+const MANAGED = !SERVICE && !Object.keys(SERVICES).length && (process.platform === 'linux' || process.platform === 'win32') && !!SYNC_BIN;
+/** Several accounts (ADR 034): Linux and the tests; the Windows service follows with the windows stream. */
+const MULTI_SUPPORTED = process.platform !== 'win32' || !MANAGED;
+const HOME = os.homedir();
+// Tests: accounts given by the e2e (no wizard). TDESK_TEST_ACCOUNT: one account (historical slot);
+// TDESK_TEST_ACCOUNTS: several ([{url, name, deviceName, label?, mountPoint?}]).
+if (TEST && !config.accounts().length) {
+  const given = [
+    ...(process.env.TDESK_TEST_ACCOUNT ? [JSON.parse(process.env.TDESK_TEST_ACCOUNT)] : []),
+    ...(process.env.TDESK_TEST_ACCOUNTS ? JSON.parse(process.env.TDESK_TEST_ACCOUNTS) : []),
+  ] as { url: string; name?: string; clientId?: string; deviceName: string; label?: string; mountPoint?: string }[];
+  for (const g of given) config.putAccount(newAccount({ ...g, mountPoint: g.mountPoint ?? (config.accounts().length ? undefined : config.get().mountPoint) }, config.accounts(), HOME));
 }
-// Automatic sign-in of the Twake applications (ADR 025): single-use session codes minted with the device token.
-const autoLogin = new AutoLogin({ instance: () => config.get().account?.url ?? null, loadToken: loadAccountSecrets, log });
-autoLogin.onChange(() => broadcastState());
+/** Tests without a secret store: the e2e token file of an account (TDESK_TEST_TOKEN_FILES: {"<id>": path}). */
+function testTokenFile(a: AccountConfig): string | undefined {
+  if (!TEST) return undefined;
+  try { const m = JSON.parse(process.env.TDESK_TEST_TOKEN_FILES || '{}') as Record<string, string>; if (m[a.id]) return m[a.id]; } catch { /* none */ }
+  return a.legacy ? process.env.TDESK_TEST_TOKEN_FILE : undefined;
+}
+
+// ---------------------------------------------------------------- accounts (ADR 034)
+const runtimes = new Map<string, AccountRuntime>();
+/** Accounts in their order, the primary one first. */
+const accountList = () => config.accounts().map(a => runtimes.get(a.id)).filter((r): r is AccountRuntime => !!r);
+const primary = (): AccountRuntime | undefined => accountList()[0];
+const multi = () => runtimes.size > 1;
+const rt = (id?: string | null): AccountRuntime | undefined => (id && id !== 'all' ? runtimes.get(id) : undefined) ?? primary();
+/** « Twake Drive — Perso » when there are several accounts. */
+const withLabel = (text: string, r?: AccountRuntime) => (multi() && r ? `${text} — ${r.config.label}` : text);
+
+function specOf(a: AccountConfig): string | undefined {
+  if (SERVICES[a.id]) return SERVICES[a.id];
+  if (SERVICE?.startsWith('mock')) return SERVICE;
+  return a.legacy ? SERVICE : undefined;
+}
+
+function createRuntime(a: AccountConfig): AccountRuntime {
+  const r = new AccountRuntime(a, {
+    userData: USER_DATA, home: HOME, syncBin: SYNC_BIN, managed: MANAGED, serviceSpec: specOf(a),
+    serviceMode: (process.env.TDESK_SERVICE_MODE as ServiceMode | undefined) || undefined, test: TEST,
+    testTokenFile: testTokenFile(a), animateMock: process.env.TDESK_MOCK_ANIMATE === '1', log,
+    changed: x => { x.appWindows?.setServiceOffline(!!x.hub.status?.offline); broadcastState(); },
+    event: (x, ev) => onServiceEvent(x, ev),
+  });
+  runtimes.set(a.id, r);
+  return r;
+}
+
+/** Starts an account: its service client (and service), its application windows. */
+async function startRuntime(r: AccountRuntime) {
+  attachAppWindows(r);
+  await r.start();
+  if (MANAGED) void r.ensureService();
+  void r.listApps();
+  writeMountsIndex();
+}
+
+/** `~/.local/share/twake-desktop/mounts.json`: folder → socket of its service, for the Nautilus extension (no
+ *  secret; ADR 034). */
+function writeMountsIndex() {
+  if (process.platform !== 'linux' || TEST && !process.env.TDESK_WRITE_MOUNTS) return;
+  const file = path.join(HOME, '.local', 'share', 'twake-desktop', 'mounts.json');
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(accountList().map(r => ({ id: r.id, label: r.config.label, mount: r.config.mountPoint, socket: r.paths.socket })), null, 2));
+  } catch (e) { log('mounts-index-failed', { error: String(e) }); }
+}
+
 // ---------------------------------------------------------------- office editor (lot 7, src/office)
 let office: OfficeManager | undefined;
-let appWindows: AppWindows | undefined;
+/** The account of the office editor: the account of the document's folder (Q10) when known, else the primary one.
+ *  (The editor reads the account synchronously: in-memory copy of the stored token, refreshed every minute.) */
+let officeRt: AccountRuntime | undefined;
 function officeAccount() {
-  if (TEST && process.env.TDESK_TEST_TOKEN_FILE) {
+  const r = officeRt ?? primary();
+  if (!r) return null;
+  if (TEST && r.config.legacy && process.env.TDESK_TEST_TOKEN_FILE) {
     try { const t = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8')); return { instance: t.instance, accessToken: t.access_token }; } catch { return null; }
   }
-  return officeAccountCache;
+  return r.officeToken;
 }
-/** The office module reads the account synchronously: keep an in-memory copy of the stored account,
- *  refreshed from the OS secret store (where twake-sync also writes refreshed tokens). */
-let officeAccountCache: { instance: string; accessToken: string } | null = null;
-async function refreshOfficeAccount() {
-  try {
-    const acc = config.get().account, sec = await secrets?.load();
-    officeAccountCache = acc && sec ? { instance: acc.url, accessToken: sec.access_token } : null;
-  } catch (e) { log('office-account-refresh-failed', { error: String(e) }); }
+setInterval(() => { for (const r of runtimes.values()) void r.refreshOfficeToken(); }, 60_000).unref();
+/** The office editor talks to the service of the document's account (item.info, edit locks, ADR 016). */
+function useOfficeAccount(r: AccountRuntime | undefined) {
+  officeRt = r ?? primary();
+  // TDESK_ITEM_INFO_RPC=0: extended attributes only (tests of the fallback).
+  if (process.env.TDESK_ITEM_INFO_RPC === '0') return;
+  const c = officeRt?.client;
+  setSyncService(c ? { call: (method, params) => c.call(method as MethodName, params as never) as Promise<unknown> } : null);
 }
-setInterval(() => { void refreshOfficeAccount(); }, 60_000).unref();
 function openOffice(file: string) {
-  office?.open({ path: path.resolve(file) }).catch(e => { log('office-open-failed', { file, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir « ${path.basename(file)} » : ${(e as Error).message}`); });
+  const abs = path.resolve(file);
+  useOfficeAccount(accountOfPath(abs, accountList().map(r => ({ r, mountPoint: r.config.mountPoint })))?.r);
+  office?.open({ path: abs }).catch(e => { log('office-open-failed', { file, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir « ${path.basename(file)} » : ${(e as Error).message}`); });
 }
 
-// ---------------------------------------------------------------- service
-let mock: MockService | undefined;
-let mockServer: { close: () => Promise<void> } | undefined;
-const MOCK_SOCKET = path.join(USER_DATA, 'run', 'mock-service.sock');
-const socketPath = SERVICE.startsWith('mock') ? MOCK_SOCKET : SERVICE.replace(/^socket:/, '');
-const client = new ServiceClient(new SocketTransport(socketPath));
-// The office editor asks the service for the server id of a file (item.info), locks it while it is edited locally
-// (edit.begin/end) and keeps recently edited documents fresh in the cache (ADR 016). TDESK_ITEM_INFO_RPC=0: extended
-// attributes only (tests of the fallback).
-if (process.env.TDESK_ITEM_INFO_RPC !== '0') {
-  setSyncService({ call: (method, params) => client.call(method as MethodName, params as never) as Promise<unknown> });
-}
-
-async function startMock() {
-  if (!SERVICE.startsWith('mock')) return;
-  const scenario = (SERVICE.split(':')[1] || 'up_to_date') as ScenarioName;
-  mock ??= new MockService({ scenario, animate: process.env.TDESK_MOCK_ANIMATE === '1' });
-  mockServer = await serveMock(MOCK_SOCKET, mock);
-  log('mock-service', { socket: MOCK_SOCKET, scenario });
-}
-
-const hub = {
-  status: null as SyncStatus | null,
-  connected: false,
-  conflicts: [] as Conflict[],
-  activity: [] as ActivityEntry[],
-};
-
-async function refreshFromService() {
-  try {
-    const [status, activity, conflicts] = await Promise.all([client.call('status'), client.call('activity', { limit: 50 }), client.call('conflicts.list')]);
-    hub.status = status; hub.activity = activity; hub.conflicts = conflicts;
-    appWindows?.setServiceOffline(!!status.offline);
-    broadcastState();
-  } catch (e) { log('service-refresh-failed', { error: String(e) }); }
-}
-
-client.on('connection', connected => {
-  hub.connected = connected;
-  log('service-connection', { connected, transport: client.transport.describe() });
-  if (connected) void refreshFromService(); else broadcastState();
-});
-
-let lastConflictCount = -1;
-client.on('event', (ev: ServiceEvent) => {
-  if (ev.type === 'status') {
-    const prev = hub.status;
-    hub.status = ev.status;
-    appWindows?.setServiceOffline(!!ev.status.offline);
-    if (!prev || prev.conflicts !== ev.status.conflicts) void client.call('conflicts.list').then(c => { hub.conflicts = c; broadcastState(); }).catch(() => {});
-  } else if (ev.type === 'activity') {
-    hub.activity = [ev.entry, ...hub.activity.filter(a => a.id !== ev.entry.id)].slice(0, 50);
-    if (ev.entry.kind === 'conflict') notifyConflict(ev.entry);
-    else if (ev.entry.kind === 'moved_to_drive') notifyDriveMove(ev.entry);
-  } else if (ev.type === 'conflicts') {
-    hub.conflicts = ev.conflicts;
+// ---------------------------------------------------------------- service events
+function onServiceEvent(r: AccountRuntime, ev: ServiceEvent) {
+  if (ev.type === 'activity') {
+    if (ev.entry.kind === 'conflict') notifyConflict(r, ev.entry);
+    else if (ev.entry.kind === 'moved_to_drive') notifyDriveMove(r, ev.entry);
   }
-  for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.event, ev);
-  broadcastState();
-});
+  // Windows of this account, and the merged views ('all').
+  for (const w of BrowserWindow.getAllWindows()) {
+    const acc = windowAccount(w.webContents.id);
+    if (acc === r.id || acc === 'all' || (!acc && r === primary())) w.webContents.send(IPC.event, ev);
+  }
+}
 
-function notifyConflict(entry: ActivityEntry) {
+function notifyConflict(r: AccountRuntime, entry: ActivityEntry) {
   if (!Notification.isSupported()) return;
   const name = (entry.data.path ?? '').split('/').pop();
   const n = new Notification({
-    title: `Conflit sur « ${name} »`,
+    title: multi() ? `${r.config.label} — conflit sur « ${name} »` : `Conflit sur « ${name} »`,
     body: `${entry.data.by ? `${entry.data.by} l'a modifié en même temps que vous.` : 'Modifié à deux endroits.'} Vos deux versions sont conservées.`,
     icon: nativeImage.createFromBuffer(iconPng(64, 'conflict')),
   });
-  n.on('click', () => openView('conflict'));
+  n.on('click', () => openView('conflict', { account: r.id }));
   n.show();
-  log('notification', { kind: 'conflict', path: entry.data.path });
+  log('notification', { kind: 'conflict', account: r.id, path: entry.data.path });
 }
 
 /** Move into a shared drive of another instance (C.2): who gets access, history left behind. */
-function notifyDriveMove(entry: ActivityEntry) {
+function notifyDriveMove(r: AccountRuntime, entry: ActivityEntry) {
   if (!Notification.isSupported()) return;
-  const n = new Notification({ ...driveMoveNotice(entry), icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) });
-  n.on('click', () => openView('activity'));
+  const notice = driveMoveNotice(entry);
+  const n = new Notification({ ...notice, title: multi() ? `${r.config.label} — ${notice.title}` : notice.title, icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) });
+  n.on('click', () => openView('activity', { account: r.id }));
   n.show();
-  log('notification', { kind: 'moved_to_drive', path: entry.data.path, drive: entry.data.drive });
+  log('notification', { kind: 'moved_to_drive', account: r.id, path: entry.data.path, drive: entry.data.drive });
 }
 
-async function restartService() {
-  if (mock) {
-    await mockServer?.close().catch(() => {});
-    await startMock();
-  } else if (MANAGED && serviceManager) {
-    await serviceManager.restart(config.get().mountPoint).catch(e => log('service-error', { error: String(e) }));
-  } else if (process.platform === 'linux') {
-    execFile('systemctl', ['--user', 'start', 'twake-sync.service'], () => {});
+async function restartService(r?: AccountRuntime) {
+  const targets = r ? [r] : accountList();
+  for (const x of targets) {
+    if (x.service || specOf(x.config)?.startsWith('mock')) await x.restartService();
+    else if (process.platform === 'linux') execFile('systemctl', ['--user', 'start', x.paths.unit], () => {});
   }
-  log('restart-service');
-}
-
-/** Installs / starts the real service for the configured mount point (after the wizard's
- *  authorization, at app start when an account exists). */
-let installedMountPoint: string | undefined;
-async function ensureService(): Promise<{ ok: boolean; mode?: string; error?: string }> {
-  if (!MANAGED || !serviceManager || !config.get().account) return { ok: true };
-  const mp = config.get().mountPoint;
-  try {
-    const r = await serviceManager.install(mp);
-    installedMountPoint = mp;
-    log('service-ready', { mode: r.mode, detail: r.detail, mountPoint: mp });
-    return { ok: true, mode: r.mode };
-  } catch (e) {
-    log('service-error', { error: String(e) });
-    return { ok: false, error: (e as Error).message };
-  }
-}
-
-async function waitConnected(ms: number): Promise<boolean> {
-  const t0 = Date.now();
-  while (!client.connected && Date.now() - t0 < ms) await new Promise(r => setTimeout(r, 200));
-  return client.connected;
+  log('restart-service', { accounts: targets.map(x => x.id) });
 }
 
 // ---------------------------------------------------------------- state broadcast
-function uiState(args: Record<string, string> = {}): UiState {
+/** The account of a window: its `account` argument, else 'all' for the merged views (panel, activity, main window)
+ *  when there are several accounts, else the primary account. */
+function windowAccount(wcId: number): string | null {
+  const args = windowArgs.get(wcId) ?? {};
+  if (args.account && (args.account === 'all' ? multi() : runtimes.has(args.account))) return args.account;
+  const view = windowViews.get(wcId) ?? (launcher?.win && !launcher.win.isDestroyed() && launcher.win.webContents.id === wcId ? 'launcher' : undefined);
+  if (multi() && (view === 'panel' || view === 'activity' || view === 'main' || view === 'launcher')) return 'all';
+  return primary()?.id ?? null;
+}
+
+function accountViews(): AccountView[] { return accountList().map((r, i) => r.view(i === 0)); }
+
+/** The state of the merged views ('all'): the account whose state matters most gives the header; conflicts of all. */
+function mergedHub() {
+  const list = accountList();
+  const top = mostImportant(list.map(r => ({ r, status: r.hub.status, connected: r.hub.connected })))?.account.r;
   return {
-    status: hub.status, connected: hub.connected, conflicts: hub.conflicts, config: config.get(), platform: process.platform,
-    trayMode: TRAY_MODE, appVersion: app.getVersion(), serviceDescription: client.transport.describe(),
-    keyringBackend: secrets.backend(), hostname: os.hostname(), args, autoLogin: autoLogin.state(),
+    status: top?.hub.status ?? null,
+    connected: list.length > 0 && list.every(r => r.hub.connected),
+    conflicts: list.flatMap(r => r.hub.conflicts.map(c => ({ ...c, account: r.id }))),
+  };
+}
+
+/** Configuration seen by a window: the global settings, plus the fields of the window's account. */
+function configFor(acc: string | null): UiConfig {
+  const c = config.get();
+  const r = acc === 'all' ? undefined : rt(acc);
+  const a = r?.config;
+  return {
+    ...c,
+    account: a ? { url: a.url, name: a.name, clientId: a.clientId, deviceName: a.deviceName } : null,
+    mountPoint: a?.mountPoint ?? (c.accounts.length ? '' : defaultMountPoint(HOME, '', true)),
+    offlineMode: a?.offlineMode ?? c.offlineMode,
+    autoLoginOffered: a?.autoLoginOffered,
+  };
+}
+
+function uiState(args: Record<string, string> = {}, wcId?: number): UiState {
+  const acc = wcId !== undefined ? windowAccount(wcId) : (args.account ?? primary()?.id ?? null);
+  const r = acc === 'all' ? undefined : rt(acc);
+  const h = acc === 'all' ? mergedHub() : { status: r?.hub.status ?? null, connected: r?.hub.connected ?? false, conflicts: r?.hub.conflicts ?? [] };
+  return {
+    status: h.status, connected: h.connected, conflicts: h.conflicts, config: configFor(acc), platform: process.platform,
+    trayMode: TRAY_MODE, appVersion: app.getVersion(), serviceDescription: r?.client.transport.describe() ?? (acc === 'all' ? 'plusieurs services' : ''),
+    keyringBackend: (r ?? primary())?.secrets.backend() ?? 'unknown', hostname: os.hostname(), args, autoLogin: (r ?? primary())?.autoLogin.state() ?? 'unknown',
+    accounts: accountViews(), accountId: acc,
   };
 }
 
@@ -267,9 +282,13 @@ let stateTimer: NodeJS.Timeout | undefined;
 function broadcastState() {
   clearTimeout(stateTimer);
   stateTimer = setTimeout(() => {
-    const s = uiState();
-    const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config, keyringBackend: s.keyringBackend, autoLogin: s.autoLogin };
-    for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.state, partial);
+    for (const w of BrowserWindow.getAllWindows()) {
+      const id = w.webContents.id;
+      if (!windowViews.has(id)) continue;
+      const s = uiState(windowArgs.get(id) ?? {}, id);
+      const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config, keyringBackend: s.keyringBackend, autoLogin: s.autoLogin, accounts: s.accounts, accountId: s.accountId, serviceDescription: s.serviceDescription };
+      w.webContents.send(IPC.state, partial);
+    }
     updateTray();
   }, 50);
 }
@@ -277,6 +296,7 @@ function broadcastState() {
 // ---------------------------------------------------------------- windows
 const windows = new Map<ViewName, BrowserWindow>();
 const windowArgs = new Map<number, Record<string, string>>();
+const windowViews = new Map<number, ViewName>();
 const SIZES: Record<ViewName, { width: number; height: number; title: string }> = {
   main: { width: 560, height: 720, title: 'Twake Desktop NG' },
   wizard: { width: 800, height: 580, title: 'Bienvenue dans Twake Desktop NG' },
@@ -297,8 +317,12 @@ function openView(view: ViewName, args: Record<string, string> = {}): BrowserWin
   if (view === 'launcher' && launcher) { launcher.show('open'); return launcher.win!; }
   const existing = windows.get(view);
   if (existing && !existing.isDestroyed()) {
-    windowArgs.set(existing.webContents.id, args);
-    existing.webContents.send(IPC.state, { args });
+    // An open window keeps its account unless another one is asked for.
+    const prev = windowArgs.get(existing.webContents.id) ?? {};
+    const next = { ...args, ...(args.account ? {} : prev.account ? { account: prev.account } : {}) };
+    windowArgs.set(existing.webContents.id, next);
+    const s = uiState(next, existing.webContents.id);
+    existing.webContents.send(IPC.state, { args: next, status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config, accounts: s.accounts, accountId: s.accountId, autoLogin: s.autoLogin });
     if (view === 'panel') positionPanel(existing);
     present(existing);
     return existing;
@@ -313,13 +337,15 @@ function openView(view: ViewName, args: Record<string, string> = {}): BrowserWin
   });
   w.setMenu(null);
   windows.set(view, w);
-  windowArgs.set(w.webContents.id, args);
+  const wcId = w.webContents.id;
+  windowArgs.set(wcId, args);
+  windowViews.set(wcId, view);
   const target = rendererUrl(view);
   if (target.url) void w.loadURL(target.url); else void w.loadFile(target.file!, { query: target.query });
   w.once('ready-to-show', () => { if (panel) positionPanel(w); w.show(); if (!panel) present(w); });
   if (panel && !TEST) w.on('blur', () => w.hide());
   w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) void openUrl(url); return { action: 'deny' }; });
-  w.on('closed', () => { windows.delete(view); if (view === 'wizard') closeAuthView(); });
+  w.on('closed', () => { windows.delete(view); windowArgs.delete(wcId); windowViews.delete(wcId); if (view === 'wizard') closeAuthView(); });
   log('window-open', { view, args });
   return w;
 }
@@ -337,17 +363,18 @@ function present(w: BrowserWindow) {
 }
 
 /** Main window ("Synchronisation et activité": sync state, activity, preferences); the wizard while not connected. */
-function openMain(): BrowserWindow {
-  return openView(config.get().account ? 'main' : 'wizard');
+function openMain(account?: string): BrowserWindow {
+  return openView(runtimes.size ? 'main' : 'wizard', account ? { account } : {});
 }
 
 /** « Accueil » of Twake Desktop NG (P37): the Home application of the space in its window, opened signed in (session
  *  codes, ADR 025), read-only offline from its kept copies. "Ouvrir Twake" in the tray menu, activation of the app
- *  (start by the user, second launch without arguments, dock click on macOS). The wizard while not connected. */
-function openHome(): void {
-  if (!config.get().account || !appWindows) { openView(config.get().account ? 'main' : 'wizard'); return; }
-  log('open-home');
-  openApp('home');
+ *  (start by the user, second launch without arguments, dock click on macOS): the primary account's (Q9). The wizard
+ *  while not connected. */
+function openHome(r = primary()): void {
+  if (!r || !r.appWindows) { openView(runtimes.size ? 'main' : 'wizard'); return; }
+  log('open-home', { account: r.id });
+  openApp(r, 'home');
 }
 
 function positionPanel(w: BrowserWindow) {
@@ -369,27 +396,59 @@ function positionPanel(w: BrowserWindow) {
   w.setPosition(x, y);
 }
 
+/** Several accounts and an action without one (« Dossiers… », « Twake web » of the merged views): a small menu of
+ *  the accounts; one account: that one directly. */
+function pickAccount(title: string, then: (r: AccountRuntime) => unknown, sender?: Electron.WebContents) {
+  const list = accountList();
+  if (list.length <= 1) { if (list[0]) void then(list[0]); return; }
+  const menu = Menu.buildFromTemplate([
+    { label: title, enabled: false }, { type: 'separator' },
+    ...list.map(r => ({ label: `${r.config.label} — ${r.config.url.replace(/^https?:\/\//, '')}`, click: () => void then(r) })),
+  ]);
+  const win = sender ? BrowserWindow.fromWebContents(sender) ?? undefined : undefined;
+  if (TEST) { lastPick = { title, accounts: list.map(r => r.id), then }; return; }
+  menu.popup(win ? { window: win } : {});
+}
+/** Tests: the application windows of the last account removed (their partition is checked empty after sign-out). */
+let lastAppWindows: AppWindows | undefined;
+/** Tests: the last account menu shown (instead of a native popup). */
+let lastPick: { title: string; accounts: string[]; then: (r: AccountRuntime) => unknown } | undefined;
+
 // ---------------------------------------------------------------- tray
 let tray: Tray | undefined;
 let lastMenu: TrayItem[] = [];
 
 function trayInput() {
-  return { status: hub.status, connected: hub.connected, activity: hub.activity, onboarding: !config.get().account };
+  const p = primary();
+  return {
+    status: p?.hub.status ?? null, connected: p?.hub.connected ?? false, activity: p?.hub.activity ?? [], onboarding: !p,
+    accounts: multi() ? accountList().map(r => ({ id: r.id, label: r.config.label, folder: path.basename(r.config.mountPoint), status: r.hub.status, connected: r.hub.connected, activity: r.hub.activity })) : undefined,
+  };
 }
 
 function toElectronMenu(items: TrayItem[]): MenuItemConstructorOptions[] {
   return items.map(i => i.separator ? { type: 'separator' as const } : {
     label: i.label, enabled: i.enabled ?? true,
     submenu: i.submenu ? toElectronMenu(i.submenu) : undefined,
-    click: i.action ? () => void trayAction(i.action!) : undefined,
+    click: i.action ? () => void trayAction(i.action!, i.account) : undefined,
   });
+}
+
+function trayKind() {
+  if (!runtimes.size) return 'ok';
+  if (multi()) {
+    const m = mergedHub();
+    const top = mostImportant(accountList().map(r => ({ status: r.hub.status, connected: r.hub.connected })));
+    return top?.view.kind === 'ok' && m.conflicts.length ? 'conflict' : top?.view.kind ?? 'ok';
+  }
+  const p = primary()!;
+  return statusView(p.hub.status, p.hub.connected, p.hub.conflicts).kind;
 }
 
 function updateTray() {
   if (!tray) return;
   const input = trayInput();
-  const kind = input.onboarding ? 'ok' : statusView(hub.status, hub.connected, hub.conflicts).kind;
-  tray.setImage(nativeImage.createFromBuffer(iconPng(process.platform === 'darwin' ? 18 : 22, kind)));
+  tray.setImage(nativeImage.createFromBuffer(iconPng(process.platform === 'darwin' ? 18 : 22, trayKind())));
   tray.setToolTip(tooltip(input));
   lastMenu = TRAY_MODE === 'menu' ? buildLinuxMenu(input) : buildPanelContextMenu(input);
   const menu = Menu.buildFromTemplate(toElectronMenu(lastMenu));
@@ -415,75 +474,102 @@ function togglePanel() {
   openView('panel');
 }
 
-async function trayAction(a: TrayAction) {
-  log('tray-action', { action: a });
+async function trayAction(a: TrayAction, account?: string) {
+  log('tray-action', { action: a, ...(account ? { account } : {}) });
+  const r = account ? runtimes.get(account) : undefined;
+  const call = (x: AccountRuntime | undefined, m: 'pause' | 'resume') => Promise.all((x ? [x] : accountList()).map(y => y.client.call(m).catch(e => log('rpc-error', { method: m, account: y.id, error: String(e) }))));
   switch (a) {
-    case 'home': return openHome();
-    case 'main': return openMain();
+    case 'home': return openHome(r ?? primary());
+    case 'main': return openMain(account);
     case 'search': return launcher?.show('tray');
-    case 'open-drive': return uiAction({ type: 'open-drive' });
-    case 'apps': return uiAction({ type: 'apps' });
-    case 'activity': return openView('activity');
-    case 'conflicts': return openView('conflict');
-    case 'pause': return client.call('pause').catch(e => log('rpc-error', { method: 'pause', error: String(e) }));
-    case 'resume': return client.call('resume').catch(e => log('rpc-error', { method: 'resume', error: String(e) }));
-    case 'prefs': return openView('preferences');
+    case 'open-drive': return uiAction({ type: 'open-drive', account });
+    case 'apps': return uiAction({ type: 'apps', account });
+    case 'activity': return openView('activity', account ? { account } : {});
+    case 'conflicts': return openView('conflict', account ? { account } : {});
+    case 'pause': return call(r, 'pause');
+    case 'resume': return call(r, 'resume');
+    case 'prefs': return openView('preferences', account ? { account } : {});
     case 'panel': return openView('panel');
     case 'wizard': return openView('wizard');
-    case 'restart-service': return restartService();
+    case 'add-account': return addAccount();
+    case 'restart-service': return restartService(r);
     case 'quit': return app.quit();
   }
 }
 
 // ---------------------------------------------------------------- actions
-function appUrl(slug: string): string | undefined {
-  const acc = config.get().account;
-  if (!acc) return undefined;
-  const u = new URL(acc.url);
-  const [first, ...rest] = u.hostname.split('.');
-  return `${u.protocol}//${first}-${slug}.${rest.join('.')}${u.port ? `:${u.port}` : ''}/`;
+/** The account an action is for: the one named by the action, else the window's (none for 'all'), else the primary. */
+function accountOfAction(a: UiAction, sender?: Electron.WebContents): { r?: AccountRuntime; all: boolean } {
+  if (a.account) return { r: runtimes.get(a.account), all: false };
+  const w = sender ? windowAccount(sender.id) : null;
+  if (w === 'all') return { all: true };
+  return { r: rt(w), all: false };
 }
 
 async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unknown> {
-  log('ui-action', { type: a.type });
+  log('ui-action', { type: a.type, ...(a.account ? { account: a.account } : {}) });
+  const { r, all } = accountOfAction(a, sender);
+  const each = (title: string, fn: (x: AccountRuntime) => unknown) => (all ? pickAccount(title, fn, sender) : r ? fn(r) : undefined);
   switch (a.type) {
-    case 'open-drive': {
-      const mp = config.get().mountPoint;
-      if (fs.existsSync(mp)) return openFolder(mp);
-      const url = appUrl('drive');
-      return url ? openUrl(url) : undefined;
-    }
+    case 'open-drive':
+      return each('Ouvrir le dossier de…', x => {
+        const mp = x.config.mountPoint;
+        if (fs.existsSync(mp)) return openFolder(mp);
+        return openUrl(x.appUrl('drive'));
+      });
     // The home application rather than the space's root address: the session code is read by the applications.
-    case 'apps': case 'open-twake': { const url = appUrl('home'); return url ? openUrl(url) : undefined; }
-    case 'open-prefs': return void openView('preferences', a.tab ? { tab: a.tab } : {});
-    case 'open-conflicts': return void openView('conflict', a.id !== undefined ? { id: String(a.id) } : {});
-    case 'open-activity': return void openView('activity');
-    case 'open-main': return void openMain();
-    // « Accueil » of the Windows/macOS panel (P54): same as « Ouvrir Twake » of the tray menu.
-    case 'open-home': return void openHome();
+    case 'apps': case 'open-twake': return each('Ouvrir Twake web de…', x => openUrl(x.appUrl('home')));
+    case 'open-prefs': return void openView('preferences', { ...(a.tab ? { tab: a.tab } : {}), ...(r ? { account: r.id } : {}) });
+    case 'open-conflicts': return void openView('conflict', { ...(a.id !== undefined ? { id: String(a.id) } : {}), ...(r ? { account: r.id } : {}) });
+    case 'open-activity': return void openView('activity', r && !all ? { account: r.id } : {});
+    case 'open-main': return void openMain(a.account);
+    // « Accueil » of the Windows/macOS panel (P54): same as « Ouvrir Twake » of the tray menu (merged view: the
+    // primary account's, Q6).
+    case 'open-home': return void openHome(r ?? primary());
     // Twake applications in their own windows (lot 8, src/apps).
-    case 'open-app': return void openApp(a.slug);
+    case 'open-app': return r || primary() ? void openApp((r ?? primary())!, a.slug) : undefined;
     case 'open-launcher': return void launcher?.show(a.source ?? 'main');
-    case 'reauthorize': return void openView('wizard', { mode: 'reauth' });
+    case 'reauthorize': return void openView('wizard', { mode: 'reauth', account: (r ?? primary())?.id ?? '' });
     case 'close': return BrowserWindow.fromWebContents(sender!)?.close();
-    case 'restart-service': return restartService();
+    case 'restart-service': return restartService(all ? undefined : r);
     case 'open-logs': return openFolder(LOG_DIR);
     case 'diagnostic': {
       const file = path.join(LOG_DIR, `diagnostic-${Date.now()}.json`);
       const s = uiState();
       fs.writeFileSync(file, JSON.stringify({ app: s.appVersion, electron: process.versions.electron, platform: process.platform, release: os.release(),
-        service: s.serviceDescription, connected: s.connected, status: s.status, keyring: s.keyringBackend, config: { ...s.config, account: s.config.account ? { url: s.config.account.url } : null } }, null, 2), { mode: 0o600 });
+        accounts: accountList().map(x => ({ id: x.id, url: x.config.url, legacy: x.config.legacy, service: x.client.transport.describe(), connected: x.hub.connected, status: x.hub.status })),
+        keyring: s.keyringBackend, config: { ...s.config, account: null, accounts: s.config.accounts.map(x => ({ id: x.id, url: x.url, mountPoint: x.mountPoint })) } }, null, 2), { mode: 0o600 });
       shell.showItemInFolder(file);
       return file;
     }
     case 'open-path': {
-      const p = path.join(config.get().mountPoint, a.path);
+      const x = r ?? primary();
+      if (!x) return undefined;
+      const p = path.join(x.config.mountPoint, a.path);
       if (OFFICE_EXT.test(p) && office) return openOffice(p);
       return fs.existsSync(p) ? shell.openPath(p) : undefined;
     }
     case 'open-url': return /^https:\/\//.test(a.url) ? openUrl(a.url) : undefined;
-    case 'logout': return logout();
+    case 'logout': return r ? removeAccount(r, 'now') : undefined;
     case 'quit': return app.quit();
+    case 'select-account': {
+      if (!sender || (a.id !== 'all' && !runtimes.has(a.id))) return undefined;
+      const args = { ...(windowArgs.get(sender.id) ?? {}), account: a.id };
+      windowArgs.set(sender.id, args);
+      broadcastState();
+      return a.id;
+    }
+    case 'add-account': return addAccount();
+    case 'remove-account': { const x = runtimes.get(a.id); return x ? removeAccount(x, a.when ?? 'now') : undefined; }
+    case 'set-account': {
+      const patch: Partial<AccountConfig> = {};
+      if (a.label?.trim()) patch.label = a.label.trim().slice(0, 40);
+      if (a.color && /^#[0-9a-f]{6}$/i.test(a.color)) patch.color = a.color;
+      const c = config.patchAccount(a.id, patch);
+      if (c) { runtimes.get(a.id)?.update(c); appWindowsRetitle(runtimes.get(a.id)); writeMountsIndex(); broadcastState(); }
+      return c;
+    }
+    case 'move-account': { config.moveAccount(a.id, a.to); for (const c of config.accounts()) runtimes.get(c.id)?.update(c); appWindowsRetitle(); writeMountsIndex(); broadcastState(); return config.accounts().map(c => c.id); }
   }
 }
 
@@ -494,9 +580,10 @@ async function openFolder(p: string) {
   return raised ? '' : shell.openPath(p);
 }
 async function openUrl(u: string) {
-  // A Twake application of the space opens already signed in (ADR 025): fresh single-use session code, only in the
-  // address given to the browser (never logged; the host only is).
-  const signed = isTwakeAppUrl(u) ? await autoLogin.signedUrl(u) : null;
+  // An application of a connected space opens already signed in (ADR 025), with a session code of THAT account:
+  // fresh single-use code, only in the address given to the browser (never logged; the host only is).
+  const owner = accountOfUrl(u, accountList().map(r => ({ r, url: r.config.url })))?.r;
+  const signed = owner ? await owner.autoLogin.signedUrl(u) : null;
   const target = signed ?? u;
   if (TEST && signed) {
     // Tests: the browser is simulated (the e2e opens the address itself, as a browser would).
@@ -510,55 +597,157 @@ async function openUrl(u: string) {
 }
 /** Addresses given to the simulated browser (tests only, in memory). */
 const testExternal: string[] = [];
-/** An application of the connected space (`https://alice-drive.twake.app/…`), not the space's own pages. */
-function isTwakeAppUrl(u: string): boolean {
-  const acc = config.get().account;
-  if (!acc) return false;
-  return !!slugOfUrl(spaceHosts(acc.url), u);
-}
 
-/** Opens a Twake application in its window. An install made before ADR 025 (token without the full scope) is
- *  offered, once, the authorization that lets the applications open without signing in again. */
-function openApp(slug: string, url?: string) {
-  appWindows?.open(slug, url);
-  if (autoLogin.state() !== 'needs-reauth' || config.get().autoLoginOffered) return;
-  config.set({ autoLoginOffered: true });
-  log('autologin-offered');
+/** Opens a Twake application of an account in its window. An install made before ADR 025 (token without the full
+ *  scope) is offered, once, the authorization that lets the applications open without signing in again. */
+function openApp(r: AccountRuntime, slug: string, url?: string) {
+  r.appWindows?.open(slug, url);
+  if (r.autoLogin.state() !== 'needs-reauth' || r.config.autoLoginOffered) return;
+  const c = config.patchAccount(r.id, { autoLoginOffered: true });
+  if (c) r.update(c);
+  log('autologin-offered', { account: r.id });
   if (TEST) return; // no modal dialog in the tests (Preferences › Compte is checked instead)
   void dialog.showMessageBox({
     type: 'question', title: 'Twake Desktop NG', buttons: ['Autoriser…', 'Plus tard'], defaultId: 0, cancelId: 1,
-    message: 'Ouvrir vos applications Twake sans vous reconnecter ?',
+    message: withLabel('Ouvrir vos applications Twake sans vous reconnecter ?', r),
     detail: 'Autorisez une fois de plus Twake Desktop NG sur votre espace Twake (un code à 6 chiffres vous sera envoyé par e-mail) : '
       + 'vos applications s\'ouvriront ensuite déjà connectées, ici et dans le navigateur. La synchronisation continue pendant ce temps. '
-      + 'Vous pourrez aussi le faire plus tard dans Préférences › Compte.',
-  }).then(r => { if (r.response === 0) openView('wizard', { mode: 'reauth' }); });
+      + 'Vous pourrez aussi le faire plus tard dans Préférences › Comptes.',
+  }).then(x => { if (x.response === 0) openView('wizard', { mode: 'reauth', account: r.id }); });
 }
 
-async function logout() {
-  const acc = config.get().account;
+/** « Ajouter un compte… » (Q5): the wizard without the welcome and checks steps. */
+function addAccount() {
+  if (!MULTI_SUPPORTED) {
+    void dialog.showMessageBox({ type: 'info', title: 'Twake Desktop NG', message: 'Plusieurs comptes : bientôt sous Windows', detail: 'Cette version ne permet qu\'un compte Twake sous Windows.' });
+    return;
+  }
+  openView('wizard', { mode: 'add' });
+}
+
+/** Pending changes of an account, for the removal confirmation (Q5). */
+async function pendingOf(r: AccountRuntime): Promise<number> {
+  try { return (await r.client.call('status')).pending_ops ?? 0; } catch { return r.hub.status?.pending_ops ?? 0; }
+}
+const waitingRemoval = new Set<string>();
+/** Accounts being removed: their application windows still end their web session (accountUrl). */
+const removing = new Set<string>();
+
+/** « Retirer ce compte » / « Déconnecter cet appareil » (Q5, Q16): `sent` waits for the pending changes first, then
+ *  removes the account by itself and says so. */
+async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
+  if (when === 'sent') {
+    if (waitingRemoval.has(r.id)) return { waiting: true };
+    waitingRemoval.add(r.id);
+    log('account-removal-waiting', { account: r.id });
+    void (async () => {
+      while (runtimes.get(r.id) === r && (await pendingOf(r)) > 0) await new Promise(res => setTimeout(res, TEST ? 500 : 5000));
+      waitingRemoval.delete(r.id);
+      if (runtimes.get(r.id) !== r) return;
+      const res = await removeAccount(r, 'now');
+      if (Notification.isSupported()) new Notification({ title: 'Twake Desktop NG', body: `Modifications envoyées : le compte « ${r.config.label} » a été retiré de cet ordinateur.` }).show();
+      log('account-removed-after-send', { account: r.id, ...res });
+    })();
+    return { waiting: true };
+  }
+  const acc = r.config;
+  // Local part first (service, secret store, configuration, files): an app closed during the network part (revocation,
+  // end of the web session, up to ~20 s) must not leave the account half removed — e.g. a database of the old space
+  // in the historical slot, which the service of the next account there would refuse.
   // The service stops first: it must not refresh the token being revoked.
-  if (MANAGED && serviceManager) await serviceManager.uninstall().catch(e => log('service-error', { error: String(e) }));
-  const sec = await secrets.load().catch(e => { log('secrets-error', { error: String(e) }); return null; });
-  if (acc && sec) {
+  if (r.service) await r.service.uninstall().catch(e => log('service-error', { account: r.id, error: String(e) }));
+  const sec = await r.secrets.load().catch(e => { log('secrets-error', { account: r.id, error: String(e) }); return null; });
+  await r.secrets.clear().catch(e => log('secrets-error', { account: r.id, error: String(e) }));
+  removing.add(r.id);
+  await r.stop();
+  runtimes.delete(r.id);
+  if (!runtimes.size) lastAppWindows = r.appWindows;
+  config.removeAccount(r.id);
+  // Its database, cache and empty folder (ADR 034, Q5); the historical slot's directories hold other things too
+  // (the accounts/ of the others): only its own files there.
+  const local = MANAGED && process.platform === 'linux';
+  if (local) {
+    const p = r.paths;
+    if (acc.legacy) {
+      for (const f of ['twake.db', 'twake.db-wal', 'twake.db-shm', 'pending', 'index', 'twake-sync.sock']) fs.rmSync(path.join(p.dataDir, f), { recursive: true, force: true });
+      for (const e of (() => { try { return fs.readdirSync(p.cacheDir); } catch { return []; } })()) if (e !== 'accounts') fs.rmSync(path.join(p.cacheDir, e), { recursive: true, force: true });
+    } else {
+      fs.rmSync(p.dataDir, { recursive: true, force: true });
+      fs.rmSync(p.cacheDir, { recursive: true, force: true });
+    }
+    try { fs.rmdirSync(acc.mountPoint); } catch { /* not empty or already gone: left */ }
+  }
+  writeMountsIndex();
+  appWindowsRetitle();
+  log('account-removed', { account: r.id, legacy: acc.legacy });
+  if (!runtimes.size) {
+    for (const [v, w] of windows) if (v !== 'wizard') w.close();
+    openView('wizard');
+  } else {
+    // Windows bound to this account go back to the primary account.
+    for (const [id, args] of windowArgs) if (args.account === r.id) windowArgs.set(id, { ...args, account: primary()!.id });
+  }
+  broadcastState();
+  // Network part: the device is removed from the account's connected devices, then the web session of the
+  // application windows (kept since the wizard, ADR 018) is ended on the server with the application token of a
+  // Twake page (P47), and the partition emptied.
+  if (sec) {
     try { await revokeClient(acc.url, sec.client_id, sec.registration_access_token); log('oauth-revoked', { url: acc.url }); }
     catch (e) { log('oauth-revoke-failed', { error: String(e) }); }
   }
-  await secrets.clear().catch(e => log('secrets-error', { error: String(e) }));
-  // Web session of the application windows (kept since the wizard, ADR 018): ended on the server with the application
-  // token of a Twake page (P47), then the partition is emptied.
-  const webSession = await appWindows?.signOut().catch(e => { log('apps-signout-error', { error: String(e) }); return 'error'; });
-  appsCache = undefined;
-  fs.rmSync(APPS_LIST_FILE, { force: true });
-  config.set({ account: null });
-  for (const [v, w] of windows) if (v !== 'wizard') w.close();
-  updateTray();
-  openView('wizard');
+  const webSession = await r.appWindows?.signOut().catch(e => { log('apps-signout-error', { error: String(e) }); return 'error'; });
+  r.forgetApps();
+  if (local && !acc.legacy) fs.rmSync(r.paths.appsDir, { recursive: true, force: true });
+  removing.delete(r.id);
   return { webSession };
 }
 
-// ---------------------------------------------------------------- OAuth (wizard step 2)
+/** A new account takes the historical slot, which no account holds: a database left there (removal interrupted by an
+ *  older version, config.json lost) belongs to no account and its service would refuse the new space. Moved aside
+ *  (`orphaned-<date>/`), never deleted: it may hold changes that were never sent. */
+function setAsideOrphanedSlot(a: AccountConfig) {
+  if (!MANAGED || process.platform !== 'linux') return;
+  const dir = accountPaths(a, HOME, USER_DATA).dataDir;
+  const names = ['twake.db', 'twake.db-wal', 'twake.db-shm', 'pending', 'index'].filter(f => fs.existsSync(path.join(dir, f)));
+  if (!names.length) return;
+  const aside = path.join(dir, `orphaned-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  try {
+    fs.mkdirSync(aside, { recursive: true, mode: 0o700 });
+    for (const f of names) fs.renameSync(path.join(dir, f), path.join(aside, f));
+    fs.rmSync(path.join(dir, 'twake-sync.sock'), { force: true });
+    log('legacy-slot-orphan-moved', { account: a.id, to: aside, files: names });
+  } catch (e) { log('legacy-slot-orphan-failed', { error: String(e) }); }
+}
+
+// ---------------------------------------------------------------- application windows (lot 8, one set per account)
+function attachAppWindows(r: AccountRuntime) {
+  if (r.appWindows) return;
+  r.appWindows = new AppWindows({
+    accountUrl: () => (runtimes.has(r.id) || removing.has(r.id) ? r.config.url : null), userData: r.paths.appsDir, distMain: __dirname,
+    partition: r.paths.partition, appIdSuffix: r.config.legacy ? undefined : r.id,
+    rpc: (method, params) => r.client.call(method, params as never), serviceConnected: () => r.client.connected, apiFetch: (p, i) => r.deviceFetch(p, i),
+    mountPoint: () => (r.config.legacy && process.env.TDESK_MOUNT_POINT) || r.config.mountPoint,
+    openOffice: t => { useOfficeAccount(r); office?.open(t).catch(e => { log('office-open-failed', { id: t.id, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir le document : ${(e as Error).message}`); }); },
+    openExternal: u => void openUrl(u), openMain: () => void openMain(r.id), appName: slug => withLabel(r.appName(slug), r),
+    accountBand: () => (multi() && runtimes.get(r.id) ? {
+      label: r.config.label, color: r.config.color, host: r.config.url.replace(/^https?:\/\//, ''),
+      others: accountList().filter(x => x !== r).map(x => ({ id: x.id, label: x.config.label, color: x.config.color })),
+    } : null),
+    switchAccount: (slug, id) => { const x = runtimes.get(id); if (x) openApp(x, slug); },
+    sessionUrl: u => r.autoLogin.signedUrl(u),
+    icon: nativeImage.createFromBuffer(iconPng(64)), log: (event, data) => log(event, { component: 'apps', account: r.id, ...data }), test: TEST,
+  });
+  // The interception is in place before any page of the partition loads (wizard login page included).
+  r.appWindows.install();
+}
+/** The accounts changed (label, colour, added, removed): titles (« Twake Drive — Perso ») and account bands of every
+ *  account's windows (the bands list the other accounts). */
+function appWindowsRetitle(_r?: AccountRuntime) { for (const x of runtimes.values()) x.appWindows?.retitle(); }
+
+// ---------------------------------------------------------------- OAuth (wizard: first account, added account, re-authorization)
 let authView: WebContentsView | undefined;
-let authFlow: { url: string; client: OAuthClient; state: string; verifier: string; sender: Electron.WebContents; reauth: boolean } | undefined;
+type AuthMode = 'first' | 'add' | 'reauth';
+let authFlow: { url: string; client: OAuthClient; state: string; verifier: string; sender: Electron.WebContents; mode: AuthMode; account?: string; partition: string } | undefined;
 
 function sendWizard(ev: WizardEvent) {
   const w = windows.get('wizard');
@@ -575,26 +764,44 @@ function closeAuthView() {
   authFlow = undefined;
 }
 
+/** The wizard's mode: its window argument (`add`, `reauth`), else `first`. */
+function wizardMode(sender: Electron.WebContents, reauth: boolean): AuthMode {
+  if (reauth) return 'reauth';
+  return windowArgs.get(sender.id)?.mode === 'add' || runtimes.size > 0 ? 'add' : 'first';
+}
+
 async function startAuth(url: string, bounds: Bounds, sender: Electron.WebContents, reauth = false) {
   closeAuthView();
+  const mode = wizardMode(sender, reauth);
   let oauthClient: OAuthClient;
-  if (reauth) {
+  let partition: string;
+  let account: string | undefined;
+  if (mode === 'reauth') {
     // Re-authorization of this device with the full scope (ADR 025): same OAuth client (same entry in the account's
     // connected devices), new tokens. The current ones keep working meanwhile: the sync is never interrupted.
-    const sec = await secrets.load();
-    if (!sec || sec.instance !== url) throw new Error('Compte introuvable dans le coffre de secrets du système.');
-    oauthClient = { client_id: sec.client_id, client_secret: sec.client_secret, registration_access_token: sec.registration_access_token, client_name: config.get().account?.deviceName ?? deviceName(os.hostname()) };
+    const r = runtimes.get(windowArgs.get(sender.id)?.account ?? '') ?? accountList().find(x => sameSpace(x.config.url, url));
+    const sec = await r?.secrets.load();
+    if (!r || !sec || !sameSpace(sec.instance, url)) throw new Error('Compte introuvable dans le coffre de secrets du système.');
+    oauthClient = { client_id: sec.client_id, client_secret: sec.client_secret, registration_access_token: sec.registration_access_token, client_name: r.config.deviceName ?? deviceName(os.hostname()) };
+    partition = r.paths.partition;
+    account = r.id;
   } else {
+    // A space already connected on this computer is refused (Q5).
+    const same = accountList().find(x => sameSpace(x.config.url, url));
+    if (same) throw new Error(`Ce compte est déjà connecté sur cet ordinateur (« ${same.config.label} »). Indiquez l'adresse d'un autre espace.`);
     oauthClient = await registerClient(url, deviceName(os.hostname()), app.getVersion());
     log('oauth-registered', { url, client_id: oauthClient.client_id });
+    // The login page runs in the partition of the NEW account (empty: never the web session of another account).
+    const legacy = !config.accounts().some(a => a.legacy);
+    partition = accountPaths({ id: accountIdOf(url), legacy }, HOME, USER_DATA).partition;
   }
   const pkce = makePkce();
   const state = crypto.randomBytes(16).toString('hex');
-  authFlow = { url, client: oauthClient, state, verifier: pkce.verifier, sender, reauth };
-  // The login page runs in the persistent partition of the Twake application windows (ADR 018, S1): the Twake web
-  // session cookie ("remember me") opens the applications without a second login. The OAuth token of the device
-  // obtained here never reaches those pages (OS secret store, ADR 015).
-  const ses = session.fromPartition(APPS_PARTITION);
+  authFlow = { url, client: oauthClient, state, verifier: pkce.verifier, sender, mode, account, partition };
+  // The login page runs in the persistent partition of that account's application windows (ADR 018, S1): the Twake
+  // web session cookie opens its applications without a second login. The OAuth token of the device obtained here
+  // never reaches those pages (OS secret store, ADR 015).
+  const ses = session.fromPartition(partition);
   ses.webRequest.onBeforeRequest({ urls: [`${new URL(REDIRECT_URI).origin}/*`] }, (details, cb) => {
     cb({ cancel: true });
     if (!authFlow) return;
@@ -629,42 +836,55 @@ async function finishAuth(res: { code: string } | { error: string }) {
   const flow = authFlow!;
   closeAuthView();
   if ('error' in res) { sendWizard({ type: 'auth-error', message: res.error }); log('oauth-error', { error: res.error }); return; }
-  if (flow.reauth) return finishReauth(flow, res.code);
+  if (flow.mode === 'reauth') return finishReauth(flow, res.code);
   try {
     const tokens = await exchangeCode(flow.url, flow.client, res.code, flow.verifier);
-    await secrets.save({
+    // The account's own item of the secret store (`--instance`): the other accounts' items are left alone.
+    const store = new AccountStore((args, stdin) => runner(['--instance', flow.url, ...args], stdin));
+    await store.save({
       instance: flow.url,
       client_id: flow.client.client_id, client_secret: flow.client.client_secret,
       registration_access_token: flow.client.registration_access_token,
       access_token: tokens.access_token, refresh_token: tokens.refresh_token, scope: tokens.scope,
     });
     const check = await checkAddress(flow.url);
-    const account = { url: flow.url, name: check.name, clientId: flow.client.client_id, deviceName: flow.client.client_name };
-    config.set({ account });
-    log('oauth-done', { url: flow.url, client_id: flow.client.client_id, scope: tokens.scope, keyring: secrets.backend() });
-    await autoLogin.refresh();
-    sendWizard({ type: 'auth-done', account });
+    const entry = newAccount({ url: flow.url, name: check.name, clientId: flow.client.client_id, deviceName: flow.client.client_name }, config.accounts(), HOME);
+    if (entry.legacy) setAsideOrphanedSlot(entry);
+    config.putAccount(entry);
+    const r = createRuntime(entry);
+    attachAppWindows(r);
+    await r.start();
+    windowArgs.set(flow.sender.id, { ...(windowArgs.get(flow.sender.id) ?? {}), account: entry.id });
+    log('oauth-done', { url: flow.url, client_id: flow.client.client_id, scope: tokens.scope, keyring: store.backend(), account: entry.id, legacy: entry.legacy, mode: flow.mode });
+    sendWizard({ type: 'auth-done', account: { url: entry.url, name: entry.name, clientId: entry.clientId, deviceName: entry.deviceName } });
     // The web session of the wizard's login page opens Drive and Home: prefetched for offline use right away (P56).
-    if (!TEST) setTimeout(() => void appWindows?.prefetchApps('login'), 5000).unref();
-    updateTray();
+    if (!TEST) setTimeout(() => void r.appWindows?.prefetchApps('login'), 5000).unref();
+    void r.listApps();
+    writeMountsIndex();
+    appWindowsRetitle();
+    broadcastState();
   } catch (e) {
     log('oauth-error', { error: String(e) });
     sendWizard({ type: 'auth-error', message: (e as Error).message });
   }
 }
 
-/** End of a re-authorization (ADR 025): the new tokens replace the old ones in the secret store, same client. The sync
- *  service takes them at its next refused request (it reads the store before refreshing, ADR 015). On any error the
- *  old tokens stay: nothing changes for the sync. */
+/** End of a re-authorization (ADR 025): the new tokens replace the old ones in the account's item, same client. The
+ *  sync service takes them at its next refused request (it reads the store before refreshing, ADR 015). On any error
+ *  the old tokens stay: nothing changes for the sync. */
 async function finishReauth(flow: NonNullable<typeof authFlow>, code: string) {
   try {
+    const r = runtimes.get(flow.account ?? '');
+    if (!r) throw new Error('Compte introuvable.');
     const tokens = await exchangeCode(flow.url, flow.client, code, flow.verifier);
-    const old = await secrets.load();
+    const old = await r.secrets.load();
     if (!old || old.client_id !== flow.client.client_id) throw new Error('Le compte enregistré a changé pendant l\'autorisation.');
-    await secrets.save({ ...old, access_token: tokens.access_token, refresh_token: tokens.refresh_token ?? old.refresh_token, scope: tokens.scope });
-    log('oauth-reauthorized', { url: flow.url, client_id: flow.client.client_id, scope: tokens.scope });
-    await autoLogin.refresh();
-    sendWizard({ type: 'auth-done', account: config.get().account! });
+    await r.secrets.save({ ...old, access_token: tokens.access_token, refresh_token: tokens.refresh_token ?? old.refresh_token, scope: tokens.scope });
+    log('oauth-reauthorized', { url: flow.url, client_id: flow.client.client_id, scope: tokens.scope, account: r.id });
+    await r.autoLogin.refresh();
+    await r.refreshOfficeToken();
+    const c = r.config;
+    sendWizard({ type: 'auth-done', account: { url: c.url, name: c.name, clientId: c.clientId, deviceName: c.deviceName } });
   } catch (e) {
     log('oauth-error', { error: String(e), reauth: true });
     sendWizard({ type: 'auth-error', message: (e as Error).message });
@@ -672,24 +892,79 @@ async function finishReauth(flow: NonNullable<typeof authFlow>, code: string) {
 }
 
 // ---------------------------------------------------------------- IPC
+/** Read methods answered for every account at once in the merged views ('all'); entries carry their `account`. */
+const MERGED: Partial<Record<MethodName, (lists: { r: AccountRuntime; v: unknown }[], params?: unknown) => unknown>> = {
+  activity: lists => lists.flatMap(({ r, v }) => (v as ActivityEntry[]).map(e => ({ ...e, account: r.id }))).sort((a, b) => b.at - a.at).slice(0, 50),
+  'conflicts.list': lists => lists.flatMap(({ r, v }) => (v as Conflict[]).map(c => ({ ...c, account: r.id }))),
+  'ops.list': lists => lists.flatMap(({ r, v }) => (v as { account?: string }[]).map(o => ({ ...o, account: r.id }))),
+  // Launcher (Q7): the names and texts of every account, best first; each hit carries its account.
+  'search.names': (lists, params) => {
+    const rs = lists.filter(x => x.v && typeof x.v === 'object' && 'items' in (x.v as object)) as { r: AccountRuntime; v: SearchNamesResult }[];
+    const limit = (params as { limit?: number } | undefined)?.limit ?? 40;
+    return {
+      items: rs.flatMap(({ r, v }) => v.items.map(h => ({ ...h, account: r.id }))).sort((a, b) => b.score - a.score).slice(0, limit),
+      total: rs.reduce((n, x) => n + x.v.total, 0), indexed: rs.reduce((n, x) => n + x.v.indexed, 0), took_ms: Math.max(0, ...rs.map(x => x.v.took_ms)),
+    };
+  },
+  'search.query': (lists, params) => {
+    const rs = lists.filter(x => x.v && typeof x.v === 'object' && 'items' in (x.v as object)) as { r: AccountRuntime; v: SearchQueryResult }[];
+    const limit = (params as { limit?: number } | undefined)?.limit ?? 20;
+    return {
+      ...(rs[0]?.v ?? {}),
+      items: rs.flatMap(({ r, v }) => v.items.map(h => ({ ...h, account: r.id }))).sort((a, b) => b.score - a.score).slice(0, limit),
+      name_total: rs.reduce((n, x) => n + x.v.name_total, 0), content_hits: rs.reduce((n, x) => n + x.v.content_hits, 0), took_ms: Math.max(0, ...rs.map(x => x.v.took_ms)),
+    };
+  },
+  'files.query': (lists, params) => {
+    const limit = (params as { limit?: number } | undefined)?.limit ?? 20;
+    return lists.flatMap(({ r, v }) => (Array.isArray(v) ? v as FilesQueryEntry[] : []).map(f => ({ ...f, account: r.id })))
+      .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0)).slice(0, limit);
+  },
+};
+
 function registerIpc() {
-  ipcMain.handle(IPC.rpc, async (_e, method: MethodName, params: unknown): Promise<RpcReply<unknown>> => {
+  ipcMain.handle(IPC.rpc, async (e, method: MethodName, params: unknown, account?: string): Promise<RpcReply<unknown>> => {
     if (!METHODS.includes(method)) return { ok: false, error: { code: -32601, message: `method not allowed: ${method}` } };
-    try { return { ok: true, result: await client.call(method, params as never) }; }
-    catch (e) { return { ok: false, error: { code: e instanceof RpcError ? e.code : undefined, message: (e as Error).message } }; }
+    const acc = account ?? windowAccount(e.sender.id);
+    try {
+      if (acc === 'all' && MERGED[method]) {
+        const lists = await Promise.all(accountList().map(async r => ({ r, v: await r.client.call(method, params as never).catch(() => []) })));
+        return { ok: true, result: MERGED[method]!(lists, params) };
+      }
+      if (acc === 'all' && (method === 'pause' || method === 'resume')) {
+        await Promise.all(accountList().map(r => r.client.call(method).catch(() => null)));
+        return { ok: true, result: null };
+      }
+      const r = rt(acc);
+      if (!r) return { ok: false, error: { message: 'aucun compte' } };
+      return { ok: true, result: await r.client.call(method, params as never) };
+    } catch (err) { return { ok: false, error: { code: err instanceof RpcError ? err.code : undefined, message: (err as Error).message } }; }
   });
-  ipcMain.handle(IPC.getState, e => uiState(windowArgs.get(e.sender.id)));
-  ipcMain.handle(IPC.setConfig, (_e, patch: Partial<UiConfig>) => {
-    const c = config.set(patch);
+  ipcMain.handle(IPC.getState, e => uiState(windowArgs.get(e.sender.id), e.sender.id));
+  ipcMain.handle(IPC.setConfig, (e, patch: Partial<UiConfig>) => {
+    // Fields of the window's account (folder, offline mode) go to that account.
+    const acc = windowAccount(e.sender.id);
+    const r = acc === 'all' ? undefined : rt(acc);
+    const own: Partial<AccountConfig> = {};
+    if (patch.mountPoint !== undefined) own.mountPoint = patch.mountPoint;
+    if (patch.offlineMode !== undefined) own.offlineMode = patch.offlineMode;
+    if (patch.autoLoginOffered !== undefined) own.autoLoginOffered = patch.autoLoginOffered;
+    if (r && Object.keys(own).length) { const c = config.patchAccount(r.id, own); if (c) r.update(c); writeMountsIndex(); }
+    const { mountPoint: _m, offlineMode: _o, autoLoginOffered: _x, ...global } = patch;
+    const c = config.set(global);
     if ('launchAtLogin' in patch) applyLaunchAtLogin(c.launchAtLogin);
     broadcastState();
-    return c;
+    return configFor(acc);
   });
   ipcMain.handle(IPC.action, (e, a: UiAction) => uiAction(a, e.sender));
-  ipcMain.handle(IPC.disk, () => diskInfo(config.get().mountPoint));
-  ipcMain.handle(IPC.net, () => netCheck(config.get().account?.url));
-  ipcMain.handle(IPC.apps, () => listApps());
-  ipcMain.handle(IPC.wizCheck, (_e, addr: string) => checkAddress(addr));
+  ipcMain.handle(IPC.disk, e => { const r = rt(windowAccount(e.sender.id)); return diskInfo(r?.config.mountPoint ?? HOME); });
+  ipcMain.handle(IPC.net, e => netCheck(rt(windowAccount(e.sender.id))?.config.url));
+  ipcMain.handle(IPC.apps, e => listApps(windowAccount(e.sender.id)));
+  ipcMain.handle(IPC.wizCheck, async (_e, addr: string) => {
+    const r = await checkAddress(addr);
+    const same = r.ok && r.url ? accountList().find(x => sameSpace(x.config.url, r.url!)) : undefined;
+    return same ? { ok: false, error: `Ce compte est déjà connecté sur cet ordinateur (« ${same.config.label} »). Indiquez l'adresse d'un autre espace.` } : r;
+  });
   ipcMain.handle(IPC.wizStartAuth, async (e, url: string, bounds: Bounds, reauth?: boolean) => {
     try { await startAuth(url, bounds, e.sender, !!reauth); }
     catch (err) { log('oauth-error', { error: String(err) }); sendWizard({ type: 'auth-error', message: (err as Error).message }); }
@@ -702,23 +977,42 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(w, { defaultPath: current, properties: ['openDirectory', 'createDirectory'] });
     return r.canceled ? null : r.filePaths[0];
   });
-  // Step 3 -> 4: the service starts on the chosen mount point (step 4 lists its tree).
-  ipcMain.handle(IPC.wizStartService, async (_e, mountPoint: string) => {
-    config.set({ mountPoint });
-    return ensureService();
+  // Step "Emplacement" (added account: "Libellé et dossier"): the account's label and folder, then its service starts
+  // on that folder (the next step lists its tree).
+  ipcMain.handle(IPC.wizStartService, async (e, mountPoint: string, label?: string) => {
+    const r = rt(windowArgs.get(e.sender.id)?.account ?? primary()?.id);
+    if (!r) return { ok: false, error: 'aucun compte' };
+    const clash = folderConflict(mountPoint, accountList().filter(x => x !== r).map(x => x.config));
+    if (clash) return { ok: false, error: clash };
+    const c = config.patchAccount(r.id, { mountPoint, ...(label?.trim() ? { label: label.trim().slice(0, 40) } : {}) });
+    if (c) r.update(c);
+    writeMountsIndex();
+    broadcastState();
+    return r.ensureService();
   });
-  ipcMain.handle(IPC.wizFinish, async (_e, c: { mountPoint: string; offlineMode: UiConfig['offlineMode']; pinned: string[]; launchAtLogin: boolean }) => {
-    config.set({ mountPoint: c.mountPoint, offlineMode: c.offlineMode, launchAtLogin: c.launchAtLogin });
+  ipcMain.handle(IPC.wizAccount, e => {
+    const r = rt(windowArgs.get(e.sender.id)?.account ?? primary()?.id);
+    if (!r) return null;
+    const others = accountList().filter(x => x !== r);
+    return { id: r.id, label: r.config.label, color: r.config.color, mountPoint: r.config.mountPoint, first: others.length === 0, others: others.map(x => ({ label: x.config.label, url: x.config.url })), proposedLabel: defaultLabel(r.config.url, others.map(x => x.config.label)) };
+  });
+  ipcMain.handle(IPC.wizFinish, async (e, c: { mountPoint: string; offlineMode: UiConfig['offlineMode']; pinned: string[]; launchAtLogin: boolean }) => {
+    const r = rt(windowArgs.get(e.sender.id)?.account ?? primary()?.id);
+    if (!r) return;
+    const ac = config.patchAccount(r.id, { mountPoint: c.mountPoint, offlineMode: c.offlineMode });
+    if (ac) r.update(ac);
+    config.set({ launchAtLogin: c.launchAtLogin });
     applyLaunchAtLogin(c.launchAtLogin);
-    if (MANAGED && installedMountPoint !== c.mountPoint) await ensureService();
+    if (MANAGED && r.installedOn() !== c.mountPoint) await r.ensureService();
     // The first start does the initial sync of the tree before opening its socket.
-    if (MANAGED && !(await waitConnected(180000))) log('service-not-connected');
+    if (MANAGED && !(await r.waitConnected(180000))) log('service-not-connected', { account: r.id });
     // "Tout garder hors ligne" = pin the Drive root; otherwise pin the chosen folders.
     const targets = c.offlineMode === 'keep_all' ? ['/'] : c.pinned;
-    for (const p of targets) await client.call('pin', { path: p }).catch(e => log('rpc-error', { method: 'pin', path: p, error: String(e) }));
-    log('wizard-finished', { offlineMode: c.offlineMode, pinned: targets });
-    void offerGnomeShortcut('wizard'); // GNOME under Wayland: the launcher's shortcut (P42)
-    updateTray();
+    for (const p of targets) await r.client.call('pin', { path: p }).catch(err => log('rpc-error', { method: 'pin', path: p, error: String(err) }));
+    log('wizard-finished', { account: r.id, offlineMode: c.offlineMode, pinned: targets });
+    writeMountsIndex();
+    if (runtimes.size === 1) void offerGnomeShortcut('wizard'); // GNOME under Wayland: the launcher's shortcut (P42)
+    broadcastState();
   });
 }
 
@@ -735,90 +1029,40 @@ function launchCommand(): string[] {
 }
 
 // ---------------------------------------------------------------- Twake apps (launcher of the main window)
-let appsCache: { at: number; url: string; list: TwakeApp[] } | undefined;
-/** Last list of applications, kept for the launcher and the window titles while offline. */
-const APPS_LIST_FILE = path.join(USER_DATA, 'apps.json');
-try { const c = JSON.parse(fs.readFileSync(APPS_LIST_FILE, 'utf8')); if (c && Array.isArray(c.list)) appsCache = { ...c, at: 0 }; } catch { /* none yet */ }
-/** French names for the applications whose manifest name is English. */
-const APP_NAMES_FR: Record<string, string> = { home: 'Accueil', settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
-function appName(slug: string): string {
-  if (slug === 'drive') return 'Twake Drive';
-  return appsCache?.list.find(a => a.slug === slug)?.name ?? APP_NAMES_FR[slug] ?? slug.charAt(0).toUpperCase() + slug.slice(1);
-}
-/** A request to the space with the device's OAuth token (scope of the wizard), for the main process only (the Drive
- *  window's prefetch: `/apps/drive`, its package). An expired token is read again once from the secret store (the
- *  sync service refreshes it). */
-async function deviceFetch(p: string, init: RequestInit = {}): Promise<Response> {
-  const acc = config.get().account;
-  if (!acc) throw new Error('no account');
-  let sec = await secrets.load().catch(() => null);
-  if (!sec && TEST && process.env.TDESK_TEST_TOKEN_FILE) sec = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8'));
-  if (!sec) throw new Error('account not found in the secret store');
-  const go = (token: string) => fetch(`${acc.url}${p}`, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: init.signal ?? AbortSignal.timeout(30_000) });
-  let r = await go(sec.access_token);
-  if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); sec = (await secrets.load().catch(() => null)) ?? sec; r = await go(sec.access_token); }
-  return r;
+/** Installed web apps of the window's account ('all': of each account, labelled). */
+async function listApps(acc: string | null): Promise<AppsList> {
+  if (acc === 'all') {
+    // One line per application, one chip per account that has it (Q15), the primary account's address first.
+    const lists = await Promise.all(accountList().map(async r => ({ r, l: await r.listApps() })));
+    const bySlug = new Map<string, TwakeApp>();
+    for (const { r, l } of lists) {
+      for (const x of l.apps) {
+        const chip = { id: r.id, label: r.config.label, color: r.config.color };
+        const known = bySlug.get(x.slug);
+        if (known) known.accounts!.push(chip); else bySlug.set(x.slug, { ...x, accounts: [chip] });
+      }
+    }
+    return { apps: [...bySlug.values()], error: lists.find(x => x.l.error)?.l.error };
+  }
+  const r = rt(acc);
+  return r ? r.listApps() : { apps: [] };
 }
 
-/** The platform's search (ADR 028 F6, launcher online): `POST /files/search`, files found by their text; null when
- *  it cannot answer (offline, search not configured on the platform: 503, older platform: 404, no right: 403). Short
- *  timeout: the local results are already shown, these only add to them. */
+/** The platform's search (ADR 028 F6, launcher online): `POST /files/search` of the primary account, files found by
+ *  their text; null when it cannot answer (offline, search not configured on the platform: 503, older platform: 404,
+ *  no right: 403). Short timeout: the local results are already shown, these only add to them. */
 async function remoteSearch(q: string): Promise<SearchHit[] | null> {
   // Tests: the platform's answer read from a file (the test stack has no server-side search).
   if (TEST && process.env.TDESK_TEST_REMOTE_SEARCH) return hitsOfServerSearch(JSON.parse(fs.readFileSync(process.env.TDESK_TEST_REMOTE_SEARCH, 'utf8')));
-  if (hub.status?.offline) return null;
+  const r = primary();
+  if (!r || r.hub.status?.offline) return null;
   try {
-    const r = await deviceFetch('/files/search?page%5Blimit%5D=20', { method: 'POST', body: JSON.stringify({ q }), headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(4000) });
-    if (!r.ok) { log('launcher-remote-search', { status: r.status }); return null; }
-    const hits = hitsOfServerSearch(await r.json());
-    log('launcher-remote-search', { status: r.status, count: hits.length, content: hits.filter(h => h.match === 'content').length });
+    const res = await r.deviceFetch('/files/search?page%5Blimit%5D=20', { method: 'POST', body: JSON.stringify({ q }), headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(4000) });
+    if (!res.ok) { log('launcher-remote-search', { status: res.status }); return null; }
+    const hits = hitsOfServerSearch(await res.json());
+    log('launcher-remote-search', { status: res.status, count: hits.length, content: hits.filter(h => h.match === 'content').length });
     return hits;
   } catch (e) { log('launcher-remote-search', { error: String((e as Error).message ?? e).slice(0, 120) }); return null; }
-}
-
-/** Installed web apps of the space (GET /apps/, scope io.cozy.apps:GET), icons inlined as data URLs. All of them
- *  (Ben, 2026-12-15), except "onboarding" (technical: first-run flow of the space) and apps being installed. */
-async function listApps(): Promise<AppsList> {
-  const acc = config.get().account;
-  if (!acc) return { apps: [] };
-  if (appsCache && appsCache.url === acc.url && Date.now() - appsCache.at < 10 * 60_000) return { apps: appsCache.list };
-  const kept = appsCache && appsCache.url === acc.url ? appsCache.list : [];
-  try {
-    const get = async (p: string, token: string) => fetch(`${acc.url}${p}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: AbortSignal.timeout(8000) });
-    let sec = await secrets.load().catch(() => null);
-    // Tests without a secret store: the token file of the e2e (same seam as the office account).
-    if (!sec && TEST && process.env.TDESK_TEST_TOKEN_FILE) sec = JSON.parse(fs.readFileSync(process.env.TDESK_TEST_TOKEN_FILE, 'utf8'));
-    if (!sec) return { apps: kept, error: 'compte introuvable dans le coffre' };
-    let r = await get('/apps/', sec.access_token);
-    if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); sec = (await secrets.load()) ?? sec; r = await get('/apps/', sec.access_token); }
-    if (!r.ok) return { apps: kept, error: `HTTP ${r.status}` };
-    const body = await r.json() as { data?: { attributes: { slug: string; name: string; name_prefix?: string; state?: string }; links?: { icon?: string } }[] };
-    const hidden = new Set(['onboarding']);
-    const items = (body.data ?? []).filter(d => d.attributes.state !== 'installing' && !hidden.has(d.attributes.slug));
-    const list = await Promise.all(items.map(async d => {
-      const a = d.attributes;
-      const name = APP_NAMES_FR[a.slug] ?? a.name.replace(/^(Cozy|Twake)\s+/i, '');
-      let icon: string | undefined;
-      if (d.links?.icon) {
-        try {
-          const ir = await get(d.links.icon, sec!.access_token);
-          const type = ir.headers.get('content-type') ?? 'image/svg+xml';
-          if (ir.ok && /^image\//.test(type)) icon = `data:${type.split(';')[0]};base64,${Buffer.from(await ir.arrayBuffer()).toString('base64')}`;
-        } catch { /* no icon: initial letter */ }
-      }
-      return { slug: a.slug, name, url: appUrl(a.slug) ?? acc.url, icon };
-    }));
-    // Drive first, the home application last ("Accueil" = Twake web), the others by name.
-    const order = (x: TwakeApp) => (x.slug === 'drive' ? 0 : x.slug === 'home' ? 2 : 1);
-    list.sort((x, y) => order(x) - order(y) || x.name.localeCompare(y.name, 'fr'));
-    appsCache = { at: Date.now(), url: acc.url, list };
-    try { fs.writeFileSync(APPS_LIST_FILE, JSON.stringify({ url: acc.url, list }), { mode: 0o600 }); } catch { /* read-only disk */ }
-    log('apps-listed', { count: list.length });
-    return { apps: list };
-  } catch (e) {
-    log('apps-error', { error: String(e) });
-    return { apps: kept, error: (e as Error).message };
-  }
 }
 
 // ---------------------------------------------------------------- launcher (global shortcut, src/main/launcher.ts)
@@ -827,17 +1071,18 @@ function startLauncher() {
   launcher = new Launcher({
     userData: USER_DATA, preload: path.join(__dirname, 'preload.cjs'), test: TEST, log: (event, data) => log(event, { component: 'launcher', ...data }),
     load: w => { const t = rendererUrl('launcher'); if (t.url) void w.loadURL(t.url); else void w.loadFile(t.file!, { query: t.query }); },
-    config: () => config.get(), setConfig: patch => { config.set(patch); broadcastState(); },
-    mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint,
-    openFolder, openOffice, openUrl: u => void openUrl(u), openApp: (slug, url) => appWindows?.open(slug, url),
-    openView: (v, args) => void openView(v, args), uiAction: a => uiAction(a), appUrl, launchCommand,
+    config: () => configFor(primary()?.id ?? null), setConfig: patch => { config.set(patch); broadcastState(); },
+    mountPoint: account => (account ? runtimes.get(account)?.config.mountPoint : undefined) || process.env.TDESK_MOUNT_POINT || primary()?.config.mountPoint || '',
+    openFolder, openOffice, openUrl: u => void openUrl(u),
+    openApp: (slug, url, account) => { const r = (account && runtimes.get(account)) || primary(); if (r) openApp(r, slug, url); },
+    openView: (v, args) => void openView(v, args), uiAction: a => uiAction(a), appUrl: (slug, account) => ((account && runtimes.get(account)) || primary())?.appUrl(slug), launchCommand,
     templates: path.join(__dirname, '..', 'templates'), icon: nativeImage.createFromBuffer(iconPng(64)),
     remoteSearch,
   });
   launcher.register();
   // GNOME under Wayland (P42): an install made before gets the offer of the GNOME shortcut once, at its first start
   // (a new install gets it at the end of the wizard).
-  void launcher.applyShortcut().then(() => { if (config.get().account) void offerGnomeShortcut('start'); });
+  void launcher.applyShortcut().then(() => { if (runtimes.size) void offerGnomeShortcut('start'); });
   // Created hidden once the app is up (a renderer kept ready: shown in a few milliseconds).
   if (LAUNCHER_ARG || TEST) launcher.create(); else setTimeout(() => launcher?.create(), 3000).unref();
 }
@@ -878,49 +1123,36 @@ if (process.platform !== 'win32' && !RELAUNCH_X11) {
 app.whenReady().then(async () => {
   if (RELAUNCH_X11) return; // this process is exiting (see RELAUNCH_X11)
   readyAt = Date.now();
-  log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE, trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED });
+  log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE ?? 'managed', trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED, accounts: config.accounts().map(a => a.id) });
   registerIpc();
-  await refreshOfficeAccount();
+  for (const a of config.accounts()) createRuntime(a);
+  useOfficeAccount(primary());
   office = new OfficeManager({
     userData: USER_DATA, appRoot: path.join(__dirname, '..', '..'), distMain: __dirname, account: officeAccount,
-    mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint, collaborative: () => config.get().officeCollaborative !== false,
-    userName: () => config.get().account?.name || os.userInfo().username, icon: iconPng(64),
+    mountPoint: () => process.env.TDESK_MOUNT_POINT || (officeRt ?? primary())?.config.mountPoint || '', collaborative: () => config.get().officeCollaborative !== false,
+    userName: () => (officeRt ?? primary())?.config.name || os.userInfo().username, icon: iconPng(64),
     log: (event, data) => log(event, { component: 'office', ...data }), test: TEST,
   });
   await office.start().catch(e => log('office-start-failed', { error: String(e) }));
-  appWindows = new AppWindows({
-    accountUrl: () => config.get().account?.url ?? null, userData: USER_DATA, distMain: __dirname,
-    rpc: (method, params) => client.call(method, params as never), serviceConnected: () => client.connected, apiFetch: deviceFetch,
-    mountPoint: () => process.env.TDESK_MOUNT_POINT || config.get().mountPoint,
-    openOffice: t => { office?.open(t).catch(e => { log('office-open-failed', { id: t.id, error: String(e) }); dialog.showErrorBox('Twake Desktop NG', `Impossible d'ouvrir le document : ${(e as Error).message}`); }); },
-    openExternal: u => void openUrl(u), openMain: () => void openMain(), appName,
-    sessionUrl: u => autoLogin.signedUrl(u),
-    icon: nativeImage.createFromBuffer(iconPng(64)), log: (event, data) => log(event, { component: 'apps', ...data }), test: TEST,
-  });
-  // The interception is in place before any page of the partition loads (wizard login page included).
-  appWindows.install();
-  void listApps(); // window titles and the launcher, kept for offline use
+  for (const r of accountList()) attachAppWindows(r);
   // Drive and the Home application (« Accueil », P56) usable offline even if never opened online here: prefetched in
   // the background (lot 8), a while after the start, then every 6 hours (one light request per application when its
   // version did not change).
   if (!TEST) {
-    setTimeout(() => void appWindows?.prefetchApps('start'), 20_000).unref();
-    setInterval(() => void appWindows?.prefetchApps('periodic'), 6 * 3600_000).unref();
+    setTimeout(() => { for (const r of accountList()) void r.appWindows?.prefetchApps('start'); }, 20_000).unref();
+    setInterval(() => { for (const r of accountList()) void r.appWindows?.prefetchApps('periodic'); }, 6 * 3600_000).unref();
   }
   const openedFiles = filesToOpen(argv);
+  for (const r of accountList()) await startRuntime(r);
   openedFiles.forEach(openOffice);
-  await startMock();
-  client.start();
   createTray();
   startLauncher();
   startUpdater({ userData: USER_DATA, channel: config.get().updateChannel, log, enabled: !TEST });
-  const acc = config.get().account;
-  void secrets.describe().then(() => broadcastState()).catch(() => {});
-  void autoLogin.refresh();
-  if (acc && MANAGED) void ensureService();
-  if (acc && config.get().launchAtLogin) applyLaunchAtLogin(true); // keeps the autostart command current
+  const p = primary();
+  void p?.secrets.describe().then(() => broadcastState()).catch(() => {});
+  if (p && config.get().launchAtLogin) applyLaunchAtLogin(true); // keeps the autostart command current
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
-  else if (!acc) openView('wizard');
+  else if (!p) openView('wizard');
   else if (openedFiles.length) { /* "Ouvrir avec Twake Desktop NG": only the editor */ }
   else if (LAUNCHER_ARG) launcher!.show('cli');
   else if (!argv.includes('--hidden') && !TEST) openHome(); // started by the user (not the session autostart): « Accueil »
@@ -929,27 +1161,37 @@ app.whenReady().then(async () => {
     openMain();
   }
   if (TEST) {
+    const byId = (id?: string) => (id ? runtimes.get(id) : primary());
     (globalThis as Record<string, unknown>).__tdesk = {
       openView: (v: ViewName, args?: Record<string, string>) => { openView(v, args); return true; },
       trayMenu: () => lastMenu,
-      trayAction: (a: TrayAction) => trayAction(a),
-      mock: (method: string, params?: Record<string, unknown>) => mock?.handle(method, params),
-      state: () => uiState(),
+      trayAction: (a: TrayAction, account?: string) => trayAction(a, account),
+      mock: (method: string, params?: Record<string, unknown>, account?: string) => byId(account)?.mockHandle(method, params),
+      state: (account?: string) => uiState(account ? { account } : {}),
+      // Several accounts (ADR 034): ids in order, their views, the last account menu shown (and choosing in it).
+      accounts: () => accountViews(),
+      accountConfigs: () => config.accounts(),
+      lastPick: () => (lastPick ? { title: lastPick.title, accounts: lastPick.accounts } : null),
+      pick: (id: string) => { const x = lastPick; const r = runtimes.get(id); lastPick = undefined; return x && r ? x.then(r) : null; },
       // Public view of the stored account (no secret) and where it is stored.
-      storedAccount: () => secrets.describe(),
-      serviceState: () => serviceManager?.state() ?? 'no binary',
-      stopMock: () => mockServer?.close(),
+      storedAccount: (account?: string) => byId(account)?.secrets.describe() ?? null,
+      // The item of a space in the OS secret store, whether or not an account uses it (removal checks).
+      storedAccountAt: (url: string) => new AccountStore((args, stdin) => runner(['--instance', url, ...args], stdin)).describe().catch(e => ({ error: String(e) })),
+      serviceState: (account?: string) => byId(account)?.service?.state() ?? 'no binary',
+      stopMock: (account?: string) => byId(account)?.stopMock(),
       // Proves the stored token works: lists the Drive root with it (status code only).
-      verifyAccount: async () => {
-        const acc = config.get().account, sec = await secrets.load();
-        if (!acc || !sec) return { ok: false, reason: 'no account' };
-        const r = await fetch(`${acc.url}/files/io.cozy.files.root-dir`, { headers: { Authorization: `Bearer ${sec.access_token}`, Accept: 'application/vnd.api+json' } });
-        return { ok: r.ok, status: r.status, scope: sec.scope, backend: secrets.backend() };
+      verifyAccount: async (account?: string) => {
+        const r = byId(account);
+        const sec = await r?.secrets.load();
+        if (!r || !sec) return { ok: false, reason: 'no account' };
+        const res = await fetch(`${r.config.url}/files/io.cozy.files.root-dir`, { headers: { Authorization: `Bearer ${sec.access_token}`, Accept: 'application/vnd.api+json' } });
+        return { ok: res.ok, status: res.status, scope: sec.scope, backend: r.secrets.backend() };
       },
-      // Files of userData containing the access or refresh token (must be none).
+      // Files of userData containing an access or refresh token of any account (must be none).
       filesWithToken: async () => {
-        const sec = await secrets.load();
-        if (!sec) return null;
+        const secs = (await Promise.all(accountList().map(r => r.secrets.load().catch(() => null)))).filter((s): s is NonNullable<typeof s> => !!s);
+        if (!secs.length) return null;
+        const needles = secs.flatMap(s => [s.access_token, ...(s.refresh_token ? [s.refresh_token] : [])]);
         const found: string[] = [];
         const walk = (d: string) => {
           for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -957,7 +1199,7 @@ app.whenReady().then(async () => {
             if (e.isDirectory()) walk(p);
             else if (e.isFile()) {
               const s = fs.readFileSync(p, 'latin1');
-              if (s.includes(sec.access_token) || (sec.refresh_token && s.includes(sec.refresh_token))) found.push(p);
+              if (needles.some(n => s.includes(n))) found.push(p);
             }
           }
         };
@@ -966,19 +1208,23 @@ app.whenReady().then(async () => {
       },
       userData: USER_DATA,
       office: office?.testHooks(),
-      apps: appWindows?.testHooks(),
-      openApp: (slug: string, url?: string) => { openApp(slug, url); return true; },
+      // (a getter: the primary account may come later, from the wizard)
+      get apps() { return (primary()?.appWindows ?? lastAppWindows)?.testHooks(); },
+      appsOf: (account: string) => runtimes.get(account)?.appWindows?.testHooks(),
+      openApp: (slug: string, url?: string, account?: string) => { const r = byId(account); if (r) openApp(r, slug, url); return !!r; },
       // « Accueil » (P37) and « Déconnecter cet appareil » (P47: how the web session was ended).
-      openHome: () => { openHome(); return true; },
-      logout: () => logout(),
+      openHome: (account?: string) => { openHome(byId(account)); return true; },
+      logout: (account?: string) => { const r = byId(account); return r ? removeAccount(r, 'now') : null; },
+      removeAccount: (account: string, when: 'now' | 'sent' = 'now') => { const r = runtimes.get(account); return r ? removeAccount(r, when) : null; },
+      uiAction: (a: UiAction) => uiAction(a),
       // Automatic sign-in (ADR 025): state, addresses given to the simulated browser, open an address "in the browser".
-      autoLogin: () => autoLogin.refresh(),
+      autoLogin: (account?: string) => byId(account)?.autoLogin.refresh(),
       externalOpened: () => [...testExternal],
       openUrl: async (u: string) => { await openUrl(u); return true; },
-      listApps: () => listApps(),
+      listApps: (account?: string) => listApps(account ?? primary()?.id ?? null),
       launcher: launcher?.testHooks(),
     };
   }
 });
 
-app.on('before-quit', () => { launcher?.dispose(); office?.dispose(); client.stop(); void mockServer?.close(); mock?.dispose(); log('quit'); });
+app.on('before-quit', () => { launcher?.dispose(); office?.dispose(); for (const r of runtimes.values()) void r.stop(); log('quit'); });

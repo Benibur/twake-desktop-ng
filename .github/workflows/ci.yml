@@ -90,7 +90,7 @@ jobs:
       - name: Build the tdesk-e2e image
         run: bin/e2e build
       - name: Run the UI end-to-end tests (mock service)
-        run: ONLY=tray,panel,prefs,conflicts bin/e2e app "$RUNNER_TEMP/e2e-app"
+        run: ONLY=tray,panel,prefs,conflicts,multi bin/e2e app "$RUNNER_TEMP/e2e-app"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

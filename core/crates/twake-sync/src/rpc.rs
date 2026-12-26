@@ -226,6 +226,10 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
             json!(store.refused_ops().unwrap_or(0)),
         );
         o.insert("paused".into(), json!(paused));
+        // Space of this service (ADR 034: one service per account): the app checks it talks to the right one.
+        if let Ok(Some(i)) = store.meta_get("instance") {
+            o.insert("instance".into(), json!(i));
+        }
         o.insert("edit_locks".into(), json!(shared.edit_locks.len()));
         o.insert("offline".into(), json!(shared.net.recently_offline()));
         o.insert("metered".into(), json!(shared.net.metered()));

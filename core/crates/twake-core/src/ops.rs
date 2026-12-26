@@ -527,7 +527,7 @@ fn run_batch(
     for ((op, req), res) in sends.into_iter().zip(results) {
         match res {
             Err(e) if e.is_network() => {
-                store.op_error(op.id, "pending", &e.to_string())?;
+                store.op_net_error(op.id, &e.to_string())?;
                 if net_err.is_none() {
                     *net_err = Some(e);
                 }
@@ -1057,6 +1057,19 @@ fn apply(
     res: Result<FileDoc>,
     alone: bool,
 ) -> Result<Outcome> {
+    // The row may stand for another item by now: a rename-over made while this request was in
+    // flight gave it the identity of its target. The answer is about the item the request was
+    // sent for: applied to the row, it would give it that identity back, and the content meant
+    // for the target would then be sent over it (BUG-FUZZ-6). The changes feed brings the
+    // server state of that item instead.
+    if let (Req::Move { id, .. } | Req::Meta { id, .. } | Req::UploadUpdate { id, .. }, Ok(_)) =
+        (req, &res)
+        && !store.node_by_ino(op.ino)?.is_some_and(|n| n.id == *id)
+    {
+        tracing::warn!(op = op.id, kind = %op.kind, id = %id,
+            "item replaced while its request was in flight: answer not applied to its row");
+        return Ok(Outcome::Done);
+    }
     match (req, res) {
         // ---------------------------------------------------------------- uploads
         (Req::UploadNew { md5, .. } | Req::UploadUpdate { md5, .. }, Ok(doc)) => {
@@ -1814,6 +1827,55 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// BUG-FUZZ-6 (fuzz, seed 23899): a rename-over made while the move of its source is in
+    /// flight. The answer to the move is not applied to the row, which now carries the target's
+    /// identity: it took back the moved item's identity, and the content meant for the target
+    /// was then sent over that item, erasing another computer's version of it.
+    #[test]
+    fn answer_for_an_item_replaced_meanwhile_is_not_applied_to_its_row() {
+        use crate::store::tests::{file, initial, page};
+        let dir = std::env::temp_dir().join(format!("twake-ops-replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        let mut engine = Store::open(&db).unwrap();
+        initial(&mut engine);
+        engine
+            .apply_page(
+                "personal",
+                &page(&format!(
+                    r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                    file("f2", "1-g", "d1", "b.txt", "6-a")
+                )),
+            )
+            .unwrap();
+        let (x, y) = (
+            engine.node_by_id("f1").unwrap().unwrap().ino,
+            engine.node_by_id("f2").unwrap().unwrap().ino,
+        );
+        engine.local_move(y, "d1", "c.txt").unwrap();
+        let content = dir.join("c");
+        std::fs::write(&content, b"old").unwrap();
+        let (db2, cp) = (db.clone(), content.to_string_lossy().into_owned());
+        let (base, log) = testserver::start(Arc::new(move |_| {
+            // The file system replaces a.txt with c.txt while the move is in flight.
+            let mut fs = Store::open(&db2).unwrap();
+            fs.replace_target(y, x, Some((cp.as_str(), "m-old", 3)))
+                .unwrap();
+            (200, file_json("f2", "2-g", "c.txt", 3, "x"))
+        }));
+        run_pending(&client(base), &mut engine, &Ctx::default()).unwrap();
+        assert_eq!(log.lock().unwrap().len(), 1, "the move only");
+        let n = engine.node_by_ino(y).unwrap().unwrap();
+        assert_eq!(n.id, "f1", "the row keeps the target's identity");
+        let up = engine
+            .pending_upload(y)
+            .unwrap()
+            .expect("new version of the target");
+        assert_eq!(up.base_rev.as_deref(), Some("1-f"), "based on the target");
+        drop(engine);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn offline_keeps_op_pending() {
         let c = Client::new(&Credentials {
@@ -1914,6 +1976,36 @@ mod tests {
     /// BUG-EDGE-5: a 5xx keeps the op pending and visible, held for a backoff (the server's
     /// Retry-After wins), logged once in the activity; the local content stays readable;
     /// sent once the server answers again.
+    /// BUG-FUZZ-4 (fuzz, seed 31): attempts that never reached the server do not pile up. The
+    /// first server error after an outage waits a few seconds (it waited more than ten minutes:
+    /// every offline cycle counted as an attempt), and the op is still known as tried.
+    #[test]
+    fn network_failures_do_not_pile_up_attempts() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port(); // bound then freed: nothing listens there
+        let down = client(format!("http://127.0.0.1:{port}"));
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-net-{}", std::process::id()));
+        new_local_file(&mut s, &dir);
+        for _ in 0..8 {
+            let _ = run_pending(&down, &mut s, &Ctx::default());
+        }
+        let op = s.ops(true).unwrap()[0].clone();
+        assert_eq!(
+            (op.state.as_str(), op.attempts),
+            ("pending", 1),
+            "tried, counted once"
+        );
+        let (base, _log) = testserver::start(Arc::new(|_| (503, b"{}".to_vec())));
+        let st = run_pending(&client(base), &mut s, &Ctx::default()).unwrap();
+        assert_eq!(st.retrying, 1);
+        let wait = s.ops(true).unwrap()[0].not_before - now_f();
+        assert!(wait < 6.0, "short wait after an outage: {wait} s");
+    }
+
     #[test]
     fn server_error_is_retried_later_and_content_stays_readable() {
         let fail = Arc::new(Mutex::new(2u32));

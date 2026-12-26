@@ -1,17 +1,19 @@
 # Point d'étape — chantier « {{STREAM}} »
 
-_Fichier de décisions entre Ben et la session du chantier « {{STREAM}} » (créé le {{DATE}}). Ben répond directement dans ce fichier, sur les lignes « Réponse » (« ok » valide la recommandation). Règles de format : listes à puces (pas de tableaux), aucun retour à la ligne à l'intérieur d'un paragraphe ou d'une puce, une section numérotée par passage._
+_Fichier de décisions entre Ben et la session du chantier « {{STREAM}} » (créé le {{DATE}}). Ben répond directement dans ce fichier, sur les lignes « Réponse » (« ok » valide la recommandation). Format : skill `points` de Ben (questions rangées par thème et tenues à jour, identifiants jamais renumérotés, statuts, listes à puces, pas de tableaux, aucun retour à la ligne dans une puce). Session Paseo : `{{SESSION}}`_
 
-## 1. Objet du chantier
+## Objet du chantier
 
 _Ce que ce chantier doit livrer, en quelques puces ; lien vers la spécification ou l'ADR._
 
-## 2. Ce qui a été fait
+## État
 
-_Mis à jour à chaque étape : ce qui marche, comment c'est vérifié, ce qui ne l'est pas._
+_Où en est le chantier, en quelques puces tenues à jour : ce qui marche, comment c'est vérifié, ce qui ne l'est pas. L'historique est dans git._
 
-## 3. Questions pour Ben
+## _Thème_
 
-- **Q1** — _question_
+_Une section par thème ; dans chacune, les questions ouvertes puis les décisions prises (🟢)._
+
+- **Q1** `🟠 à répondre` — _question_
   - *Recommandation* : _…_
   - <u>**Réponse**</u> :

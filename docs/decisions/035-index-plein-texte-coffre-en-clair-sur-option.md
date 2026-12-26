@@ -1,4 +1,4 @@
-# 033 — Fichiers du coffre : pas d'index chiffré, indexation sur option, index en clair
+# 035 — Fichiers du coffre : pas d'index chiffré, indexation sur option, index en clair
 
 _Date : 2026-12-24 — Statut : **accepté** (Ben, réponse à Q9 de `points/index-plein-texte.md`). Chantiers `index-plein-texte` et `coffre-chiffre` ; remplace la piste « second index chiffré » (exigence S3 de `specs/index-plein-texte.md`, décision P17 de la session principale)._
 

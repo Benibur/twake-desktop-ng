@@ -13,8 +13,8 @@ function listen<T>(channel: string, cb: (v: T) => void): () => void {
 
 const bridge: TwakeBridge = {
   view,
-  rpc: async (method, params) => {
-    const r = (await ipcRenderer.invoke(IPC.rpc, method, params)) as RpcReply<never>;
+  rpc: async (method, params, account) => {
+    const r = (await ipcRenderer.invoke(IPC.rpc, method, params, account)) as RpcReply<never>;
     if (!r.ok) throw Object.assign(new Error(r.error.message), { code: r.error.code });
     return r.result;
   },
@@ -47,7 +47,8 @@ const bridge: TwakeBridge = {
     cancelAuth: () => ipcRenderer.invoke(IPC.wizCancel),
     systemChecks: () => ipcRenderer.invoke(IPC.wizChecks),
     chooseFolder: c => ipcRenderer.invoke(IPC.wizFolder, c),
-    startService: mp => ipcRenderer.invoke(IPC.wizStartService, mp),
+    startService: (mp, label) => ipcRenderer.invoke(IPC.wizStartService, mp, label),
+    account: () => ipcRenderer.invoke(IPC.wizAccount),
     finish: c => ipcRenderer.invoke(IPC.wizFinish, c),
     onEvent: cb => listen(IPC.wizEvent, cb),
   },

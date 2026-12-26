@@ -2434,6 +2434,19 @@ impl Store {
         Ok(())
     }
 
+    /// Records an attempt that did not reach the server (network error). The op is marked as
+    /// tried (a lost answer must be checked before sending again, H5), but the count does not
+    /// grow: while offline every cycle tries again, and a pile of such attempts made the first
+    /// server error after an outage wait more than ten minutes, or a first 412 park the op as a
+    /// conflict (BUG-FUZZ-4).
+    pub fn op_net_error(&self, id: i64, error: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ops SET attempts = max(attempts, 1), last_error = ?2 WHERE id = ?1",
+            params![id, error],
+        )?;
+        Ok(())
+    }
+
     /// Delays a pending op (retry later).
     pub fn op_hold(&self, id: i64, until: f64) -> Result<()> {
         self.conn.execute(

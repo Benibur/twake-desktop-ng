@@ -13,6 +13,7 @@
     ['accueil-agents.html', '8b · Accueil agents'],
     ['assistant-ia.html', '9 · Assistant IA (pistes)'],
     ['lanceur.html', '10 · Lanceur'],
+    ['multi-compte.html', '11 · Plusieurs comptes'],
   ];
   const OSES = [['win', 'Windows'], ['mac', 'macOS'], ['linux', 'Linux']];
 

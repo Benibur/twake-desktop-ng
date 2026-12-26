@@ -8,7 +8,7 @@ _Décidé par Ben le 2026-12-23. S'applique aux sessions Claude Code comme aux c
 - **La copie principale `~/dev/twake-desktop` reste sur `main`, propre** : on n'y travaille pas, on ne fait que la mettre à jour (`git pull --ff-only`). Le site de documentation et la maquette sont servis depuis cette copie : ils montrent l'état de `main`.
 - **`main` est protégée** : on n'y pousse jamais directement ; tout passe par une **pull request** dont la CI doit être verte (tâches `lint`, `rust`, `app`, `e2e-app`, `linux-packages`, `windows-packages`), historique linéaire (fusion par « squash »).
 - **Fusion (décision A)** : la session du chantier fusionne elle-même sa PR quand la CI est verte **et** que les tests de son domaine passent sur le serveur (voir § 4), puis le signale à Ben. **Exception** : sécurité, chiffrement, gestion des jetons ou des clés → la PR attend la relecture de Ben.
-- **Décisions de Ben** : chaque chantier a son propre fichier `docs/points/<nom>.md` ; `docs/point-d-etape.md` n'est plus que l'index de ces fichiers.
+- **Décisions de Ben** : chaque chantier a son propre fichier `docs/points/<nom>.md` ; `docs/point-d-etape.md` n'est plus que l'index de ces fichiers. Ce fichier est rangé par thème et tenu à jour par la session (elle peut déplacer, scinder, reformuler les questions, sans jamais les renuméroter) ; l'historique est dans git. Format, statuts des questions et en-tête « Session Paseo » : skill `points` de Ben (`~/.claude/skills/points`), vérifiable avec `node ~/dev/agent-workflow/carnet/bin/points-check.mjs <fichier>`. Ben répond avec le Carnet de dev (https://carnet.dev.sonadresse.com) et soumet ses réponses : la session du chantier est prévenue par Paseo.
 
 **Réglages GitHub appliqués le 2026-12-23** (Ben, oui) : `main` protégée (PR obligatoire sans relecture imposée, tâches de CI requises ci-dessus, administrateurs compris, historique linéaire, conversations résolues, ni force-push ni suppression) ; seule la fusion « squash » est permise ; branche supprimée après fusion ; signalement privé de vulnérabilités ; alertes et correctifs de sécurité Dependabot ; étiquettes `bogue` et `demande`.
 
@@ -16,7 +16,7 @@ _Décidé par Ben le 2026-12-23. S'applique aux sessions Claude Code comme aux c
 
 1. Depuis la copie principale : `cd ~/dev/twake-desktop && git pull --ff-only && bin/stream new <nom>` (nom court en minuscules, ex. `index-plein-texte`). Cela crée le worktree, la branche `stream/<nom>` et le fichier `docs/points/<nom>.md` (copie de `docs/points/_modele.md`).
 2. Travailler **uniquement** dans `~/dev/twake-desktop-wt/<nom>/` : `pnpm install --frozen-lockfile` (le magasin pnpm partagé est déjà configuré) ; Rust dans le conteneur `tdesk-rust:22.04` (chaque worktree a son propre `core/target`, compter quelques Go).
-3. Premier commit : ajouter le chantier à l'index `docs/point-d-etape.md` et à `docs/index.html` (rubrique « Chantiers »), remplir la section 1 de `docs/points/<nom>.md`.
+3. Premier commit : ajouter le chantier à l'index `docs/point-d-etape.md` et à `docs/index.html` (rubrique « Chantiers »), remplir la section « Objet du chantier » de `docs/points/<nom>.md`.
 4. Ouvrir tôt la PR en brouillon : `bin/stream pr <nom>` (la CI tourne à chaque poussée).
 
 **Phrase à coller au début d'une nouvelle discussion** (exemple) :

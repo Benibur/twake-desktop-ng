@@ -1,0 +1,286 @@
+// One Twake account at run time (ADR 034): its sync service (managed, mock or given socket), the JSON-RPC client and
+// what the views show of it (status, activity, conflicts), its item of the OS secret store (`twake-sync --instance`),
+// the automatic sign-in of its applications (ADR 025), the list of its applications. The main process (main.ts) holds
+// one AccountRuntime per account and builds the windows, the tray and the launcher on top of them.
+import type { AppWindows } from '../apps/windows';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ServiceClient } from '../service/client';
+import { SocketTransport } from '../service/transport';
+import { defaultSocketPath } from '../service/contract';
+import type { ActivityEntry, Conflict, ServiceEvent, SyncStatus } from '../service/contract';
+import { MockService, serveMock } from '../service/mock/server';
+import type { ScenarioName } from '../service/mock/scenarios';
+import type { AccountConfig, AccountView, TwakeApp } from '../shared/ipc';
+import { AccountStore, binaryRunner } from './account';
+import type { Runner, StoredAccount } from './account';
+import { accountPaths } from './accounts';
+import type { AccountPaths } from './accounts';
+import { AutoLogin } from './autologin';
+import { ServiceManager } from './service';
+import type { ManagedService, ServiceMode } from './service';
+import { WindowsServiceManager } from './service-windows';
+
+export interface RuntimeDeps {
+  userData: string;
+  home?: string;
+  /** twake-sync (Linux) / twake-vfs.exe (Windows), null when missing. */
+  syncBin: string | null;
+  /** The app installs and starts the real services (no explicit --service). */
+  managed: boolean;
+  /** Explicit service of this account: `mock:<scenario>` or `socket:<path>` (tests, development). */
+  serviceSpec?: string;
+  serviceMode?: ServiceMode;
+  test: boolean;
+  /** Tests without a secret store: the e2e token file of this account. */
+  testTokenFile?: string;
+  animateMock?: boolean;
+  log: (event: string, data?: Record<string, unknown>) => void;
+  /** Something the views show changed (status, activity, conflicts, connection, automatic sign-in). */
+  changed: (rt: AccountRuntime) => void;
+  /** A service event, after the runtime took it into account (notifications, forwarding to the windows). */
+  event: (rt: AccountRuntime, ev: ServiceEvent) => void;
+}
+
+/** `twake-sync --instance <space> account …`: the account's own item of the secret store. */
+function forInstance(run: Runner, url: string): Runner {
+  return (args, stdin) => run(['--instance', url, ...args], stdin);
+}
+
+/** French names for the applications whose manifest name is English. */
+export const APP_NAMES_FR: Record<string, string> = { home: 'Accueil', settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
+
+export class AccountRuntime {
+  readonly paths: AccountPaths;
+  readonly secrets: AccountStore;
+  readonly service?: ManagedService;
+  readonly client: ServiceClient;
+  readonly autoLogin: AutoLogin;
+  readonly hub = { status: null as SyncStatus | null, connected: false, conflicts: [] as Conflict[], activity: [] as ActivityEntry[] };
+  private mock?: MockService;
+  private mockServer?: { close: () => Promise<void> };
+  private readonly mockSocket: string;
+  private installedMountPoint?: string;
+  appsCache?: { at: number; url: string; list: TwakeApp[] };
+  readonly appsListFile: string;
+  /** The account's Twake application windows (own session partition, ADR 034). */
+  appWindows?: AppWindows;
+  /** In-memory copy of the stored token for the office editor, which reads the account synchronously. */
+  officeToken: { instance: string; accessToken: string } | null = null;
+
+  constructor(private cfg: AccountConfig, private readonly d: RuntimeDeps) {
+    const home = d.home ?? os.homedir();
+    this.paths = accountPaths(cfg, home, d.userData);
+    const run: Runner = d.syncBin ? binaryRunner(d.syncBin) : async () => ({ code: 127, stdout: '', stderr: 'twake-sync introuvable (paquet incomplet ?)' });
+    this.secrets = new AccountStore(forInstance(run, cfg.url));
+    this.mockSocket = path.join(d.userData, 'run', cfg.legacy ? 'mock-service.sock' : `mock-${cfg.id}.sock`);
+    const spec = d.serviceSpec;
+    const socket = spec?.startsWith('mock') ? this.mockSocket
+      : spec?.startsWith('socket:') ? spec.slice('socket:'.length)
+      // Windows: the pipe of the service of an install made before ADR 034 (multi-account: windows stream, ADR 034).
+      : process.platform === 'win32' ? defaultSocketPath(home).replace(/^socket:/, '')
+      : this.paths.socket;
+    this.client = new ServiceClient(new SocketTransport(socket));
+    if (d.managed && d.syncBin) {
+      this.service = process.platform === 'win32'
+        ? new WindowsServiceManager({ bin: d.syncBin, userData: d.userData, log: d.log, probe: () => this.probe() })
+        : new ServiceManager({
+          bin: d.syncBin, userData: d.userData, log: d.log, mode: d.serviceMode,
+          account: { id: cfg.id, url: cfg.url, dataDir: this.paths.dataDir, cacheDir: this.paths.cacheDir, runDir: this.paths.runDir, serviceLog: this.paths.serviceLog, unit: this.paths.unit, envFile: this.paths.envFile },
+        });
+    }
+    this.autoLogin = new AutoLogin({ instance: () => this.cfg.url, loadToken: () => this.loadSecrets(), log: (e, x) => d.log(e, { account: this.id, ...x }) });
+    this.autoLogin.onChange(() => d.changed(this));
+    this.appsListFile = path.join(this.paths.appsDir, 'apps.json');
+    try { const c = JSON.parse(fs.readFileSync(this.appsListFile, 'utf8')); if (c && Array.isArray(c.list)) this.appsCache = { ...c, at: 0 }; } catch { /* none yet */ }
+    this.client.on('connection', connected => {
+      this.hub.connected = connected;
+      d.log('service-connection', { account: this.id, connected, transport: this.client.transport.describe() });
+      if (connected) void this.refresh(); else d.changed(this);
+    });
+    this.client.on('event', ev => this.onEvent(ev));
+  }
+
+  get id() { return this.cfg.id; }
+  get config(): AccountConfig { return this.cfg; }
+  /** The configuration changed (label, folder, order…): kept by the runtime. */
+  update(cfg: AccountConfig) { this.cfg = cfg; }
+
+  view(primary: boolean): AccountView {
+    const c = this.cfg;
+    return { id: c.id, url: c.url, label: c.label, color: c.color, mountPoint: c.mountPoint, primary, status: this.hub.status, connected: this.hub.connected, conflicts: this.hub.conflicts.length, autoLogin: this.autoLogin.state() };
+  }
+
+  private async probe() {
+    if (!this.client.connected) return null;
+    const s = await Promise.race([this.client.call('status'), new Promise<null>(r => setTimeout(() => r(null), 3000))]);
+    return s as { pid?: number; exe?: string; root?: string } | null;
+  }
+
+  async start() {
+    if (this.d.serviceSpec?.startsWith('mock')) {
+      const scenario = (this.d.serviceSpec.split(':')[1] || 'up_to_date') as ScenarioName;
+      this.mock ??= new MockService({ scenario, animate: !!this.d.animateMock });
+      this.mockServer = await serveMock(this.mockSocket, this.mock);
+      this.d.log('mock-service', { account: this.id, socket: this.mockSocket, scenario });
+    }
+    this.client.start();
+    void this.autoLogin.refresh();
+    await this.refreshOfficeToken();
+  }
+
+  async stop() {
+    this.client.stop();
+    await this.mockServer?.close().catch(() => {});
+    this.mock?.dispose();
+  }
+
+  /** Mock service of this account (tests). */
+  mockHandle(method: string, params?: Record<string, unknown>) { return this.mock?.handle(method, params); }
+  stopMock() { return this.mockServer?.close(); }
+
+  async refresh() {
+    try {
+      const [status, activity, conflicts] = await Promise.all([this.client.call('status'), this.client.call('activity', { limit: 50 }), this.client.call('conflicts.list')]);
+      Object.assign(this.hub, { status, activity, conflicts });
+      this.d.changed(this);
+    } catch (e) { this.d.log('service-refresh-failed', { account: this.id, error: String(e) }); }
+  }
+
+  private onEvent(ev: ServiceEvent) {
+    if (ev.type === 'status') {
+      const prev = this.hub.status;
+      this.hub.status = ev.status;
+      if (!prev || prev.conflicts !== ev.status.conflicts) void this.client.call('conflicts.list').then(c => { this.hub.conflicts = c; this.d.changed(this); }).catch(() => {});
+    } else if (ev.type === 'activity') {
+      this.hub.activity = [ev.entry, ...this.hub.activity.filter(a => a.id !== ev.entry.id)].slice(0, 50);
+    } else if (ev.type === 'conflicts') {
+      this.hub.conflicts = ev.conflicts;
+    }
+    this.d.event(this, ev);
+    this.d.changed(this);
+  }
+
+  // ------------------------------------------------------------ service
+  async ensureService(): Promise<{ ok: boolean; mode?: string; error?: string }> {
+    if (!this.service) return { ok: true };
+    const mp = this.cfg.mountPoint;
+    try {
+      const r = await this.service.install(mp);
+      this.installedMountPoint = mp;
+      this.d.log('service-ready', { account: this.id, mode: r.mode, detail: r.detail, mountPoint: mp });
+      return { ok: true, mode: r.mode };
+    } catch (e) {
+      this.d.log('service-error', { account: this.id, error: String(e) });
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
+  installedOn(): string | undefined { return this.installedMountPoint; }
+
+  async restartService() {
+    if (this.mock) {
+      await this.mockServer?.close().catch(() => {});
+      this.mockServer = await serveMock(this.mockSocket, this.mock);
+    } else if (this.service) {
+      await this.service.restart(this.cfg.mountPoint).catch(e => this.d.log('service-error', { account: this.id, error: String(e) }));
+    }
+    this.d.log('restart-service', { account: this.id });
+  }
+
+  async waitConnected(ms: number): Promise<boolean> {
+    const t0 = Date.now();
+    while (!this.client.connected && Date.now() - t0 < ms) await new Promise(r => setTimeout(r, 200));
+    return this.client.connected;
+  }
+
+  // ------------------------------------------------------------ secrets
+  /** The stored account with its tokens (OS secret store; tests without a secret store: the e2e token file). */
+  async loadSecrets(): Promise<StoredAccount | null> {
+    let sec = await this.secrets.load().catch(() => null);
+    if (!sec && this.d.test && this.d.testTokenFile) {
+      try { sec = JSON.parse(fs.readFileSync(this.d.testTokenFile, 'utf8')); } catch { /* none */ }
+    }
+    return sec;
+  }
+
+  async refreshOfficeToken() {
+    try {
+      const sec = await this.loadSecrets();
+      this.officeToken = sec ? { instance: this.cfg.url, accessToken: sec.access_token } : null;
+    } catch (e) { this.d.log('office-account-refresh-failed', { account: this.id, error: String(e) }); }
+  }
+
+  /** A request to the space with the device's OAuth token, for the main process only. An expired token is read again
+   *  once from the secret store (the sync service refreshes it). */
+  async deviceFetch(p: string, init: RequestInit = {}): Promise<Response> {
+    let sec = await this.loadSecrets();
+    if (!sec) throw new Error('account not found in the secret store');
+    const go = (token: string) => fetch(`${this.cfg.url}${p}`, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: init.signal ?? AbortSignal.timeout(30_000) });
+    let r = await go(sec.access_token);
+    if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); sec = (await this.loadSecrets()) ?? sec; r = await go(sec.access_token); }
+    return r;
+  }
+
+  // ------------------------------------------------------------ applications
+  /** Web address of an application of the space: https://ben-drive.twake.app/ */
+  appUrl(slug: string): string {
+    const u = new URL(this.cfg.url);
+    const [first, ...rest] = u.hostname.split('.');
+    return `${u.protocol}//${first}-${slug}.${rest.join('.')}${u.port ? `:${u.port}` : ''}/`;
+  }
+
+  appName(slug: string): string {
+    if (slug === 'drive') return 'Twake Drive';
+    return this.appsCache?.list.find(a => a.slug === slug)?.name ?? APP_NAMES_FR[slug] ?? slug.charAt(0).toUpperCase() + slug.slice(1);
+  }
+
+  /** Installed web apps of the space (GET /apps/), icons inlined as data URLs; all but "onboarding" and apps being
+   *  installed. Kept on disk for the launcher and the window titles while offline. */
+  async listApps(): Promise<{ apps: TwakeApp[]; error?: string }> {
+    const url = this.cfg.url;
+    if (this.appsCache && this.appsCache.url === url && Date.now() - this.appsCache.at < 10 * 60_000) return { apps: this.appsCache.list };
+    const kept = this.appsCache && this.appsCache.url === url ? this.appsCache.list : [];
+    try {
+      const get = async (p: string, token: string) => fetch(`${url}${p}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: AbortSignal.timeout(8000) });
+      let sec = await this.loadSecrets();
+      if (!sec) return { apps: kept, error: 'compte introuvable dans le coffre' };
+      let r = await get('/apps/', sec.access_token);
+      if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); sec = (await this.loadSecrets()) ?? sec; r = await get('/apps/', sec.access_token); }
+      if (!r.ok) return { apps: kept, error: `HTTP ${r.status}` };
+      const body = await r.json() as { data?: { attributes: { slug: string; name: string; state?: string }; links?: { icon?: string } }[] };
+      const hidden = new Set(['onboarding']);
+      const items = (body.data ?? []).filter(x => x.attributes.state !== 'installing' && !hidden.has(x.attributes.slug));
+      const token = sec.access_token;
+      const list = await Promise.all(items.map(async x => {
+        const a = x.attributes;
+        const name = APP_NAMES_FR[a.slug] ?? a.name.replace(/^(Cozy|Twake)\s+/i, '');
+        let icon: string | undefined;
+        if (x.links?.icon) {
+          try {
+            const ir = await get(x.links.icon, token);
+            const type = ir.headers.get('content-type') ?? 'image/svg+xml';
+            if (ir.ok && /^image\//.test(type)) icon = `data:${type.split(';')[0]};base64,${Buffer.from(await ir.arrayBuffer()).toString('base64')}`;
+          } catch { /* no icon: initial letter */ }
+        }
+        return { slug: a.slug, name, url: this.appUrl(a.slug), icon };
+      }));
+      // Drive first, the home application last ("Accueil" = Twake web), the others by name.
+      const order = (x: TwakeApp) => (x.slug === 'drive' ? 0 : x.slug === 'home' ? 2 : 1);
+      list.sort((x, y) => order(x) - order(y) || x.name.localeCompare(y.name, 'fr'));
+      this.appsCache = { at: Date.now(), url, list };
+      try { fs.mkdirSync(path.dirname(this.appsListFile), { recursive: true, mode: 0o700 }); fs.writeFileSync(this.appsListFile, JSON.stringify({ url, list }), { mode: 0o600 }); } catch { /* read-only disk */ }
+      this.d.log('apps-listed', { account: this.id, count: list.length });
+      return { apps: list };
+    } catch (e) {
+      this.d.log('apps-error', { account: this.id, error: String(e) });
+      return { apps: kept, error: (e as Error).message };
+    }
+  }
+
+  forgetApps() {
+    this.appsCache = undefined;
+    fs.rmSync(this.appsListFile, { force: true });
+  }
+}

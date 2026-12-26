@@ -1,4 +1,6 @@
-// Preferences window: Hors ligne, Cache et espace disque, Réseau, Compte, Lanceur, Recherche, Avancé (maquette/preferences.html).
+// Preferences window: Hors ligne, Cache et espace disque, Réseau, Comptes, Lanceur, Recherche, Avancé
+// (maquette/preferences.html). Several accounts (ADR 034): the per-account tabs show the window's account, chosen at
+// the top of the navigation.
 import React, { useEffect, useState } from 'react';
 import { Icon, Offline, Database, Online, Account as AccountIcon, BugReport, Magnifier, TextInfo } from '@linagora/twake-icons';
 import Button from 'cozy-ui/transpiled/react/Buttons';
@@ -12,6 +14,7 @@ import { IndexTab } from './IndexPrefs';
 import { deviceName, formatBytes, formatRelative, statusView } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
 import { FileIcon } from '../fileIcon';
+import { AccountBadge } from '../components';
 import { twake, useNow, useRpc } from '../hooks';
 
 const GB = 1024 ** 3;
@@ -19,7 +22,7 @@ const TABS: { id: PrefsTab; label: string; icon: React.ComponentType<React.SVGAt
   { id: 'offline', label: 'Hors ligne', icon: Offline },
   { id: 'cache', label: 'Cache et espace disque', icon: Database },
   { id: 'net', label: 'Réseau', icon: Online },
-  { id: 'account', label: 'Compte', icon: AccountIcon },
+  { id: 'account', label: 'Comptes', icon: AccountIcon },
   { id: 'launcher', label: 'Lanceur', icon: Magnifier },
   { id: 'index', label: 'Recherche', icon: TextInfo },
   { id: 'adv', label: 'Avancé', icon: BugReport },
@@ -32,6 +35,12 @@ export function Preferences({ state }: { state: UiState }) {
   return (
     <div className="prefs" data-testid="view-preferences" data-tab={tab}>
       <nav className="p-nav">
+        {(state.accounts?.length ?? 0) > 1 && (
+          <select className="native-select p-acc" value={state.accountId ?? ''} title="Réglages du compte" data-testid="prefs-account"
+            onChange={e => void twake().action({ type: 'select-account', id: e.target.value })}>
+            {state.accounts!.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
+          </select>
+        )}
         {TABS.map(t => <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)} data-testid={`tab-${t.id}`}><Icon icon={t.icon} size={16} />{t.label}</button>)}
       </nav>
       <section className="p-main">
@@ -190,19 +199,69 @@ function NetTab({ state, set }: TabProps) {
   );
 }
 
-function AccountTab({ state, set }: TabProps) {
-  const acc = state.config.account;
-  const [confirm, setConfirm] = useState(false);
-  const q = state.status?.quota;
+const ACCOUNT_COLORS = ['#6c5ce7', '#00a884', '#e17055', '#0984e3', '#e84393', '#b8860b', '#2d3436'];
+
+/** List of the accounts (ADR 034, Q5): order, « Gérer » (the account shown below and in the other tabs), add. */
+function AccountList({ state }: { state: UiState }) {
+  const accounts = state.accounts ?? [];
+  const now = useNow();
   return (
     <>
-      <h2>Compte</h2>
+      <div className="sect" data-testid="account-list" style={{ padding: '0 16px' }}>
+        {accounts.map((a, i) => (
+          <div className="acc-row" key={a.id} data-testid={`account-row-${a.id}`}>
+            <AccountBadge label={a.label} color={a.color} size={30} />
+            <div className="grow"><b>{a.label}</b>{a.primary && <span className="pill brand small" style={{ marginLeft: 6 }}>principal</span>}
+              <div className="meta">{a.url.replace(/^https?:\/\//, '')} · {statusView(a.status, a.connected, [], now).title} · {a.mountPoint}</div></div>
+            {accounts.length > 1 && <>
+              <Button size="small" variant="secondary" label="↑" disabled={i === 0} aria-label={`Monter ${a.label}`} onClick={() => void twake().action({ type: 'move-account', id: a.id, to: i - 1 })} />
+              <Button size="small" variant="secondary" label="↓" disabled={i === accounts.length - 1} aria-label={`Descendre ${a.label}`} onClick={() => void twake().action({ type: 'move-account', id: a.id, to: i + 1 })} />
+              <Button size="small" variant={state.accountId === a.id ? 'primary' : 'secondary'} label="Gérer" onClick={() => void twake().action({ type: 'select-account', id: a.id })} data-testid={`account-manage-${a.id}`} />
+            </>}
+          </div>
+        ))}
+      </div>
+      <div className="row"><Button variant="secondary" label="Ajouter un compte…" onClick={() => void twake().action({ type: 'add-account' })} data-testid="account-add" />
+        {accounts.length > 1 && <span className="small muted">Le premier compte est le compte principal : « Ouvrir Twake » et le lanceur l'utilisent par défaut.</span>}</div>
+    </>
+  );
+}
+
+function AccountTab({ state, set }: TabProps) {
+  const acc = state.config.account;
+  const view = state.accounts?.find(a => a.id === state.accountId);
+  const multi = (state.accounts?.length ?? 0) > 1;
+  const [confirm, setConfirm] = useState<null | { pending: number }>(null);
+  const [label, setLabel] = useState(view?.label ?? '');
+  const [msg, setMsg] = useState<string | null>(null);
+  useEffect(() => setLabel(view?.label ?? ''), [view?.id, view?.label]);
+  const q = state.status?.quota;
+  const id = view?.id;
+  const remove = async (when: 'now' | 'sent') => {
+    setConfirm(null);
+    const r = await twake().action({ type: 'remove-account', id: id!, when }) as { waiting?: boolean } | undefined;
+    if (r?.waiting) setMsg('Le compte sera retiré dès que les modifications en attente auront été envoyées.');
+  };
+  return (
+    <>
+      <h2>{multi ? 'Comptes' : 'Compte'}</h2>
+      {state.accounts && state.accounts.length > 0 && <AccountList state={state} />}
+      {multi && view && <div className="sect-h">{view.label}</div>}
       <div className="sect" data-testid="account">
         <div className="srow">
-          <span className="avatar-sm" style={{ background: 'var(--brand)', width: 42, height: 42, fontSize: 16 }}>{(acc?.name ?? '?').charAt(0).toUpperCase()}</span>
+          {view ? <AccountBadge label={view.label} color={view.color} size={42} />
+            : <span className="avatar-sm" style={{ background: 'var(--brand)', width: 42, height: 42, fontSize: 16 }}>{(acc?.name ?? '?').charAt(0).toUpperCase()}</span>}
           <div className="lbl"><b>{acc?.name ?? 'Aucun compte'}</b><small>{acc?.url}</small></div>
-          <Button size="small" variant="secondary" label="Ouvrir Twake" disabled={!acc} onClick={() => void twake().action({ type: 'open-twake' })} />
+          <Button size="small" variant="secondary" label="Ouvrir Twake" disabled={!acc} onClick={() => void twake().action({ type: 'open-twake', ...(id ? { account: id } : {}) })} />
         </div>
+        {view && (
+          <div className="srow" data-testid="account-label">
+            <div className="lbl">Libellé et couleur<small>Affichés dans le menu, les fenêtres et le nom du dossier proposé.</small></div>
+            <input className="text-input" style={{ width: 160 }} value={label} maxLength={40} onChange={e => setLabel(e.target.value)}
+              onBlur={() => { if (label.trim() && label.trim() !== view.label) void twake().action({ type: 'set-account', id: view.id, label }); }} data-testid="account-label-input" />
+            <span className="acc-colors">{ACCOUNT_COLORS.map(c => <button key={c} className={c === view.color ? 'on' : ''} style={{ background: c }} aria-label={`Couleur ${c}`} onClick={() => void twake().action({ type: 'set-account', id: view.id, color: c })} />)}</span>
+          </div>
+        )}
         {q && (
           <div className="srow"><div className="lbl">Espace utilisé{q.total_bytes ? <LinearProgress variant="determinate" value={Math.min(100, (q.used_bytes / q.total_bytes) * 100)} style={{ marginTop: 6, width: 320 }} /> : null}<small>{formatBytes(q.used_bytes)}{q.total_bytes ? ` sur ${formatBytes(q.total_bytes)}` : ''}</small></div></div>
         )}
@@ -217,22 +276,26 @@ function AccountTab({ state, set }: TabProps) {
                   ? 'Non activée : cet appareil a été autorisé avant cette fonction. Une nouvelle autorisation (avec un code reçu par e-mail) permet d\'ouvrir vos applications sans vous reconnecter. La synchronisation continue pendant ce temps.'
                   : 'État inconnu (coffre de secrets du système inaccessible ?).'}</small>
             </div>
-            {state.autoLogin === 'needs-reauth' && <Button size="small" label="Autoriser…" onClick={() => void twake().action({ type: 'reauthorize' })} data-testid="autologin-authorize" />}
+            {state.autoLogin === 'needs-reauth' && <Button size="small" label="Autoriser…" onClick={() => void twake().action({ type: 'reauthorize', ...(id ? { account: id } : {}) })} data-testid="autologin-authorize" />}
           </div>
         )}
+        <div className="srow"><div className="lbl">Emplacement du Drive<small className="path" style={{ display: 'inline-block', marginTop: 4 }}>{state.config.mountPoint}</small></div>
+          {multi && <Button size="small" variant="secondary" label="Relancer le service" onClick={() => void twake().action({ type: 'restart-service', ...(id ? { account: id } : {}) })} data-testid="account-restart" />}</div>
       </div>
       <div className="sect">
         <div className="srow"><div className="lbl">Lancer au démarrage de la session</div><Toggle checked={state.config.launchAtLogin} onChange={v => set({ launchAtLogin: v })} /></div>
-        <div className="srow"><div className="lbl">Emplacement du Drive<small className="path" style={{ display: 'inline-block', marginTop: 4 }}>{state.config.mountPoint}</small></div></div>
       </div>
       <div className="sect">
-        <div className="srow"><div className="lbl"><b style={{ color: 'var(--err)' }}>Déconnecter cet appareil</b><small>Les fichiers en attente d'envoi sont d'abord envoyés. Les fichiers locaux sont retirés de l'explorateur ; rien n'est supprimé sur le serveur.</small></div>
-          <Button size="small" color="error" variant="secondary" label="Déconnecter…" disabled={!acc} onClick={() => setConfirm(true)} data-testid="logout" /></div>
+        <div className="srow"><div className="lbl"><b style={{ color: 'var(--err)' }}>{multi ? 'Retirer ce compte de cet ordinateur' : 'Déconnecter cet appareil'}</b><small>Son dossier local, sa base et ses jetons sont retirés de cet ordinateur ; rien n'est supprimé sur le serveur.{multi ? ' Les autres comptes ne sont pas touchés.' : ''}</small></div>
+          <Button size="small" color="error" variant="secondary" label={multi ? 'Retirer…' : 'Déconnecter…'} disabled={!acc} onClick={() => setConfirm({ pending: view?.status?.pending_ops ?? state.status?.pending_ops ?? 0 })} data-testid="logout" /></div>
       </div>
+      {msg && <div className="notice" data-testid="account-msg">{msg}</div>}
       {confirm && (
-        <ConfirmDialog open onClose={() => setConfirm(false)} title="Déconnecter cet appareil ?"
-          content={`Twake Desktop NG ne synchronisera plus le Drive de ${acc?.url}. L'appareil sera retiré des appareils connectés de votre compte.`}
-          actions={<><Button variant="secondary" label="Annuler" onClick={() => setConfirm(false)} /><Button color="error" label="Déconnecter" onClick={() => { setConfirm(false); void twake().action({ type: 'logout' }); }} data-testid="logout-confirm" /></>} />
+        <ConfirmDialog open onClose={() => setConfirm(null)} title={multi ? `Retirer le compte « ${view?.label} » ?` : 'Déconnecter cet appareil ?'}
+          content={`Twake Desktop NG ne synchronisera plus le Drive de ${acc?.url}. L'appareil sera retiré des appareils connectés de ce compte.${confirm.pending ? ` ${confirm.pending} modification${confirm.pending > 1 ? 's' : ''} n'${confirm.pending > 1 ? 'ont' : 'a'} pas encore été envoyée${confirm.pending > 1 ? 's' : ''} : attendez leur envoi pour ne rien perdre.` : ''}`}
+          actions={<><Button variant="secondary" label="Annuler" onClick={() => setConfirm(null)} />
+            {confirm.pending > 0 && <Button label="Attendre l'envoi" onClick={() => void remove('sent')} data-testid="logout-wait" />}
+            <Button color="error" label={confirm.pending > 0 ? 'Retirer maintenant' : multi ? 'Retirer' : 'Déconnecter'} onClick={() => void remove('now')} data-testid="logout-confirm" /></>} />
       )}
     </>
   );

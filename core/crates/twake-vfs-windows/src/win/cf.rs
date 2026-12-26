@@ -27,6 +27,7 @@ pub const ATTR_RECALL_ON_OPEN: u32 = 0x0004_0000;
 pub const ATTR_OFFLINE: u32 = 0x0000_1000;
 pub const ATTR_REPARSE_POINT: u32 = 0x0000_0400;
 pub const ATTR_DIRECTORY: u32 = 0x0000_0010;
+pub const ATTR_READONLY: u32 = 0x0000_0001;
 
 /// NUL-terminated UTF-16, with the `\\?\` prefix for absolute drive paths so that paths
 /// longer than MAX_PATH work with every Win32 call.
@@ -171,6 +172,62 @@ pub fn placeholder_info(path: &Path) -> Result<Option<PhInfo>> {
     }))
 }
 
+/// Sets or clears FILE_ATTRIBUTE_READONLY on `path` (the other settable attributes are kept).
+/// Used on the files of a read-only shared drive or folder: editors then open them read-only.
+/// Returns whether the attribute changed. The Cf* calls of the engine (WRITE_DAC handles) are
+/// not affected by it; deleting the file is ([`remove_file`] clears it first).
+pub fn set_readonly(path: &Path, on: bool) -> Result<bool> {
+    let w = wide_path(path);
+    // SAFETY: valid NUL-terminated path.
+    let a = unsafe { GetFileAttributesW(PCWSTR(w.as_ptr())) };
+    if a == INVALID_FILE_ATTRIBUTES {
+        bail!("GetFileAttributes {}: not found", path.display());
+    }
+    if (a & ATTR_READONLY != 0) == on {
+        return Ok(false);
+    }
+    // Only these can be set by SetFileAttributes (readonly, hidden, system, archive,
+    // temporary, not content indexed, pinned, unpinned).
+    let settable = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x2000 | ATTR_PINNED | ATTR_UNPINNED;
+    let mut want = a & settable;
+    if on {
+        want |= ATTR_READONLY;
+    } else {
+        want &= !ATTR_READONLY;
+    }
+    if want == 0 {
+        want = FILE_ATTRIBUTE_NORMAL.0;
+    }
+    // SAFETY: valid NUL-terminated path.
+    unsafe { SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(want)) }
+        .with_context(|| format!("SetFileAttributes {}", path.display()))?;
+    Ok(true)
+}
+
+/// Free bytes for the user on the volume holding `path` (None when unknown).
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    let w = wide_path(path);
+    let mut free = 0u64;
+    // SAFETY: valid NUL-terminated path and output pointer.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free as *mut u64), None, None) }
+        .ok()?;
+    Some(free)
+}
+
+/// Deletes a file, read-only or not (the files of a read-only drive carry the attribute).
+pub fn remove_file(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            if set_readonly(path, false).unwrap_or(false) {
+                std::fs::remove_file(path)
+            } else {
+                Err(e)
+            }
+        }
+        r => r,
+    }
+}
+
 fn basic_info(node: &Node) -> FILE_BASIC_INFO {
     let t = filetime(node.mtime.max(0));
     FILE_BASIC_INFO {
@@ -196,7 +253,13 @@ fn metadata(node: &Node) -> CF_FS_METADATA {
 /// Creates the placeholders of several children of `parent` in ONE `CfCreatePlaceholders`
 /// call (a first sync creates ~115 000 of them: one call per item cost about a third of the
 /// time). Returns, per node and in order, whether it was created.
-pub fn create_placeholders(parent: &Path, nodes: &[&Node]) -> Result<Vec<Result<()>>> {
+///
+/// `read_only`: the nodes (files) to create with FILE_ATTRIBUTE_READONLY (read-only drive).
+pub fn create_placeholders(
+    parent: &Path,
+    nodes: &[&Node],
+    read_only: &dyn Fn(&Node) -> bool,
+) -> Result<Vec<Result<()>>> {
     if nodes.is_empty() {
         return Ok(Vec::new());
     }
@@ -211,9 +274,13 @@ pub fn create_placeholders(parent: &Path, nodes: &[&Node]) -> Result<Vec<Result<
             if n.is_dir() {
                 flags |= CF_PLACEHOLDER_CREATE_FLAG_DISABLE_ON_DEMAND_POPULATION;
             }
+            let mut md = metadata(n);
+            if !n.is_dir() && read_only(n) {
+                md.BasicInfo.FileAttributes = ATTR_READONLY;
+            }
             CF_PLACEHOLDER_CREATE_INFO {
                 RelativeFileName: PCWSTR(names[i].as_ptr()),
-                FsMetadata: metadata(n),
+                FsMetadata: md,
                 FileIdentity: idents[i].as_ptr() as *const _,
                 FileIdentityLength: idents[i].len() as u32,
                 Flags: flags,

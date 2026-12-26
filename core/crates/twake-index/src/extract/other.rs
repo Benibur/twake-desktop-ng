@@ -2,7 +2,7 @@
 
 use super::TextOut;
 
-/// Text layer of a PDF (scanned PDFs have none: OCR is a later step, P18), read by MuPDF (ADR 034):
+/// Text layer of a PDF (scanned PDFs have none: OCR is a later step, P18), read by MuPDF (ADR 036):
 /// page by page (a broken page is skipped, not the whole file), words cut at line ends joined
 /// again by MuPDF itself.
 pub fn pdf(bytes: &[u8], out: &mut TextOut) -> Result<(), String> {

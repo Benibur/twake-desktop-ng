@@ -30,6 +30,8 @@ pub struct PlanStats {
     pub redownloads: u64,
     pub server_wins: u64,
     pub name_clashes: u64,
+    /// Items left as they are because they could not be reconciled (logged as errors).
+    pub skipped: u64,
 }
 
 impl PlanStats {
@@ -121,7 +123,16 @@ impl Store {
         };
         for n in diverged {
             stats.examined += 1;
-            self.plan_node(&n, who, &mut stats, &mut obsolete)?;
+            // An item the planner cannot reconcile (an inconsistent row) must not stop the sync
+            // of all the others: it is left as it is and logged. A database or disk error still
+            // stops the cycle (BUG-FUZZ-5: every cycle failed for good, retried 4 times a second).
+            match self.plan_node(&n, who, &mut stats, &mut obsolete) {
+                Err(Error::Other(e)) => {
+                    tracing::error!(id = %n.id, name = %n.name, "not reconciled, left as it is: {e}");
+                    stats.skipped += 1;
+                }
+                r => r?,
+            }
         }
         self.fix_move_cycles(&mut stats)?;
         self.restore_trashed_ancestors(&mut stats)?;
@@ -1165,6 +1176,40 @@ mod tests {
         let n = s.resolve("/Docs/a.txt").unwrap().expect("back");
         assert!(n.base.is_none() && n.md5.as_deref() == Some("new"));
         assert!(s.ops(true).unwrap().is_empty());
+    }
+
+    /// BUG-FUZZ-5 (fuzz, seed 31): an item that cannot be reconciled (here: local content
+    /// recorded, but no upload to take it from) no longer stops the planning of the others; the
+    /// whole cycle used to fail, for good.
+    #[test]
+    fn an_item_that_cannot_be_reconciled_does_not_block_the_others() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file_md5("f2", "1-g", "d1", "b.txt", "6-a", "x")
+            )),
+        )
+        .unwrap();
+        let f1 = s.node_by_id("f1").unwrap().unwrap();
+        let f2 = s.node_by_id("f2").unwrap().unwrap();
+        s.set_local_content(f1.ino, 3, "local").unwrap(); // no upload queued: inconsistent
+        s.local_trash(f2.ino, 0.0, false).unwrap();
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"8-a","results":[{},{}]}}"#,
+                file_md5("f1", "2-f", "d1", "a.txt", "7-a", "new1"),
+                file_md5("f2", "2-g", "d1", "b.txt", "8-a", "new2")
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!((st.skipped, st.redownloads), (1, 1), "{st:?}");
+        let b = s.resolve("/Docs/b.txt").unwrap().expect("b.txt back");
+        assert_eq!(b.md5.as_deref(), Some("new2"));
     }
 
     /// BUG-FUZZ-3 (fuzz, EDGE-DL-07): renamed, then deleted locally, while modified on the

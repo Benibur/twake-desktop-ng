@@ -1,4 +1,4 @@
-# 034 — Index plein texte : lecture des PDF par MuPDF
+# 036 — Index plein texte : lecture des PDF par MuPDF
 
 _Date : 2026-12-26 — Statut : **accepté** (Ben, réponse à Q12 de `points/index-plein-texte.md` : « go pour le B »). Chantier `index-plein-texte` ; complète l'ADR 028 (moteur) et s'appuie sur l'ADR 032 (isolement du processus d'extraction)._
 

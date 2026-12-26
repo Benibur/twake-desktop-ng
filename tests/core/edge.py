@@ -358,6 +358,14 @@ class FaultProxy:
                     if rule.get("retry_after") is not None:
                         eh.append(("Retry-After", str(rule["retry_after"])))
                     err = json.dumps({"errors": [{"status": str(rule["status"]), "title": "injected by the test"}]}).encode()
+                if rule and rule.get("delay"):  # held, then forwarded as usual (a request in flight)
+                    time.sleep(rule["delay"])
+                    rule = None
+                if rule and rule.get("drop"):  # the request never reaches the server: no answer at all
+                    self.close_connection = True
+                    with contextlib.suppress(OSError):
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    return
                 if rule and not rule.get("forward"):
                     return self._reply(rule["status"], eh, err)
                 skip = {"host", "connection", "keep-alive", "proxy-connection", "transfer-encoding", "content-length"}
@@ -383,6 +391,20 @@ class FaultProxy:
                     with contextlib.suppress(OSError):
                         self.connection.shutdown(socket.SHUT_RDWR)
                     return
+                if rule and rule.get("rate"):  # the answer trickles at `rate` bytes/s (a slow link)
+                    self.send_response(r.status)
+                    for k, v in hs:
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    step = 64 * 1024
+                    with contextlib.suppress(OSError):  # the client may go away (killed) meanwhile
+                        for i in range(0, len(data), step):
+                            self.wfile.write(data[i:i + step])
+                            self.wfile.flush()
+                            time.sleep(step / rule["rate"])
+                    self.close_connection = True
+                    return
                 if rule:  # done by the server, but the answer is lost
                     return self._reply(rule["status"], eh, err)
                 self._reply(r.status, hs, data)
@@ -399,6 +421,25 @@ class FaultProxy:
         with self.lock:
             self.rules.append({"method": method, "contains": contains, "status": 200, "times": times,
                                "retry_after": None, "forward": True, "cut": True})
+
+    def slow(self, method, contains, rate, times=1):
+        """The next `times` answers to `method` requests containing `contains` trickle at `rate` bytes/s."""
+        with self.lock:
+            self.rules.append({"method": method, "contains": contains, "status": 200, "times": times,
+                               "retry_after": None, "forward": True, "rate": rate})
+
+    def delay(self, method, contains, seconds, times=1):
+        """The next `times` requests `method` containing `contains` are held `seconds`, then forwarded."""
+        with self.lock:
+            self.rules.append({"method": method, "contains": contains, "status": 0, "times": times,
+                               "retry_after": None, "forward": True, "delay": seconds})
+
+    def drop(self, method, contains, times=1):
+        """The next `times` requests `method` containing `contains` get no answer (connection closed
+        before forwarding): for the client, the server is out of reach."""
+        with self.lock:
+            self.rules.append({"method": method, "contains": contains, "status": 0, "times": times,
+                               "retry_after": None, "forward": False, "drop": True})
 
     def fail(self, method, contains, status, times=1, retry_after=None, forward=False):
         """The next `times` requests `method` whose target contains `contains` get `status`;
@@ -730,6 +771,31 @@ def mv10(t):
 
 # --------------------------------------------------------------------- data loss (risk: data-loss)
 # Regression test of BUG-EDGE-4 (fixed 2026-12-16: the folder comes back with the server version, in place).
+@scenario("EDGE-MV-11", "data-loss", "file renamed over another while its own move is still in flight, then changed on the server: the server change is not overwritten (BUG-FUZZ-6)",
+          tags=("restart",))
+def mv11(t):
+    yid = API.create(t.id, "y.txt", "Y version 1")
+    API.create(t.id, "x.txt", "X")
+    with proxied() as px:
+        SVC.kick(); SVC.settle()
+        rf(t.p("y.txt"))  # cached: the rename-over takes its content from the cache
+        px.delay("PATCH", "/files/" + yid, 3)
+        os.rename(t.p("y.txt"), t.p("z.txt"))
+        t.check(wait_for(lambda: px.injected, 10), "the move of y.txt is in flight")
+        os.rename(t.p("z.txt"), t.p("x.txt"))  # editor-like save over x.txt
+        time.sleep(4)  # the move is answered
+        API.put(yid, "Y version 2, autre poste")
+        SVC.kick(); SVC.settle(); SVC.kick(); SVC.settle()
+        found = {}
+        for p, (typ, fid, _) in API.tree(t.id).items():
+            if typ == "file":
+                found[API.content(fid).decode(errors="replace")] = p
+        t.check("Y version 2, autre poste" in found, f"the server change is kept ({found})")
+        t.check(found.get("Y version 1", "").endswith("/x.txt"), f"x.txt holds the renamed content ({found})")
+        t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
+        t.same_tree()
+
+
 @scenario("EDGE-DL-01", "data-loss", "folder deleted locally (rm -r) while a file inside is modified on the server")
 def dl01(t):
     os.mkdir(t.p("F")); wf(t.p("F", "x.txt"), "v1"); wf(t.p("F", "y.txt"), "y"); SVC.settle()
@@ -1045,6 +1111,30 @@ def er04(t):
                 t.check(False, f"{name}: next read whole (got {e}: mount still « offline » after a cut answer?)")
         tmp_dir = os.path.join(SVC.cache, "tmp")
         t.check(not (os.path.isdir(tmp_dir) and os.listdir(tmp_dir)), "no partial download left in the cache")
+
+
+@scenario("EDGE-ER-05", "errors", "upload that cannot reach the server for several cycles (connection dropped), then a 503: sent a few seconds after, not ten minutes (BUG-FUZZ-4)",
+          tags=("restart",))
+def er05(t):
+    with proxied() as px:
+        px.drop("POST", "Name=x.txt", times=6)
+        wf(t.p("x.txt"), "contenu")
+        t.check(wait_for(lambda: px.injected), "first upload: no answer")
+        for _ in range(30):  # every cycle tries again while the server is out of reach
+            if len(px.injected) >= 6:
+                break
+            SVC.kick(); time.sleep(0.5)
+        t.check(len(px.injected) >= 6, f"tried at each cycle ({len(px.injected)} times without an answer)")
+        px.fail("POST", "Name=x.txt", 503, times=1)
+        SVC.kick()
+        t.check(wait_for(lambda: len(px.injected) >= 7, 15), "then the server answered 503")
+        t0 = time.time()
+        t.check(SVC.settle(30), f"sent a few seconds after the server answers again ({time.time() - t0:.1f} s; "
+                                f"with the attempts piled up offline it waited more than ten minutes)")
+        m = API.meta(t.r("x.txt"))
+        t.check(m and API.content(m["id"]) == b"contenu", "server: x.txt sent once")
+        t.check(API.ls(t.rpath) == ["x.txt"], f"no duplicate ({API.ls(t.rpath)})")
+        t.same_tree()
 
 
 # ---------------------------------------------------------------- crashes and restarts (risk: crash)

@@ -183,15 +183,28 @@ pub fn connect(data_dir: &Path) -> Result<File> {
         })
 }
 
-/// Single instance per user session: a named mutex held for the life of the process.
+/// Single instance per user session (and per data folder when `scope`, an explicit
+/// `--data-dir`, is given): a named mutex held for the life of the process.
 /// Returns false if another `twake-vfs run` already holds it.
-pub fn single_instance() -> Result<bool> {
+pub fn single_instance(scope: Option<&str>) -> Result<bool> {
     let sid = super::cf::user_sid()?;
-    let name = super::cf::wide(&format!("Local\\TwakeDesktopNG.sync.{sid}"));
+    let suffix = match scope {
+        // Mutex names may not hold backslashes: a hash of the folder.
+        Some(s) => format!(".{:x}", fnv1a(s)),
+        None => String::new(),
+    };
+    let name = super::cf::wide(&format!("Local\\TwakeDesktopNG.sync.{sid}{suffix}"));
     // SAFETY: valid name. The handle is never closed: the mutex is held until the process exits.
     let _held =
         unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.context("CreateMutexW")?;
     // SAFETY: plain thread-local error read, right after the call.
     let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     Ok(!existed)
+}
+
+/// FNV-1a hash of a string (stable, only used to name a mutex).
+fn fnv1a(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
