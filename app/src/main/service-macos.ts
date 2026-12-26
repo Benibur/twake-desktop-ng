@@ -209,8 +209,8 @@ export class MacAgent {
 
   /** No account left: nothing to run, once the supervisor has erased what the last one kept. */
   async release() {
+    await this.step; // it may be registering
     try { if (fs.readdirSync(path.join(this.o.installation.container, 'accounts')).some(n => n !== '.DS_Store')) return; } catch { /* none ever */ }
-    await this.step;
     this.wanted = false;
     this.stop();
     if (!['enabled', 'requires-approval'].includes(this.o.loginItem.status())) return;
@@ -287,11 +287,16 @@ export class MacServiceManager implements ManagedService {
     fs.renameSync(this.record, this.staged);
     fs.rmSync(this.staged);
     const until = Date.now() + (this.o.erasedWithinMs ?? 30_000);
-    while (fs.existsSync(this.folder) && Date.now() < until) await wait(100);
+    while (!this.erased() && Date.now() < until) await wait(100);
     const left = this.dated().find(p => !before.includes(p));
-    this.log('service-uninstall', { erased: !fs.existsSync(this.folder), left });
+    this.log('service-uninstall', { erased: this.erased(), left });
     await this.o.agent.release();
     return left;
+  }
+
+  /** The supervisor puts the folder of a removed account aside, then erases it. */
+  private erased() {
+    return !fs.readdirSync(path.dirname(this.folder)).some(n => n === path.basename(this.folder) || n.startsWith('.erased-'));
   }
 
   /** « <folder> (25-12-2026 23:52) ». */

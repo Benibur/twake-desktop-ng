@@ -313,6 +313,13 @@ describe('supervisor kept running', () => {
     expect(await agent.check()).toBe('idle');
     // Another account later.
     expect(await agent.ensure()).toBe('agent');
+    // One that comes while the last one leaves.
+    f.asked.length = 0;
+    void agent.check();
+    const released = agent.release();
+    fs.mkdirSync(path.join(mac.container, 'accounts', 'bob.example.org'));
+    await released;
+    expect(f.asked).toEqual([]);
   });
 });
 
@@ -328,23 +335,23 @@ describe('accounts recorded for the supervisor', () => {
         ensure: async () => { did.push('ensure'); return 'agent'; },
         running: async () => { did.push('running'); fs.mkdirSync(mac.container, { recursive: true }); return null; },
         restart: async () => { did.push('restart'); },
-        release: async () => { did.push('release'); },
+        release: async () => { did.push(`release, ${fs.readdirSync(path.join(mac.container, 'accounts')).length} left`); },
       },
     });
     return { m, did };
   }
   /** Plays the supervisor, once. It looks when something changes in `accounts/`, not in the folder of one account: takes
-   *  the folder of a removed account out of the Finder, then erases the account. */
+   *  the folder of a removed account out of the Finder, then erases the account, which may take a while. */
   function supervisor(takeOut: () => void) {
-    const accounts = path.join(mac.container, 'accounts');
+    const accounts = path.join(mac.container, 'accounts'), doomed = path.join(accounts, '.erased-1');
     fs.utimesSync(accounts, 0, 0);
     return new Promise<void>((resolve, reject) => {
       const timer = setInterval(() => {
         if (fs.statSync(accounts).mtimeMs === 0 || fs.existsSync(file())) return;
         clearInterval(timer);
         try { takeOut(); } catch (e) { reject(e); }
-        fs.rmSync(path.dirname(file()), { recursive: true });
-        resolve();
+        fs.renameSync(path.dirname(file()), doomed);
+        setTimeout(() => { fs.rmSync(doomed, { recursive: true }); resolve(); }, 250);
       }, 5);
     });
   }
@@ -375,7 +382,7 @@ describe('accounts recorded for the supervisor', () => {
     const erased = supervisor(() => expect(did).toEqual([]));
     await m.uninstall();
     await erased;
-    expect(did).toEqual(['release']);
+    expect(did).toEqual(['release, 0 left']);
     expect(fs.readdirSync(path.join(mac.container, 'accounts'))).toEqual([]);
     await m.uninstall(); // nothing recorded: nothing to do
   });
