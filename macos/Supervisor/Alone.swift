@@ -14,17 +14,18 @@ final class Alone {
 
     /// Waits for the other supervisor to leave, if there is one.
     func wait() -> Bool {
-        var whole = Self.whole
-        while fcntl(file, F_SETLKW, &whole) != 0 { if errno != EINTR { return false } }
+        var lock = Self.lock
+        while fcntl(file, F_SETLKW, &lock) != 0 { if errno != EINTR { return false } }
         return true
     }
 
     /// The process that has the lock, this one apart.
     var holder: pid_t? {
-        var whole = Self.whole
-        guard fcntl(file, F_GETLK, &whole) == 0, whole.l_type != Int16(F_UNLCK) else { return nil }
-        return whole.l_pid
+        var lock = Self.lock
+        guard fcntl(file, F_GETLK, &lock) == 0, lock.l_type != Int16(F_UNLCK) else { return nil }
+        return lock.l_pid
     }
 
-    private static var whole: flock { flock(l_start: 0, l_len: 0, l_pid: 0, l_type: Int16(F_WRLCK), l_whence: Int16(SEEK_SET)) }
+    /// For one process, on the whole file.
+    private static var lock: flock { flock(l_start: 0, l_len: 0, l_pid: 0, l_type: Int16(F_WRLCK), l_whence: Int16(SEEK_SET)) }
 }

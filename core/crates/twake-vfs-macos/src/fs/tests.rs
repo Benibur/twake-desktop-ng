@@ -1489,7 +1489,7 @@ fn frees_what_the_application_asks() {
     let items = json!({"items": [f1, f2]});
     let evict = |m: &mut Mac| m.ok("fp.evictable", items.clone())["evict"].clone();
     assert_eq!(evict(&mut m), json!([]));
-    let limits = |m: &Mac| m.fs.news.lock().unwrap().limits;
+    let limits = |m: &Mac| m.fs.news.lock().unwrap().told(true)["limits"].clone();
     let before = limits(&m);
     // The limits are for the supervisor to apply, not for a cache that is not there.
     m.api(

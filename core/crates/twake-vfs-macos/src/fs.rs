@@ -88,21 +88,25 @@ type Event<'a> = &'a mut dyn FnMut(Value) -> bool;
 #[derive(Clone, PartialEq)]
 struct News {
     anchor: String,
-    /// The Preferences, then the number of times the user asked to free something.
-    limits: [u64; 4],
+    /// Those of the Preferences.
+    limits: [u64; 3],
+    /// Number of times the user asked to free something.
+    asked: u64,
 }
 
 impl News {
     fn new(anchor: Anchor, s: &Settings, asked: u64) -> Self {
         Self {
             anchor: anchor.to_string(),
-            limits: [
-                s.cache_limit_bytes,
-                s.min_free_bytes,
-                s.evict_after_days,
-                asked,
-            ],
+            limits: [s.cache_limit_bytes, s.min_free_bytes, s.evict_after_days],
+            asked,
         }
+    }
+
+    /// The caller only looks at whether `limits` has changed.
+    fn told(&self, online: bool) -> Value {
+        let [size, free, days] = self.limits;
+        json!({"anchor": self.anchor, "limits": [size, free, days, self.asked], "online": online})
     }
 }
 
@@ -955,8 +959,7 @@ impl MacFs {
             let now = (news.clone(), !shared.net.recently_offline());
             if told.as_ref() != Some(&now) || at.elapsed() > Duration::from_secs(20) {
                 drop(news);
-                if !event(json!({"anchor": now.0.anchor, "limits": now.0.limits, "online": now.1}))
-                {
+                if !event(now.0.told(now.1)) {
                     return Ok(json!({}));
                 }
                 told = Some(now);
@@ -1006,7 +1009,7 @@ impl Vfs for MacFs {
         match now {
             Ok((anchor, settings)) => {
                 let mut news = self.news.lock().unwrap();
-                let now = News::new(anchor, &settings, news.limits[3]);
+                let now = News::new(anchor, &settings, news.asked);
                 if *news != now {
                     *news = now;
                     self.changed.notify_all();
@@ -1032,7 +1035,7 @@ impl Vfs for MacFs {
 
     fn free(&self, ids: &[String]) {
         self.to_free.lock().unwrap().extend(ids.iter().cloned());
-        self.news.lock().unwrap().limits[3] += 1;
+        self.news.lock().unwrap().asked += 1;
         self.changed.notify_all();
     }
 
