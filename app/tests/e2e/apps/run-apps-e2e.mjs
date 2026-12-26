@@ -15,7 +15,8 @@
 //              reload, Drive online again; the server has them (same ids for renamed/moved/trashed items, one copy of
 //              each new item, same content)
 //   views      (folder /E2E-vues-<stamp>, created for the run then deleted) online visit of Récents / Favoris /
-//              Partages, then changes on the server (new favourite, new file) seen by the service only, real cut:
+//              Partages and of a file without preview (« Installez l'outil de synchronisation » hidden), then
+//              changes on the server (new favourite, new file) seen by the service only, real cut:
 //              Récents and Favoris answered by the service (files.query), Partages from the sharings kept by the service
 //              (P6 b: a folder shared after the visit is listed in « Par moi » offline), empty folder, very long
 //              and non-ASCII names, thumbnail made on this device, 200 MB file read with HTTP ranges and streamed
@@ -735,6 +736,14 @@ async function scViews() {
   if (!app || !V.id) { check('vues : application lancée et dossier du scénario', false); return; }
   app.label = 'views';
   if ((await apps('state')).offline) { check('vues : la fenêtre doit commencer en ligne', false); return; }
+  // A file that Drive cannot show: its viewer promotes the desktop client too, below the download button. Opened from
+  // Récents: the scenario folder must not be seen online.
+  await route(`#/recent/file/${V.ids.big}`, ['Télécharger ce fichier'], 20000);
+  const promo = await waitFor(() => exec('drive', `(() => { const a = document.querySelector('[data-testid="no-viewer"] a[href*="download"]'); return a && (a.getClientRects().length ? 'affiché' : 'dans la page, masqué'); })()`), 10000);
+  const noViewer = await text('drive');
+  check('Fichier sans aperçu : « Installez l\'outil de synchronisation pour ordinateur » masqué, bouton de téléchargement affiché (G.5)',
+    promo === 'dans la page, masqué' && !noViewer.includes('outil de synchronisation') && noViewer.includes('Télécharger ce fichier'), promo || 'absent de la page');
+  await shot('drive', '12-apps-9b-fichier-sans-apercu.png');
   // 1. Online visit of the three views (their answers are kept, as before this lot).
   const online = {};
   for (const v of ['recent', 'favorites', 'sharings']) { online[v] = await route(`#/${v}`); fs.writeFileSync(path.join(LOGS, `views-online-${v}.txt`), online[v]); }
