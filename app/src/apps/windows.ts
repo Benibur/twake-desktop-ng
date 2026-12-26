@@ -872,15 +872,18 @@ export class AppWindows {
   guardNavigation(w: AppWindow, e: Electron.Event<Electron.WebContentsWillNavigateEventParams>) {
     const s = this.space();
     if (!s) { e.preventDefault(); return; }
-    // Leaving the "needs the network" page (Réessayer / Ouvrir Twake Drive).
-    if (w.showsNeedsNetwork) w.showsNeedsNetwork = false;
     // The page itself sends the user to the login page (401 of its own token): same as a redirect (ADR 025).
     if (this.restoreSession(w, e)) return;
     // A foreign login page reached by a redirect of the space (OIDC): its own navigations stay in the window.
     const current = w.wc.getURL();
     if (/^https:/.test(current) && slugOfHost(s, safeHost(current)) === null && /^https:/.test(e.url)) return;
     const t = classifyNavigation(s, w.slug, e.url);
-    if (t.kind === 'same') { if (fileRouteOf(e.url)) this.checkOfficeRoute(w, e.url, e); return; }
+    if (t.kind === 'same') {
+      // « Réessayer » leaves the "needs the network" page; « Ouvrir Twake Drive » opens another window, this one stays on it.
+      w.showsNeedsNetwork = false;
+      if (fileRouteOf(e.url)) this.checkOfficeRoute(w, e.url, e);
+      return;
+    }
     e.preventDefault();
     if (t.kind === 'app') this.open(t.slug, e.url);
     else this.external(e.url);

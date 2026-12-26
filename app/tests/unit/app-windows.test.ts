@@ -31,6 +31,21 @@ const windowsOf = (partition: string) => {
   return w;
 };
 
+it('« Ouvrir Twake Drive » on the page « a besoin du réseau » opens another window: this one stays on the page and says so', () => {
+  type Guard = Parameters<AppWindows['guardNavigation']>;
+  const windows = new AppWindows({ partition: 'persist:needs-network', accountUrl: () => 'https://alice.example.org', appName: () => 'Accueil', serviceConnected: () => true, log: () => {} } as unknown as AppWindowsDeps);
+  const open = vi.spyOn(windows, 'open').mockReturnValue(null);
+  windows.setServiceOffline(true);
+  const home = { slug: 'home', showsNeedsNetwork: true, wc: { getURL: () => 'data:text/html,' } } as unknown as Guard[0];
+  const click = (url: string) => windows.guardNavigation(home, { url, preventDefault: () => {} } as Guard[1]);
+  click('https://alice-drive.example.org/');
+  expect(open).toHaveBeenCalledWith('drive', 'https://alice-drive.example.org/');
+  expect(home.showsNeedsNetwork).toBe(true); // loaded again when the network is back
+  expect(windows.restingBand(home).text).toMatch(/Accueil a besoin du réseau/);
+  click('https://alice-home.example.org/'); // « Réessayer »
+  expect(home.showsNeedsNetwork).toBe(false);
+});
+
 it('answers for an account removed, then connected again while the application runs', async () => {
   const removed = windowsOf('persist:twake-apps');
   const again = windowsOf('persist:twake-apps');
