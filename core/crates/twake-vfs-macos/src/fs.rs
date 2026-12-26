@@ -795,8 +795,8 @@ impl MacFs {
                         .replica_place(&n)
                         .map_err(fault)?
                         .ok_or_else(|| no_such(ino))?;
-                    let item = item::json(store, shared, &n, place).map_err(fault)?;
                     store.replica_arrived(ino).map_err(fault)?;
+                    let item = item::json(store, shared, &n, place).map_err(fault)?;
                     return Ok(json!({"item": item, "path": to.to_string_lossy()}));
                 }
                 Err(e) => {
@@ -905,13 +905,15 @@ impl MacFs {
             if store.is_pinned(&n).map_err(fault)? {
                 continue;
             }
-            let only_copy = n.is_tmp() || n.local_content;
-            if !only_copy && asked.contains(&n.id) {
+            // The only copy, or a file the user has to compare with another (see `item::json`).
+            let held =
+                n.is_tmp() || n.local_content || store.in_open_conflict(ino).map_err(fault)?;
+            if !held && asked.contains(&n.id) {
                 evict.push(ino);
                 continue;
             }
             total += n.size;
-            if only_copy {
+            if held {
                 continue;
             }
             let used = store.replica_last_use(ino).map_err(fault)?;

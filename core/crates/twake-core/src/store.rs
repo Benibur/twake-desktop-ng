@@ -1519,11 +1519,20 @@ impl Store {
         Ok(())
     }
 
+    /// The rows of both files count as changed: their state, which the system shows, is another one.
     pub fn close_conflict(&self, id: i64, resolution: &str) -> Result<()> {
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE conflicts SET state = 'resolved', resolution = ?2 WHERE id = ?1",
             params![id, resolution],
         )?;
+        let seq = bump_seq(&tx)?;
+        tx.execute(
+            "UPDATE nodes SET local_seq = ?2 WHERE ino IN \
+               (SELECT orig_ino FROM conflicts WHERE id = ?1 UNION SELECT copy_ino FROM conflicts WHERE id = ?1)",
+            params![id, seq],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

@@ -559,6 +559,18 @@ impl Store {
         list_held(&self.conn, "n.ino = ?1", ino as i64)
     }
 
+    /// True for a conflict copy the user kept, until its content has come: it is their own version, saved on this computer,
+    /// but a new file for the system, that has to download it.
+    pub fn replica_copy_to_come(&self, ino: u64) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM conflicts WHERE copy_ino = ?1 AND resolution = 'keep_both') \
+                   AND NOT EXISTS (SELECT 1 FROM replica_items WHERE ino = ?1)",
+            )?
+            .query_row(params![ino as i64], |r| r.get(0))?)
+    }
+
     /// The system holds the contents of the files `inos`, and no other: it listed them at `listed` (Unix seconds). What came
     /// since then may be missing from the list.
     pub fn replica_downloaded(&mut self, inos: &[u64], listed: f64) -> Result<()> {

@@ -547,7 +547,9 @@ l'opération au planificateur, qui la traite comme un conflit potentiel.
   défaut) ou sous le seuil d'espace libre, les fichiers les moins récemment ouverts sont libérés.
 - **Jamais libérés**, quel que soit le réglage : les fichiers en attente d'envoi ou en conflit. Leur
   contenu est gardé dans un **dossier séparé « en attente d'envoi »**, que le nettoyage du cache ne
-  touche jamais ; il rejoint le cache une fois envoyé (décision de Ben, 2026-12-14).
+  touche jamais ; il rejoint le cache une fois envoyé (décision de Ben, 2026-12-14). Sur macOS, qui tient
+  lui-même les contenus, les deux fichiers d'un conflit restent téléchargés jusqu'à sa résolution ; la
+  copie, un fichier nouveau pour lui, y arrive dans la minute, même si le conflit est réglé avant.
 - **Suppression d'un dossier** (`rm -r`, corbeille de l'explorateur) : une seule mise à la corbeille du
   dossier côté Twake, restaurable d'un bloc, et non une opération par fichier (décision de Ben).
 - **Hors ligne**, lire un fichier non téléchargé renvoie `EIO`, avec une notification explicite.

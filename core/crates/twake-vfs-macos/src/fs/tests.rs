@@ -1241,6 +1241,76 @@ fn a_conflict_settled_leaves_nothing_in_the_content_cache() {
     assert_eq!(m.fetched(f1), "mine");
 }
 
+/// The conflict copy is a new item for the system, which would leave it at Twake: the user would no longer have their own
+/// version on this computer. Both files are kept here, until the conflict is settled.
+#[test]
+fn both_files_of_a_conflict_stay_on_this_computer() {
+    let mut m = Mac::new();
+    let copy = "a (conflit).txt";
+    m.server(&[file_doc("f2", "1-a", "d1", copy, "mine", false)]);
+    let (f1, f2) = (m.ino("f1"), m.ino("f2"));
+    let id = m
+        .store
+        .add_conflict("content", f1, f2, "a.txt", copy)
+        .unwrap();
+    let limits = json!({"cache_limit_bytes": 1, "min_free_bytes": 0});
+    Settings::update(&m.store, &limits).unwrap();
+    let kept = |m: &mut Mac| {
+        [f1, f2].map(|id| m.ok("fp.item", json!({"id": id}))["item"]["pinned"] == true)
+    };
+    let evict = |m: &mut Mac| {
+        m.ok("fp.evictable", json!({"items": [f1, f2]}))["evict"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!((kept(&mut m), evict(&mut m)), ([true, true], 0));
+
+    let from = m.ok("fp.anchor", json!({}))["anchor"].clone();
+    m.api(
+        "conflicts.resolve",
+        json!({"id": id, "choice": "keep_both"}),
+    );
+    m.fs.changed(&m.store, &[]);
+    assert_eq!((kept(&mut m), evict(&mut m)), ([false, false], 2));
+    let told = m.ok("fp.changes", json!({"anchor": from}))["items"].clone();
+    let told = told.as_array().unwrap().iter().map(|i| &i["id"]);
+    assert!(
+        told.eq([f1, f2]),
+        "the system hears that it may free them again"
+    );
+}
+
+/// macOS takes up to a minute to download a new file that it has to keep: the user may settle the conflict before.
+#[test]
+fn the_copy_of_a_conflict_settled_at_once_still_comes() {
+    let mut m = Mac::with(Some(twake(|mut s| {
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nmine";
+        s.write_all(answer).unwrap();
+    })));
+    let (copy, thrown) = ("a (conflit).txt", "a (conflit 2).txt");
+    m.server(&[
+        file_doc("f2", "1-a", "d1", copy, "mine", false),
+        file_doc("f3", "1-a", "d1", thrown, "mine too", false),
+    ]);
+    let (f1, f2, f3) = (m.ino("f1"), m.ino("f2"), m.ino("f3"));
+    for (ino, name, choice) in [(f2, copy, "keep_both"), (f3, thrown, "server")] {
+        let id = m
+            .store
+            .add_conflict("content", f1, ino, "a.txt", name)
+            .unwrap();
+        m.api("conflicts.resolve", json!({"id": id, "choice": choice}));
+    }
+    let kept = |m: &mut Mac, id| m.ok("fp.item", json!({"id": id}))["item"]["pinned"] == true;
+    assert_eq!([f1, f2, f3].map(|f| kept(&mut m, f)), [false, true, false]);
+
+    let given = m.ok("fp.fetch", json!({"id": f2}));
+    std::fs::remove_file(given["path"].as_str().unwrap()).unwrap();
+    assert_eq!(given["item"]["pinned"], false, "it came: free to go");
+    m.store.replica_freed(&[f2]).unwrap();
+    assert!(!kept(&mut m, f2), "it came once: not fetched over and over");
+}
+
 #[test]
 fn only_files_of_the_exchange_folder() {
     let mut m = Mac::new();
