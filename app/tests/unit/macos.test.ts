@@ -440,6 +440,20 @@ describe('accounts recorded for the supervisor', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('an account whose service has already answered: said stopped after a few seconds, with what to do', async () => {
+    vi.useFakeTimers();
+    try {
+      const { rt } = runtime();
+      fs.mkdirSync(path.dirname(rt.paths.socket), { recursive: true });
+      fs.writeFileSync(rt.paths.socket, '');
+      await rt.ensureService();
+      expect(statusView(rt.hub.status, rt.hub.connected).kind).toBe('starting');
+      vi.advanceTimersByTime(20_000);
+      expect(statusView(rt.hub.status, rt.hub.connected).banner?.action?.id).toBe('restart-service');
+      await rt.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('the runtime of an account uses the places of macOS, and keeps the folder macOS gives', async () => {
     const { rt, placed } = runtime();
     expect(rt.service).toBeInstanceOf(MacServiceManager);

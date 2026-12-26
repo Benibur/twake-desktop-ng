@@ -54,8 +54,8 @@ function forInstance(run: Runner, url: string): Runner {
   return (args, stdin) => run(['--instance', url, ...args], stdin);
 }
 
-/** macOS: what the service of a new account may take to read the list of the files, before it answers. */
-const FIRST_SYNC_MS = 5 * 60_000;
+/** macOS: what a service may take to answer. That of a new account reads the list of all the files first. */
+const START_MS = 15_000, FIRST_SYNC_MS = 5 * 60_000;
 
 /** French names for the applications whose manifest name is English. */
 export const APP_NAMES_FR: Record<string, string> = { home: 'Accueil', settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
@@ -200,12 +200,14 @@ export class AccountRuntime {
     }
   }
 
-  /** The service of a new account answers once it has read the list of the files: until then it is starting, not stopped. */
+  /** Until it has had the time to answer, the service is starting, not stopped. Its socket stays when it ends: without one,
+   *  it has never answered yet. */
   private showStarting() {
     if (this.hub.status || this.client.connected) return;
     this.hub.status = { state: 'starting', pending_ops: 0, conflicts: 0, offline: false, paused: false, cache_bytes: 0, cache_files: 0, cache_limit_bytes: 10 * 1024 ** 3 };
     this.d.changed(this);
-    setTimeout(() => { if (!this.client.connected) this.stoppedWhileStarting(); }, FIRST_SYNC_MS).unref();
+    const known = fs.existsSync(this.paths.socket);
+    setTimeout(() => { if (!this.client.connected) this.stoppedWhileStarting(); }, known ? START_MS : FIRST_SYNC_MS).unref();
   }
 
   private stoppedWhileStarting() {
