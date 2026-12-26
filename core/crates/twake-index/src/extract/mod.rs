@@ -11,7 +11,8 @@ pub mod office;
 pub mod other;
 pub mod text;
 
-/// Limits of one extraction (spec § 5: 50 MB of file, 2 MB of text, 10 s).
+/// Limits of one extraction (spec § 5: 100 MB of file, 2 MB of text, 10 s). 100 MB measured
+/// 2026-12-26 in the sandbox: a 99 MB PDF in 0.6 s and 318 MB of memory (limit: 1 GiB).
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     /// Larger files are not read at all.
@@ -25,7 +26,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_input: 50 * 1024 * 1024,
+            max_input: 100 * 1024 * 1024,
             max_text: 2 * 1024 * 1024,
             max_unzipped: 200 * 1024 * 1024,
         }

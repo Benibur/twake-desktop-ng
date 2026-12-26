@@ -75,7 +75,7 @@ L'index local **complète** la recherche du serveur, il ne la remplace pas.
   comparatif (taille, vitesse, qualité en français) est la première tâche du chantier.
 - **Extraction** : sous-processus `twake-extract` (mêmes binaires), une file `index_queue` dans la base du service
   (id, révision indexée, état, essais). Docx/xlsx/pptx/odf : lecture XML directe (zip) ; PDF : bibliothèque Rust
-  (MuPDF, ADR 036) ; plafonds : 50 Mo de fichier, 2 Mo de texte, 10 s par fichier (réglables).
+  (MuPDF, ADR 036) ; plafonds : 100 Mo de fichier (50 Mo jusqu'au 2026-12-26), 2 Mo de texte, 10 s par fichier (réglables).
 - **Déclencheurs** : événements du moteur de synchro déjà existants (contenu arrivé en cache, fichier fermé en
   écriture, renommage, suppression, éviction, retrait de partage).
 - **API (JSON-RPC du service)** : `search.query {q, limit, cursor, filters}` → éléments + extraits + score ;
