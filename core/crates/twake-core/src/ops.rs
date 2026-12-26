@@ -207,6 +207,31 @@ fn already_moved(
     }
 }
 
+/// A creation sent before without an answer: is it on the server already? A file in the folder
+/// with the same content and size that this device does not know is that creation (the name
+/// may differ: renamed locally since). Returned as the answer of the creation (adopted, then
+/// renamed by a move if needed).
+fn already_created(
+    c: &Client,
+    drive: Option<&str>,
+    parent: &str,
+    md5: &str,
+    size: u64,
+    known: &[String],
+) -> Result<Option<FileDoc>> {
+    let found = c.list_dir(drive, parent)?.into_iter().find(|d| {
+        !d.is_dir()
+            && !d.is_in_trash()
+            && d.md5sum.as_deref() == Some(md5)
+            && d.size == Some(size)
+            && !known.contains(&d.id)
+    });
+    if let Some(d) = &found {
+        tracing::warn!(id = %d.id, name = ?d.name, "creation already on the server (answer lost): adopted");
+    }
+    Ok(found)
+}
+
 /// A prepared request (no store access needed to execute it).
 #[derive(Debug, Clone)]
 enum Req {
@@ -216,6 +241,10 @@ enum Req {
         name: String,
         src: UploadSource,
         md5: String,
+        /// Sent before without an answer (cut, lost, service killed): the server may have
+        /// created it. Ids this device knows in `parent`; an unknown file there with the same
+        /// content is that creation (BUG-FUZZ-9).
+        verify: Option<Vec<String>>,
     },
     UploadUpdate {
         drive: Option<String>,
@@ -279,8 +308,17 @@ impl Req {
                 parent,
                 name,
                 src,
-                ..
-            } => c.upload_new(drive.as_deref(), parent, name, src),
+                md5,
+                verify,
+            } => {
+                if let Some(known) = verify
+                    && let Some(doc) =
+                        already_created(c, drive.as_deref(), parent, md5, src.size, known)?
+                {
+                    return Ok(doc);
+                }
+                c.upload_new(drive.as_deref(), parent, name, src)
+            }
             Req::UploadUpdate {
                 drive,
                 id,
@@ -723,6 +761,10 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                 return Ok(Prep::Skip(Outcome::Replan)); // the deletion of the old one first
             }
             Ok(Prep::Send(if node.is_tmp() {
+                let verify = (op.sent_at > 0.0)
+                    .then(|| store.known_ids_in(&parent, &md5, op.size))
+                    .transpose()?;
+                store.op_mark_sent(op.id)?;
                 Req::UploadNew {
                     // The parent's drive (it may have moved across drives meanwhile).
                     drive: store.creation_drive(&parent)?,
@@ -730,6 +772,7 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                     name: node.name.clone(),
                     src,
                     md5,
+                    verify,
                 }
             } else {
                 let base = op
@@ -1458,6 +1501,153 @@ mod tests {
               "attributes":{{"type":"file","name":"{name}","dir_id":"io.cozy.files.root-dir","size":"{size}","md5sum":"{md5}"}}}}}}"#
         )
         .into_bytes()
+    }
+
+    /// BUG-FUZZ-9 (fuzz, seed 31): a creation the server made but whose answer never came back
+    /// (lost, cut, service killed), renamed locally before it is sent again: the file already
+    /// on the server is adopted (then renamed by a move), not created a second time.
+    #[test]
+    fn creation_whose_answer_was_lost_is_adopted_not_sent_twice() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let created = Arc::new(AtomicUsize::new(0));
+        let c2 = created.clone();
+        let (base, log) = testserver::start(Arc::new(move |req| {
+            let md5 = md5_base64(b"hello");
+            match (req.method.as_str(), req.target.as_str()) {
+                ("POST", t) if t.starts_with("/files/io.cozy.files.root-dir?") => {
+                    c2.fetch_add(1, SeqCst); // created on the server...
+                    (502, br#"{"errors":[{"status":"502"}]}"#.to_vec()) // ...answer lost
+                }
+                ("GET", t) if t.starts_with("/files/io.cozy.files.root-dir") => {
+                    let items = if c2.load(SeqCst) > 0 {
+                        format!(
+                            r#"{{"type":"io.cozy.files","id":"srv1","meta":{{"rev":"1-s"}},"attributes":{{"type":"file","name":"n.txt","dir_id":"io.cozy.files.root-dir","size":"5","md5sum":"{md5}"}}}}"#
+                        )
+                    } else {
+                        String::new()
+                    };
+                    (
+                        200,
+                        format!(
+                            r#"{{"data":{{"type":"io.cozy.files","id":"io.cozy.files.root-dir","attributes":{{"type":"directory"}}}},"included":[{items}]}}"#
+                        )
+                        .into_bytes(),
+                    )
+                }
+                ("PATCH", "/files/srv1") => (200, file_json("srv1", "2-s", "x.txt", 5, &md5)),
+                (m, t) => panic!("unexpected {m} {t}"),
+            }
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = Ctx::default();
+        let n = s.create_local_file(crate::ROOT_DIR_ID, "n.txt").unwrap();
+        let p1 = dir.join("1");
+        std::fs::write(&p1, b"hello").unwrap();
+        s.set_local_content(n.ino, 5, &md5_base64(b"hello"))
+            .unwrap();
+        s.enqueue_upload(n.ino, None, p1.to_str().unwrap(), &md5_base64(b"hello"), 5)
+            .unwrap();
+        run_pending(&c, &mut s, &ctx).unwrap();
+        assert_eq!(created.load(SeqCst), 1);
+        // Renamed before the creation is sent again.
+        s.local_move(n.ino, crate::ROOT_DIR_ID, "x.txt").unwrap();
+        for op in s.ops(true).unwrap() {
+            s.op_hold(op.id, 0.0).unwrap();
+        }
+        run_pending(&c, &mut s, &ctx).unwrap();
+        run_pending(&c, &mut s, &ctx).unwrap();
+        assert_eq!(
+            created.load(SeqCst),
+            1,
+            "not created twice: {:?}",
+            log.lock().unwrap()
+        );
+        let node = s.node_by_ino(n.ino).unwrap().unwrap();
+        assert_eq!((node.id.as_str(), node.name.as_str()), ("srv1", "x.txt"));
+        assert_eq!(node.remote.name, "x.txt", "renamed on the server");
+        assert!(
+            s.ops(true).unwrap().is_empty(),
+            "{:?}",
+            s.ops(true).unwrap()
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// BUG-FUZZ-9, as seen on a real server: the feed brings the lost creation (same name, same
+    /// content) before it is sent again. It used to be taken for someone else's file: the local
+    /// item was renamed « (conflit …) » and sent as a second copy. Now the queue adopts it.
+    #[test]
+    fn lost_creation_brought_by_the_feed_is_adopted_not_renamed() {
+        use crate::store::tests::{file_md5, page};
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let md5 = md5_base64(b"abc");
+        let posts = Arc::new(AtomicUsize::new(0));
+        let (p2, m2) = (posts.clone(), md5.clone());
+        let (base, log) = testserver::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.target.as_str()) {
+                ("POST", t) if t.starts_with("/files/io.cozy.files.root-dir?") => {
+                    p2.fetch_add(1, SeqCst);
+                    (502, br#"{"errors":[{"status":"502"}]}"#.to_vec())
+                }
+                ("GET", t) if t.starts_with("/files/io.cozy.files.root-dir") => (
+                    200,
+                    format!(
+                        r#"{{"data":{{"type":"io.cozy.files","id":"io.cozy.files.root-dir","attributes":{{"type":"directory"}}}},"included":[{{"type":"io.cozy.files","id":"srv1","meta":{{"rev":"1-s"}},"attributes":{{"type":"file","name":"n.txt","dir_id":"io.cozy.files.root-dir","size":"3","md5sum":"{m2}"}}}}]}}"#
+                    )
+                    .into_bytes(),
+                ),
+                (m, t) => panic!("unexpected {m} {t}"),
+            }
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-lostfeed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = Ctx::default();
+        let n = s.create_local_file(crate::ROOT_DIR_ID, "n.txt").unwrap();
+        let p1 = dir.join("1");
+        std::fs::write(&p1, b"abc").unwrap();
+        s.set_local_content(n.ino, 3, &md5).unwrap();
+        s.enqueue_upload(n.ino, None, p1.to_str().unwrap(), &md5, 3)
+            .unwrap();
+        run_pending(&c, &mut s, &ctx).unwrap();
+        // The feed brings the file the server made.
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"9-a","results":[{}]}}"#,
+                file_md5("srv1", "1-s", crate::ROOT_DIR_ID, "n.txt", "9-a", &md5)
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.name_clashes, 0, "not taken for someone else's file");
+        for op in s.ops(true).unwrap() {
+            s.op_hold(op.id, 0.0).unwrap();
+        }
+        run_pending(&c, &mut s, &ctx).unwrap();
+        assert_eq!(
+            posts.load(SeqCst),
+            1,
+            "not created twice: {:?}",
+            log.lock().unwrap()
+        );
+        let node = s.node_by_ino(n.ino).unwrap().unwrap();
+        assert_eq!((node.id.as_str(), node.name.as_str()), ("srv1", "n.txt"));
+        assert_eq!(
+            s.resolve("/n.txt").unwrap().map(|r| r.ino),
+            Some(n.ino),
+            "one row"
+        );
+        assert!(
+            s.ops(true).unwrap().is_empty(),
+            "{:?}",
+            s.ops(true).unwrap()
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

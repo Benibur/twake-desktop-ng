@@ -13,6 +13,7 @@ en parle.
 - [ ] **Applications Twake en local** (spécifié le 2026-12-23 : `specs/applications-hors-ligne.md`, chantier « apps-hors-ligne ») : tous les doctypes dans la base locale, servis aux applications
   web au lieu du CouchDB du serveur. → `architecture/architecture.md` § 9.1.
 - [x] **Partie PWA du dossier d'architecture** : rédigée le 2026-12-15 (`architecture/applications-pwa.md`, ADR 018 proposé).
+- [ ] **Règles Twake dans ce dépôt** (Ben, 2026-12-24, Q10 de `points/index-plein-texte.md`), en fin de projet, dans un chantier à part : messages de commit en « Conventional Commits » ; décisions renommées `docs/decisions/AAAA-MM-JJ-titre.md` (références mises à jour partout, table ancien numéro → nouveau nom) ; `organisation.md`, `CONTRIBUTING.md`, `CLAUDE.md` adaptés.
 - [ ] **macOS** : Mac (location ou achat) et compte Apple Developer. → ADR 011.
 - [ ] **Signature** Windows et macOS pour les versions diffusées. → ADR 012.
 - [ ] **OnlyOffice, bascule** : démontrer au prototype la récupération du document dans la mémoire de
@@ -36,7 +37,32 @@ en parle.
   éditeurs web et les polices depuis le serveur OnlyOffice de l'instance, pour avoir la bonne version et
   le bon moteur (OnlyOffice, Euro-Office, ElixirOffice). → `architecture/onlyoffice.md` § 9 ter.
 - [ ] **Index local plein texte** des fichiers présents sur le poste → `specs/index-plein-texte.md` (chantier dans
-  une discussion dédiée).
+  une discussion dédiée). Étapes 1 et 2 faites (PR #5, PR #9 en relecture) ; suite notée le 2026-12-26 (Ben : « on fera
+  ça plus tard ») :
+  - [ ] **Prochaine exploration : partage et synchronisation de l'index avec les autres appareils** de l'utilisateur
+    (session dédiée ; à concilier avec la direction « tout chiffré de bout en bout », `specs/chiffrement-e2e-perso.md`
+    § 12, et ADR 035 : index en clair sur le poste).
+  - Chantiers à démarrer :
+    - [ ] Option « Indexer les fichiers du coffre » (ADR 035), avec le chantier coffre-chiffre.
+    - [ ] OCR des images et des PDF scannés (P18), en option téléchargeable : MuPDF sait le faire avec Tesseract
+      (fonction `tesseract` de `mupdf-sys`, données de langue téléchargées à la demande).
+    - [ ] macOS : isolement du processus d'extraction (`sandbox_init` ou équivalent), avec le portage macOS (ADR 011).
+    - [ ] Recherche du système (fournisseur de recherche GNOME, Windows Search), écartée de la v1 (P16).
+  - Améliorations repérées (mesures sur 4 170 vrais documents, `journal.md` 2026-12-24 et 2026-12-26) :
+    - [ ] Préfixe court (« co ») : étendre aux mots les plus fréquents, pas aux 64 premiers par ordre alphabétique
+      (`engine.rs`, `MAX_PREFIX_TERMS`).
+    - [ ] Recherche d'expression « entre guillemets » : surligner l'expression dans l'extrait, pas chaque mot.
+    - [ ] Revérifier avec MuPDF les PDF de scanners dont la couche de texte reconnu sortait vide.
+    - [ ] Mesurer sur un portable lent (VM bridée) : délai de 10 s par fichier, temps des extraits.
+    - [ ] Coût du lancement du processus d'extraction (~5 ms par fichier) : réutiliser un processus pour plusieurs
+      fichiers, à peser contre l'isolement (un fichier piégé verrait les suivants) ; décision de Ben.
+    - [ ] Mémoire de l'indexeur sur plusieurs jours.
+    - [ ] Banc de vrais documents automatique : partie redistribuable du corpus (Gutenberg, Wikipédia, conversions
+      LibreOffice) rejouée en CI contre les régressions de lecture.
+    - [ ] Alerte de mises à jour de sécurité de MuPDF (code C exposé à des fichiers d'autres personnes) : Dependabot
+      ou équivalent sur `mupdf-sys`.
+    - [ ] Filtres dans le lanceur (type, date, dossier) : le service les gère déjà (`search.query`).
+    - [ ] Windows : indexer tout de suite une modification faite hors ligne (aujourd'hui après l'envoi, Q8).
 - [ ] **Chiffrement de bout en bout « coffre personnel »** → `specs/chiffrement-e2e-perso.md` (chantier dans une
   discussion dédiée).
 - [ ] **Inventaire automatique des licences** des dépendances npm et cargo livrées dans les paquets (`pnpm licenses`,
