@@ -41,6 +41,13 @@ pub struct Provider {
 }
 
 static PROVIDER: OnceLock<Provider> = OnceLock::new();
+/// Called after each hydration done (the full-text indexer looks at the new content).
+static ON_HYDRATED: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Sets the callback run after each hydration done (once).
+pub fn on_hydrated(f: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_HYDRATED.set(Box::new(f));
+}
 
 fn now() -> i64 {
     SystemTime::now()
@@ -304,7 +311,10 @@ unsafe extern "system" fn on_fetch_data(
                 bytes,
                 ms = started.elapsed().as_millis() as u64,
                 "hydrated (FETCH_DATA)"
-            )
+            );
+            if let Some(f) = ON_HYDRATED.get() {
+                f();
+            }
         }
         Err((status, msg)) => {
             tracing::warn!(path, "hydration failed: {msg}");

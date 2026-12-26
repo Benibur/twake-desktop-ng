@@ -124,3 +124,16 @@ clés matérielles (FIDO2 / YubiKey), chiffrement de tout le Drive.
 Le coffre personnel est la première étape d'un basculement **progressif vers une architecture entièrement chiffrée de
 bout en bout** : à terme, le serveur ne voit que des données chiffrées, y compris les données dérivées (index de
 recherche, etc.), calculées seulement sur les postes.
+
+## 13. Compatibilité avec le multi-compte (points de vigilance, 2026-12-26)
+
+Le multi-compte est dans `main` depuis le 2026-12-24 (ADR 034, `specs/multi-compte.md`). Une vérification d'ensemble avec deux comptes (`perso` et `pro`) est prévue une fois ce chantier fusionné (étude détaillée : `specs/coffre-chiffre-etude.md` sur la branche du chantier) ; d'ici là, à garder en tête :
+
+- **Un trousseau par compte** : chaque compte Twake (chaque espace) a ses dossiers chiffrés, son trousseau Twake, son secret et ses moyens de récupération ; rien n'est partagé entre comptes, même pour une même personne. Une clé d'un compte ne doit jamais servir à déchiffrer les données d'un autre.
+- **Secrets sur le poste** : le coffre du système a déjà un élément par compte, choisi par `--instance` / `TWAKE_INSTANCE` (`core/crates/twake-core/src/secrets.rs`) ; les secrets du trousseau Twake (clé déverrouillée, option « rester déverrouillé ») doivent suivre la même règle, et le retrait d'un compte doit les effacer avec le reste (`removeAccount` dans `app/src/main/main.ts`, partie locale d'abord).
+- **Verrouillage et déverrouillage** : par compte. La demande de phrase secrète, les notifications et l'élément « Déverrouiller… » doivent nommer le compte (libellé et couleur) dès qu'il y en a plusieurs ; verrouiller la session verrouille tous les comptes.
+- **Cache et « en attente d'envoi »** : déjà séparés par compte (dossiers du service) ; les contenus chiffrés sur le disque y restent.
+- **Index plein texte** : l'option d'indexer les dossiers chiffrés est à régler par compte (index par compte).
+- **Éditeur et fenêtres d'applications** : le compte d'un document est celui du dossier qui le contient (déjà le cas pour l'éditeur Office) ; une fenêtre d'application ne doit recevoir que les fichiers déchiffrés de son propre compte.
+- **Retrait d'un appareil, rotation de clé** : par compte ; le retrait d'un compte sur ce poste n'est pas le retrait de l'appareil des autres comptes.
+- **Windows** : un seul compte pour l'instant (ADR 034, § Windows).

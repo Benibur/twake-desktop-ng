@@ -15,6 +15,7 @@
 pub mod engine;
 pub mod extract;
 pub mod indexer;
+pub mod rpc;
 pub mod sandbox;
 pub mod search;
 pub mod state;
