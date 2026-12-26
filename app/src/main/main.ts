@@ -1,6 +1,6 @@
 // Twake Desktop NG — Electron main process: tray, windows, service client, OAuth wizard.
 // The UI computes nothing about the sync: it subscribes to the service and forwards its events.
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, screen, session, shell, Tray, WebContentsView } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, session, shell, Tray, WebContentsView } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -29,6 +29,7 @@ import type { OAuthClient } from './oauth';
 import { diskInfo, filesToOpen, hasTrayHost, launchRaised, netCheck, OFFICE_EXT, setLaunchAtLogin, systemChecks } from './system';
 import { OfficeManager, registerOfficeSchemes } from '../office';
 import { AppWindows } from '../apps/windows';
+import { notificationJustClicked, notify } from './notify';
 import { startUpdater } from './updater';
 import { Launcher } from './launcher';
 
@@ -197,26 +198,21 @@ function onServiceEvent(r: AccountRuntime, ev: ServiceEvent) {
 }
 
 function notifyConflict(r: AccountRuntime, entry: ActivityEntry) {
-  if (!Notification.isSupported()) return;
   const name = (entry.data.path ?? '').split('/').pop();
-  const n = new Notification({
+  const shown = notify({
     title: multi() ? `${r.config.label} — conflit sur « ${name} »` : `Conflit sur « ${name} »`,
     body: `${entry.data.by ? `${entry.data.by} l'a modifié en même temps que vous.` : 'Modifié à deux endroits.'} Vos deux versions sont conservées.`,
     icon: nativeImage.createFromBuffer(iconPng(64, 'conflict')),
-  });
-  n.on('click', () => openView('conflict', { account: r.id }));
-  n.show();
-  log('notification', { kind: 'conflict', account: r.id, path: entry.data.path });
+  }, { click: () => openView('conflict', { account: r.id }) });
+  if (shown) log('notification', { kind: 'conflict', account: r.id, path: entry.data.path });
 }
 
 /** Move into a shared drive of another instance (C.2): who gets access, history left behind. */
 function notifyDriveMove(r: AccountRuntime, entry: ActivityEntry) {
-  if (!Notification.isSupported()) return;
   const notice = driveMoveNotice(entry);
-  const n = new Notification({ ...notice, title: multi() ? `${r.config.label} — ${notice.title}` : notice.title, icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) });
-  n.on('click', () => openView('activity', { account: r.id }));
-  n.show();
-  log('notification', { kind: 'moved_to_drive', account: r.id, path: entry.data.path, drive: entry.data.drive });
+  const shown = notify({ ...notice, title: multi() ? `${r.config.label} — ${notice.title}` : notice.title, icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) },
+    { click: () => openView('activity', { account: r.id }) });
+  if (shown) log('notification', { kind: 'moved_to_drive', account: r.id, path: entry.data.path, drive: entry.data.drive });
 }
 
 async function restartService(r?: AccountRuntime) {
@@ -650,7 +646,7 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
       waitingRemoval.delete(r.id);
       if (runtimes.get(r.id) !== r) return;
       const res = await removeAccount(r, 'now');
-      if (Notification.isSupported()) new Notification({ title: 'Twake Desktop NG', body: `Modifications envoyées : le compte « ${r.config.label} » a été retiré de cet ordinateur.` }).show();
+      notify({ title: 'Twake Desktop NG', body: `Modifications envoyées : le compte « ${r.config.label} » a été retiré de cet ordinateur.` });
       log('account-removed-after-send', { account: r.id, ...res });
     })();
     return { waiting: true };
@@ -1114,7 +1110,7 @@ app.on('second-instance', (_e, args) => {
 // 'activate' at launch: ignored for a moment after the start (a session autostart with --hidden opens nothing).
 let readyAt = 0;
 app.on('activate', () => {
-  if (!readyAt || Date.now() - readyAt < 3000 || RELAUNCH_X11) return;
+  if (!readyAt || Date.now() - readyAt < 3000 || RELAUNCH_X11 || notificationJustClicked()) return;
   log('activate');
   openHome();
 });
