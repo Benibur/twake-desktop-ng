@@ -4,13 +4,6 @@ _Créé le 2026-12-16 (demande de Ben : « des batteries de tests bien document�
 couvrir les risques de régression et explorer tous les cas particuliers »). Conventions (nommage, étiquettes, où
 ajouter un test, `bin/test`) : [conventions.md](conventions.md). À tenir à jour à chaque test ajouté ou bogue trouvé._
 
-**En bref.** 20 suites, de quelques secondes (tests unitaires) à 45 minutes (tout `bin/test all`), plus les suites
-des VM. Le moteur de synchro a maintenant une batterie de **cas particuliers** (`tests/core/edge.py`, 37 scénarios
-`EDGE-*`, instance jetable `edge`) : elle a trouvé **8 bogues** (§ 4), **tous corrigés** (BUG-EDGE-1 à 7 le 2026-12-16,
-BUG-EDGE-8 le 2026-12-23), chacun avec son scénario devenu test de non-régression et des tests
-unitaires. Les erreurs serveur (5xx, 429) ont maintenant un banc d'injection (mandataire Python dans le conteneur,
-EDGE-ER-02/03). Les manques les plus risqués restants : arrêt pendant la synchro initiale, gros arbres côté Windows,
-cas Windows/macOS insensibles à la casse, notes Twake, partage de *dossier* retiré, mise à jour interrompue pendant l’installation (§ 3).
 **En bref.** 23 suites, de quelques secondes (tests unitaires) à 45 minutes (tout `bin/test all`), plus les suites
 des VM et l'exécution de nuit. Le moteur de synchro a une batterie de **cas particuliers** (`tests/core/edge.py`, 65
 scénarios `EDGE-*`, instances jetables `edge` ou `robust`) et, depuis le 2026-12-24, des **tests aléatoires dirigés par
@@ -19,7 +12,7 @@ invariant « aucun contenu perdu », réduction automatique des cas). Ensemble i
 BUG-EDGE-1 à 11, BUG-FUZZ-1 à 6), chacun corrigé avec son scénario devenu test de non-régression et, quand le chemin
 le permet, un test unitaire. Les erreurs serveur (5xx, 429, réponses coupées ou perdues) ont un banc d'injection
 (mandataire Python dans le conteneur). Les manques les plus risqués restants : gros arbres côté Windows, cas
-Windows/macOS insensibles à la casse, notes Twake, mises à jour interrompues, aucun jeton dans les journaux (§ 3).
+Windows/macOS insensibles à la casse, notes Twake, mise à jour interrompue pendant l’installation, aucun jeton dans les journaux (§ 3).
 
 ## 1. Les suites
 
