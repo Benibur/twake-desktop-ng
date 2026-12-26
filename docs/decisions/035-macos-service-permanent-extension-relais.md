@@ -146,5 +146,6 @@ flowchart LR
 - **Le nom « Twake Drive »** dans le Finder et dans les Réglages.
 - **L'application jetée, remise, remplacée ou déplacée** : le dossier part ou revient comme décrit plus haut.
 
-**Pas encore vérifié** : macOS 15 et 26, un paquet notarisé (mise en quarantaine, « Déplacer dans Applications »), Intel, un
-serveur Twake de production (les essais visent un cozy-stack local).
+**Pas encore vérifié** : le dossier Twake Drive sous macOS 15 et 26 (le code s'y construit et ses tests y passent, sur les
+machines de GitHub), un paquet notarisé (mise en quarantaine, « Déplacer dans Applications »), Intel, un serveur Twake de
+production (les essais visent un cozy-stack local).
