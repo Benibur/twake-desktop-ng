@@ -954,6 +954,23 @@ def dl09(t):
     t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()})")
     t.same_tree()
 
+
+@scenario("EDGE-DL-10", "data-loss", "folder renamed then deleted with its content (rm -r) while a file inside is modified on the server: the folder and the file come back under the server's names (BUG-FUZZ-8)")
+def dl10(t):
+    os.mkdir(t.p("Dossier")); wf(t.p("Dossier", "a.txt"), "v1"); wf(t.p("Dossier", "b.txt"), "b"); SVC.settle()
+    fid = xattr(t.p("Dossier", "a.txt"), "id")
+    SVC.pause()
+    os.rename(t.p("Dossier"), t.p("Renommé"))
+    subprocess.run(["rm", "-r", t.p("Renommé")], check=True)
+    API.put(fid, "v2 du serveur")
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    names = sorted(os.listdir(t.local))
+    t.check(names == ["Dossier"], f"local: the folder is back under the server's name ({names})")
+    t.check(os.path.exists(t.p("Dossier", "a.txt")) and rf(t.p("Dossier", "a.txt")) == "v2 du serveur", "local: the server's version of the file")
+    t.check(API.ls(t.rpath) == ["Dossier"] and "a.txt" in API.ls(t.r("Dossier")), "server: folder and file kept under their names")
+    t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()})")
+    t.same_tree()
+
 # ----------------------------------------------------------------------------- types (risk: types)
 @scenario("EDGE-TY-01", "types", "file replaced locally by a folder of the same name")
 def ty01(t):
