@@ -499,8 +499,9 @@ export class AppWindows {
         resolve(new Response(null, { status, headers: { location } }));
       });
       cr.on('response', res => {
+        // Header values are bytes, and Electron gives text: `Headers` throws on « l’été.pdf » (Content-Disposition).
         const headers = new Headers();
-        for (const [k, v] of Object.entries(res.headers)) for (const one of ([] as string[]).concat(v)) headers.append(k, one);
+        for (const [k, v] of Object.entries(res.headers)) for (const one of ([] as string[]).concat(v)) headers.append(k, Buffer.from(one, 'utf8').toString('latin1'));
         const nullBody = req.method === 'HEAD' || [101, 204, 205, 304].includes(res.statusCode);
         resolve(new Response(nullBody ? null : (Readable.toWeb(res as unknown as Readable) as unknown as ReadableStream), { status: res.statusCode, statusText: res.statusMessage, headers }));
       });
