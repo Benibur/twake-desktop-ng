@@ -13,8 +13,8 @@ _Fichier de décisions entre Ben et la session du chantier « service-commun » 
 ### 2026-12-26 — Le service macOS s'en sert
 
 - **Interface élargie** : `Vfs` a maintenant sept fonctions. Les cinq nouvelles ont une réponse par défaut, celle de Linux ; seul le service macOS les fournit (contenus gardés par le système, libération de place, nom affiché d'un élément, méthodes `fp.*`).
-- **Un changement visible sous Linux** : l'événement `status` part aussi quand la place occupée change. Elle n'est comptée que si la base a changé, et jamais plus d'un dixième du temps.
-- **Vérifié sous Linux** sur le code final : 235 tests, `fmt`, `clippy` et 11 suites de bout en bout (liste au journal, 2026-12-26).
+- **Un changement visible sous Linux** : l'événement `status` part aussi quand la place occupée change et à la fin de chaque cycle. La place n'est comptée que si la base a changé, et jamais plus d'un dixième du temps. « Dernière synchronisation il y a… » et le nombre d'éléments suivis restaient ceux du dernier changement d'état. `twake-vfs-windows` a sa propre liste, pas modifiée : le même défaut doit s'y voir.
+- **Vérifié sous Linux** sur le code final : 236 tests, `fmt`, `clippy` et 11 suites de bout en bout (liste au journal, 2026-12-26).
 
 ### 2026-12-24 — Mise en commun
 
