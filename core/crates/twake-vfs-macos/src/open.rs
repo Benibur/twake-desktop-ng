@@ -2,8 +2,8 @@
 //!
 //! macOS lets a program into the folders of its own extension only. « Twake Desktop NG » is around « Twake Drive.app », which
 //! has the extension: it would have to ask the user, and stops until the answer, even to have the Finder open them. This
-//! service is one of « Twake Drive.app », and already runs: when macOS starts another program of it, it registers its
-//! extension again, which cuts the downloads in progress.
+//! service is one of « Twake Drive.app », which the supervisor has let in (`DriveFolder.enter`), and already runs: when macOS
+//! starts another program of it, it registers its extension again, which cuts the downloads in progress.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

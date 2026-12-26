@@ -52,10 +52,12 @@ plist "$ext/Contents/Info.plist" "${common[@]}" CFBundleIdentifier string "$driv
     \"NSExtensionFileProviderSupportsEnumeration\": true, \"NSExtensionFileProviderDocumentGroup\": \"$group\",
     \"NSExtensionFileProviderDownloadPipelineDepth\": 8, \"NSExtensionFileProviderUploadPipelineDepth\": 8,
     \"NSExtensionFileProviderMetadataOnlyUploadPipelineDepth\": 16}"
-# macOS looks for this file in the application that registers the agent, and for the program from there.
+# macOS looks for this file in the application that registers the agent, and for the program from there. For the programs of
+# an agent, what the Finder has not shown yet does not exist, unless they ask for it (MaterializeDatalessFiles): the service
+# has macOS open a file of the Drive (`fp.show`), maybe in a folder that nobody has opened.
 plist "$out/Contents/Library/LaunchAgents/$app_id.supervisor.plist" Label string "$app_id.supervisor" \
   BundleProgram string "Contents/Helpers/$drive_name.app/Contents/MacOS/TwakeSupervisor" RunAtLoad bool true KeepAlive bool true \
-  ProcessType string Interactive
+  ProcessType string Interactive MaterializeDatalessFiles bool true
 groups=(com\\.apple\\.security\\.application-groups json "[\"$group\"]")
 plist "$out/app.entitlements" "${groups[@]}"
 plist "$out/extension.entitlements" "${groups[@]}" com\\.apple\\.security\\.app-sandbox bool true

@@ -173,10 +173,8 @@ func perform(_ op: String, _ f: Fields) throws -> Any {
         let kept: URL? = try wait { NSFileProviderManager.remove(d, mode: mode, completionHandler: $0) }
         return kept?.path ?? ""
     case "root":
-        let m = try manager(f)
-        guard let u: URL = try wait({ m.getUserVisibleURL(for: .rootContainer, completionHandler: $0) }) else { return "" }
-        _ = u.startAccessingSecurityScopedResource()
-        return u.path
+        let m = try manager(f), u: URL? = try wait { m.getUserVisibleURL(for: .rootContainer, completionHandler: $0) }
+        return u?.path ?? "" // using this address would let the whole application in: it is for the supervisor to do so
     case "id":
         let u = try url(f)
         return try wait { done in NSFileProviderManager.getIdentifierForUserVisibleFile(at: u) { id, _, e in done(id?.rawValue, e) } } ?? ""

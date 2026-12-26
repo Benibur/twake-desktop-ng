@@ -117,6 +117,7 @@ final class DriveFolder {
                     place.enabled = d.userEnabled
                     let url: URL? = try wait { manager.getUserVisibleURL(for: .rootContainer, completionHandler: $0) }
                     place.path = url?.path
+                    if let url, d.userEnabled { enter(url) }
                 }
             } catch { place.error = brief(error) }
             do { let _: Nothing = try service.call("fp.folder", place) } catch { return } // told again when the service is back
@@ -126,6 +127,15 @@ final class DriveFolder {
             askingAgain = again
             placing.asyncAfter(deadline: .now() + pause, execute: again)
         }
+    }
+
+    /// macOS asks the user before any program opens the folder, even one of ours, until one of ours has used the address that it
+    /// gives: it then notes on the folder that they may enter. The service has the Finder open the folder (`fp.show`).
+    private func enter(_ url: URL) {
+        guard url.startAccessingSecurityScopedResource() else {
+            return logger.error("\(self.account.id, privacy: .public): no right to enter the folder, macOS will ask the user")
+        }
+        url.stopAccessingSecurityScopedResource()
     }
 
     static func declared() throws -> [NSFileProviderDomain] {
