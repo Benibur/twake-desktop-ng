@@ -123,6 +123,9 @@ jobs:
     env:
       # Static CRT: twake-vfs.exe needs no Visual C++ redistributable.
       RUSTFLAGS: -C target-feature=+crt-static
+      # Same static CRT for MuPDF (ADR 036), built by mupdf-sys through MSBuild with the project's /MD: cl.exe appends
+      # _CL_ after its command line, so /MT wins (the other C dependencies already get /MT from the cc crate).
+      _CL_: /MT
       CARGO_TERM_COLOR: never
     steps:
       # The test datasets hold names Windows refuses on purpose ("a:b interdit sous Windows.txt"): git refuses the
