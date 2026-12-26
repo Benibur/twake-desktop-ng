@@ -15,7 +15,7 @@
 
 use crate::engine::ContentIndex;
 use crate::extract::{Format, format_of};
-use crate::sandbox::Sandbox;
+use crate::sandbox::{ExtractError, Sandbox};
 use crate::state::{Entry, MAX_ATTEMPTS, Outcome, State};
 use crate::{Paths, Result};
 use std::collections::HashMap;
@@ -40,11 +40,38 @@ fn now() -> f64 {
         .unwrap_or(0.0)
 }
 
-#[derive(Debug, Clone)]
+/// Where the indexer finds the contents on the device.
+pub trait Contents: Send + Sync {
+    /// Files whose visible content may be on the device (the databases only: called at every
+    /// round).
+    fn candidates(&self, store: &Store) -> Result<Vec<LocalContent>>;
+    /// The content can be read now without being downloaded (checked on the contents to index
+    /// only).
+    fn present(&self, _lc: &LocalContent) -> bool {
+        true
+    }
+}
+
+/// The Linux service's contents: its cache and pending uploads ([`Store::local_contents`]),
+/// always on the device.
+pub struct CacheContents;
+
+impl Contents for CacheContents {
+    fn candidates(&self, store: &Store) -> Result<Vec<LocalContent>> {
+        Ok(store.local_contents()?)
+    }
+}
+
+/// A content found absent is not checked again before this delay (a placeholder of the Windows
+/// sync root not downloaded: no attribute read at every round).
+const ABSENT_RECHECK: Duration = Duration::from_secs(600);
+
+#[derive(Clone)]
 pub struct Config {
     pub db_path: PathBuf,
     pub paths: Paths,
     pub sandbox: Sandbox,
+    pub contents: Arc<dyn Contents>,
     /// Time between two rounds when nothing wakes the indexer.
     pub round: Duration,
     /// A content changed again within this delay of its last indexing waits (F3; default
@@ -72,6 +99,7 @@ pub struct Status {
 enum Msg {
     Wake,
     Reindex(Option<String>),
+    Recheck,
 }
 
 /// Handle shared with the RPC threads.
@@ -91,6 +119,11 @@ impl Handle {
     /// Forgets what was done for `id` (or everything) and indexes again.
     pub fn reindex(&self, id: Option<String>) {
         let _ = self.tx.send(Msg::Reindex(id));
+    }
+    /// Contents may have come on the device (a placeholder downloaded): the ones found absent
+    /// are checked again at the next round, without waiting for [`ABSENT_RECHECK`].
+    pub fn recheck_absent(&self) {
+        let _ = self.tx.send(Msg::Recheck);
     }
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -135,6 +168,7 @@ pub fn spawn(cfg: Config) -> Result<Handle> {
                 state,
                 h: h2,
                 settings: Default::default(),
+                absent: HashMap::new(),
             };
             w.run(rx)
         })?;
@@ -147,6 +181,8 @@ struct Worker {
     h: Handle,
     /// Service settings (`index_enabled`, `index_limit_bytes`), read again at each round.
     settings: twake_core::settings::Settings,
+    /// Contents found absent ((id, md5) -> when): not checked again before [`ABSENT_RECHECK`].
+    absent: HashMap<(String, String), Instant>,
 }
 
 /// What a round has to do.
@@ -233,6 +269,10 @@ impl Worker {
     fn handle(&mut self, m: Msg) {
         let r = match m {
             Msg::Wake => Ok(()),
+            Msg::Recheck => {
+                self.absent.clear();
+                Ok(())
+            }
             Msg::Reindex(Some(id)) => self.state.remove(&id),
             Msg::Reindex(None) => self.state.clear(),
         };
@@ -255,9 +295,16 @@ impl Worker {
         self.settings = twake_core::settings::Settings::load(store)?;
         let limit = self.settings.index_limit_bytes;
         let done = self.state.all()?;
-        let known = store.file_inos()?;
-        let local = store.local_contents()?;
-        let p = plan(local, &known, &done, now(), self.cfg.reindex_delay);
+        let mut known = store.file_inos()?;
+        let mut local = self.cfg.contents.candidates(store)?;
+        if !self.settings.index_exclude.is_empty() {
+            // Excluded folders: their files are neither indexed nor kept (dropped as unknown).
+            let ex = store.file_ids_under(&self.settings.index_exclude)?;
+            known.retain(|id, _| !ex.contains(id));
+            local.retain(|l| !ex.contains(&l.id));
+        }
+        let mut p = plan(local, &known, &done, now(), self.cfg.reindex_delay);
+        self.keep_present(&mut p.index);
         let index = self.h.index.clone();
         if !p.drop.is_empty() {
             let mut w = index.writer()?;
@@ -334,6 +381,27 @@ impl Worker {
         Ok(())
     }
 
+    /// Keeps the contents readable now. Nothing is recorded for an absent one (indexed once it
+    /// is downloaded); it is checked again after [`ABSENT_RECHECK`], or at once if it changes.
+    fn keep_present(&mut self, list: &mut Vec<LocalContent>) {
+        let t = Instant::now();
+        self.absent
+            .retain(|_, at| t.duration_since(*at) < ABSENT_RECHECK);
+        let contents = self.cfg.contents.clone();
+        let absent = &mut self.absent;
+        list.retain(|lc| {
+            let key = (lc.id.clone(), lc.md5.clone());
+            if absent.contains_key(&key) {
+                return false;
+            }
+            let here = contents.present(lc);
+            if !here {
+                absent.insert(key, t);
+            }
+            here
+        });
+    }
+
     /// Extracts and indexes one content (in the batch of `w`), records the outcome.
     fn index_one(
         &mut self,
@@ -362,6 +430,12 @@ impl Worker {
                 entry.error = None;
                 index.delete(w, &lc.id);
             }
+            // An empty file has no text (its extraction would fail: no zip, no PDF header).
+            Some(_) if lc.size == 0 => {
+                entry.outcome = Outcome::Empty;
+                entry.error = None;
+                index.delete(w, &lc.id);
+            }
             Some(_) if lc.size > limits.max_input => {
                 entry.outcome = Outcome::TooBig;
                 entry.error = None;
@@ -384,7 +458,12 @@ impl Worker {
                         entry.text_len = e.text.len() as u64;
                         entry.error = e.truncated.then(|| "truncated".to_owned());
                     }
-                    Err(msg) => {
+                    // Nothing known about the file: the round stops (its batch is rolled
+                    // back, the error shows in `search.status`), retried at the next one.
+                    Err(ExtractError::Sandbox(msg)) => {
+                        return Err(crate::Error::Other(format!("sandbox: {msg}")));
+                    }
+                    Err(ExtractError::File(msg)) => {
                         tracing::info!(id = %lc.id, name = %lc.name, "indexer: extraction failed: {msg}");
                         entry.outcome = Outcome::Failed;
                         entry.attempts = MAX_ATTEMPTS;
@@ -404,9 +483,10 @@ impl Worker {
         &self,
         path: &Path,
         f: Format,
-    ) -> std::result::Result<crate::extract::Extracted, String> {
+    ) -> std::result::Result<crate::extract::Extracted, ExtractError> {
         if f == Format::Text {
-            return crate::extract::extract(path, f, &self.cfg.sandbox.limits);
+            return crate::extract::extract(path, f, &self.cfg.sandbox.limits)
+                .map_err(ExtractError::File);
         }
         self.cfg.sandbox.extract(path, f)
     }
@@ -414,8 +494,13 @@ impl Worker {
     /// Over the size limit: drops the oldest documents whose content is no longer on the device
     /// (P14), down to 90 % of the limit.
     fn trim(&mut self, store: &Store, size: u64) -> Result<()> {
-        let local: std::collections::HashSet<String> =
-            store.local_contents()?.into_iter().map(|l| l.id).collect();
+        let contents = self.cfg.contents.clone();
+        let local: std::collections::HashSet<String> = contents
+            .candidates(store)?
+            .into_iter()
+            .filter(|l| contents.present(l))
+            .map(|l| l.id)
+            .collect();
         let target = self.settings.index_limit_bytes / 10 * 9;
         let index = self.h.index.clone();
         let mut w = index.writer()?;

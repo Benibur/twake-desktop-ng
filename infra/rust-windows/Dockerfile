@@ -8,7 +8,7 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 \
     RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential pkg-config ca-certificates curl git cmake nasm \
+      build-essential pkg-config ca-certificates curl git cmake nasm clang libclang-dev \
       gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64 \
     && rm -rf /var/lib/apt/lists/*
 # POSIX threads flavour of mingw (C11 threads/atomics in bundled C code).
