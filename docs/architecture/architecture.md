@@ -414,6 +414,7 @@ sur macOS, il est placé dans le conteneur du groupe d'applications, où seul le
   pas les fichiers). Un drive illisible (5xx, ou refusé alors qu'il est encore listé) n'arrête plus le reste : il
   est nommé dans l'état (`drive_unavailable`) et seules les suppressions des autres drives du même propriétaire
   attendent (décision P34).
+- _Précisé le 2026-12-26 (durée d'un tour)_ : le flux du Drive personnel est lu d'abord, seul : ce qui en est sorti pour un drive est alors déjà dans le flux de ce drive. Les flux des drives sont ensuite demandés **quatre à la fois** et appliqués l'un après l'autre (`twake_core::sync::Drives`) : un par un, un tour sans aucun changement dure un aller-retour par drive. Mesuré avec 21 drives et 140 ms de délai par demande (moyenne de quatre tours) : 3,9 s un par un, 1,3 s quatre à la fois. Le dossier reçu par un partage n'est demandé au serveur que la première fois : son identifiant ne change pas.
 
 ### 4.3 Changements locaux
 

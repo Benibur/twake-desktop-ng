@@ -2,13 +2,18 @@
 //! launch, which returns the whole tree page by page) and applies each page to the store.
 
 use crate::api::Client;
+use crate::model::ChangesPage;
 use crate::store::Store;
-use crate::{Error, PERSONAL_FEED, Result};
+use crate::{Error, PERSONAL_FEED, Result, drive_feed, drive_of};
+use std::collections::VecDeque;
 use std::time::Instant;
 
 /// Changes per page. With 50 ms of RTT, fewer and bigger pages win (2 000: 0.53 s per page
 /// over kernel TCP; 10 000: 1.09 s): 5 000 balances round trips and server cost per request.
 pub const PAGE_SIZE: u32 = 5000;
+
+/// Shared drives asked for their changes at the same time.
+const DRIVES_AT_ONCE: usize = 4;
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct PullStats {
@@ -33,12 +38,88 @@ pub fn pull(client: &Client, store: &mut Store, page_size: u32) -> Result<PullSt
     pull_feed(client, store, PERSONAL_FEED, page_size)
 }
 
+/// The shared drives of a round. To pull after the personal drive: what left it for a drive is
+/// then already in the feed of that drive. They are asked several at a time and applied one by
+/// one: otherwise every round, changes or not, lasts one round trip per drive.
+pub struct Drives {
+    left: VecDeque<String>,
+    asked: VecDeque<(String, Option<FirstPage>)>,
+}
+
+/// The answer of a feed asked before its turn, and the position it was asked from.
+struct FirstPage {
+    since: String,
+    page: Result<ChangesPage>,
+}
+
+impl Drives {
+    pub fn to_pull(store: &Store) -> Result<Self> {
+        let feeds = store.feeds_to_pull()?;
+        Ok(Self {
+            left: feeds
+                .iter()
+                .filter_map(|f| drive_of(f).map(str::to_owned))
+                .collect(),
+            asked: VecDeque::new(),
+        })
+    }
+
+    /// Pulls every pending change of the next drive: its sharing id and the outcome.
+    pub fn pull_next(
+        &mut self,
+        client: &Client,
+        store: &mut Store,
+        page_size: u32,
+    ) -> Option<(String, Result<PullStats>)> {
+        if self.asked.is_empty() {
+            self.ask(client, store, page_size);
+        }
+        let (drive, first) = self.asked.pop_front()?;
+        let stats = pull_feed_from(client, store, &drive_feed(&drive), page_size, first);
+        Some((drive, stats))
+    }
+
+    fn ask(&mut self, client: &Client, store: &Store, page_size: u32) {
+        let n = self.left.len().min(DRIVES_AT_ONCE);
+        let drives: Vec<(String, Option<String>)> = self
+            .left
+            .drain(..n)
+            .map(|d| {
+                let since = store.last_seq(&drive_feed(&d)).ok().flatten();
+                (d, since)
+            })
+            .collect();
+        let pages = crate::util::in_parallel(&drives, |(drive, since)| match since.as_deref() {
+            // The first pull of a drive begins with other requests.
+            None | Some("0") => Ok(None),
+            Some(since) => client.changes(Some(drive), since, page_size).map(Some),
+        });
+        for ((drive, since), page) in drives.into_iter().zip(pages) {
+            let first = since
+                .zip(page.transpose())
+                .map(|(since, page)| FirstPage { since, page });
+            self.asked.push_back((drive, first));
+        }
+    }
+}
+
 /// Pulls every pending change of one feed (personal drive or `drive:<id>`).
 pub fn pull_feed(
     client: &Client,
     store: &mut Store,
     feed: &str,
     page_size: u32,
+) -> Result<PullStats> {
+    pull_feed_from(client, store, feed, page_size, None)
+}
+
+/// Same, from the first page when it is already asked.
+fn pull_feed_from(
+    client: &Client,
+    store: &mut Store,
+    feed: &str,
+    page_size: u32,
+    first: Option<FirstPage>,
 ) -> Result<PullStats> {
     let t0 = Instant::now();
     let since = store.last_seq(feed)?.unwrap_or_else(|| "0".to_owned());
@@ -47,7 +128,7 @@ pub fn pull_feed(
         last_seq: since.clone(),
         ..Default::default()
     };
-    let drive = crate::drive_of(feed);
+    let drive = drive_of(feed);
     // A drive shown inside another drive or a shared folder (P50): its content comes with that
     // place (possibly found earlier in this very round).
     if let Some(drive) = drive
@@ -56,6 +137,11 @@ pub fn pull_feed(
         tracing::debug!(feed, enclosure, "nested shared drive: its feed is not read");
         return Ok(stats);
     }
+    // Asked from a position that changed since (drive retired, `resync`): to ask again.
+    let first = first.filter(|f| f.since == since).map(|f| f.page);
+    let read = |store: &mut Store, stats: &mut PullStats, list, first| {
+        read_feed(client, store, feed, page_size, list, first, stats)
+    };
     // First pull of a drive: where its feed stood when it began, kept until it is complete.
     let began = format!("first_pull:{feed}");
     if let Some(d) = drive
@@ -68,12 +154,12 @@ pub fn pull_feed(
         // The feed returns the whole drive, except the files of the folders that entered it
         // meanwhile: what changed since the beginning is read again.
         Some(from) => {
-            read_feed(client, store, feed, page_size, List::Nothing, &mut stats)?;
+            read(store, &mut stats, List::Nothing, first)?;
             stats.last_seq = from;
-            read_feed(client, store, feed, page_size, List::Every, &mut stats)?;
+            read(store, &mut stats, List::Every, None)?;
             store.meta_set(&began, "")?;
         }
-        None => read_feed(client, store, feed, page_size, List::Unknown, &mut stats)?,
+        None => read(store, &mut stats, List::Unknown, first)?,
     }
     stats.seconds = t0.elapsed().as_secs_f64();
     Ok(stats)
@@ -97,19 +183,23 @@ enum List {
     Every,
 }
 
-/// Reads a feed from `stats.last_seq` to its end, page by page.
+/// Reads a feed from `stats.last_seq` to its end, page by page (`first`: already asked).
 fn read_feed(
     client: &Client,
     store: &mut Store,
     feed: &str,
     page_size: u32,
     list: List,
+    mut first: Option<Result<ChangesPage>>,
     stats: &mut PullStats,
 ) -> Result<()> {
-    let drive = crate::drive_of(feed);
+    let drive = drive_of(feed);
     loop {
         let th = Instant::now();
-        let mut page = client.changes(drive, &stats.last_seq, page_size)?;
+        let mut page = match first.take() {
+            Some(page) => page?,
+            None => client.changes(drive, &stats.last_seq, page_size)?,
+        };
         if page.results.is_empty() && page.last_seq == stats.last_seq {
             stats.http_seconds += th.elapsed().as_secs_f64();
             return Ok(());
@@ -440,23 +530,27 @@ mod tests {
     /// A store that knows the shared drive S1, shown as « E », its feed read up to `seq`.
     fn drive_store(seq: Option<&str>) -> Store {
         let mut s = Store::open_in_memory().unwrap();
+        add_drive(&mut s, "S1", "droot", "E", seq);
+        s
+    }
+
+    fn add_drive(s: &mut Store, sid: &str, root_id: &str, name: &str, seq: Option<&str>) {
         s.upsert_share(&crate::store::Share {
-            sharing_id: "S1".into(),
+            sharing_id: sid.into(),
             kind: "drive".into(),
-            root_id: "droot".into(),
-            name: "E".into(),
+            root_id: root_id.into(),
+            name: name.into(),
             read_only: false,
             owner: None,
             instance: None,
         })
         .unwrap();
-        s.ensure_drive_root("S1", "droot", "E").unwrap();
+        s.ensure_drive_root(sid, root_id, name).unwrap();
         if let Some(seq) = seq {
             let page = serde_json::json!({"last_seq": seq, "pending": 0, "results": []});
-            s.apply_page("drive:S1", &serde_json::from_value(page).unwrap())
+            s.apply_page(&drive_feed(sid), &serde_json::from_value(page).unwrap())
                 .unwrap();
         }
-        s
     }
 
     /// A page of the feed of S1: folders `D…` under its root, files `f…` in the folder named after them.
@@ -544,6 +638,99 @@ mod tests {
         // Then one request, as for any feed.
         pull_feed(&c, &mut s, "drive:S1", 2).unwrap();
         assert_eq!(asked(&log), ["since=5-d"]);
+    }
+
+    /// The drives of a round are asked four at a time, not one by one, and pulled in order. One that is refused (S2) or
+    /// never read (S5) changes nothing for the others.
+    #[test]
+    fn the_drives_of_a_round_are_asked_four_at_a_time() {
+        let waiting = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+        let handler: Arc<testserver::Handler> = Arc::new(move |req| {
+            let target = req.target.trim_start_matches("/sharings/drives/");
+            let (drive, target) = target.split_once('/').unwrap();
+            let is = |s: &str| target.starts_with(s);
+            if is("_changes?since=1-d&") {
+                // No answer before the four drives already read are asked.
+                let mut n = waiting.0.lock().unwrap();
+                *n += 1;
+                waiting.1.notify_all();
+                let limit = std::time::Duration::from_secs(5);
+                let (_n, late) = waiting.1.wait_timeout_while(n, limit, |n| *n < 4).unwrap();
+                if late.timed_out() || drive == "S2" {
+                    return refused();
+                }
+            }
+            if !is("_changes?") {
+                return drive_root();
+            }
+            let file = serde_json::json!({"id": format!("{drive}-file"), "seq": "2-d", "changes": [{"rev": "1-r"}],
+                "doc": {"type": "file", "name": "a.txt", "dir_id": format!("{drive}-root"), "size": "1", "md5sum": "m"}});
+            let results = if is("_changes?since=1-d&") || is("_changes?since=0&") {
+                vec![file]
+            } else {
+                vec![]
+            };
+            let page = serde_json::json!({"last_seq": "2-d", "pending": 0, "results": results});
+            (200, page.to_string().into_bytes())
+        });
+        let (base, log) = testserver::start_threaded(handler);
+        let c = client(&base);
+        let mut s = Store::open_in_memory().unwrap();
+        for (sid, seq) in [
+            ("S1", Some("1-d")),
+            ("S2", Some("1-d")),
+            ("S3", Some("1-d")),
+            ("S4", Some("1-d")),
+            ("S5", None),
+        ] {
+            add_drive(&mut s, sid, &format!("{sid}-root"), sid, seq);
+        }
+        let mut drives = Drives::to_pull(&s).unwrap();
+        let mut pulled = Vec::new();
+        while let Some((drive, stats)) = drives.pull_next(&c, &mut s, 100) {
+            pulled.push((drive, stats.map(|p| p.changes).ok()));
+            if pulled.len() == 1 {
+                assert_eq!(log.lock().unwrap().len(), 4, "S5 waits for its turn");
+            }
+        }
+        let expected = [
+            ("S1", Some(1)),
+            ("S2", None),
+            ("S3", Some(1)),
+            ("S4", Some(1)),
+            ("S5", Some(1)),
+        ];
+        assert_eq!(
+            pulled,
+            expected.map(|(drive, changes)| (drive.to_owned(), changes))
+        );
+        for (drive, changes) in pulled {
+            let p = format!("/Drives partagés/{drive}/a.txt");
+            assert_eq!(s.resolve(&p).unwrap().is_some(), changes.is_some(), "{p}");
+        }
+    }
+
+    /// A drive asked before its turn, then sent back to the start of its feed (`resync`): the answer is dropped.
+    #[test]
+    fn an_answer_asked_from_another_position_is_dropped() {
+        let handler: Arc<testserver::Handler> = Arc::new(|req| match req.target.as_str() {
+            t if t.contains("since=1-d&") => (200, drive_page("2-d", 0, &[])),
+            t if t.contains("/_changes?") => (200, drive_page("3-d", 0, &[])),
+            _ => drive_root(),
+        });
+        let (base, log) = testserver::start(handler);
+        let c = client(&base);
+        let mut s = drive_store(Some("1-d"));
+        add_drive(&mut s, "S2", "root2", "F", Some("1-d"));
+        let mut drives = Drives::to_pull(&s).unwrap();
+        let (_, first) = drives.pull_next(&c, &mut s, 100).unwrap();
+        assert_eq!(first.unwrap().last_seq, "2-d");
+        assert_eq!(log.lock().unwrap().len(), 2, "S2 is already asked");
+        s.reset_feeds().unwrap();
+        let (_, second) = drives.pull_next(&c, &mut s, 100).unwrap();
+        assert_eq!(second.unwrap().since, "0");
+        let again = |t: &String| t.contains("/S2/_changes?since=0&");
+        assert!(log.lock().unwrap().iter().any(again));
     }
 
     /// A folder deleted, or moved out of the drive, between the feed and its listing: the rest of the drive goes on.

@@ -569,23 +569,7 @@ fn run_batch(
         return Ok(());
     }
     // Execute (HTTP only), in parallel.
-    let results: Vec<Result<FileDoc>> = if sends.len() == 1 {
-        vec![sends[0].1.execute(client)]
-    } else {
-        std::thread::scope(|s| {
-            let handles: Vec<_> = sends
-                .iter()
-                .map(|(_, req)| s.spawn(move || req.execute(client)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err(Error::Other("request thread panicked".into())))
-                })
-                .collect()
-        })
-    };
+    let results = crate::util::in_parallel(&sends, |(_, req)| req.execute(client));
     // Apply (store writes), in queue order.
     for ((op, req), res) in sends.into_iter().zip(results) {
         match res {
