@@ -36,6 +36,7 @@ Env: FUZZ_PROFILE=short|long   short: ~4 min (bin/test core-fuzz); long: night r
      FUZZ_ROUNDS / FUZZ_ACTIONS / FUZZ_CHAOS   rounds per case, actions per actor per round, chaos events per
                                service per round
      FUZZ_REPLAY=/out/<file>   replay this case (case.json or minimal.json) instead of generating
+     FUZZ_VERBOSE=1            services log at debug level (twake-sync -v), local bases copied into the case folder
      FUZZ_SHRINK=0|1           reduce failing cases (default 1); FUZZ_SHRINK_BUDGET=<s>
      FUZZ_KEEP=1               keep the server folders
 Inputs (/out): token-fuzz-a.json, token-fuzz-b.json (accounts of the two services), token-fuzz-api.json.
@@ -267,7 +268,7 @@ class Svc:
             os.unlink(self.sock)
         env = dict(os.environ, TWAKE_TOKEN_FILE=self.token, RUST_BACKTRACE="1")
         self.proc = subprocess.Popen(
-            ["twake-sync", "--data-dir", self.data, "--cache-dir", self.cache, "mount", self.mnt, "--poll", "3",
+            ["twake-sync"] + (["-v"] if os.environ.get("FUZZ_VERBOSE") else []) + ["--data-dir", self.data, "--cache-dir", self.cache, "mount", self.mnt, "--poll", "3",
              "--no-realtime"], stdout=open(logf, "w"), stderr=subprocess.STDOUT, env=env)
         t0 = time.time()
         while time.time() - t0 < 120:
@@ -509,6 +510,9 @@ class Run:
             for lf in s.logs:
                 if os.path.exists(lf):
                     shutil.copy(lf, self.dir)
+            db = f"{s.data}/twake.db"
+            if os.environ.get("FUZZ_VERBOSE") and os.path.exists(db):
+                shutil.copy(db, f"{self.dir}/twake-{s.name}.db")  # local base (no token), for the post-mortem
         if os.environ.get("FUZZ_KEEP") != "1":
             try:
                 self.api.trash(self.root_id)

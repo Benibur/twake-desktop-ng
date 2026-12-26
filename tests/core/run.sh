@@ -48,7 +48,7 @@ run() {
     --device /dev/fuse --cap-add SYS_ADMIN --cap-add NET_ADMIN --security-opt apparmor=unconfined \
     -e SIZE_MB -e TRIALS -e EDGE_ONLY -e EDGE_KEEP -e EDGE_INSTANCE -e EDGE_SOAK_S \
     -e FUZZ_PROFILE -e FUZZ_SEED -e FUZZ_BUDGET -e FUZZ_CASES -e FUZZ_ROUNDS -e FUZZ_ACTIONS -e FUZZ_CHAOS \
-    -e FUZZ_REPLAY -e FUZZ_SHRINK -e FUZZ_SHRINK_BUDGET -e FUZZ_CONFIRM -e FUZZ_KEEP -e FUZZ_SETTLE \
+    -e FUZZ_REPLAY -e FUZZ_SHRINK -e FUZZ_SHRINK_BUDGET -e FUZZ_CONFIRM -e FUZZ_KEEP -e FUZZ_SETTLE -e FUZZ_VERBOSE \
     -v "$PWD/core/target/release/twake-sync:/usr/local/bin/twake-sync:ro" \
     -v "$PWD/tests/core:/tests:ro" -v "$OUT:/out" \
     --entrypoint bash tdesk-e2e:22.04 "$@"
