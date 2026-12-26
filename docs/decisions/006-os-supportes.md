@@ -1,6 +1,6 @@
 # 006 — Systèmes d'exploitation supportés
 
-_Date : 2026-12-13 — Statut : **accepté** (décision de Ben). L'ADR 035 (proposé le 2026-12-24) porte le minimum macOS à 15,
+_Date : 2026-12-13 — Statut : **accepté** (décision de Ben). L'ADR 037 (proposé le 2026-12-24) porte le minimum macOS à 15,
 sur Apple Silicon._
 
 ## Décision

@@ -1,6 +1,6 @@
 # 001 — Service de synchronisation séparé de l'interface, cœur en Rust
 
-_Date : 2026-12-13 — Statut : **accepté** par Ben le 2026-12-13 (dossier d'architecture, § 2 et § 3.1). L'ADR 035
+_Date : 2026-12-13 — Statut : **accepté** par Ben le 2026-12-13 (dossier d'architecture, § 2 et § 3.1). L'ADR 037
 (proposé le 2026-12-24) amende la partie macOS : moteur dans un service, ni UniFFI ni XPC._
 
 ## Contexte

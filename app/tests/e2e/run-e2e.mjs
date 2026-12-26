@@ -488,6 +488,24 @@ async function testPreferences() {
     await shot(app, 'preferences', '05-preferences-reseau.png');
     await p.getByTestId('tab-account').click();
     await shot(app, 'preferences', '05-preferences-compte.png');
+    // Recherche (ADR 028): index state, pause, excluded folder (service settings index_enabled / index_exclude).
+    await p.getByTestId('tab-index').click();
+    await p.getByTestId('index-state').getByText('À jour').waitFor({ timeout: 8000 });
+    check('Recherche : état de l\'index et isolement de la lecture', /isolée : sans réseau/.test(await p.getByTestId('index-status').textContent()),
+      (await p.getByTestId('index-state').textContent()));
+    await p.getByTestId('index-exclude-choose').click();
+    await p.getByTestId('folder-tree').waitFor();
+    const firstRow = p.getByTestId('tree-row').first();
+    const folder = await firstRow.getAttribute('data-path');
+    await firstRow.locator('input[type=checkbox]').check();
+    await p.getByTestId('index-excluded').getByText(folder).waitFor({ timeout: 5000 });
+    const svc = await p.evaluate(() => window.twake.rpc('settings.get'));
+    check('Recherche : dossier exclu enregistré par le service', svc.index_exclude?.length === 1, `${folder} → ${JSON.stringify(svc.index_exclude)}`);
+    await p.getByTestId('index-enabled').uncheck();
+    await p.getByTestId('index-state').getByText('En pause').waitFor({ timeout: 8000 });
+    check('Recherche : pause de l\'indexation', true);
+    await shot(app, 'preferences', '05-preferences-recherche.png');
+    await p.getByTestId('index-enabled').check();
     await p.getByTestId('tab-adv').click();
     await shot(app, 'preferences', '05-preferences-avance.png');
     check('Avancé : coffre de secrets affiché', (await p.getByTestId('advanced').textContent()).includes('secret-service'));

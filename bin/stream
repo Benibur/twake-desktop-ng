@@ -123,8 +123,11 @@ case "${1:-help}" in
     git -C "$ROOT" fetch -q origin
     state="$(cd "$wt" && gh pr view --json state -q .state 2>/dev/null || echo NONE)"
     if [ "$state" != "MERGED" ] && [ "${3:-}" != "--force" ]; then die "pull request of $name is $state, not merged: merge it first (bin/stream merge $name), or abandon with --force"; fi
+    # The worktree may carry another branch than stream/<name> (e.g. stream/<name>-something for a later PR).
+    branch="$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null || echo "stream/$name")"
     if [ "${3:-}" = "--force" ]; then git -C "$ROOT" worktree remove --force "$wt"; else git -C "$ROOT" worktree remove "$wt" || die "uncommitted work in $wt: commit it, or abandon with --force"; fi
-    git -C "$ROOT" branch -D "stream/$name" 2>/dev/null || true
+    git -C "$ROOT" branch -D "$branch" 2>/dev/null || true
+    [ "$branch" = "stream/$name" ] || git -C "$ROOT" branch -D "stream/$name" 2>/dev/null || true
     for vm in $VMS; do if res_read "$vm" && [ "$RES_OWNER" = "$name" ]; then rm -f "$(res_file "$vm")"; echo "$vm released"; fi; done
     echo "stream $name closed"
     ;;

@@ -27,7 +27,7 @@ technologie sur laquelle elle repose. Le dossier emploie « Cozy » uniquement p
 | Base locale — **validé** | **SQLite** (mode WAL), avec la **sémantique de révisions de CouchDB** (`last_seq`, `_rev`, compteur de changements local) | Le mécanisme de révisions est côté serveur et on l'exploite pleinement ; PouchDB imposerait JavaScript partout, y compris derrière l'extension macOS |
 | Identité des fichiers | **Identifiant serveur** (pas le chemin) | Les déplacements et renommages deviennent triviaux et sûrs |
 | Modèle de synchro | **Trois états par élément** (base commune, local, distant) + **journal d'opérations** persistant | Conflits détectés sans ambiguïté, rejeu fiable après une coupure |
-| Communication interface ↔ service | **JSON-RPC** sur socket local, sur les trois OS (ADR 035 pour macOS, proposé) | Simple, versionnable, testable en ligne de commande |
+| Communication interface ↔ service | **JSON-RPC** sur socket local, sur les trois OS (ADR 037 pour macOS, proposé) | Simple, versionnable, testable en ligne de commande |
 | Interface (fenêtres Electron) — **validé** | **React + cozy-ui + bibliothèque de styles Twake** (`@linagora/twake-css`) | Cohérence avec les applications Twake et le Twake Desktop actuel, composants existants |
 | Panneau de la barre système | **Tray Electron** + fenêtre sans cadre ancrée (Win, macOS) ; **menu natif** + fenêtre « Activité » (Linux) | GNOME n'affiche que des menus natifs |
 
@@ -54,7 +54,7 @@ flowchart TB
     Core["twake-core<br/>moteur de synchro + client API"]
     VFSL["Adaptateur Linux<br/>FUSE 3"]
     VFSW["Adaptateur Windows<br/>Cloud Files API"]
-    VFSM["Adaptateur macOS<br/>(ADR 035, proposé)"]
+    VFSM["Adaptateur macOS<br/>(ADR 037, proposé)"]
     DB[("SQLite<br/>arborescence, journal,<br/>cache, activité")]
     Blobs[("Cache de contenu<br/>(Linux)")]
   end
@@ -92,7 +92,7 @@ flowchart TB
 | Processus | Rôle | Démarrage |
 |---|---|---|
 | **Interface Electron** (`twake-desktop`) | Icône et panneau de la barre système, assistant, préférences, résolution des conflits ; plus tard, éditeur OnlyOffice et fenêtres PWA. **Ne touche ni aux fichiers ni au réseau du Drive** : elle interroge le service. | À l'ouverture de session (réglable), ou par l'utilisateur |
-| **Service de synchronisation** (`twake-sync`, un par compte : ADR 034) | Moteur de synchro, base SQLite, client API, adaptateur VFS. | À l'ouverture de session, **indépendamment de l'interface** : service `systemd --user` sur Linux, tâche de démarrage par utilisateur sur Windows, superviseur sur macOS (ADR 035, proposé) |
+| **Service de synchronisation** (`twake-sync`, un par compte : ADR 034) | Moteur de synchro, base SQLite, client API, adaptateur VFS. | À l'ouverture de session, **indépendamment de l'interface** : service `systemd --user` sur Linux, tâche de démarrage par utilisateur sur Windows, superviseur sur macOS (ADR 037, proposé) |
 | **Superviseur** (macOS) | Lance et relance un service par compte, déclare les dossiers Twake Drive à macOS et lui signale les nouveautés. | Par macOS à l'ouverture de session (`SMAppService`) |
 | **Extension File Provider** (macOS) | Relaie au service les demandes du Finder ; ne garde ni état ni jeton. | Par le système (`fileproviderd`), qui l'arrête quelques secondes après son dernier travail |
 
@@ -102,7 +102,7 @@ flowchart TB
   fonctionne pas ». Un plantage de l'interface (une page web, des Mo de JavaScript) ne doit pas bloquer
   l'accès aux fichiers.
 - Sur macOS, l'extension est un processus à part, lancé par le système sans l'application principale ; il
-  l'arrête dès qu'elle ne travaille plus. La synchro a donc besoin d'un service qui reste en vie (ADR 035).
+  l'arrête dès qu'elle ne travaille plus. La synchro a donc besoin d'un service qui reste en vie (ADR 037).
 - Le service se teste seul, sans interface : c'est ce qui permettra à Claude Code de vérifier la synchro
   sur le serveur (étape 3).
 
@@ -124,7 +124,7 @@ flowchart TB
 
 **Retenu : une bibliothèque Rust (`twake-core`)** qui contient le moteur de synchro, la base SQLite
 et le client de l'API Twake. Elle est utilisée par le service de chaque OS. Sur macOS, l'extension File
-Provider (Swift) relaie le Finder vers ce service (ADR 035, proposé).
+Provider (Swift) relaie le Finder vers ce service (ADR 037, proposé).
 
 **Pourquoi**
 - **Le même code doit tourner sur les trois OS** : dans un service d'arrière-plan permanent, qui doit rester
@@ -185,7 +185,7 @@ racine, les fichiers fantômes, l'hydratation, l'épinglage et les notifications
 ### 3.3 VFS macOS : File Provider
 
 **Retenu : une extension File Provider « répliquée »** (`NSFileProviderReplicatedExtension`), derrière laquelle
-un service permanent fait la synchro (**ADR 035**, proposé : macOS 15 et suivants, Apple Silicon).
+un service permanent fait la synchro (**ADR 037**, proposé : macOS 15 et suivants, Apple Silicon).
 
 **Fonctionnement**
 - Le superviseur déclare un « domaine » par compte : macOS crée un dossier dans `~/Library/CloudStorage`
@@ -297,7 +297,7 @@ synchro ? »), après lecture du code de cozy-desktop et de cozy-stack._
 | Changements serveur depuis la dernière synchro | `last_seq` + `_rev` (identique) | `remoteSeq` + `_rev` (identique) |
 | Changements locaux depuis X | colonne `local_seq` indexée | flux de changements local de PouchDB |
 | Langage imposé | aucun (Rust proposé) | **JavaScript** : il n'existe pas de PouchDB en Rust, Swift ou Go |
-| macOS | service Rust permanent, tenu en marche par macOS (ADR 035, proposé) | processus Node permanent, plus lourd en mémoire, sans quoi le Finder ne peut plus ouvrir de fichier |
+| macOS | service Rust permanent, tenu en marche par macOS (ADR 037, proposé) | processus Node permanent, plus lourd en mémoire, sans quoi le Finder ne peut plus ouvrir de fichier |
 | Requêtes d'arborescence (sous-arbre épinglé, plus gros fichiers du cache, LRU) | SQL indexé | Mango ou vues ; filtrage en mémoire au-delà des index (cf. `docs/pouchdb-quirks.md` de cozy-stack) |
 | Identité | identifiant serveur (clé primaire) | chemin normalisé (un déplacement = supprimer + recréer le document local) |
 | Reprise de l'existant | cas limites et scénarios de cozy-desktop à porter | code existant réutilisable en partie, éprouvé |
@@ -336,7 +336,7 @@ répliquer depuis le poste comme il le fait depuis le serveur. À étudier avec 
 Contrainte d'unicité sur (parent, nom normalisé). La normalisation suit les règles de l'OS du poste :
 NFC, insensible à la casse sur Windows et macOS. Elle permet de détecter un conflit de nom avant de
 toucher au disque. SQLite fonctionne en mode WAL (lectures concurrentes), avec un fichier par compte ;
-sur macOS, il est placé dans le conteneur du groupe d'applications, où seul le service l'ouvre (ADR 035, proposé).
+sur macOS, il est placé dans le conteneur du groupe d'applications, où seul le service l'ouvre (ADR 037, proposé).
 
 ### 3.6 Client de l'API Twake
 
@@ -599,7 +599,7 @@ pour un gain faible ; le comportement d'Electron suffit.
 | Liaison Rust Cloud Files **expérimentale** | Retard sous Windows | Prototype Windows dès le lot 2 ; plan B : couche directe sur `windows-rs` |
 | Fonctions Windows qui exigent une **identité de paquet** (propriétés personnalisées, entrée de premier niveau dans le menu contextuel de Windows 11) | Pas d'icônes « en attente » ou « conflit », menu moins visible | Paquet MSIX « clairsemé » signé ; à vérifier au prototype (lien avec la signature, étape 3) |
 | **Surveillance du dossier** sous Windows (déplacements, enregistrements atomiques d'Office) | Mauvaise détection, donc fausses suppressions ou pertes d'historique | Scénarios de test automatisés dans la VM Windows (Word, Excel, Explorateur) |
-| **Service macOS absent** (arrière-plan interdit par l'utilisateur, plantage) | Un fichier non téléchargé ne s'ouvre plus | L'application lance les services tant qu'elle est ouverte ; le superviseur les relance (ADR 035, proposé) |
+| **Service macOS absent** (arrière-plan interdit par l'utilisateur, plantage) | Un fichier non téléchargé ne s'ouvre plus | L'application lance les services tant qu'elle est ouverte ; le superviseur les relance (ADR 037, proposé) |
 | **Limites de mémoire** de l'extension macOS | Extension tuée par macOS sur un gros Drive | Le moteur est dans le service, l'extension ne fait que relayer ; mesures sur un jeu de données de 100 000 éléments |
 | **Emblèmes Nautilus** récents incertains | États invisibles sous GNOME | Test sur Ubuntu 24.04 et Fedora ; repli : états dans le panneau et la fenêtre Drive |
 | **Pas de reprise d'envoi** dans l'API (à confirmer) | Gros fichiers sur réseau instable | Vérifier dans cozy-stack ; sinon, demander l'évolution côté plateforme |
@@ -619,7 +619,7 @@ pour un gain faible ; le comportement d'Electron suffit.
    Twake Desktop actuel (cozy-desktop). Réutiliser les bibliothèques de styles Twake et **cozy-ui**
    (ADR 005). Cohabitation possible avec l'ancien client sur un même poste : à détecter et à
    signaler (double synchronisation du même Drive).
-2. **OS supportés** : Windows 11 ; macOS 13 et suivants (l'ADR 035 propose 15) ; Linux : Ubuntu 22.04, 24.04 et
+2. **OS supportés** : Windows 11 ; macOS 13 et suivants (l'ADR 037 propose 15) ; Linux : Ubuntu 22.04, 24.04 et
    26.04 LTS, Debian 12 et 13, Fedora courante (ADR 006).
 3. **Linux sans FUSE** : option A, FUSE obligatoire, pas de mode de repli.
 4. **Partages en v1** : dossiers « Partagés avec moi » **et drives partagés** (un flux de changements

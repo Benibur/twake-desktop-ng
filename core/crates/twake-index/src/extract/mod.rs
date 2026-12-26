@@ -11,7 +11,8 @@ pub mod office;
 pub mod other;
 pub mod text;
 
-/// Limits of one extraction (spec § 5: 50 MB of file, 2 MB of text, 10 s).
+/// Limits of one extraction (spec § 5: 100 MB of file, 2 MB of text, 10 s). 100 MB measured
+/// 2026-12-26 in the sandbox: a 99 MB PDF in 0.6 s and 318 MB of memory (limit: 1 GiB).
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     /// Larger files are not read at all.
@@ -25,7 +26,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_input: 50 * 1024 * 1024,
+            max_input: 100 * 1024 * 1024,
             max_text: 2 * 1024 * 1024,
             max_unzipped: 200 * 1024 * 1024,
         }
@@ -261,7 +262,10 @@ pub struct Extracted {
 /// Reads at most `max` bytes of `path` (`Err` if the file is larger).
 pub fn read_bounded(path: &std::path::Path, max: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let f = std::fs::File::open(path).map_err(|e| format!("open: {e}"))?;
+    let f = open_read(path).map_err(|e| format!("open: {e}"))?;
+    if !f.metadata().map_err(|e| format!("stat: {e}"))?.is_file() {
+        return Err("not a regular file".into());
+    }
     let mut buf = Vec::new();
     f.take(max + 1)
         .read_to_end(&mut buf)
@@ -272,27 +276,49 @@ pub fn read_bounded(path: &std::path::Path, max: u64) -> Result<Vec<u8>, String>
     Ok(buf)
 }
 
-/// Text of the file at `path`, in `format`.
+/// Opens a file to read its content. Never blocks (Unix: a named pipe or a terminal is opened
+/// non-blocking, refused by the callers since it is not a regular file) and never downloads
+/// (Windows: a placeholder of a sync root is not hydrated, its read fails instead).
+pub(crate) fn open_read(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_NO_RECALL: u32 = 0x0010_0000;
+        o.custom_flags(FILE_FLAG_OPEN_NO_RECALL);
+    }
+    o.open(path)
+}
+
+/// Text of the file at `path`, in `format` (in-process: used for plain text only, the other
+/// formats go through [`crate::sandbox`]).
 pub fn extract(path: &std::path::Path, format: Format, l: &Limits) -> Result<Extracted, String> {
+    extract_bytes(&read_bounded(path, l.max_input)?, format, l)
+}
+
+/// Text of the content `bytes`, in `format`. Opens no file: the sandboxed child calls it on
+/// what it read from its standard input.
+pub fn extract_bytes(bytes: &[u8], format: Format, l: &Limits) -> Result<Extracted, String> {
+    if bytes.len() as u64 > l.max_input {
+        return Err(format!("larger than {} bytes", l.max_input));
+    }
     let mut out = TextOut::new(l.max_text);
     match format {
-        Format::Text => text::extract(&read_bounded(path, l.max_input)?, &mut out),
-        Format::Html => html::extract(
-            &text::decode(&read_bounded(path, l.max_input)?),
-            &mut out,
-            true,
-        ),
-        Format::Xml => html::extract(
-            &text::decode(&read_bounded(path, l.max_input)?),
-            &mut out,
-            false,
-        ),
-        Format::Pdf => other::pdf(&read_bounded(path, l.max_input)?, &mut out)?,
+        Format::Text => text::extract(bytes, &mut out),
+        Format::Html => html::extract(&text::decode(bytes), &mut out, true),
+        Format::Xml => html::extract(&text::decode(bytes), &mut out, false),
+        Format::Pdf => other::pdf(bytes, &mut out)?,
         Format::Docx | Format::Xlsx | Format::Pptx | Format::Odf => {
-            office::extract(path, format, l, &mut out)?
+            office::extract(bytes, format, l, &mut out)?
         }
-        Format::Rtf => other::rtf(&read_bounded(path, l.max_input)?, &mut out),
-        Format::Eml => other::eml(&read_bounded(path, l.max_input)?, &mut out)?,
+        Format::Rtf => other::rtf(bytes, &mut out),
+        Format::Eml => other::eml(bytes, &mut out)?,
     }
     Ok(Extracted {
         text: out.text,

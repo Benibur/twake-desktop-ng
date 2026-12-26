@@ -1,12 +1,12 @@
 # Guide — Développer la version macOS (lot 10)
 
-_Version 0.2 — 2026-12-26 (0.1 : 2026-12-24, avant le prototype). Pour un contributeur qui travaille sur le lot 10. La conception est dans l'ADR 035 (proposé) ; ce guide dit par où commencer et quoi vérifier. La branche du portage en a une version plus complète, avec la construction et les essais._
+_Version 0.2 — 2026-12-26 (0.1 : 2026-12-24, avant le prototype). Pour un contributeur qui travaille sur le lot 10. La conception est dans l'ADR 037 (proposé) ; ce guide dit par où commencer et quoi vérifier. La branche du portage en a une version plus complète, avec la construction et les essais._
 
 ## 1. Ce qui est décidé
 
 - **VFS : extension File Provider « répliquée »** (`NSFileProviderReplicatedExtension`, ADR 002). macOS gère les fichiers fantômes, le téléchargement à la demande et les états.
 - **Le moteur de synchro est la bibliothèque Rust `twake-core`**, partagée par les trois OS (ADR 001, 003).
-- **ADR 035 (proposé, attend Ben)** : un service permanent par compte fait la synchro, comme sous Linux ; un superviseur, démarré par macOS avec la session, le tient en marche ; l'extension relaie le Finder. Application et extension parlent au service par le même JSON-RPC (`app/src/service/contract.ts`, `core/README.md`), sur un socket Unix. macOS 15 et suivants, Apple Silicon.
+- **ADR 037 (proposé, attend Ben)** : un service permanent par compte fait la synchro, comme sous Linux ; un superviseur, démarré par macOS avec la session, le tient en marche ; l'extension relaie le Finder. Application et extension parlent au service par le même JSON-RPC (`app/src/service/contract.ts`, `core/README.md`), sur un socket Unix. macOS 15 et suivants, Apple Silicon.
 - **Jetons** : Trousseau macOS, lus par le service seulement (ADR 015).
 - **Panneau** : `Tray` Electron + fenêtre ancrée sous la barre des menus (mode `panel`, déjà utilisé sous Windows ; ADR 004).
 - **Signature et notarisation** : Developer ID + notarisation pour toute version diffusée (ADR 011, ADR 012, lot 11).
@@ -27,7 +27,7 @@ Correspondances File Provider ↔ service :
 
 ## 3. Étapes
 
-Les quatre premières sont faites dans la branche du portage (`points/macos.md`), qui attend l'accord de Ben sur l'ADR 035.
+Les quatre premières sont faites dans la branche du portage (`points/macos.md`), qui attend l'accord de Ben sur l'ADR 037.
 
 1. **Bibliothèque commune** : sortir de `twake-sync` le moteur, l'API locale et la recherche, sans changement sous Linux (Q4 de `points/macos.md`).
 2. **Squelette** : service, superviseur et extension, un compte.

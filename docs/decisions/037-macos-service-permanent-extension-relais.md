@@ -1,7 +1,7 @@
-# 035 — macOS : un service permanent par compte, une extension qui relaie le Finder
+# 037 — macOS : un service permanent par compte, une extension qui relaie le Finder
 
 _Date : 2026-12-24, complété le 2026-12-26 avec ce que la réalisation a montré — Statut : **proposé** par Michel-Marie Maudet
-(chantier « macos », `points/macos.md`), à valider par Ben. Amende les ADR 001 (moteur dans l'extension, XPC) et 006
+(chantier « macos », `points/macos.md`), à valider par Ben. Portait le numéro 035 jusqu'au 2026-12-26. Amende les ADR 001 (moteur dans l'extension, XPC) et 006
 (macOS 13) ; précise les ADR 002, 003, 012, 015, 020 et 034. Vocabulaire : `GLOSSARY.md` à la racine du dépôt._
 
 ## Contexte

@@ -387,11 +387,11 @@ export class AppWindows {
         if (!d.serviceConnected()) return null;
         try { return (await d.rpc('sharings.get', { id }) as { sharing: SharingResource }).sharing; } catch { return null; }
       },
-      // The local full-text index (ADR 028); a service without it (twake-vfs for now: -32601): Drive falls back on
+      // The local full-text index (ADR 028); a service without it (-32601): Drive falls back on
       // its own search over the documents.
-      search: async (q, limit) => {
+      search: async (q, limit, from = 0) => {
         if (!d.serviceConnected()) return null;
-        try { return (await d.rpc('search.query', { q, limit, snippet_chars: 150 }) as { items: ServiceSearchHit[] }).items; } catch { return null; }
+        try { return (await d.rpc('search.query', { q, limit, snippet_chars: 150, snippet_from: from }) as { items: ServiceSearchHit[] }).items; } catch { return null; }
       },
     };
   }

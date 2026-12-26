@@ -252,8 +252,15 @@ impl Store {
                 "DELETE FROM ops WHERE ino = ?1 AND kind = 'trash' AND state IN ('pending', 'conflict')",
                 params![a.ino as i64],
             )?;
+            // A local rename or move went with the deletion (its op was replaced by the
+            // trash): the folder comes back with the server's name and place (BUG-FUZZ-8).
             tx.execute(
-                "UPDATE nodes SET l_trashed = NULL, local_seq = ?2 WHERE ino = ?1",
+                "UPDATE nodes SET l_trashed = NULL, local_seq = ?2, \
+                   l_name = CASE WHEN EXISTS (SELECT 1 FROM ops o WHERE o.ino = nodes.ino AND o.kind = 'move') \
+                     THEN l_name END, \
+                   l_parent_id = CASE WHEN EXISTS (SELECT 1 FROM ops o WHERE o.ino = nodes.ino AND o.kind = 'move') \
+                     THEN l_parent_id END \
+                 WHERE ino = ?1",
                 params![a.ino as i64, seq],
             )?;
             tx.execute(
@@ -464,14 +471,31 @@ impl Store {
 
     /// A deleted subtree comes back (remote change wins over a local `rm -r`).
     fn untrash_subtree(&mut self, n: &Node) -> Result<()> {
-        self.conn.execute(
-            "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT x.id FROM d CROSS JOIN nodes x ON \
-                   x.vis_parent = d.id WHERE x.l_trashed = 1) \
-                 UPDATE nodes SET l_trashed = NULL WHERE id IN (SELECT id FROM d) \
+        let ids: Vec<String> = {
+            let mut st = self.conn.prepare(
+                "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT x.id FROM d CROSS JOIN nodes x ON \
+                       x.vis_parent = d.id WHERE x.l_trashed = 1) \
+                 SELECT id FROM nodes WHERE id IN (SELECT id FROM d) \
                    AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND kind = 'trash' \
                                    AND state = 'pending' AND nodes.id != ?1)",
-            params![n.id],
-        )?;
+            )?;
+            st.query_map(params![n.id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for id in ids {
+            // Back from a local deletion: a local rename or move left without its op (it went
+            // with the deletion) is dropped, the item shows the server's name and place
+            // (BUG-FUZZ-8).
+            self.conn.execute(
+                "UPDATE nodes SET l_trashed = NULL, \
+                   l_name = CASE WHEN EXISTS (SELECT 1 FROM ops o WHERE o.ino = nodes.ino AND o.kind = 'move') \
+                     OR id LIKE 'tmp-%' THEN l_name END, \
+                   l_parent_id = CASE WHEN EXISTS (SELECT 1 FROM ops o WHERE o.ino = nodes.ino AND o.kind = 'move') \
+                     OR id LIKE 'tmp-%' THEN l_parent_id END \
+                 WHERE id = ?1",
+                params![id],
+            )?;
+        }
         Ok(())
     }
 
@@ -1235,6 +1259,47 @@ mod tests {
         let n = s.resolve("/Docs/a.txt").unwrap().expect("back");
         assert!(n.base.is_none() && n.md5.as_deref() == Some("new"));
         assert!(s.ops(true).unwrap().is_empty());
+    }
+
+    /// BUG-FUZZ-8 (fuzz, seed 99476): a folder renamed, then deleted with its content (`rm -r`)
+    /// while a file inside is modified on the server: the folder is kept for the file, under
+    /// the server's name; the local rename went with the deletion (as for a file, BUG-FUZZ-3).
+    /// It used to keep the local name with nothing queued to send it: the computer showed a
+    /// name the server never got, and said it was up to date.
+    #[test]
+    fn renamed_then_deleted_folder_kept_for_a_server_change_takes_the_server_name() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let d = s.node_by_id("d1").unwrap().unwrap();
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_move(d.ino, crate::ROOT_DIR_ID, "Renamed").unwrap();
+        s.local_trash(f.ino, 0.0, false).unwrap();
+        s.local_trash(d.ino, 0.0, false).unwrap();
+        assert!(s.resolve("/Renamed").unwrap().is_none());
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file_md5("f1", "2-f", "d1", "a.txt", "6-a", "new")
+            )),
+        )
+        .unwrap();
+        s.plan("C").unwrap();
+        let d = s.node_by_ino(d.ino).unwrap().unwrap();
+        assert!(
+            !d.local_moved && d.local_trashed.is_none(),
+            "no local override left without its op: {d:?}"
+        );
+        assert!(
+            s.resolve("/Docs/a.txt")
+                .unwrap()
+                .is_some_and(|n| n.md5.as_deref() == Some("new"))
+        );
+        assert!(
+            s.ops(true).unwrap().is_empty(),
+            "{:?}",
+            s.ops(true).unwrap()
+        );
     }
 
     /// BUG-FUZZ-5 (fuzz, seed 31): an item that cannot be reconciled (here: local content
