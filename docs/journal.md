@@ -1660,3 +1660,7 @@ Trouvé par l'exécution courte des tests aléatoires (graine 99476, réduit à 
 - Paseo : ce worktree a été créé par `bin/stream`, pas par Paseo. Paseo l'affiche comme espace de travail « worktree » mais ne le gère pas : son archivage automatique après fusion ne vaut que pour ses propres worktrees (`~/.paseo/worktrees/…`). Après `bin/stream done`, il faut archiver l'espace de travail Paseo à la main (ce qui archive aussi la session).
 - Suites dans `todo.md` : partage et synchronisation de l'index entre appareils (prochaine exploration), 4 chantiers, 11 améliorations.
 
+## 2026-12-26 — Chantier « windows » : Q1 décidée, chantier fermé
+
+- **Q1** (`points/windows.md`) : une création ou une écriture forcée dans un drive en lecture seule sous Windows (ce que Cloud Files ne sait pas refuser) continue de partir dans « Récupérés/<drive> » du Drive de l'utilisateur, le fichier du drive revenant à la version du serveur. Écartés : laisser le fichier non synchronisé sur un seul poste, et effacer la version locale (Windows a déjà accepté l'écriture, ce serait une perte silencieuse). Rien à changer dans le code (comportement livré par la PR #20).
+- **Carnet de dev** : la session déclarée dans l'en-tête n'est prévenue d'office que si son dossier de travail Paseo est dans le worktree du fichier ; une session lancée par Paseo dans son propre worktree (`~/.paseo/worktrees/…`) qui travaille dans `~/dev/twake-desktop-wt/<chantier>` doit être choisie à la main à la soumission.
