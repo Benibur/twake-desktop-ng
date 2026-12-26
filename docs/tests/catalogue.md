@@ -75,6 +75,7 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 | VFS Windows | 9 scénarios Cloud Files : arbre initial, hydratation, épingler / libérer, changements locaux et distants, hors ligne + rejeu, conflit, corbeille (`results.json`) | `tests/windows/run_tests.py` (après `tests/windows/deploy.sh`) | VM Windows 11 | 10 min |
 | Cas particuliers sous Windows | les scénarios `EDGE-*` de `tests/core/edge.py` rejoués contre `twake-vfs` (§ 2 bis) : 54 sur 58 (DK-01/02, MT-02/03 sans objet), SD-12/13, NM-04 et CR-04 en version Windows | `tests/windows/edge_win.py [--no-build]` (`EDGE_ONLY=…`, `EDGE_VERBOSE=1`) | VM Windows 11 + instances `winedge` / `winedge2` | 12 min |
 | Appli Windows installée | parité de l'API, verrou, Office hors ligne + conflit, applications et Drive hors ligne (48) ; avec les fumées : 62 | `bin/deploy-windows --checks` (`app/tests/e2e/vm-windows.mjs`) | VM Windows 11 | 15 min |
+| Nuit | tests aléatoires longs (`core-fuzz-long`) et longue durée (`core-soak`), rapport publié | `bin/nightly` (minuteur systemd utilisateur, 2 h, seulement si `main` a changé) | serveur | 3 h 30 |
 | CI GitHub | lint, témoin, appli (typecheck, Vitest, build, e2e simulé), paquets Linux, installateur Windows (clippy MSVC) | push sur `main` ou `ci/**` | GitHub | 15 min |
 
 ## 2. Cas particuliers de synchro : `tests/core/edge.py`
@@ -187,6 +188,7 @@ Lancer (instance vide **`robust`**, `bin/stack reset robust`) :
 - `bin/test core-fuzz-long` (hors `all`, pour la nuit) : profil long, 3 h de cas plus gros (6 tours, 25 actions, 3 pannes) ;
 - à la main : `ONLY=fuzz FUZZ_PROFILE=short|long [FUZZ_SEED=n] [FUZZ_BUDGET=s] tests/core/run.sh <dossier>` ; rejouer un cas : `FUZZ_REPLAY=<dossier>/fuzz/<cas>/minimal.json`.
 - Rapport : `<dossier>/fuzz/report.html` (un tableau par cas : graine, verdict, invariants violés, recette réduite, journaux) et `report.json`.
+- Exécution de nuit (`bin/nightly`, minuteur systemd utilisateur `infra/nightly/`, installé par `bin/nightly install`) : chaque nuit à 2 h, **seulement si `main` a changé** depuis la dernière exécution, `core-fuzz-long` puis `core-soak` sur la dernière version de `main`, dans un worktree détaché `~/dev/twake-desktop-wt/_nightly`. Rapport publié sans secret (résumé, `report.html`, recettes réduites ; tout fichier qui ressemble à un jeton est retiré) sur https://tests.tdesk.dev.sonadresse.com (derrière Authelia) ; sorties complètes, privées, dans `~/.local/state/tdesk-nightly/runs` (7 dernières). `bin/nightly status` : minuteur, dernier commit testé ; `bin/nightly run --force` : relancer sans changement de `main`.
 
 Bogues trouvés (§ 4) : BUG-FUZZ-1 (EDGE-MV-10), BUG-FUZZ-2 (EDGE-DL-06), BUG-FUZZ-3 (EDGE-DL-07), dès les graines 1 et 2 ; BUG-FUZZ-4 (EDGE-ER-05) et BUG-FUZZ-5 (cause pas encore trouvée) par la première campagne longue (graine 31) ; BUG-FUZZ-6 (EDGE-MV-11) par l'exécution courte suivante. Faux positifs de l'oracle corrigés en route : copie de conflit renommée par un acteur, lecture préalable d'un renommage par-dessus un fichier hors ligne.
 
@@ -482,7 +484,7 @@ du disque côté Linux) ou notre modèle (identité = identifiant serveur).
    latence (réponses coupées et téléchargements à la demande : faits le 2026-12-24, EDGE-ER-04).
 3. Rejouer les scénarios `EDGE-*` contre le VFS Windows (même aide `Api`, pilotage par SSH dans la VM).
 4. Combler les « non couvert » de la § 5 par lots de 5-10 scénarios.
-5. Ajouter `bin/test core-edge` à une exécution nocturne sur le serveur (rapport publié derrière dev-hub) : prévu
-   avec `core-fuzz-long` et `core-soak` (question Q1 de `points/robustesse.md`).
+5. Exécution de nuit en place depuis le 2026-12-26 (`bin/nightly`, `core-fuzz-long` et `core-soak`, rapport sur
+   https://tests.tdesk.dev.sonadresse.com) ; reste à y ajouter `bin/test core-edge` si la nuit le permet.
 6. Tests aléatoires (§ 2 bis) : les rejouer contre le VFS Windows (chantier « windows ») ; ajouter les drives
    partagés, les éditions Office et les dossiers épinglés aux actions du générateur.

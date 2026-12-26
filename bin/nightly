@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Night run of the robustness suites (docs/tests/catalogue.md § 2 bis): long random tests (core-fuzz-long), then
+# the long-duration run (core-soak), on the latest main, ONLY when main changed since the last run.
+# Usage: bin/nightly [run]        what the timer starts (skips when origin/main is the commit already tested)
+#        bin/nightly run --force  run even if main did not change
+#        bin/nightly install      install and start the systemd user timer (infra/nightly/, 02:00 every night)
+#        bin/nightly status       timer, last tested commit, last runs
+# Tests run in a dedicated detached worktree of origin/main ($TDESK_NIGHTLY_WT); the main checkout is only
+# fast-forwarded. Full outputs (OAuth tokens inside: private, mode 700) are kept in $STATE/runs (last 7).
+# Published report, without any secret: $TDESK_NIGHTLY_SITE (index.html + runs/<id>/), served read-only by
+# dev-hub at https://tests.tdesk.dev.sonadresse.com (behind Authelia).
+set -euo pipefail
+[ -n "${DOCKER_HOST:-}" ] || [ ! -f /etc/profile.d/devtools.sh ] || . /etc/profile.d/devtools.sh
+SRC="$(cd "$(dirname "$0")/.." && pwd)"
+REPO="${TDESK_NIGHTLY_REPO:-$HOME/dev/twake-desktop}"
+WT="${TDESK_NIGHTLY_WT:-$HOME/dev/twake-desktop-wt/_nightly}"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/tdesk-nightly"
+SITE="${TDESK_NIGHTLY_SITE:-$HOME/tdesk-nightly/site}"
+SUITES="${TDESK_NIGHTLY_SUITES:-core-fuzz-long core-soak}"
+KEEP_PRIVATE=7
+KEEP_PUBLIC=60
+# What must never be published: OAuth / bearer tokens, JWTs, private keys.
+SECRET_RE='access_token|refresh_token|client_secret|registration_access_token|Bearer [A-Za-z0-9._-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|PRIVATE KEY'
+
+mkdir -p "$STATE" "$SITE/runs"; chmod 700 "$STATE"
+
+install_timer() {
+  local d="$HOME/.config/systemd/user"
+  mkdir -p "$d"
+  cp "$SRC/infra/nightly/tdesk-nightly.service" "$SRC/infra/nightly/tdesk-nightly.timer" "$d/"
+  systemctl --user daemon-reload
+  systemctl --user enable --now tdesk-nightly.timer
+  write_index
+  systemctl --user list-timers tdesk-nightly.timer --no-pager
+}
+
+status() {
+  systemctl --user list-timers tdesk-nightly.timer --no-pager || true
+  echo "last tested commit: $(cat "$STATE/last-sha" 2>/dev/null || echo none)"
+  find "$SITE/runs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -r | head -5
+}
+
+# Index page of the published runs, newest first (French: Ben reads it).
+write_index() {
+  python3 - "$SITE" <<'EOF'
+import html, json, os, sys
+site = sys.argv[1]
+rows = []
+for d in sorted(os.listdir(os.path.join(site, "runs")), reverse=True):
+    try:
+        r = json.load(open(os.path.join(site, "runs", d, "run.json")))
+    except (OSError, ValueError):
+        continue
+    ok = r["failed"] == 0
+    report = f'<a href="runs/{d}/fuzz/report.html">tests aléatoires</a>' if os.path.exists(os.path.join(site, "runs", d, "fuzz", "report.html")) else ""
+    rows.append(f'<tr class="{"ok" if ok else "ko"}"><td>{html.escape(r["date"])}</td>'
+                f'<td><a href="https://github.com/Benibur/twake-desktop-ng/commit/{r["sha"]}"><code>{r["sha"][:9]}</code></a></td>'
+                f'<td>{"✅ réussie" if ok else "❌ " + str(r["failed"]) + " suite(s) en échec"}</td>'
+                f'<td>{html.escape(r["duration"])}</td><td><a href="runs/{d}/summary.txt">résumé</a> {report}</td></tr>')
+page = f"""<!doctype html><html lang="fr"><meta charset="utf-8"><title>Twake Desktop NG — tests de nuit</title>
+<style>body{{font:15px system-ui,sans-serif;margin:2em;color:#222}}table{{border-collapse:collapse}}td,th{{padding:.4em .8em;border-bottom:1px solid #ddd;text-align:left}}
+tr.ko td{{background:#fdecea}}code{{font-size:13px}}</style>
+<h1>Tests de nuit de la synchro</h1>
+<p>Lancés chaque nuit à 2 h sur la dernière version de <code>main</code>, seulement si elle a changé depuis la nuit précédente :
+tests aléatoires longs (<code>core-fuzz-long</code>, environ 3 h) puis longue durée (<code>core-soak</code>, 30 min, descripteurs et mémoire).
+Voir <code>docs/tests/catalogue.md</code>, § 2 bis.</p>
+<table><tr><th>Date</th><th>Version</th><th>Résultat</th><th>Durée</th><th>Rapports</th></tr>
+{''.join(rows) or '<tr><td colspan="5">Aucune exécution pour l’instant.</td></tr>'}
+</table></html>
+"""
+open(os.path.join(site, "index.html"), "w").write(page)
+EOF
+}
+
+# Copies the publishable part of a run, then drops any file that holds something looking like a secret.
+publish() {
+  local out="$1" dest="$2"
+  mkdir -p "$dest"
+  cp "$out/summary.txt" "$dest/"
+  local f
+  for f in "$out"/core-fuzz-long.out/fuzz/report.html "$out"/core-fuzz-long.out/fuzz/report.json; do
+    if [ -f "$f" ]; then mkdir -p "$dest/fuzz"; cp "$f" "$dest/fuzz/"; fi
+  done
+  if [ -d "$out/core-fuzz-long.out/fuzz" ]; then
+    ( cd "$out/core-fuzz-long.out/fuzz" && find . -name recipe.txt -o -name minimal.json -o -name case.json ) |
+      while read -r f; do mkdir -p "$dest/fuzz/$(dirname "$f")"; cp "$out/core-fuzz-long.out/fuzz/$f" "$dest/fuzz/$f"; done
+  fi
+  { grep -rlEI "$SECRET_RE" "$dest" || true; } | while read -r f; do
+    echo "nightly: $f looks like it holds a secret: not published" >&2
+    echo "Fichier retiré : il semblait contenir un secret (voir la copie privée sur le serveur)." > "$f"
+  done
+}
+
+run() {
+  local force="${1:-}"
+  git -C "$REPO" pull -q --ff-only 2>/dev/null || git -C "$REPO" fetch -q origin main
+  local sha; sha=$(git -C "$REPO" rev-parse origin/main)
+  if [ "$force" != --force ] && [ "$(cat "$STATE/last-sha" 2>/dev/null)" = "$sha" ]; then
+    echo "nightly: main is still ${sha:0:9}, already tested: nothing to do"; return 0
+  fi
+  if [ -d "$WT" ]; then git -C "$WT" checkout -q -f --detach "$sha"; git -C "$WT" clean -qfdx -e node_modules -e target
+  else git -C "$REPO" worktree add -q --detach "$WT" "$sha"; fi
+  local id; id="$(date +%Y-%m-%d-%H%M)-${sha:0:9}"
+  local out="$STATE/runs/$id"; mkdir -p "$out"; chmod 700 "$out"
+  local t0; t0=$(date +%s)
+  echo "nightly: testing ${sha:0:9} ($SUITES), outputs in $out"
+  local failed=0
+  # shellcheck disable=SC2086
+  TDESK_TEST_OUT="$out" "$WT/bin/test" $SUITES > "$out/summary.txt" 2>&1 || failed=$?
+  local dt=$(( $(date +%s) - t0 ))
+  publish "$out" "$SITE/runs/$id"
+  printf '{"date": "%s", "sha": "%s", "suites": "%s", "failed": %d, "duration": "%dh%02d"}\n' \
+    "$(date '+%Y-%m-%d %H:%M')" "$sha" "$SUITES" "$failed" $((dt / 3600)) $((dt % 3600 / 60)) > "$SITE/runs/$id/run.json"
+  echo "$sha" > "$STATE/last-sha"
+  # Retention: private outputs (big, with tokens) and published runs.
+  find "$STATE/runs" -mindepth 1 -maxdepth 1 -type d | sort | head -n -"$KEEP_PRIVATE" | xargs -r rm -rf
+  find "$SITE/runs" -mindepth 1 -maxdepth 1 -type d | sort | head -n -"$KEEP_PUBLIC" | xargs -r rm -rf
+  write_index
+  echo "nightly: done, $failed failed suite(s), report $SITE/index.html"
+}
+
+case "${1:-run}" in
+  run) run "${2:-}" ;;
+  install) install_timer ;;
+  status) status ;;
+  index) write_index ;;
+  *) sed -n '2,11p' "$0"; exit 2 ;;
+esac
