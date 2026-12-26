@@ -49,11 +49,14 @@ export function folderSafe(label: string): string {
   return label.replace(/[/\\:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim() || 'Twake';
 }
 
+/** The name macOS gives to the folder of an account: after the application and the label, without their spaces. */
+const macFolderName = (label: string) => `TwakeDrive-${folderSafe(label).replace(/ /g, '')}`;
+
 /** Twake Drive folder of an account (Q3): `~/Twake Drive` for the first one, `~/Twake Drive - <label>` after. macOS puts it
  *  where it wants: only a guess, until the service tells (`folder` of its status). */
 export function defaultMountPoint(home: string, label: string, first: boolean, platform: string = process.platform): string {
   const join = platform === 'win32' ? path.win32.join : path.posix.join;
-  if (platform === 'darwin') return join(home, 'Library', 'CloudStorage', `TwakeDrive-${folderSafe(label).replace(/ /g, '')}`);
+  if (platform === 'darwin') return join(home, 'Library', 'CloudStorage', macFolderName(label));
   return join(home, first ? 'Twake Drive' : `Twake Drive - ${folderSafe(label)}`);
 }
 
@@ -72,7 +75,7 @@ export function folderConflict(mountPoint: string, others: { label: string; moun
 
 /** macOS names the folder of an account after its label: why `label` cannot be used next to the others', or null. */
 export function labelConflict(label: string, others: { label: string }[]): string | null {
-  const name = (l: string) => folderSafe(l).replace(/ /g, '').normalize('NFC').toLowerCase();
+  const name = (l: string) => macFolderName(l).normalize('NFC').toLowerCase();
   const same = others.find(o => name(o.label) === name(label));
   return same ? `Ce libellé est trop proche de celui du compte « ${same.label} » : le Finder donnerait le même nom à leurs deux dossiers.` : null;
 }

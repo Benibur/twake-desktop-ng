@@ -16,6 +16,7 @@ import path from 'node:path';
 import { folderSafe } from './accounts';
 import type { AccountPaths } from './accounts';
 import type { ManagedService } from './service';
+import type { Opener } from './system';
 import type { ServiceClient } from '../service/client';
 import type { ParamsOf } from '../service/contract';
 
@@ -44,13 +45,6 @@ export function macInstallation(resourcesPath: string | undefined, home = os.hom
       programs: path.join(path.dirname(resourcesPath), 'Helpers', 'Twake Drive.app', 'Contents', 'MacOS'),
     };
   } catch { return null; }
-}
-
-/** What the app opens for the user: Electron's `shell`, or a part of it. */
-export interface Opener {
-  /** As a double click does. Returns an error message, or ''. */
-  openPath: (p: string) => Promise<string>;
-  showItemInFolder: (p: string) => void;
 }
 
 type Service = Pick<ServiceClient, 'call'>;
@@ -255,7 +249,7 @@ export class MacServiceManager implements ManagedService {
   private get folder() { return path.join(this.o.container, 'accounts', this.o.account().id); }
   private get record() { return path.join(this.folder, 'account.json'); }
   /** The supervisor is told of what changes in `accounts/`: the record goes through there, when it comes and when it leaves. */
-  private get passage() { return path.join(this.o.container, 'accounts', `.${this.o.account().id}.json`); }
+  private get staged() { return path.join(this.o.container, 'accounts', `.${this.o.account().id}.json`); }
 
   private log(event: string, data: Record<string, unknown> = {}) { this.o.log?.(event, { account: this.o.account().id, ...data }); }
 
@@ -265,9 +259,9 @@ export class MacServiceManager implements ManagedService {
     if (!fs.existsSync(this.o.container)) await this.o.agent.running(); // makes it
     for (let attempt = 1; this.recorded() !== content; attempt++) {
       fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(this.passage, content, { mode: 0o600 });
+      fs.writeFileSync(this.staged, content, { mode: 0o600 });
       try {
-        fs.renameSync(this.passage, this.record);
+        fs.renameSync(this.staged, this.record);
         this.log('service-install', { mode: 'macos' });
       } catch (e) {
         // The supervisor was erasing what the same account had left.
@@ -290,8 +284,8 @@ export class MacServiceManager implements ManagedService {
   async uninstall(): Promise<string | undefined> {
     if (this.recorded() === null) return;
     const before = this.dated();
-    fs.renameSync(this.record, this.passage);
-    fs.rmSync(this.passage);
+    fs.renameSync(this.record, this.staged);
+    fs.rmSync(this.staged);
     const until = Date.now() + (this.o.erasedWithinMs ?? 30_000);
     while (fs.existsSync(this.folder) && Date.now() < until) await wait(100);
     const left = this.dated().find(p => !before.includes(p));

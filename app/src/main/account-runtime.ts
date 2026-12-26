@@ -119,6 +119,8 @@ export class AccountRuntime {
   get config(): AccountConfig { return this.cfg; }
   /** The configuration changed (label, folder, order…): kept by the runtime. */
   update(cfg: AccountConfig) { this.cfg = cfg; }
+  /** macOS: the Twake Drive folder, as the service tells it. */
+  get folder() { return this.hub.status?.folder; }
 
   view(primary: boolean): AccountView {
     const c = this.cfg;
@@ -163,7 +165,7 @@ export class AccountRuntime {
   }
 
   private followFolder() {
-    const place = this.hub.status?.folder?.path;
+    const place = this.folder?.path;
     if (place && place !== this.cfg.mountPoint) this.d.placed?.(this, place);
   }
 

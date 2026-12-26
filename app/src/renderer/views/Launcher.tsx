@@ -64,9 +64,8 @@ function Snippet({ parts }: { parts: SnippetPart[] }) {
   return <span className="snip" data-testid="launcher-snippet">{parts.map((p, i) => p.hl ? <b className="m" key={i}>{p.text}</b> : <React.Fragment key={i}>{p.text}</React.Fragment>)}</span>;
 }
 
-/** (the launcher takes ⌘ as well as Ctrl) */
-const MAC = navigator.platform.startsWith('Mac');
-const Kbd = ({ k }: { k: string }) => <span className="kbd">{MAC && k === 'Ctrl' ? '⌘' : k}</span>;
+/** A key. On a Mac, ⌘ for Ctrl: the launcher takes both. */
+const Kbd = ({ k }: { k: string }) => <span className="kbd">{k === 'Ctrl' && document.documentElement.dataset.os === 'mac' ? '⌘' : k}</span>;
 const Keys = ({ keys }: { keys: string[] }) => <span className="keys">{keys.map((k, i) => <Kbd key={i} k={k} />)}</span>;
 
 function AppIcon({ app, size = 28 }: { app: TwakeApp; size?: number }) {

@@ -1,5 +1,59 @@
-// The app on the macOS desktop (ADR 035): its menu bar and its icon in the Dock.
-import type { MenuItemConstructorOptions } from 'electron';
+// The app on the macOS desktop (ADR 035): its place among the applications, its menu bar, its icon there and in the Dock,
+// and what it tells the user about the Mac.
+import { app, dialog, nativeImage, Notification } from 'electron';
+import type { BrowserWindow, MenuItemConstructorOptions } from 'electron';
+import os from 'node:os';
+import path from 'node:path';
+import type { ViewKind } from '../shared/present';
+import { iconPng } from './icons';
+
+/** System Settings, on the list where the user allows « Twake Drive » (Apple documents no address for it). */
+export const EXTENSION_SETTINGS = 'x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.fileprovider-nonui';
+
+/** Run from the disk image or the downloads, the app would register with the system a service and a Finder extension that
+ *  leave with it. It moves itself to the Applications folder, or does not run: false when it is about to quit. */
+export async function inApplications(log: (event: string, data?: Record<string, unknown>) => void): Promise<boolean> {
+  if (app.isInApplicationsFolder()) return true;
+  log('not-in-applications', { app: process.execPath });
+  app.focus({ steal: true });
+  const { response } = await dialog.showMessageBox({
+    type: 'question', buttons: ['Déplacer dans Applications', 'Quitter'], defaultId: 0, cancelId: 1,
+    message: 'Installer Twake Desktop NG dans le dossier Applications ?',
+    detail: 'Votre Twake Drive ne peut apparaître dans le Finder que si l\'application est dans le dossier Applications de ce Mac.',
+  });
+  // (on success, the app starts again from there)
+  try { if (response === 0 && app.moveToApplicationsFolder()) return false; }
+  catch (e) {
+    log('move-failed', { error: String(e) });
+    dialog.showErrorBox('Impossible de déplacer Twake Desktop NG', 'Faites glisser vous-même l\'application dans le dossier Applications, puis ouvrez-la à nouveau.');
+  }
+  app.quit();
+  return false;
+}
+
+/** macOS keeps what a removed account had not sent, or never does (temporary files), in a folder that the Finder does not
+ *  show by itself. Asked in `window`: on its own, the question would stop the whole application until the answer. */
+export function tellWhatIsLeft(o: { label: string; folder: string; window?: BrowserWindow; open: () => void }) {
+  const message = `Des fichiers du compte « ${o.label} » n'existent que sur ce Mac`;
+  const detail = `Ils n'ont pas été envoyés à Twake. Vous les trouverez dans ${o.folder.replace(os.homedir(), '~')}.`;
+  if (o.window) {
+    const w = o.window;
+    const ask = () => void dialog.showMessageBox(w, { type: 'info', buttons: ['Ouvrir le dossier', 'Fermer'], defaultId: 0, cancelId: 1, message, detail })
+      .then(x => { if (x.response === 0) o.open(); });
+    if (w.isVisible()) ask(); else w.once('show', ask);
+  } else if (Notification.isSupported()) {
+    const n = new Notification({ title: message, body: detail });
+    n.on('click', () => o.open());
+    n.show();
+  }
+}
+
+/** The icon of the menu bar: 18 points high, drawn twice as fine for the Retina screens. */
+export function menuBarIcon(kind: ViewKind) {
+  const image = nativeImage.createFromBuffer(iconPng(18, kind));
+  image.addRepresentation({ scaleFactor: 2, width: 36, height: 36, buffer: iconPng(36, kind) });
+  return image;
+}
 
 /** The menu bar, common to all the windows. `own`: menus of the window that has the focus. Copying and pasting in a text
  *  field goes through « Édition »: without it, ⌘C and ⌘V do nothing. */

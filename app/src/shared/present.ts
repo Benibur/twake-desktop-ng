@@ -241,7 +241,7 @@ export function describeActivity(e: ActivityEntry, now = Date.now() / 1000): Row
     case 'share_removed': return r(`Partage retiré${e.data.recovered ? ` · ${plural(Number(e.data.recovered), 'fichier mis', 'fichiers mis')} dans « Récupérés »` : ''}`, 'info', String(e.data.name ?? ''));
     case 'drive_changes_dropped': return r(droppedText(e), 'info', driveName(e));
     // macOS (ADR 035).
-    case 'trash_emptied': return r('Vos fichiers restent dans la corbeille de Twake Drive', 'info', 'Corbeille du Mac vidée');
+    case 'trash_emptied': return r(TRASH_NOTICE.title, 'info', 'Corbeille du Mac vidée');
     // A content that could not go where it was meant to: kept where it was (`in_place`: a stop of the service had left it
     // out of the queue), beside, or in « Récupérés ».
     case 'recovered': return r(e.data.in_place ? 'Modification retrouvée · sera envoyée'

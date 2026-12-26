@@ -1,12 +1,41 @@
 // macOS integration of the app (ADR 035), testable on Linux: what the package says of itself, the places of an account in
-// the container of the app group, the supervisor kept running, the accounts recorded for it, the menu bar and the Dock.
+// the container of the app group, the supervisor kept running, the accounts recorded for it, what the user is asked, the
+// menu bar and the Dock.
+import type { BrowserWindow } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+/** Stand-in for Electron: what it was asked, and what it answers. */
+const electron = vi.hoisted(() => {
+  const seen = { installed: false, move: (): boolean => true, button: 0, did: [] as unknown[], notification: undefined as Notification | undefined };
+  class Notification {
+    static isSupported = () => true;
+    /** What follows each event: `show` once macOS has shown it, `click`. */
+    readonly then: Record<string, () => void> = {};
+    constructor(readonly text: { title: string; body: string }) {}
+    on(event: string, then: () => void) { this.then[event] = then; }
+    show() { seen.did.push('notified'); seen.notification = this; }
+  }
+  return {
+    seen, Notification, nativeImage: { createFromBuffer: () => ({}) },
+    app: {
+      isInApplicationsFolder: () => seen.installed, focus: () => {}, quit: () => { seen.did.push('quit'); },
+      moveToApplicationsFolder: () => { seen.did.push('move'); return seen.move(); },
+    },
+    dialog: {
+      // On its own (no window), the question stops the whole application until the answer.
+      showMessageBox: async (...args: unknown[]) => { seen.did.push(args.length > 1 ? 'asked in the window' : 'asked'); return { response: seen.button }; },
+      showErrorBox: (title: string, content: string) => { seen.did.push(`${title} ${content}`); },
+    },
+  };
+});
+vi.mock('electron', () => electron);
+
 import { AccountRuntime } from '../../src/main/account-runtime';
 import { defaultMountPoint, labelConflict } from '../../src/main/accounts';
-import { DockIcon, macMenu } from '../../src/main/desktop-macos';
+import { DockIcon, inApplications, macMenu, tellWhatIsLeft } from '../../src/main/desktop-macos';
 import { MacAgent, MacServiceManager, macInstallation, macOpener, macPaths } from '../../src/main/service-macos';
 import type { AgentStatus, MacInstallation } from '../../src/main/service-macos';
 import type { ServiceClient } from '../../src/service/client';
@@ -41,6 +70,66 @@ describe('installation', () => {
       dataDir: '/g/accounts/alice.example.org/data', cacheDir: '/g/accounts/alice.example.org/data',
       socket: '/g/s/cf290f3a', serviceLog: '/g/logs/alice.example.org.log',
     });
+  });
+});
+
+describe('place among the applications', () => {
+  const start = async (o: { installed?: boolean; button?: number; move?: () => boolean }) => {
+    Object.assign(electron.seen, { installed: false, button: 0, move: () => true, did: [], ...o });
+    return { runs: await inApplications(() => {}), did: electron.seen.did };
+  };
+
+  it('in the Applications folder: nothing to ask', async () => {
+    expect(await start({ installed: true })).toEqual({ runs: true, did: [] });
+  });
+
+  it('elsewhere: does not run there, moves itself (macOS starts it again) or quits', async () => {
+    expect(await start({})).toEqual({ runs: false, did: ['asked', 'move'] });
+    expect(await start({ button: 1 })).toEqual({ runs: false, did: ['asked', 'quit'] });
+    // The user did not give the authorization macOS asked for.
+    expect(await start({ move: () => false })).toEqual({ runs: false, did: ['asked', 'move', 'quit'] });
+  });
+
+  it('cannot be moved: says so, and quits', async () => {
+    const { runs, did } = await start({ move: () => { throw new Error('read only'); } });
+    expect(runs).toBe(false);
+    expect(did).toEqual(['asked', 'move', expect.stringContaining('Faites glisser vous-même'), 'quit']);
+  });
+});
+
+describe('files that a removed account leaves on this Mac', () => {
+  const folder = path.join(os.homedir(), 'Library/CloudStorage/TwakeDrive-Pro (25-12-2026 23:52)');
+  function tell(window?: Pick<BrowserWindow, 'isVisible'> & { once: (event: string, then: () => void) => void }, button = 0) {
+    Object.assign(electron.seen, { button, did: [], notification: undefined });
+    let opened = 0;
+    tellWhatIsLeft({ label: 'Pro', folder, window: window as BrowserWindow | undefined, open: () => { opened++; } });
+    return { did: electron.seen.did, opened: async () => { await Promise.resolve(); await Promise.resolve(); return opened; } };
+  }
+
+  it('asked in the window, never on its own', async () => {
+    const visible = { isVisible: () => true, once: () => {} };
+    const yes = tell(visible);
+    expect(yes.did).toEqual(['asked in the window']);
+    expect(await yes.opened()).toBe(1);
+    expect(await tell(visible, 1).opened()).toBe(0);
+  });
+
+  it('the wizard is only opening: asked once it is there', async () => {
+    let show = () => {};
+    const t = tell({ isVisible: () => false, once: (_event, then) => { show = then; } });
+    expect(t.did).toEqual([]);
+    show();
+    expect(t.did).toEqual(['asked in the window']);
+    expect(await t.opened()).toBe(1);
+  });
+
+  it('no window: a notification, that says where they are', async () => {
+    const t = tell();
+    expect(t.did).toEqual(['notified']);
+    expect(electron.seen.notification!.text.body).toContain('~/Library/CloudStorage/TwakeDrive-Pro (25-12-2026 23:52)');
+    expect(await t.opened()).toBe(0);
+    electron.seen.notification!.then.click!();
+    expect(await t.opened()).toBe(1);
   });
 });
 
