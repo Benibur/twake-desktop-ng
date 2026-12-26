@@ -21,7 +21,7 @@ import { ConfigStore } from './config';
 import { findSyncBinary } from './service';
 import type { ServiceMode } from './service';
 import { MacAgent, macInstallation, macOpener, macShow } from './service-macos';
-import { DockIcon, EXTENSION_SETTINGS, inApplications, macMenu, menuBarIcon, tellWhatIsLeft } from './desktop-macos';
+import { cannotOpen, DockIcon, EXTENSION_SETTINGS, inApplications, macMenu, menuBarIcon, tellWhatIsLeft } from './desktop-macos';
 import { AccountRuntime } from './account-runtime';
 import { accountIdOf, accountOfPath, accountOfUrl, accountPaths, defaultLabel, defaultMountPoint, folderConflict, labelConflict, newAccount, sameSpace } from './accounts';
 import { setSyncService } from '../office/mount';
@@ -146,7 +146,7 @@ const mac = MANAGED && MAC_PACKAGE ? {
 /** The account whose Twake Drive folder holds this path. */
 const ownerOf = (p: string) => accountOfPath(p, accountList().map(r => ({ r, mountPoint: r.config.mountPoint })))?.r;
 /** Opens the folders and the files of the user. */
-const opener = mac ? macOpener(p => ownerOf(p)?.client, shell) : shell;
+const opener = mac ? macOpener(p => ownerOf(p)?.client, shell, cannotOpen) : shell;
 
 function createRuntime(a: AccountConfig): AccountRuntime {
   const r = new AccountRuntime(a, {
@@ -610,7 +610,7 @@ async function uiAction(a: UiAction, sender?: Electron.WebContents): Promise<unk
     case 'open-path': {
       const x = r ?? primary();
       if (!x) return undefined;
-      if (mac) return macShow(x.client, { path: a.path });
+      if (mac) return macShow(x.client, { path: a.path }, cannotOpen);
       const p = path.join(x.config.mountPoint, a.path);
       if (OFFICE_EXT.test(p) && office) return openOffice(p);
       return fs.existsSync(p) ? opener.openPath(p) : undefined;

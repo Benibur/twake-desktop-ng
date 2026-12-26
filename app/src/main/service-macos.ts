@@ -48,18 +48,20 @@ export function macInstallation(resourcesPath: string | undefined, home = os.hom
 }
 
 type Service = Pick<ServiceClient, 'call'>;
+/** Tells the user that nothing opens. */
+type Failed = (p: string, error: Error) => void;
 
 /** Has the sync service open an item of the Twake Drive folder. macOS lets an application into the folders of its own
  *  extension only: this one would have to ask the user, and stops until the answer, even to have the Finder open them
  *  (core/crates/twake-vfs-macos/src/open.rs). Returns an error message, or ''. */
-export const macShow = (service: Service, item: ParamsOf<'fp.show'>): Promise<string> =>
-  service.call('fp.show', item).then(() => '', (e: Error) => e.message);
+export const macShow = (service: Service, item: ParamsOf<'fp.show'>, failed: Failed): Promise<string> =>
+  service.call('fp.show', item).then(() => '', (e: Error) => { failed(item.path ?? item.local_path ?? '', e); return e.message; });
 
 /** `serviceOf`: the service of the account whose folder holds `p`. */
-export function macOpener(serviceOf: (p: string) => Service | undefined, other: Opener): Opener {
+export function macOpener(serviceOf: (p: string) => Service | undefined, other: Opener, failed: Failed): Opener {
   return {
-    openPath: p => { const s = serviceOf(p); return s ? macShow(s, { local_path: p }) : other.openPath(p); },
-    showItemInFolder: p => { const s = serviceOf(p); if (s) void macShow(s, { local_path: p, reveal: true }); else other.showItemInFolder(p); },
+    openPath: p => { const s = serviceOf(p); return s ? macShow(s, { local_path: p }, failed) : other.openPath(p); },
+    showItemInFolder: p => { const s = serviceOf(p); if (s) void macShow(s, { local_path: p, reveal: true }, failed); else other.showItemInFolder(p); },
   };
 }
 

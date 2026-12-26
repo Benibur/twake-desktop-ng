@@ -4,6 +4,8 @@ import { app, dialog, nativeImage, Notification } from 'electron';
 import type { BrowserWindow, MenuItemConstructorOptions } from 'electron';
 import os from 'node:os';
 import path from 'node:path';
+import { RpcError } from '../service/client';
+import { RPC_ERRORS } from '../service/contract';
 import type { ViewKind } from '../shared/present';
 import { iconPng } from './icons';
 
@@ -46,6 +48,16 @@ export function tellWhatIsLeft(o: { label: string; folder: string; window?: Brow
     n.on('click', () => o.open());
     n.show();
   }
+}
+
+/** A click that opens nothing says why. */
+export function cannotOpen(p: string, error: Error) {
+  dialog.showErrorBox(`Impossible d'ouvrir « ${path.basename(p) || 'Twake Drive'} »`,
+    !(error instanceof RpcError) ? 'Le service de synchronisation ne répond pas.'
+      : error.code === RPC_ERRORS.NOT_FOUND ? 'Cet élément n\'est plus dans votre Twake Drive.'
+      : error.message === 'not mounted' ? 'Autorisez d\'abord « Twake Drive » dans les Réglages Système.'
+      : error.message.includes('-10814') ? 'Aucune application de ce Mac ne sait l\'ouvrir.' // kLSApplicationNotFoundErr
+      : error.message);
 }
 
 /** The icon of the menu bar: 18 points high, drawn twice as fine for the Retina screens. */

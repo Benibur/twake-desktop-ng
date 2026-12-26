@@ -35,9 +35,10 @@ vi.mock('electron', () => electron);
 
 import { AccountRuntime } from '../../src/main/account-runtime';
 import { defaultMountPoint, labelConflict } from '../../src/main/accounts';
-import { DockIcon, inApplications, macMenu, tellWhatIsLeft } from '../../src/main/desktop-macos';
+import { DockIcon, cannotOpen, inApplications, macMenu, tellWhatIsLeft } from '../../src/main/desktop-macos';
 import { MacAgent, MacServiceManager, macInstallation, macOpener, macPaths } from '../../src/main/service-macos';
 import type { AgentStatus, MacInstallation } from '../../src/main/service-macos';
+import { RpcError } from '../../src/service/client';
 import type { ServiceClient } from '../../src/service/client';
 import { buildScenario } from '../../src/service/mock/scenarios';
 import type { AccountConfig } from '../../src/shared/ipc';
@@ -150,7 +151,7 @@ describe('what the application opens for the user', () => {
     const did: unknown[] = [];
     const call = async (method: string, params: unknown) => { did.push([method, params]); if (error) throw error; return {}; };
     const files = macOpener(p => (p.startsWith('/Drive/') ? { call } as Pick<ServiceClient, 'call'> : undefined),
-      { openPath: async p => { did.push(['other', p]); return ''; }, showItemInFolder: p => { did.push(['other, shown', p]); } });
+      { openPath: async p => { did.push(['other', p]); return ''; }, showItemInFolder: p => { did.push(['other, shown', p]); } }, cannotOpen);
     return { did, files };
   }
 
@@ -159,7 +160,23 @@ describe('what the application opens for the user', () => {
     expect(await files.openPath(local_path)).toBe('');
     files.showItemInFolder(local_path);
     expect(did).toEqual([['fp.show', { local_path }], ['fp.show', { local_path, reveal: true }]]);
-    expect(await opener(new Error('no application')).files.openPath(local_path)).toBe('no application');
+  });
+
+  it('a click that opens nothing says why', async () => {
+    for (const [error, why] of [
+      [new Error('connect ECONNREFUSED'), 'service de synchronisation ne répond pas'],
+      [new RpcError(-32004, 'no such item'), 'n\'est plus dans votre Twake Drive'],
+      [new RpcError(-32000, 'not mounted'), 'Réglages Système'],
+      [new RpcError(-32000, 'No application knows how to open URL file:///Drive/Plan.xyz (Error Domain=NSOSStatusErrorDomain Code=-10814 …)'), 'Aucune application'],
+      [new RpcError(-32000, 'what macOS says'), 'what macOS says'],
+    ] as const) {
+      electron.seen.did = [];
+      const { files } = opener(error);
+      expect(await files.openPath('/Drive/Plan.xyz')).toBe(error.message);
+      files.showItemInFolder('/Drive/Plan.xyz');
+      await vi.waitFor(() => expect(electron.seen.did).toHaveLength(2));
+      for (const said of electron.seen.did) expect(said).toMatch(new RegExp(`^Impossible d'ouvrir « Plan.xyz ».*${why}`));
+    }
   });
 
   it('elsewhere: directly', async () => {
