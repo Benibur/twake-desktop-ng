@@ -47,7 +47,7 @@ const electron = await vi.hoisted(async () => {
     constructor(o: { webPreferences: { partition?: string } }) {
       let url = '';
       const wc = Object.assign(new EventEmitter(), {
-        getURL: () => url, isDestroyed: () => false, setWindowOpenHandler: () => {}, executeJavaScript: async () => {},
+        getURL: () => url, isDestroyed: () => false, close: () => {}, setWindowOpenHandler: () => {}, executeJavaScript: async () => {},
         loadURL: async (to: string) => {
           url = to;
           const { partition } = o.webPreferences;
@@ -61,13 +61,16 @@ const electron = await vi.hoisted(async () => {
   }
   class BaseWindow extends EventEmitter {
     contentView = { addChildView: () => {} };
-    getContentBounds() { return { width: 1280, height: 820 }; }
-    isDestroyed() { return false; }
+    private destroyed = false;
+    getContentBounds() { if (this.destroyed) throw new TypeError('Object has been destroyed'); return { width: 1280, height: 820 }; }
+    isDestroyed() { return this.destroyed; }
     isMinimized() { return false; }
     focus() {}
     setMenu() {}
     setMenuBarVisibility() {}
     show() {}
+    close() { let kept = false; this.emit('close', { preventDefault: () => { kept = true; } }); if (!kept) this.destroy(); }
+    destroy() { if (!this.destroyed) { this.destroyed = true; this.emit('closed'); } }
   }
   return { online, session: { fromPartition }, net, WebContentsView, BaseWindow, Menu: { buildFromTemplate: () => ({}) } };
 });
@@ -146,6 +149,14 @@ it('an address opened in a window that waits for the network is still there once
   windows.open('settings', 'https://alice-settings.example.org/#/profile');
   await later(5000 + 1500);
   expect(page()).toBe('https://alice-settings.example.org/#/profile');
+}));
+
+it('a window closed while its band shows a message for a few seconds', () => withWindow('notes', 'Notes', ['alice.example.org', 'alice-notes.example.org'], async ({ windows, later }) => {
+  const w = windows.get('notes')!;
+  w.setBand({ kind: 'updated', text: 'Connexion rétablie : Notes est à jour.' }, 5000);
+  w.base.close();
+  expect(w.base.isDestroyed()).toBe(true);
+  await later(5000); // the message ends: nothing left to change
 }));
 
 it('answers for an account removed, then connected again while the application runs', async () => {
