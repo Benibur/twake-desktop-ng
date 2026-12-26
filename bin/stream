@@ -40,7 +40,8 @@ case "${1:-help}" in
     git -C "$ROOT" worktree add -q -b "$branch" "$wt" "$base"
     points="$wt/docs/points/$name.md"
     if [ ! -f "$points" ]; then
-      sed -e "s/{{STREAM}}/$name/g" -e "s/{{DATE}}/$(date +%F)/g" "$wt/docs/points/_modele.md" > "$points"
+      sed -e "s/{{STREAM}}/$name/g" -e "s/{{DATE}}/$(date +%F)/g" \
+        -e "s/{{SESSION}}/${PASEO_AGENT_ID:-à compléter par la session}/g" "$wt/docs/points/_modele.md" > "$points"
     fi
     echo "worktree : $wt (branch $branch, from $base)"
     echo "decisions: docs/points/$name.md (add it to docs/point-d-etape.md and docs/index.html in your first commit)"
