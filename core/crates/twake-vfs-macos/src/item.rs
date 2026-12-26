@@ -3,7 +3,7 @@
 use crate::names::trash_name;
 use serde_json::{Value, json};
 use twake_core::names::local_name;
-use twake_core::replica::{Place, content_version};
+use twake_core::replicated_fs::{Place, content_version};
 use twake_core::store::{Node, Store};
 use twake_core::{ROOT_DIR_ID, Result, SHARED_DRIVES_DIR_ID};
 use twake_service::engine::Shared;

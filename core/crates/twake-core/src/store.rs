@@ -3140,7 +3140,7 @@ fn apply_changes(
                     continue;
                 }
                 let dropped: Vec<i64> =
-                    if is_drive && crate::replica::in_system_trash(tx, &change.id)? {
+                    if is_drive && crate::replicated_fs::in_system_trash(tx, &change.id)? {
                         Vec::new()
                     } else {
                         delete

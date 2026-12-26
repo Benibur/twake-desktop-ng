@@ -8,7 +8,7 @@ use std::os::unix::net::UnixStream;
 use twake_core::api::{Client, Credentials};
 use twake_core::cache::ContentCache;
 use twake_core::model::ChangesPage;
-use twake_core::replica::content_version;
+use twake_core::replicated_fs::content_version;
 use twake_core::store::Share;
 use twake_core::{PERSONAL_FEED, SHARED_DRIVES_DIR_ID, drive_feed};
 use twake_service::rpc;

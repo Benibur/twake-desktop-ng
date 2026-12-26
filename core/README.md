@@ -721,7 +721,7 @@ partages a lieu aussi au retour du réseau. Modification refusée pour de bon pu
 - Déplacement entre instances : nouvel identifiant, historique perdu (limite de cozy-stack) ; contenus en cache
   d'un dossier déplacé vers une autre instance retéléchargés à la demande.
 - Noms : suffixe local pour les paires de casse et les noms invalides à faire dans le VFS Windows (il laisse
-  aujourd'hui ces éléments en ligne seulement) ; fait sous macOS (`replica.rs`, « rapport (2).txt ») ; noms de plus de 255 octets et `/` non testés de
+  aujourd'hui ces éléments en ligne seulement) ; fait sous macOS (`replicated_fs.rs`, « rapport (2).txt ») ; noms de plus de 255 octets et `/` non testés de
   bout en bout (la stack de test, en stockage disque, les refuse).
 - `modified_by` : le serveur ne garde pas l'auteur d'un envoi dans un drive partagé ; reste souvent `null`.
 - Pas de reprise d'un envoi interrompu (l'API n'en propose pas) : un envoi coupé repart de zéro.

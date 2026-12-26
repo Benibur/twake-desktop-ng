@@ -220,7 +220,7 @@ priorité).
 
 ### Noms entre systèmes
 - Couvert : `names.rs` (3), `core-names` (16), EDGE-NM-01…04, `engine.rs::names` (Windows) ; macOS, deux noms qui ne
-  diffèrent que par la casse ou la normalisation (ADR 020 § 6) : `replica.rs` et `fs/tests.rs` (`macos-rust`).
+  diffèrent que par la casse ou la normalisation (ADR 020 § 6) : `replicated_fs.rs` et `fs/tests.rs` (`macos-rust`).
 - Manques : ⚠ **Windows** : ces mêmes noms (suffixe local pas encore fait) ; chemins > 260 caractères sous Windows ; noms de plus de 255 octets et noms
   contenant `/` (unitaires seulement : la stack de test refuse au-delà de ~245 octets, § 4) ; renommage
   compatible → incompatible → compatible (cozy-desktop `platform_incompatibilities`).

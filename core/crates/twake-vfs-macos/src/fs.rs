@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use twake_core::names::{local_name, nfc, same_nfc};
-use twake_core::replica::{Anchor, NewContent, Place};
+use twake_core::replicated_fs::{Anchor, NewContent, Place};
 use twake_core::settings::{Settings, free_bytes};
 use twake_core::store::{Node, Store};
 use twake_core::transfer::{Counting, Direction, transfers};
