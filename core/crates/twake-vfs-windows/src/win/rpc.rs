@@ -24,6 +24,9 @@
 //!   disk at its next application: placeholders renamed/moved back, an item whose local version
 //!   is dropped (new version refused, restore refused) removed and placed again as the server's,
 //!   the « Récupérés » items written from their upload's content (`Shared::note_reverted`).
+//! - local full-text index (ADR 028): `search.query`, `search.status`, `search.reindex` as in
+//!   `twake-sync` (`twake_index::rpc`); the contents indexed are the hydrated placeholders
+//!   (`index.rs`).
 
 use super::cf;
 use super::engine::{Shared, Wake};
@@ -62,6 +65,16 @@ impl From<twake_core::Error> for RpcError {
             _ => -32000,
         };
         err(code, e.to_string())
+    }
+}
+
+impl From<twake_index::rpc::RpcFailure> for RpcError {
+    fn from(e: twake_index::rpc::RpcFailure) -> Self {
+        match e {
+            twake_index::rpc::RpcFailure::Invalid(code, msg) => err(code, msg),
+            twake_index::rpc::RpcFailure::Index(twake_index::Error::Core(c)) => c.into(),
+            twake_index::rpc::RpcFailure::Index(e) => err(-32000, e.to_string()),
+        }
     }
 }
 
@@ -393,6 +406,26 @@ fn item_state(store: &Store, local: &LocalDb, shared: &Shared, n: &Node, abs: &P
     }
 }
 
+/// Item of `search.names` and `search.query`: state and `pinned`/`available` from the
+/// placeholder's attributes.
+fn search_item(
+    store: &Store,
+    local: &LocalDb,
+    shared: &Shared,
+    n: &Node,
+) -> Result<Value, RpcError> {
+    let abs = local_abs(store, local, shared, n)?;
+    let a = attrs(&abs);
+    Ok(
+        json!({"id": n.id, "path": store.path_of(n)?, "local_path": abs,
+        "name": n.name, "type": if n.is_dir() { "directory" } else { "file" },
+        "size": n.size, "mime": n.mime, "mtime": n.mtime, "dir_id": n.parent_id,
+        "state": item_state(store, local, shared, n, &abs),
+        "pinned": a.is_some_and(|a| a & cf::ATTR_PINNED != 0),
+        "available": !n.is_dir() && a.is_some_and(hydrated)}),
+    )
+}
+
 /// Name search for the launcher (`search.names {q, limit?, dir?, type?}`): same contract as
 /// `twake-sync` (same index, `twake_core::search`); state and `pinned`/`available` from the
 /// placeholders' attributes.
@@ -430,16 +463,9 @@ fn search_names(
         let Some(n) = store.node_by_ino(h.ino)? else {
             continue;
         };
-        let abs = local_abs(store, local, shared, &n)?;
-        let a = attrs(&abs);
-        items.push(
-            json!({"id": n.id, "path": store.path_of(&n)?, "local_path": abs,
-            "name": n.name, "type": if n.is_dir() { "directory" } else { "file" },
-            "size": n.size, "mime": n.mime, "mtime": n.mtime, "dir_id": n.parent_id,
-            "state": item_state(store, local, shared, &n, &abs),
-            "pinned": a.is_some_and(|a| a & cf::ATTR_PINNED != 0),
-            "available": !n.is_dir() && a.is_some_and(hydrated), "score": h.score}),
-        );
+        let mut v = search_item(store, local, shared, &n)?;
+        v["score"] = json!(h.score);
+        items.push(v);
     }
     Ok(
         json!({"items": items, "total": r.total, "indexed": r.indexed,
@@ -934,6 +960,12 @@ fn dispatch(
         }
         "tree.list" => tree_list(store, local, shared, params)?,
         "search.names" => search_names(store, local, shared, params)?,
+        "search.query" => twake_index::rpc::query(store, shared.index.get(), params, |n| {
+            search_item(store, local, shared, n)
+                .map_err(|e| twake_index::rpc::RpcFailure::Invalid(e.code, e.message))
+        })?,
+        "search.status" => twake_index::rpc::status(shared.index.get())?,
+        "search.reindex" => twake_index::rpc::reindex(shared.index.get(), params)?,
         "cache.list" => {
             let limit = params["limit"].as_u64().unwrap_or(20).min(500) as usize;
             cache_list(store, local, shared, limit)?
@@ -1044,6 +1076,9 @@ fn dispatch(
             s.apply_limits();
             // The engine evicts (it owns the placeholders) right after this answer.
             shared.request_eviction();
+            if let Some(ix) = shared.index.get() {
+                ix.wake(); // index_enabled, index_limit_bytes, index_exclude
+            }
             let mut v = json!(s);
             v["evicted_files"] = json!(0);
             v["evicted_bytes"] = json!(0);

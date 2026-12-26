@@ -84,7 +84,8 @@ export interface OfflineService {
   sharing?(id: string): Promise<SharingResource | null>;
   /** Names of the whole tree and texts indexed on this device (`search.query`, ADR 028), best first; null when the
    *  service cannot answer (not connected, or a service without the index). */
-  search?(q: string, limit: number): Promise<ServiceSearchHit[] | null>;
+  /** `from`: snippets for the results from that rank on only (the earlier pages are not shown). */
+  search?(q: string, limit: number, from?: number): Promise<ServiceSearchHit[] | null>;
 }
 
 /** A result of the service's search: the item, and for a match in its text, the fragment (`hl`: a matched word). */
@@ -712,7 +713,7 @@ export class DriveOffline {
     // One more than the page tells whether there is a next one, plus a few for the local-only folders left out; the
     // service gives at most 200 results.
     const want = Math.min(offset + pageLimit + 1 + 8, SEARCH_MAX);
-    const hits = this.d.service.search && offset < SEARCH_MAX ? await this.d.service.search(q, want) : null;
+    const hits = this.d.service.search && offset < SEARCH_MAX ? await this.d.service.search(q, want, offset) : null;
     if (!hits) {
       this.d.log('drive-offline-search', { q: q.length, error: 'no index' });
       return { status: 503, headers: { 'content-type': JSONAPI }, body: this.error(503, 'Service Unavailable', 'Recherche indisponible hors ligne.') };

@@ -170,6 +170,8 @@ pub struct Shared {
     pub hydrating: Arc<Mutex<HashSet<PathBuf>>>,
     /// Edit locks of the office editor (server id -> lease).
     pub edit_locks: EditLocks,
+    /// Local full-text index (ADR 028), once started.
+    pub index: std::sync::OnceLock<twake_index::indexer::Handle>,
     tx: Mutex<Option<Sender<Wake>>>,
     /// Local scans (started, finished): lets an RPC wait for a scan that started after it
     /// ([`Shared::wait_fresh_scan`]).
@@ -212,6 +214,7 @@ impl Shared {
             offline_since,
             hydrating: Arc::new(Mutex::new(HashSet::new())),
             edit_locks: EditLocks::default(),
+            index: std::sync::OnceLock::new(),
             tx: Mutex::new(None),
             scans: Mutex::new((0, 0)),
             scans_cv: Condvar::new(),

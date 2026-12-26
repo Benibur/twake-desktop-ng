@@ -4,6 +4,7 @@ mod cache;
 mod cf;
 mod drives;
 mod engine;
+mod index;
 mod local;
 mod pipe;
 mod provider;
@@ -138,6 +139,12 @@ fn env_dir(var: &str, fallback: &str) -> PathBuf {
 }
 
 pub fn main() -> Result<()> {
+    // Text extraction child of the full-text indexer (`twake_index::sandbox`): hidden, before
+    // any other work (no log, no database: it reads its standard input only).
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("extract") {
+        std::process::exit(twake_index::sandbox::child_main(&argv[2..]));
+    }
     let cli = Cli::parse();
     let level = match cli.verbose {
         0 => tracing::Level::INFO,
@@ -590,11 +597,46 @@ fn run(
         offline_since,
         Duration::from_secs(poll),
         custom_states,
-        shared,
+        shared.clone(),
     );
+    start_index(root, data_dir, &db_path, &shared);
     // The engine runs on this thread until the process is killed.
     tracing::debug!(pipe = pipe_name, "engine starting");
     eng.run(rx);
     provider::disconnect(key);
     Ok(())
+}
+
+/// Local full-text index (ADR 028): background indexer of the downloaded files of the sync
+/// root (`index.rs`), extraction in the confined child (`twake-vfs extract`). Not available: the
+/// rest of the service runs (search by name only).
+fn start_index(root: &Path, data_dir: &Path, db_path: &Path, shared: &Arc<engine::Shared>) {
+    let contents = match index::SyncRootContents::open(root, &data_dir.join("vfs.db"), db_path) {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            tracing::error!("full-text index not available: {e}");
+            return;
+        }
+    };
+    let h = twake_index::sandbox::Sandbox::current_exe()
+        .map_err(twake_index::Error::from)
+        .and_then(|sandbox| {
+            twake_index::indexer::spawn(twake_index::indexer::Config {
+                db_path: db_path.to_owned(),
+                paths: twake_index::Paths::of(data_dir),
+                sandbox,
+                contents,
+                round: Duration::from_secs(15),
+                reindex_delay: twake_index::indexer::REINDEX_DELAY,
+            })
+        });
+    match h {
+        Ok(h) => {
+            // A placeholder downloaded (opened, pinned): its content can be indexed now.
+            let h2 = h.clone();
+            provider::on_hydrated(move || h2.recheck_absent());
+            let _ = shared.index.set(h);
+        }
+        Err(e) => tracing::error!("full-text index not available: {e}"),
+    }
 }

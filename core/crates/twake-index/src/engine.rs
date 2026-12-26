@@ -25,7 +25,10 @@ use tantivy::tokenizer::{
 use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term, doc};
 
 /// Version of the index format: bump it when the schema or the analysis changes.
-pub const FORMAT: &str = "2 tantivy-0.27 fr,en fold-then-stem id-fast";
+/// Also bumped when the extraction gives a better text (3: xlsx cells, headers and footers, PDF
+/// hyphens, HTML attributes; 4: PDF read by MuPDF, stored text at zstd 9): the indexer then
+/// extracts again what is on the device.
+pub const FORMAT: &str = "4 tantivy-0.27 fr,en fold-then-stem id-fast zstd9";
 
 /// Longest word indexed (bytes): longer ones are noise (base64, hashes).
 const MAX_WORD: usize = 40;
@@ -131,7 +134,10 @@ impl ContentIndex {
             let settings = tantivy::IndexSettings {
                 docstore_compression: tantivy::store::Compressor::Zstd(
                     tantivy::store::ZstdCompressor {
-                        compression_level: Some(3),
+                        // 9: the stored text 9 % smaller than at 3, same indexing and
+                        // snippet times on real documents; 19 saves twice that but indexes 5
+                        // times slower (Q11).
+                        compression_level: Some(9),
                     },
                 ),
                 docstore_blocksize: 64 * 1024,
@@ -358,11 +364,14 @@ impl ContentIndex {
                 continue;
             };
             let d: TantivyDocument = searcher.doc(addr)?;
-            let s = if d.get_first(self.fr).is_some() {
-                gen_fr.snippet_from_doc(&d)
-            } else {
-                gen_en.snippet_from_doc(&d)
+            let (generator, text) = match d.get_first(self.fr).and_then(|v| v.as_str()) {
+                Some(t) => (&gen_fr, t),
+                None => (
+                    &gen_en,
+                    d.get_first(self.en).and_then(|v| v.as_str()).unwrap_or(""),
+                ),
             };
+            let s = windowed_snippet(generator, text, snippet_chars);
             out.insert(id.clone(), segments(s.fragment(), s.highlighted()));
         }
         Ok(out)
@@ -419,6 +428,59 @@ impl ContentIndex {
 }
 
 /// Cuts `fragment` into (text, highlighted) segments; ranges are byte ranges, sorted.
+/// Text looked at per step by [`windowed_snippet`] (bytes).
+const SNIPPET_WINDOW: usize = 64 * 1024;
+
+/// Snippet of `text` looked for window by window: tokenizing a whole long text (up to 2 MB)
+/// for each result took seconds for a page of results on real documents, and the first match
+/// is usually near the start. Windows overlap by more than a snippet, so a match across a
+/// boundary is still seen whole. No match in any window (the query matched through another
+/// form of a word): the snippet of the first window.
+fn windowed_snippet(
+    generator: &SnippetGenerator,
+    text: &str,
+    snippet_chars: usize,
+) -> tantivy::snippet::Snippet {
+    if text.len() <= SNIPPET_WINDOW {
+        return generator.snippet(text);
+    }
+    let overlap = snippet_chars * 4 + 256;
+    let mut first = None;
+    let mut start = 0;
+    loop {
+        let end = floor_boundary(text, start + SNIPPET_WINDOW);
+        let s = generator.snippet(&text[start..end]);
+        if !s.highlighted().is_empty() {
+            return s;
+        }
+        if first.is_none() {
+            first = Some(s);
+        }
+        if end >= text.len() {
+            return first.expect("set on the first window");
+        }
+        start = floor_boundary(text, end.saturating_sub(overlap)).max(start + 1);
+        start = ceil_boundary(text, start);
+    }
+}
+
+fn floor_boundary(s: &str, mut i: usize) -> usize {
+    if i >= s.len() {
+        return s.len();
+    }
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn ceil_boundary(s: &str, mut i: usize) -> usize {
+    while i < s.len() && !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
 fn segments(fragment: &str, ranges: &[std::ops::Range<usize>]) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -547,6 +609,26 @@ mod tests {
         );
         let h = ix.search("electricite", 5, 80).unwrap();
         assert_eq!(h.len(), 1);
+        let hl: Vec<&str> = h[0]
+            .snippet
+            .iter()
+            .filter(|s| s.1)
+            .map(|s| s.0.as_str())
+            .collect();
+        assert_eq!(hl, ["électricité"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn snippet_of_a_long_text_finds_a_match_far_from_the_start() {
+        let d = tmp("snippet-long");
+        // ~300 KB of accented filler (multibyte at every window boundary), the word at the end.
+        let long = format!(
+            "{}La facture d'électricité de mars est arrivée.",
+            "Été à Besançon, rien à signaler. ".repeat(9000)
+        );
+        let ix = build(&d, &[("a", long.as_str())]);
+        let h = ix.search("electricite", 5, 80).unwrap();
         let hl: Vec<&str> = h[0]
             .snippet
             .iter()

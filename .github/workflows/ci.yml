@@ -123,6 +123,9 @@ jobs:
     env:
       # Static CRT: twake-vfs.exe needs no Visual C++ redistributable.
       RUSTFLAGS: -C target-feature=+crt-static
+      # Same static CRT for MuPDF (ADR 036), built by mupdf-sys through MSBuild with the project's /MD: cl.exe appends
+      # _CL_ after its command line, so /MT wins (the other C dependencies already get /MT from the cc crate).
+      _CL_: /MT
       CARGO_TERM_COLOR: never
     steps:
       # The test datasets hold names Windows refuses on purpose ("a:b interdit sous Windows.txt"): git refuses the
@@ -148,9 +151,12 @@ jobs:
       - name: Version (aa.MMjj.HHmm UTC, same rule as bin/build)
         shell: bash
         run: echo "TDESK_VERSION=$(bin/build version)" >> "$GITHUB_ENV"
-      - name: Clippy (twake-core, twake-vfs-windows; MSVC)
+      - name: Clippy (twake-core, twake-index, twake-vfs-windows; MSVC)
         working-directory: core
-        run: cargo clippy --release --locked -p twake-core -p twake-vfs-windows -- -D warnings
+        run: cargo clippy --release --locked -p twake-core -p twake-vfs-windows -- -D warnings && cargo clippy --release --locked -p twake-index --tests -- -D warnings
+      - name: Full-text index tests on Windows (extraction child confined in an AppContainer and a job)
+        working-directory: core
+        run: cargo test --release --locked -p twake-index
       - name: twake-vfs.exe
         working-directory: core
         run: cargo build --release --locked -p twake-vfs-windows

@@ -29,7 +29,8 @@ export class MockService {
   conflicts: Conflict[] = [];
   /** Ops refused by a shared drive (state `refused`): their drive. */
   refusedDrives: Record<number, { sharing_id: string; name: string; read_only: boolean }> = {};
-  settings: ServiceSettings = { cache_limit_bytes: 10 * 1024 * MB, min_free_bytes: 5 * 1024 * MB, evict_after_days: 30, upload_limit_bps: null, download_limit_bps: null };
+  settings: ServiceSettings = { cache_limit_bytes: 10 * 1024 * MB, min_free_bytes: 5 * 1024 * MB, evict_after_days: 30, upload_limit_bps: null, download_limit_bps: null,
+    index_enabled: true, index_limit_bytes: 2 * 1024 * MB, index_exclude: [] };
   root!: Node;
   cache: CachedFile[] = [];
   scenario: ScenarioName = 'up_to_date';
@@ -265,10 +266,17 @@ export class MockService {
       }
       case 'search.names': return this.searchNames(p);
       case 'search.query': return this.searchQuery(p);
-      case 'search.status': return { available: true, documents: Object.keys(MOCK_TEXTS).length, queued: 0, current: null, paused: null,
-        size_bytes: 48 * 1024, limit_bytes: 2 * 1024 ** 3, last_round_at: now(), last_error: null,
-        counts: { indexed: Object.keys(MOCK_TEXTS).length, empty: 0, too_big: 0, failed: 0, text_bytes: 2048 }, failures: [] };
+      case 'search.status': return { available: true, documents: Object.keys(MOCK_TEXTS).length, queued: 0, current: null,
+        paused: this.settings.index_enabled === false ? 'disabled' : null,
+        size_bytes: 48 * 1024, limit_bytes: this.settings.index_limit_bytes ?? 2 * 1024 ** 3, last_round_at: now(), last_error: null,
+        counts: { indexed: Object.keys(MOCK_TEXTS).length, empty: 0, too_big: 0, failed: 0, text_bytes: 2048 }, failures: [],
+        sandbox: { network: true, filesystem: true, mechanisms: ['rlimits', 'seccomp', 'landlock-6'] } };
       case 'search.reindex': return { started: true };
+      case 'item.info': {
+        const n = typeof p.id === 'string' ? findById(this.root, p.id) : findNode(this.root, String(p.path ?? ''));
+        if (!n) throw new Fail(RPC_ERRORS.NOT_FOUND, 'no such item');
+        return { id: n.id, rev: '1-mock', path: n.path, name: n.name, type: n.type, size: n.size };
+      }
       case 'cache.list': return [...this.cache].sort((a, b) => b.size - a.size).slice(0, Number(p.limit ?? 20));
       case 'cache.evict': {
         const victims = this.cache.filter(c => !c.pinned && (p.all || c.path === p.path));
