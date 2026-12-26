@@ -300,9 +300,9 @@ propres dans les conteneurs Linux et la VM Windows.
 
 ## 12. Lots reportés
 
-- **Lot 10 — macOS** : extension File Provider (Swift) embarquant `twake-core` (UniFFI), XPC avec
-  l'interface, tests sur un Mac loué ou acheté, VM `tart`. Prérequis : Mac et compte Apple Developer
-  (ADR 011). Taille : L.
+- **Lot 10 — macOS** : extension File Provider (Swift) reliée par un socket local à un service permanent, commun
+  avec Linux (ADR 035, proposé). Commencé le 2026-12-24, première version essayée sur un Mac le 2026-12-26 :
+  `points/macos.md`. Prérequis : Mac et compte Apple Developer (ADR 011). Taille : L.
 - **Lot 11 — Signature et notarisation** pour la diffusion hors environnement de test (ADR 012).
   Taille : S.
 - **Plus tard** (`docs/todo.md`) : moteur Office au choix (OnlyOffice, Euro-Office, ElixirOffice) ;

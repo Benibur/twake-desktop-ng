@@ -1575,3 +1575,12 @@ Demande de Ben : amener `twake-vfs-windows` au niveau de `twake-sync` (drives pa
 - **Impasses** : `[IO.Directory]::Delete` saute les fichiers fantômes (remplacé par `rd /s /q`) ; attendre « à jour » ne suffit pas sous Windows (un cycle en cours peut finir « à jour » sans un changement que le balayage suivant verra) : `item.info` avec `settle` force un balayage, et le banc en attend deux (la notification du système peut arriver après le début du premier) ; le port 8251 était pris, le tunnel prend le premier libre de 8252 à 8269.
 - **Performances** : seuils (a), (c), (d) tenus ; (b) redémarrage 4,1 à 9,2 s, mais `main` mesuré dans les mêmes conditions donne 4,1 à 7,5 s : serveur chargé ce jour-là, à remesurer au calme (`environnement/mesures-performances.md`).
 - **Pas fait** : multi-compte sous Windows (ADR 034 le confie à ce chantier, mais la consigne de Ben était de ne pas y toucher ici) ; collisions de casse venant du serveur ; Q1 (lecture seule) attend la réponse de Ben.
+
+## 2026-12-24 — Chantier « macos » : faisabilité démontrée, conception proposée (ADR 035)
+
+Demande de Ben : lever le doute sur le portage macOS (issue 15). Branche `stream/macos` ; décisions dans `points/macos.md`.
+
+- **Faisabilité** : le prototype `prototypes/macos-file-provider` tourne dans le Finder (macOS 27.2.1, Apple Silicon), en lecture, en écriture, hors ligne et avec deux comptes, contre un faux serveur. Mesures et limites : son `NOTES.md`.
+- **Ce que l'essai change** : macOS met l'extension au repos 5 à 8 s après la dernière demande et termine son processus environ 20 s après. Le moteur ne peut donc pas y vivre (ADR 001) : un service permanent par compte fait la synchro, l'extension relaie le Finder.
+- **ADR 035** (proposé) : service commun avec Linux sous forme de bibliothèque, superviseur démarré par macOS, socket local, corbeille du Mac reliée à la corbeille Twake, macOS 15 et suivants sur Apple Silicon. Quatre questions attendent Ben (Q1-Q4), dont les deux écarts à ses ADR 001 et 006.
+- **Vocabulaire** : `GLOSSARY.md` à la racine (service, superviseur, extension, corbeille Twake, corbeille du Mac…).
