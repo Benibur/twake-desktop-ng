@@ -907,6 +907,26 @@ def dl07(t):
     t.same_tree()
 
 
+
+@scenario("EDGE-DL-09", "data-loss", "file trashed on the server just before it is written locally (the open's pull brings the trash): restored with the local change, not lost in the trash (BUG-FUZZ-7)")
+def dl09(t):
+    fid = API.create(t.id, "rapport.txt", "version 1")
+    SVC.kick(); SVC.settle()
+    t.check(xattr(t.p("rapport.txt"), "state") == "online", "listed, never downloaded")
+    v2 = "version 2 du serveur\n"
+    API.put(fid, v2)
+    API.trash(fid)  # the service does not know yet (no realtime, no poll in between)
+    with open(t.p("rapport.txt"), "a") as f:  # open: content changed on the server -> pull, download
+        f.write("ajout local\n")
+    SVC.settle(); SVC.kick(); SVC.settle()
+    local = rf(t.p("rapport.txt")) if os.path.exists(t.p("rapport.txt")) else None
+    t.check(local is not None and local.endswith("ajout local\n"), f"local: rapport.txt visible with the local change ({local!r})")
+    m = API.meta(t.r("rapport.txt"))
+    t.check(m is not None and m["id"] == fid, "server: restored at its place (same id, out of the trash)")
+    t.check(m is not None and API.content(m["id"]).decode() == local, "server: the local version")
+    t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()})")
+    t.same_tree()
+
 # ----------------------------------------------------------------------------- types (risk: types)
 @scenario("EDGE-TY-01", "types", "file replaced locally by a folder of the same name")
 def ty01(t):
