@@ -13,7 +13,8 @@
 //  - An information band of Twake Desktop NG (separate view above the page, never injected in it) says when the
 //    window is offline, when an action waits for the network, and when the network is back (Drive reloads itself,
 //    after the service has sent the changes made offline).
-//  - Drive window: one style rule hides Drive's own « Installez Twake Drive pour ordinateur » banner (G.5).
+//  - Drive window: style rules hide what Drive says of its own desktop client (« Installez Twake Drive pour
+//    ordinateur », « Gagnez du temps ! », G.5).
 //  - Office documents opened from Drive (`#/onlyoffice/<id>`) open in Twake Desktop NG's editor (src/office).
 //  - Automatic sign-in (ADR 025): without a web session in the partition, the window opens the application with a
 //    fresh single-use session code (`sessionUrl`, minted by the main process with the device token); a session lost
@@ -42,9 +43,11 @@ const ACC_H = 30;
 const OFFICE_EXT = /\.(docx|xlsx|pptx)$/i;
 /** Drive's banner promoting its desktop client (« Installez Twake Drive pour ordinateur… », link to the download
  *  page), hidden in our Drive window, online and offline (Ben, G.5). The banners container (CSS module class
- *  `banners-…`) is hidden too when it holds nothing else. */
+ *  `banners-…`) is hidden too when it holds nothing else. Same for « Gagnez du temps ! Installez l'outil de
+ *  synchronisation… », under a file that Drive cannot show. */
 export const DRIVE_CSS = `div[class*="banners-"] > div:has([role="alert"] a[href*="download"]) { display: none !important; }
-div[class*="banners-"]:not(:has(> div:not(:has([role="alert"] a[href*="download"])))) { display: none !important; }`;
+div[class*="banners-"]:not(:has(> div:not(:has([role="alert"] a[href*="download"])))) { display: none !important; }
+[data-testid="no-viewer"] > div:has(> ul a[href*="download"]) { display: none !important; }`;
 /** How long the Drive window waits, at network return, for the service to send the changes made offline. */
 const SEND_WAIT_MS = 60_000;
 /** Applications kept read-only for offline use (P37: the Home application, « Accueil » of Twake Desktop NG): last

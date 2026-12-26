@@ -220,7 +220,8 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
 - **Application qui ne répond pas** alors que l'espace répond (`GET /version`) : page « … ne répond pas », sans passer
   hors ligne ; l'application est redemandée après 5 s, puis de moins en moins souvent (60 s au plus).
 - La bannière de Drive « Installez Twake Drive pour ordinateur » est masquée dans la fenêtre Drive (règle de style
-  `DRIVE_CSS`, `insertCSS`, G.5).
+  `DRIVE_CSS`, `insertCSS`, G.5), comme le bloc « Gagnez du temps ! Installez l'outil de synchronisation… » que Drive
+  affiche sous un fichier sans aperçu.
 - **Documents Office** ouverts depuis Drive (route `#/onlyoffice/<id>` ou visionneuse `#/…/file/<id>` d'un docx,
   xlsx, pptx) : éditeur de Twake Desktop NG (`src/office`), par le montage quand le service connaît le fichier.
 - Crochets de test (`TDESK_TEST=1`) : `__tdesk.openApp(slug)`, `__tdesk.listApps()`, `__tdesk.apps.*` (état,
