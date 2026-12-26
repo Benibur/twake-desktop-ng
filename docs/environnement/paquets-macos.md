@@ -37,6 +37,7 @@ _2026-12-26 — statut : proposé, en attente de validation par Ben. Décisions 
 - **Dossier Applications obligatoire** : ouverte depuis le `.dmg` ou les téléchargements, l'application propose de s'y déplacer ou de quitter. Sinon macOS retiendrait un superviseur et une extension qui partent avec l'image disque.
 - **Une activation à la main, une seule fois** : Réglages Système › Général › Ouverture et extensions › Extensions, ligne « Twake Drive ». L'assistant ouvre la page et continue seul dès que c'est fait. L'autorisation vaut pour les comptes ajoutés ensuite et pour les versions suivantes.
 - macOS signale aussi un élément ajouté en arrière-plan. Si l'utilisateur le refuse, les dossiers ne se synchronisent que tant que l'application est ouverte.
+- À la fin de l'assistant, macOS demande si l'application peut envoyer des notifications. En cas de refus, ce qu'elles annoncent reste visible dans l'activité ou dans une fenêtre.
 
 ## Mise à jour
 

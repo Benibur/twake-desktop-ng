@@ -300,7 +300,8 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
 - **Limites** : la sélection de l'explorateur, les tags, les personnes, le contenu des fichiers et l'assistant ne
   sont pas faits (v1) ; le portail et le raccourci GNOME ne sont vérifiés qu'avec des doubles (faux portail D-Bus,
   faux `gsettings`), pas sur un vrai GNOME/KDE ; la notification de P42 n'est pas vérifiée sur un vrai GNOME (clic
-  appelé par le crochet de test) ; Windows et macOS non essayés (pas de VM utilisée) ; le focus d'une fenêtre ouverte par un processus en
+  appelé par le crochet de test) ; Windows non essayé (pas de VM utilisée) ; sous macOS, la fenêtre, les fichiers récents et
+  l'ouverture dans le Finder sont essayés dans l'application installée, pas la frappe du raccourci ; le focus d'une fenêtre ouverte par un processus en
   arrière-plan peut être refusé par certains gestionnaires de fenêtres (non observé sous openbox).
 
 ## Service de synchronisation (`src/main/service.ts`)
@@ -351,6 +352,8 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
   montre la liste des fichiers mais renvoie au Finder pour leur contenu.
 - **Corbeille du Mac vidée** : une notification explique, une seule fois, que rien n'est effacé chez Twake (`TrashNotice`).
   L'activité lue à la connexion au service compte aussi : l'application pouvait être fermée à ce moment-là.
+- **Notifications** : à la première, macOS demande à l'utilisateur s'il les accepte et n'affiche pas le message.
+  L'application fait donc poser la question à la fin de l'assistant (`askForNotifications`).
 - **Dossier Applications** : ouverte d'ailleurs, l'application propose de s'y déplacer ou de quitter, car l'agent retient
   son emplacement.
 - **Dock** : l'icône n'y est que lorsqu'une fenêtre est ouverte. Un clic ouvre l'« Accueil » (P37), ou ramène l'assistant s'il
