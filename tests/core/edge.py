@@ -907,6 +907,34 @@ def dl07(t):
     t.same_tree()
 
 
+@scenario("EDGE-DL-08", "data-loss", "file saved again (rewritten, then appended to) while its previous version is being uploaded: the last version reaches the server, nothing left behind", tags=("net", "slow"))
+def dl08(t):
+    for mode in ("w", "a"):
+        name = f"envoi-{mode}.bin"
+        v1 = os.urandom(3 * 1024 * 1024)
+        tc("add", "dev", "eth0", "root", "tbf", "rate", "4mbit", "burst", "32kbit", "latency", "400ms")
+        try:
+            with open(t.p(name), "wb") as f:
+                f.write(v1)
+            t.check(wait_for(lambda: xattr(t.p(name), "state") == "syncing", 15), f"{name}: first version being uploaded")
+            time.sleep(1)
+            extra = f"version 2 ({mode})".encode() * 100
+            with open(t.p(name), "ab" if mode == "a" else "wb") as f:
+                f.write(extra)
+        finally:
+            tc_clear()
+        want = v1 + extra if mode == "a" else extra
+        SVC.kick()
+        t.check(SVC.settle(120), f"{name}: up to date")
+        m = API.meta(t.r(name))
+        got = API.content(m["id"]) if m else b""
+        t.check(got == want, f"{name}: the last version on the server ({len(got)} / {len(want)} bytes)")
+        t.check(open(t.p(name), "rb").read() == want, f"{name}: the last version locally")
+    t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
+    t.check(sorted(API.ls(t.rpath)) == ["envoi-a.bin", "envoi-w.bin"], f"no duplicate ({API.ls(t.rpath)})")
+    t.same_tree()
+
+
 # ----------------------------------------------------------------------------- types (risk: types)
 @scenario("EDGE-TY-01", "types", "file replaced locally by a folder of the same name")
 def ty01(t):
@@ -1179,6 +1207,53 @@ def cr02(t):
     t.same_tree()
 
 
+@scenario("EDGE-CR-03", "crash", "service killed (-9) during the initial sync (changes feed read page by page), restarted: complete tree, nothing twice", tags=("restart", "slow"))
+def cr03(t):
+    # 12 folders x 15 files on the server, then a computer that has never synced: its first pull is cut.
+    names = {}
+    for i in range(12):
+        d = API.mkdir(t.id, f"dossier {i:02}")
+        for j in range(15):
+            names[f"/dossier {i:02}/f{j:02}.txt"] = API.create(d, f"f{j:02}.txt", f"{i}-{j}")
+    with swapped("/tmp/e-data-cr03", "/tmp/e-cache-cr03", start=False):
+        os.makedirs(SVC.data, mode=0o700); os.makedirs(SVC.cache, mode=0o700)
+        env = dict(os.environ, TWAKE_TOKEN_FILE=SVC.token)
+        db = f"{SVC.data}/twake.db"
+        p = subprocess.Popen(["twake-sync", "--data-dir", SVC.data, "--cache-dir", SVC.cache, "sync", "--page-size", "10"],
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def rows():
+            try:
+                c = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
+                n = c.execute("SELECT count(*) FROM nodes").fetchone()[0]
+                c.close()
+                return n
+            except sqlite3.Error:
+                return 0
+        wait_for(lambda: rows() >= 40 or p.poll() is not None, 60)
+        p.send_signal(signal.SIGKILL); p.wait()
+        partial = rows()
+        t.check(p.returncode == -signal.SIGKILL and 0 < partial, f"initial sync killed after {partial} rows (pages committed)")
+        statuses = []
+        SVC.start()
+        t0 = time.time()
+        while time.time() - t0 < 3:
+            n = sum(len(fs) for _, _, fs in os.walk(t.local)) if os.path.isdir(t.local) else 0
+            statuses.append((SVC.status().get("state"), n))
+            time.sleep(0.05)
+        print("    states while catching up (state, files visible):", sorted(set(statuses))[:12])
+        lying = [x for x in statuses if x[0] == "up_to_date" and x[1] < len(names)]
+        t.check(not lying, f"never « up to date » with a partial tree ({lying[:3]})")
+        SVC.kick(); SVC.settle(90)
+        dump = SVC.dump()
+        ids = [v["id"] for v in dump.values()]
+        t.check(len(ids) == len(set(ids)), f"every item once in the database ({len(ids)} rows)")
+        here = {k[len(t.rpath):]: v["id"] for k, v in dump.items() if k.startswith(t.rpath + "/") and v["type"] == "file"}
+        t.check(here == names, f"all {len(names)} files known after the restart ({len(here)})")
+        t.check(rf(t.p("dossier 11", "f14.txt")) == "11-14", "a file of the last page is readable")
+        t.same_tree()
+
+
 @scenario("EDGE-CR-04", "crash", "service killed (-9) in the middle of an on-demand download: no leftover in the cache, the next read is whole", tags=("restart", "net"))
 def cr04(t):
     data = os.urandom(6 * 1024 * 1024)
@@ -1248,6 +1323,66 @@ def of02(t):
     m = API.meta(t.r("flap.bin"))
     t.check(m and m["md5"] == md5b64(data), "server: complete file (md5)")
     t.check(API.ls(t.rpath) == ["flap.bin"], f"exactly one file ({API.ls(t.rpath)})")
+
+
+@scenario("EDGE-OF-03", "offline", "slow network with losses (netem: 150 ms ± 50, 5 % loss, 8 Mbit/s): 4 MB up and 4 MB down, whole, once", tags=("net", "slow"))
+def of03(t):
+    up, down = os.urandom(4 * 1024 * 1024), os.urandom(4 * 1024 * 1024)
+    fid = API.create(t.id, "du serveur.bin", down)
+    SVC.kick(); SVC.settle()
+    tc("add", "dev", "eth0", "root", "netem", "delay", "150ms", "50ms", "loss", "5%", "rate", "8mbit")
+    ingress_limit("8mbit")
+    try:
+        t0 = time.time()
+        wf(t.p("du poste.bin"), up)
+        ok = SVC.settle(180)
+        t.check(ok, f"upload settled under netem ({time.time() - t0:.0f} s)")
+        t0 = time.time()
+        got = open(t.p("du serveur.bin"), "rb").read()
+        t.check(got == down, f"download under netem: whole ({time.time() - t0:.0f} s)")
+    finally:
+        tc_clear()
+    SVC.kick(); SVC.settle()
+    m = API.meta(t.r("du poste.bin"))
+    t.check(m and m["md5"] == md5b64(up), "server: uploaded file whole (md5)")
+    t.check(API.ls(t.rpath) == ["du poste.bin", "du serveur.bin"], f"no duplicate ({API.ls(t.rpath)})")
+    t.check(API.info(fid)["md5"] == md5b64(down), "server file untouched")
+    t.same_tree()
+
+
+@scenario("EDGE-OF-04", "offline", "network stalled both ways (all packets dropped, link up) for 45 s during an upload and a download: the read returns, both complete after", tags=("net", "slow"))
+def of04(t):
+    up, down = os.urandom(4 * 1024 * 1024), os.urandom(4 * 1024 * 1024)
+    API.create(t.id, "du serveur.bin", down)
+    SVC.kick(); SVC.settle()
+    tc("add", "dev", "eth0", "root", "netem", "rate", "4mbit")
+    ingress_limit("2mbit")
+    res = {}
+
+    def reader():
+        t0 = time.time()
+        try:
+            res["data"] = open(t.p("du serveur.bin"), "rb").read()
+        except OSError as e:
+            res["err"] = e
+        res["s"] = time.time() - t0
+    try:
+        wf(t.p("du poste.bin"), up)
+        th = threading.Thread(target=reader, daemon=True); th.start()
+        time.sleep(3)
+        blackout()
+        th.join(45)
+        t.check(not th.is_alive(), f"the stalled read returns (error or data) instead of hanging ({res.get('s', 'still blocked')})")
+        t.check(res.get("s", 0) > 3, f"the read was under way when the network stalled ({res.get('s')})")
+    finally:
+        tc_clear()
+    t.check("data" not in res or res["data"] == down, "the stalled reader never got a partial content")
+    SVC.settle(120); SVC.kick(); SVC.settle(60)
+    m = API.meta(t.r("du poste.bin"))
+    t.check(m and m["md5"] == md5b64(up), "server: upload complete after the stall (md5)")
+    t.check(open(t.p("du serveur.bin"), "rb").read() == down, "read after the stall: whole")
+    t.check(API.ls(t.rpath) == ["du poste.bin", "du serveur.bin"], f"no duplicate ({API.ls(t.rpath)})")
+    t.same_tree()
 
 
 # ------------------------------------------------------------------------------- disk (risk: disk)
@@ -1415,6 +1550,55 @@ def tr02(t):
     t.check(API.info(bid)["trashed"] and API.ls(t.rpath) == [], "server: the folder in the trash, as one item")
 
 
+def proc_fds(pid):
+    return len(os.listdir(f"/proc/{pid}/fd"))
+
+
+def proc_rss_kb(pid):
+    for line in open(f"/proc/{pid}/status"):
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1])
+    return 0
+
+
+@scenario("EDGE-TR-03", "perf", "long run (EDGE_SOAK_S, default 90 s): edits, reads, renames, deletes, server changes in a loop; descriptors and memory stay flat", tags=("slow",))
+def tr03(t):
+    dur = int(os.environ.get("EDGE_SOAK_S", "90"))
+    pid = SVC.proc.pid
+    samples, i, t0 = [], 0, time.time()
+    while time.time() - t0 < dur:
+        n = f"f{i % 20:02}.txt"
+        wf(t.p(n), f"tour {i} " * (1 + i % 50))
+        if i % 3 == 0 and os.path.exists(t.p(f"f{(i + 7) % 20:02}.txt")):
+            rf(t.p(f"f{(i + 7) % 20:02}.txt"))
+        if i % 5 == 0 and os.path.exists(t.p(n)):
+            os.rename(t.p(n), t.p(f"r{i % 20:02}.txt"))
+        if i % 7 == 0:
+            for x in os.listdir(t.local):
+                if x.startswith("r"):
+                    os.unlink(t.p(x))
+        if i % 4 == 0:
+            API.create(t.id, f"srv{i}.txt", f"serveur {i}")
+            SVC.kick()
+        if i % 11 == 0:
+            for c in API.children(t.id):
+                if c["attributes"]["name"].startswith("srv"):
+                    API.trash(c["id"])
+        if i % 10 == 0:
+            SVC.settle(30)
+            samples.append((round(time.time() - t0), proc_fds(pid), proc_rss_kb(pid)))
+        i += 1
+    SVC.settle(60)
+    samples.append((round(time.time() - t0), proc_fds(pid), proc_rss_kb(pid)))
+    print("    samples (s, fds, rss_kb):", samples)
+    warm = samples[len(samples) // 3] if len(samples) >= 3 else samples[0]
+    end = samples[-1]
+    t.check(end[1] <= warm[1] + 10, f"descriptors flat: {warm[1]} after warm-up, {end[1]} at the end ({i} rounds)")
+    t.check(end[2] <= warm[2] + 30 * 1024, f"memory flat: {warm[2] // 1024} MB after warm-up, {end[2] // 1024} MB at the end")
+    t.check(SVC.alive(), "service alive")
+    t.same_tree()
+
+
 # ------------------------------------------------------------------------------- auth (risk: auth)
 @scenario("EDGE-AU-01", "auth", "device disconnected on the platform (OAuth client revoked) with unsent changes",
           tags=("restart",))
@@ -1506,8 +1690,8 @@ def local_tree(path):
     return out
 
 
-def same_drive_tree(t, dir_id, path, what):
-    srv = {k: (v[0], v[1]) for k, v in OWNER.tree(dir_id).items()}
+def same_drive_tree(t, dir_id, path, what, api=None):
+    srv = {k: (v[0], v[1]) for k, v in (api or OWNER).tree(dir_id).items()}
     loc = local_tree(path)
     ok = srv == loc
     if not ok:
@@ -2027,6 +2211,48 @@ def sd13(t):
     t.check(wait_for(lambda: "note modifiée".encode() in b"".join(
         OWNER.content(c["id"]) for c in OWNER.children(fid) if c["attributes"]["name"] == "note.txt"), 90),
         "owner: the edit reached the drive's file (through the folder sharing)")
+
+
+@scenario("EDGE-SD-14", "data-loss", "folder sharing (not a drive) left by force with pending changes: nothing lost, local == server", tags=("restart",))
+@needs_drives
+def sd14(t):
+    fr = DRIVES.get("FR")
+    if not fr:
+        t.check(False, "folder sharing FR missing (tests/core/edge_drives.py setup, see its log)")
+        return
+    SVC.kick(); SVC.settle(60)
+    local = os.path.join(MNT, fr["name"])
+    t.check(wait_for(lambda: os.path.isfile(os.path.join(local, "a.txt")), 90), f"shared folder in the mount: {fr['name']}/a.txt")
+    rf(os.path.join(local, "a.txt"))
+    SVC.pause()
+    wf(os.path.join(local, "a.txt"), "modifié par le membre")
+    wf(os.path.join(local, "nouveau.txt"), "créé par le membre")
+    os.mkdir(os.path.join(local, "Sous")); wf(os.path.join(local, "Sous", "c.txt"), "dans un sous-dossier")
+    s = OWNER.call("GET", f"/sharings/{fr['sharing_id']}")["data"]
+    idx = next(i for i, m in enumerate(s["attributes"]["members"]) if m.get("email", "").startswith(os.environ.get("EDGE_INSTANCE", "edge") + "@"))
+    OWNER.call("DELETE", f"/sharings/{fr['sharing_id']}/recipients/{idx}")
+    time.sleep(2)
+    SVC.resume(); SVC.kick(); SVC.settle(90); SVC.kick(); SVC.settle(60)
+    # Every content written by the member is on its instance: in its copy of the folder or in « Récupérés ».
+    found = {}
+    for root in [fr["replica_root"]] + ([m["id"]] if (m := API.meta("/Récupérés")) else []):
+        for p, (typ, fid, _) in API.tree(root).items():
+            if typ == "file":
+                found.setdefault(API.content(fid).decode(errors="replace"), []).append(p)
+    for content in ("modifié par le membre", "créé par le membre", "dans un sous-dossier"):
+        t.check(content in found, f"kept on the member's instance: « {content} » ({found.get(content)})")
+    bad = [o for o in SVC.ops() if o.get("state") in ("failed", "refused", "conflict")]
+    t.check(not bad, f"no failed / refused / parked change ({bad[:3]})")
+    st = SVC.status()
+    t.check(st.get("state") in ("up_to_date", "warning"), f"state {st.get('state')} ({st.get('error_kind') or st.get('warning_kind')})")
+    t0 = time.time()
+    seen = False
+    while not seen and time.time() - t0 < 80:
+        SVC.kick(); time.sleep(2)
+        seen = any(a.get("kind") == "share_removed" for a in SVC.activity(100))
+    t.check(seen, f"activity: share removed (sharings re-read every minute; {time.time() - t0:.0f} s)")
+    if os.path.isdir(local):
+        same_drive_tree(t, fr["replica_root"], local, "member's copy: local == server", api=API)
 
 
 # -------------------------------------------------------------------------------------------- main

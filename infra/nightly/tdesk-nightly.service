@@ -1,0 +1,11 @@
+# Night run of the sync robustness suites (bin/nightly, docs/tests/catalogue.md § 2 bis).
+# Installed in ~/.config/systemd/user by `bin/nightly install`; started by tdesk-nightly.timer.
+[Unit]
+Description=Twake Desktop NG night tests (core-fuzz-long, core-soak) when main changed
+
+[Service]
+Type=oneshot
+ExecStart=%h/dev/twake-desktop/bin/nightly run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=7h

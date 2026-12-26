@@ -16,6 +16,9 @@
 #   reset winedge           same for the Windows service (stream windows): EMPTY "winedge" (account of the test
 #                           service in the Windows VM, tests/windows/edge_win.py) and "winedge2" (owner of its
 #                           shared drives, EDGE_MEMBER=winedge tests/core/edge_drives.py)
+#   reset robust            only (re)create the dedicated, EMPTY instances "robust" (robustness stream: model-based
+#                           random tests tests/core/fuzz.py, gap scenarios) and "robust2" (owner of what is shared
+#                           with robust); `reset robust2` recreates robust2 only
 #   reset win | ui | winui  only (re)create the dedicated instance "win" (Windows VM tests, lot 4), "ui"
 #                           (Electron UI e2e tests, lot 6: OAuth wizard) or "winui" (Windows product: installed
 #                           app, OAuth wizard in the Windows VM) and load the full "small" tree into
@@ -39,7 +42,7 @@
 # TDESK_STACK_DOMAIN in ~/.config/tdesk/stack.env, else cozy.tdesk.dev.sonadresse.com (the maintainer's server).
 # Extra instances: large (performance tests, dataset "large"), win (Windows VM, dataset "small"),
 # ui (UI e2e tests, dataset "small"), apps (offline Twake apps, dataset "small" + apps), perso and pro (multi-account, dataset "small"), search (server-side file search on, dataset "small"), winui (Windows app in the VM, dataset "small"), edge and edge2 (sync edge
-# cases, empty), created by `reset <name>` only.
+# cases, empty), robust and robust2 (robustness stream, empty), created by `reset <name>` only.
 # Compose files: infra/stack/compose.yml, plus compose.dev-hub.yml when the Docker network dev-hub_default exists
 # (maintainer's server: public names through dev-hub's Caddy; TDESK_STACK_DEVHUB=0|1 forces it), plus the files of
 # TDESK_STACK_COMPOSE (colon-separated, e.g. your own reverse proxy). Contributors: CONTRIBUTING.md, « Stack de test ».
@@ -62,7 +65,7 @@ esac
 IFS=: read -r -a _extra <<<"${TDESK_STACK_COMPOSE:-}"
 for f in "${_extra[@]}"; do [ -z "$f" ] || COMPOSE+=(-f "$f"); done
 INSTANCES=(alice bob claire)
-EXTRA_INSTANCES=(large win ui winui edge edge2 winedge winedge2 apps search perso pro)  # created on demand by `reset <name>`, never by a plain `reset`
+EXTRA_INSTANCES=(large win ui winui edge edge2 winedge winedge2 robust robust2 apps search perso pro)  # created on demand by `reset <name>`, never by a plain `reset`
 dc() { docker compose "${COMPOSE[@]}" --env-file "$ENV_FILE" "$@"; }
 rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
 need_env() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/stack init' first." >&2; exit 1; }; }
@@ -113,12 +116,12 @@ case "$cmd" in
   reset)
     need_env
     dataset="${1:-small}"
-    case "$dataset" in win|ui|winui|edge|edge2|winedge|winedge2|apps|search|multi|perso|pro) dedicated=1;; *) dedicated=0;; esac
+    case "$dataset" in win|ui|winui|edge|edge2|winedge|winedge2|robust|robust2|apps|search|multi|perso|pro) dedicated=1;; *) dedicated=0;; esac
     if [ "$dedicated" = 1 ]; then
       # Dedicated instance for the Windows VM (lot 4) or the UI tests (lot 6): only this one is
       # destroyed and recreated (edge: edge and edge2, the owner of the drives shared with edge).
       wait_stack
-      names="$dataset"; [ "$dataset" != edge ] || names="edge edge2"; [ "$dataset" != winedge ] || names="winedge winedge2"; [ "$dataset" != multi ] || names="perso pro"
+      names="$dataset"; [ "$dataset" != edge ] || names="edge edge2"; [ "$dataset" != winedge ] || names="winedge winedge2"; [ "$dataset" != robust ] || names="robust robust2"; [ "$dataset" != multi ] || names="perso pro"
       for n in $names; do
         ensure_password "$n"
         d="$n.$DOMAIN_SUFFIX"
@@ -137,7 +140,7 @@ case "$cmd" in
         fi
         echo "instance $d recreated"
       done
-      case "$dataset" in edge|edge2|winedge|winedge2) exit 0;; esac   # empty: the edge-case suites create what they need
+      case "$dataset" in edge|edge2|winedge|winedge2|robust|robust2) exit 0;; esac   # empty: the edge-case suites create what they need
       for n in $names; do
         cli files import --domain "$n.$DOMAIN_SUFFIX" --from /datasets/small/tree --to /
         echo "dataset small loaded into $n.$DOMAIN_SUFFIX"
@@ -195,5 +198,5 @@ print(json.dumps({"version": 1, "instance": sys.argv[1], "client_id": c["client_
   "registration_access_token": c.get("registration_access_token", ""), "access_token": sys.argv[3], "refresh_token": sys.argv[4],
   "scope": sys.argv[5], "updated_at": time.time()}))' "https://$d" "$client" "$tok" "$ref" "$*"
     ;;
-  *) sed -n '2,36p' "$0" ;;
+  *) sed -n '2,39p' "$0" ;;
 esac
