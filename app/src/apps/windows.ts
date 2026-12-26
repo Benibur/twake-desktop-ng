@@ -13,6 +13,8 @@
 //  - An information band of Twake Desktop NG (separate view above the page, never injected in it) says when the
 //    window is offline, when an action waits for the network, and when the network is back (Drive reloads itself,
 //    after the service has sent the changes made offline).
+//  - Closing a window, loading its page again or quitting asks the page first, as a browser does (`leave`): it has a
+//    few seconds to send what was typed last, then the user decides.
 //  - Drive window: style rules hide what Drive says of its own desktop client (« Installez Twake Drive pour
 //    ordinateur », « Gagnez du temps ! », G.5).
 //  - Office documents opened from Drive (`#/onlyoffice/<id>`) open in Twake Desktop NG's editor (src/office).
@@ -22,7 +24,7 @@
 //    replaced, once a minute at most, by the application address with a new code. The code is never logged nor kept.
 //  - Signing out (P47): the web session is ended on the server from a Twake page (its application token), then the
 //    partition and the copies are emptied.
-import { BaseWindow, BrowserWindow, clipboard, Menu, nativeImage, net, session, WebContentsView } from 'electron';
+import { BaseWindow, BrowserWindow, clipboard, dialog, Menu, nativeImage, net, session, WebContentsView } from 'electron';
 import { Readable } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -49,6 +51,16 @@ div[class*="banners-"]:not(:has(> div:not(:has([role="alert"] a[href*="download"
 [data-testid="no-viewer"] > div:has(> ul a[href*="download"]) { display: none !important; }`;
 /** How long the Drive window waits, at network return, for the service to send the changes made offline. */
 const SEND_WAIT_MS = 60_000;
+/** How long a page has to send what was typed last, when its window closes or loads it again. */
+const LEAVE_WAIT_MS = 4000;
+const LEAVE = {
+  close: { button: 'Fermer quand même', now: 'fermez la fenêtre' },
+  reload: { button: 'Recharger quand même', now: 'rechargez la page' },
+};
+/** In the page of a document: ends once OnlyOffice says that everything is sent. */
+const DOCUMENT_SENT = `new Promise(sent => addEventListener('message', e => {
+  try { const m = JSON.parse(e.data); if (m.event === 'onDocumentStateChange' && m.data === false) sent(); } catch { /* not a message of the editor */ }
+}))`;
 /** Applications kept read-only for offline use (P37: the Home application, « Accueil » of Twake Desktop NG): last
  *  answers seen online, served again offline, writes refused (app-offline.ts). */
 export const KEPT_APPS = ['home'];
@@ -157,6 +169,8 @@ class AppWindow {
   /** Last time a lost web session was restored with a session code (at most once a minute: no loop). */
   lastRescue = 0;
   private bandTimer: NodeJS.Timeout | null = null;
+  /** The window is closing, or loading its page again: the page may need a moment for that. */
+  leaving: Promise<boolean> | null = null;
 
   constructor(readonly slug: string, readonly home: string, private owner: AppWindows, private d: AppWindowsDeps) {
     const title = d.appName(slug);
@@ -206,6 +220,8 @@ class AppWindow {
     });
     wc.on('did-finish-load', () => { if (!this.showsNeedsNetwork) this.owner.afterLoad(this); });
     if (slug === 'drive') wc.on('dom-ready', () => { if (/^https:/.test(wc.getURL())) void wc.insertCSS(DRIVE_CSS).catch(() => {}); });
+    this.base.on('close', e => { e.preventDefault(); void this.leave('close'); });
+    wc.once('destroyed', () => { if (!this.base.isDestroyed()) this.base.destroy(); });
     this.base.on('closed', () => { this.owner.forget(this); if (this.bandTimer) clearTimeout(this.bandTimer); if (!wc.isDestroyed()) wc.close(); if (!this.band.webContents.isDestroyed()) this.band.webContents.close(); if (!this.accBand.webContents.isDestroyed()) this.accBand.webContents.close(); });
   }
 
@@ -266,7 +282,7 @@ class AppWindow {
       { label: 'Navigation', submenu: [
         { label: 'Précédent', accelerator: 'Alt+Left', click: () => { if (wc().navigationHistory.canGoBack()) wc().navigationHistory.goBack(); } },
         { label: 'Suivant', accelerator: 'Alt+Right', click: () => { if (wc().navigationHistory.canGoForward()) wc().navigationHistory.goForward(); } },
-        { label: 'Recharger', accelerator: 'CmdOrCtrl+R', click: () => this.reload() },
+        { label: 'Recharger', accelerator: 'CmdOrCtrl+R', click: () => void this.leave('reload') },
         { label: 'Accueil de l\'application', click: () => void this.load(this.home) },
       ] },
       { label: 'Fenêtre', submenu: [
@@ -283,6 +299,67 @@ class AppWindow {
   load(url: string) { this.showsNeedsNetwork = false; return this.wc.loadURL(url); }
 
   reload() { if (this.showsNeedsNetwork) void this.load(this.home); else this.wc.reload(); }
+
+  front() {
+    if (this.base.isMinimized()) this.base.restore();
+    this.base.show(); this.base.focus();
+  }
+
+  /** Closes the window, or loads its page again, as a browser does: the page may refuse while it has something to send
+   *  (what was typed last in OnlyOffice, what was written offline in Notes). It has a few seconds for that, then the user
+   *  decides. False: they stay on the page. */
+  leave(action: keyof typeof LEAVE): Promise<boolean> {
+    return this.leaving ??= this.leaveOnceSent(action).finally(() => { this.leaving = null; });
+  }
+
+  private async leaveOnceSent(action: keyof typeof LEAVE): Promise<boolean> {
+    const { wc } = this;
+    const until = Date.now() + (this.owner.offline ? 0 : LEAVE_WAIT_MS);
+    while (!await this.unload(action)) {
+      if (Date.now() < until) {
+        // OnlyOffice stops sending for a while each time it is asked, but says when it is done.
+        const document = !wc.isDestroyed() && fileRouteOf(wc.getURL())?.kind === 'onlyoffice';
+        await Promise.race([
+          new Promise(r => setTimeout(r, document ? LEAVE_WAIT_MS / 2 : 300)),
+          ...document ? [wc.executeJavaScriptInIsolatedWorld(1004, [{ code: DOCUMENT_SENT }]).catch(() => {})] : [],
+        ]);
+        continue;
+      }
+      const lost = await this.askToLose(action);
+      this.d.log('app-changes-not-sent', { slug: this.slug, action, lost });
+      return lost && this.unload(action, true);
+    }
+    return true;
+  }
+
+  private async askToLose(action: keyof typeof LEAVE): Promise<boolean> {
+    const { button, now } = LEAVE[action];
+    this.front();
+    const { response } = await dialog.showMessageBox(this.base, { type: 'warning', buttons: ['Annuler', button], defaultId: 0, cancelId: 0,
+      message: 'Les dernières modifications ne sont pas enregistrées',
+      detail: `Elles n'ont pas pu être envoyées à Twake. Si vous ${now} maintenant, elles seront perdues.` });
+    return response === 1;
+  }
+
+  /** Asks the page once. False: it refused, or did not answer. */
+  private unload(action: keyof typeof LEAVE, force = false): Promise<boolean> {
+    const { wc } = this;
+    return new Promise(done => {
+      if (wc.isDestroyed()) { done(true); return; }
+      const end = (left: boolean) => {
+        clearTimeout(silent);
+        wc.off('destroyed', gone); wc.off('did-start-navigation', started); wc.off('will-prevent-unload', refused);
+        done(left);
+      };
+      const silent = setTimeout(end, LEAVE_WAIT_MS, false);
+      const gone = () => end(true);
+      const started = (e: { isMainFrame: boolean; isSameDocument: boolean }) => { if (action === 'reload' && e.isMainFrame && !e.isSameDocument) end(true); };
+      // (its refusal takes a few ms: a new request made meanwhile would be refused with this one)
+      const refused = (e: Electron.Event) => { if (force) e.preventDefault(); else setTimeout(end, 100, false); };
+      wc.on('destroyed', gone); wc.on('did-start-navigation', started); wc.on('will-prevent-unload', refused);
+      if (action === 'close') wc.close({ waitForBeforeUnload: !force }); else this.reload();
+    });
+  }
 }
 
 const safeHost = (u: string) => { try { return new URL(u).protocol === 'https:' ? new URL(u).host : ''; } catch { return ''; } };
@@ -871,10 +948,10 @@ export class AppWindows {
     const home = appUrl(s, slug);
     const target = url && slugOfHost(s, safeHost(url)) === slug ? url : home;
     const existing = this.wins.get(slug);
+    if (existing?.leaving) { existing.front(); void existing.leaving.then(() => this.open(slug, url)); return null; }
     if (existing && !existing.base.isDestroyed()) {
       if (url) void this.entryUrl(s, target).then(u => existing.load(u)).catch(() => { /* did-fail-load handles it */ });
-      if (existing.base.isMinimized()) existing.base.restore();
-      existing.base.show(); existing.base.focus();
+      existing.front();
       return existing.base;
     }
     const w = new AppWindow(slug, home, this, this.d);
@@ -924,6 +1001,12 @@ export class AppWindows {
   forget(w: AppWindow) { if (this.wins.get(w.slug) === w) this.wins.delete(w.slug); }
 
   get(slug: string) { return this.wins.get(slug); }
+
+  /** Before the application quits: null when no window is open, false when the user keeps one. */
+  closeAll(): Promise<boolean> | null {
+    const open = [...this.wins.values()];
+    return open.length ? Promise.all(open.map(w => w.leave('close'))).then(closed => closed.every(Boolean)) : null;
+  }
 
   guardNavigation(w: AppWindow, e: Electron.Event<Electron.WebContentsWillNavigateEventParams>) {
     const s = this.space();
@@ -993,7 +1076,7 @@ export class AppWindows {
     const s = this.space();
     const ended = s && !this.offline ? await this.endWebSession(s).catch(e => `error: ${String(e)}`) : 'skipped';
     this.d.log('apps-signout', { webSession: ended });
-    for (const w of [...this.wins.values()]) w.base.close();
+    for (const w of [...this.wins.values()]) w.base.destroy(); // at once: its session is over
     await this.ses.clearStorageData().catch(() => {});
     await this.ses.clearCache().catch(() => {});
     this.drive?.docs.clear();

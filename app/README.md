@@ -169,7 +169,9 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   `persist:twake-apps` (bac à sable, aucun pont, aucune IPC), bandeau d'information de Twake Desktop NG au-dessus
   (vue séparée), titre « Application — domaine », menu Navigation / Fenêtre. Liens : même application → même
   fenêtre, autre application de l'espace → sa fenêtre, pages de connexion de l'espace → même fenêtre, le reste →
-  navigateur par défaut.
+  navigateur par défaut. Fermer la fenêtre, recharger la page ou quitter demande d'abord à la page, comme dans un
+  navigateur (`leave`) : elle a quatre secondes pour envoyer ce qui vient d'être tapé (OnlyOffice, Notes). Sinon, et
+  tout de suite hors ligne, une question propose « Annuler » ou « Fermer quand même ».
 - **Interception** : `protocol.handle('https')` sur la partition. Requêtes vers `errors.cozycloud.cc` → 204 (jamais
   envoyées). En ligne, passage au réseau par `net.request` (cookies de la partition, redirections rendues à
   Chromium) ; la fenêtre Drive garde des copies utiles (`cache.ts`, `<userData>/apps-cache/drive/`, jeton de la page
