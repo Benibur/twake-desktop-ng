@@ -1,13 +1,23 @@
 // Windows of the Twake applications, with a stand-in for Electron: its sessions outlive the accounts.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 
 type Handler = (req: Request) => Promise<Response>;
 
-const electron = vi.hoisted(() => {
+const electron = await vi.hoisted(async () => {
+  const { EventEmitter } = await import('node:events');
+  const { Readable } = await import('node:stream');
+  /** The hosts that answer. */
+  const online = new Set<string>();
+  const refused = (url: string) => online.has(new URL(url).host) ? null : new Error('net::ERR_CONNECTION_REFUSED');
   /** As Electron's: a second handler for the same scheme is refused. */
   const newSession = () => {
     const handlers = new Map<string, Handler>();
     return {
+      cookies: { get: async () => [] },
+      fetch: async (url: string) => { const e = refused(url); if (e) throw e; return new Response('{}'); },
       ask: (url: string) => handlers.get(new URL(url).protocol.slice(0, -1))!(new Request(url)),
       protocol: {
         isProtocolHandled: (scheme: string) => handlers.has(scheme),
@@ -18,7 +28,48 @@ const electron = vi.hoisted(() => {
   };
   const sessions = new Map<string, ReturnType<typeof newSession>>();
   const fromPartition = (name: string) => sessions.get(name) ?? sessions.set(name, newSession()).get(name)!;
-  return { session: { fromPartition } };
+  const net = {
+    request: ({ url }: { url: string }) => {
+      const cr = Object.assign(new EventEmitter(), {
+        setHeader: () => {}, abort: () => {},
+        end: () => {
+          const e = refused(url);
+          if (e) cr.emit('error', e);
+          else cr.emit('response', Object.assign(Readable.from(['<h1>page</h1>']), { statusCode: 200, statusMessage: 'OK', headers: { 'content-type': 'text/html' } }));
+        },
+      });
+      return cr;
+    },
+  };
+  /** A page is asked through the interception of its partition: ERR_UNEXPECTED (-9) when that one fails. */
+  class WebContentsView {
+    webContents;
+    constructor(o: { webPreferences: { partition?: string } }) {
+      let url = '';
+      const wc = Object.assign(new EventEmitter(), {
+        getURL: () => url, isDestroyed: () => false, setWindowOpenHandler: () => {}, executeJavaScript: async () => {},
+        loadURL: async (to: string) => {
+          url = to;
+          const { partition } = o.webPreferences;
+          const loaded = !partition || !to.startsWith('https:') || await fromPartition(partition).ask(to).then(() => true, () => false);
+          if (loaded) wc.emit('did-finish-load'); else wc.emit('did-fail-load', {}, -9, 'ERR_UNEXPECTED', to, true);
+        },
+      });
+      this.webContents = wc;
+    }
+    setBounds() {}
+  }
+  class BaseWindow extends EventEmitter {
+    contentView = { addChildView: () => {} };
+    getContentBounds() { return { width: 1280, height: 820 }; }
+    isDestroyed() { return false; }
+    isMinimized() { return false; }
+    focus() {}
+    setMenu() {}
+    setMenuBarVisibility() {}
+    show() {}
+  }
+  return { online, session: { fromPartition }, net, WebContentsView, BaseWindow, Menu: { buildFromTemplate: () => ({}) } };
 });
 vi.mock('electron', () => electron);
 
@@ -45,6 +96,57 @@ it('« Ouvrir Twake Drive » on the page « a besoin du réseau » opens another
   click('https://alice-home.example.org/'); // « Réessayer »
   expect(home.showsNeedsNetwork).toBe(false);
 });
+
+/** The window of an application never opened before, while only `hosts` answer. */
+async function withWindow(slug: string, name: string, hosts: string[], check: (h: { windows: AppWindows; page: () => string; band: () => string; later: (ms: number) => Promise<unknown> }) => Promise<void>) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-app-'));
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    for (const h of hosts) electron.online.add(h);
+    const windows = new AppWindows({
+      partition: `persist:${path.basename(dir)}`, accountUrl: () => 'https://alice.example.org', userData: dir, distMain: dir, mountPoint: () => null, serviceConnected: () => false, log: () => {}, test: true,
+      appName: () => name,
+    } as unknown as AppWindowsDeps);
+    windows.open(slug);
+    const w = windows.get(slug)!;
+    await check({ windows, page: () => decodeURIComponent(w.wc.getURL()), band: () => w.bandState.text, later: ms => vi.advanceTimersByTimeAsync(ms) });
+  } finally { vi.useRealTimers(); electron.online.clear(); fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** One that keeps copies for offline use (KEPT_APPS), one that does not. */
+const apps = it.each([['home', 'Accueil'], ['settings', 'Paramètres']]);
+
+apps('online, an application that does not answer is not taken for a lost network, and its window loads it once it answers (%s)', (slug, name) => withWindow(slug, name, ['alice.example.org'], async ({ windows, page, band, later }) => {
+  await vi.waitFor(() => expect(page()).toContain(`${name} ne répond pas`));
+  expect(band()).toContain(`${name} ne répond pas`);
+  expect(windows.offline).toBe(false); // the other windows stay online
+  windows.setServiceOffline(true);
+  expect([page(), band()].map(t => t.includes(`${name} a besoin du réseau`))).toEqual([true, true]);
+  windows.setServiceOffline(false);
+  await later(1500);
+  await vi.waitFor(() => expect(page()).toContain(`${name} ne répond pas`));
+  electron.online.add(`alice-${slug}.example.org`);
+  await later(60_000);
+  expect([page(), band()]).toEqual([`https://alice-${slug}.example.org/`, '']);
+}));
+
+apps('no answer from the space either: the window waits for the network, and loads its application when it is back (%s)', (slug, name) => withWindow(slug, name, [], async ({ windows, page, band, later }) => {
+  await vi.waitFor(() => expect(page()).toContain(`${name} a besoin du réseau`));
+  expect(band()).toContain(`Hors ligne : ${name} a besoin du réseau`);
+  expect(windows.offline).toBe(true);
+  for (const h of ['alice.example.org', `alice-${slug}.example.org`]) electron.online.add(h);
+  await later(5000 + 1500);
+  expect(page()).toBe(`https://alice-${slug}.example.org/`);
+  expect(windows.offline).toBe(false);
+}));
+
+it('an address opened in a window that waits for the network is still there once the network is back', () => withWindow('settings', 'Paramètres', [], async ({ windows, page, later }) => {
+  await vi.waitFor(() => expect(page()).toContain('a besoin du réseau'));
+  for (const h of ['alice.example.org', 'alice-settings.example.org']) electron.online.add(h);
+  windows.open('settings', 'https://alice-settings.example.org/#/profile');
+  await later(5000 + 1500);
+  expect(page()).toBe('https://alice-settings.example.org/#/profile');
+}));
 
 it('answers for an account removed, then connected again while the application runs', async () => {
   const removed = windowsOf('persist:twake-apps');

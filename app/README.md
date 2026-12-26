@@ -217,6 +217,8 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
 - **Retour du réseau** : bandeau « Connexion rétablie : Twake Drive se met à jour… » (ou « envoi des modifications
   faites hors ligne… » : la page attend alors que la file du service soit vide, au plus 60 s), rechargement
   automatique, puis « … est à jour ». Autres applications hors ligne : page « a besoin du réseau », rechargée au retour.
+- **Application qui ne répond pas** alors que l'espace répond (`GET /version`) : page « … ne répond pas », sans passer
+  hors ligne ; l'application est redemandée après 5 s, puis de moins en moins souvent (60 s au plus).
 - La bannière de Drive « Installez Twake Drive pour ordinateur » est masquée dans la fenêtre Drive (règle de style
   `DRIVE_CSS`, `insertCSS`, G.5).
 - **Documents Office** ouverts depuis Drive (route `#/onlyoffice/<id>` ou visionneuse `#/…/file/<id>` d'un docx,

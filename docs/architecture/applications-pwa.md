@@ -235,6 +235,8 @@ Règles appliquées par `will-navigate` et `setWindowOpenHandler` de chaque fen�
 Quand le chargement principal échoue faute de réseau (`did-fail-load`, ou service signalant `offline`), la
 fenêtre affiche une page locale de Twake Desktop NG : « <Application> a besoin du réseau », Réessayer, « Ouvrir
 Drive (disponible hors ligne) », et se **recharge seule** au retour du réseau (événement `status` du service).
+Si l'espace répond, mais pas cette application (son adresse, son certificat…), la page dit « <Application> ne répond
+pas » : les autres fenêtres restent en ligne, et celle-ci se recharge seule quand l'application répond.
 Une application déjà chargée qui perd le réseau garde sa page ; ses requêtes échouent comme dans un navigateur.
 
 ---
