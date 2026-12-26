@@ -1,8 +1,8 @@
 # 035 — macOS : un service permanent par compte, une extension qui relaie le Finder
 
-_Date : 2026-12-24 — Statut : **proposé** par Michel-Marie Maudet (chantier « macos », `points/macos.md`), à valider par
-Ben. Amende les ADR 001 (moteur dans l'extension, XPC) et 006 (macOS 13) ; précise les ADR 002, 003, 012, 015, 020 et 034.
-Vocabulaire : `GLOSSARY.md` à la racine du dépôt._
+_Date : 2026-12-24, complété le 2026-12-26 avec ce que la réalisation a montré — Statut : **proposé** par Michel-Marie Maudet
+(chantier « macos », `points/macos.md`), à valider par Ben. Amende les ADR 001 (moteur dans l'extension, XPC) et 006
+(macOS 13) ; précise les ADR 002, 003, 012, 015, 020 et 034. Vocabulaire : `GLOSSARY.md` à la racine du dépôt._
 
 ## Contexte
 L'ADR 001 embarque `twake-core` dans l'extension File Provider et fait parler l'application à l'extension par XPC. Un
@@ -41,6 +41,10 @@ flowchart LR
   qu'un agent par compte. Si l'utilisateur interdit l'activité en arrière-plan, l'application le lance elle-même et les
   services tournent tant qu'elle est ouverte.
 - **Extension** : en Swift, sans état et sans jeton. Elle traduit chaque demande de macOS en une requête au service.
+- **« Twake Drive.app »** : une seconde application, rangée dans la première (`Contents/Helpers`), contient ces trois
+  programmes. Le Finder donne aux dossiers le nom de l'application qui contient l'extension : c'est ce qui affiche « Twake
+  Drive » et non « Twake Desktop NG ». macOS n'accepte de déclarer un dossier que depuis elle, et ne trouve son extension que si
+  elle a été ouverte une fois à sa place actuelle : le superviseur l'ouvre donc, sans rien montrer, à chaque démarrage.
 - **Langages** : Swift pour le superviseur et l'extension, Rust pour le service. UniFFI et le module natif Node prévus par
   l'ADR 001 disparaissent.
 
@@ -49,6 +53,10 @@ flowchart LR
   d'applications, que macOS protège des autres programmes ; son chemin reste court (104 octets au plus).
 - Les contenus ne passent pas par le socket : ils sont clonés (APFS, sans copie) dans un dossier d'échange du même conteneur.
 - La base, la file d'envoi et l'index sont dans ce conteneur, un dossier par compte (`accounts/<id>/`).
+- **L'application n'ouvre ni ne lit elle-même les fichiers du dossier Twake Drive** : elle le demande au service (`fp.show`).
+  Pour macOS, le dossier appartient à « Twake Drive.app ». Une autre application qui y touche, la nôtre comprise, déclenche une
+  question à l'utilisateur, et son processus principal reste gelé jusqu'à la réponse. Le service appartient à « Twake
+  Drive.app » : il ouvre un fichier en 0,1 s, sans question.
 
 **Fichiers**
 - **Envois** : le service enregistre la modification, répond aussitôt à macOS, puis envoie. L'élément reste marqué « pas
@@ -63,21 +71,33 @@ flowchart LR
   Une base reconstruite change donc de génération, et le dossier Twake Drive est redéclaré.
 - **Suppressions** : enregistrées dans la base, dans la même transaction que la ligne supprimée, pour que macOS les apprenne
   même après un redémarrage.
-- **Noms** : règle de l'ADR 020 § 6 ; le service pose le suffixe, pas macOS.
+- **Noms** : règle de l'ADR 020 § 6 ; le service pose le suffixe, pas macOS. Dans un dossier, le premier garde son nom, les
+  suivants sont montrés « rapport (2).txt ». Rien ne change chez Twake, même quand on enregistre le fichier numéroté.
 - **Étiquettes du Finder et date de dernière ouverture** : gardées sur ce Mac, jamais envoyées. Apple interdit de les partager
   entre utilisateurs.
 
 **Corbeille**
 - La corbeille du Mac montre la corbeille Twake du compte. « Remettre » restaure le fichier sur le serveur.
 - La vider, ou « Supprimer immédiatement », retire le fichier du Mac mais le laisse dans la corbeille Twake : le client ne
-  supprime jamais définitivement (ADR 003). L'application l'explique la première fois, car le Finder annonce l'inverse.
+  supprime jamais définitivement (ADR 003). L'application l'explique par une notification la première fois qu'un fichier quitte
+  la corbeille du Mac, car le Finder annonce l'inverse. « Supprimer immédiatement » depuis un dossier n'en déclenche pas :
+  l'activité montre alors « Mis à la corbeille ».
 - Drive partagé : le serveur annonce la mise à la corbeille aux autres membres comme une suppression. La corbeille du Mac ne
   montre donc que ce qui a été supprimé depuis ce Mac.
+
+**Départs**
+- **Compte retiré** : l'application efface les jetons et la fiche du compte ; le superviseur arrête le service, retire le dossier
+  du Finder, puis efface la base. macOS laisse ce qui n'était pas envoyé dans un dossier daté ; l'application dit où il est.
+- **Application jetée** : les dossiers quittent le Finder et tout s'arrête en 6 secondes environ. Les données des comptes et les
+  jetons restent : une application remise à sa place retrouve tout, modifications non envoyées comprises.
 
 **Systèmes et livraison**
 - **macOS 15 et suivants, Apple Silicon.** Apple ne corrige plus que macOS 15, 26 et 27, et macOS 26 est le dernier pour Intel.
   Le code reste compatible Intel ; un paquet Intel se décidera sur demande d'un client.
 - **Activation obligatoire** de l'extension dans les Réglages, sans mode de repli, comme FUSE sous Linux (ADR 006).
+- **Dossier Applications obligatoire** (Q6 de `points/macos.md`) : ouverte d'ailleurs (image disque, téléchargements), l'application
+  propose de s'y déplacer ou de quitter. macOS retient l'endroit d'où il lance le superviseur et l'extension : inscrits depuis une
+  image disque, ils disparaîtraient avec elle.
 - **Code commun** : le moteur, l'API locale et la recherche du service Linux deviennent une bibliothèque, utilisée par Linux et
   macOS. Windows pourra la reprendre plus tard.
 - **Première version** : Twake Drive dans le Finder, plusieurs comptes, corbeille, panneau et préférences. L'éditeur Office et les
@@ -106,10 +126,25 @@ flowchart LR
   attendent : le seuil « visible en moins de 2 s » ne tient pas à ce moment-là.
 - L'architecture (§ 2, 3.1, 3.3, 7) et le guide de portage suivent déjà cette décision ; la description de l'issue 15 reste à
   mettre à jour.
+- **Les identifiants de signature du service et du superviseur ne changent plus** : le premier ouvre le Trousseau, macOS ne lance
+  le second que s'il est signé comme à l'inscription de l'agent. Passer du certificat de développement au Developer ID
+  demandera de réinscrire l'agent ; l'application le fait seule (12 s).
+- **Une application déplacée mais pas rouverte n'a plus de dossier Twake Drive** : macOS cherche l'extension à l'ancien endroit.
+  L'ouvrir une fois suffit.
+- **Chaque ouverture de « Twake Drive.app » fait redémarrer l'extension**, ce qui coupe un téléchargement en cours. Le
+  superviseur ne la fait donc qu'à son démarrage : ouverture de session, mise à jour.
+- **L'éditeur Office devra lire et écrire dans le dossier.** Deux voies : par le service, comme l'ouverture, ou avec
+  l'autorisation que macOS demande à l'utilisateur. À trancher à cette étape.
 
-## À prouver dans le squelette
-- Le dialogue entre l'extension et le service par le socket, application signée.
-- La corbeille du Mac : supprimer, remettre, vider.
-- La date de dernière ouverture : macOS la donne-t-il, et assez vite pour la limite de place ?
-- Le nom « Twake Drive » dans le Finder, différent de celui de l'application.
-- Ce qui reste sur le Mac quand on jette l'application.
+## Prouvé par la réalisation (macOS 27.2.1, Apple Silicon, signature de développement)
+- **Le dialogue par le socket** : application et extension signées, deux comptes à la fois, un changement du serveur montré dans
+  le dossier en 0,2 s.
+- **La corbeille du Mac** : supprimer, remettre (par les menus du Finder, 17 vérifications sur 17) et vider. Rien n'est effacé
+  chez Twake.
+- **La date de dernière ouverture** : macOS la donne 0,3 s après une ouverture dans le Finder. Un programme qui lit le fichier ne
+  la change pas.
+- **Le nom « Twake Drive »** dans le Finder et dans les Réglages.
+- **L'application jetée, remise, remplacée ou déplacée** : le dossier part ou revient comme décrit plus haut.
+
+**Pas encore vérifié** : macOS 15 et 26, un paquet notarisé (mise en quarantaine, « Déplacer dans Applications »), Intel, un
+serveur Twake de production (les essais visent un cozy-stack local).

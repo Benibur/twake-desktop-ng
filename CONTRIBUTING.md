@@ -97,7 +97,7 @@ Règles qui comptent le plus :
 | `e2e-temoin` | autotest du conteneur graphique (sonde la stack publique du mainteneur) | `bin/e2e temoin` |
 | `linux-packages` | paquets deb, rpm, AppImage (sans jeton de mise à jour) | `bin/build image && bin/build linux --no-token` |
 | `windows-packages` | clippy Windows, `twake-vfs.exe`, installateur NSIS non signé | (runner Windows seulement) |
-| `macos` | service, extension et superviseur sur macOS 15 et 26, construction sans signature ; **ne bloque pas** tant que le portage est en cours | `bin/test macos-rust macos-swift macos-build` sur un Mac ([`macos/README.md`](macos/README.md)) |
+| `macos` | service, extension et superviseur sur macOS 15 et 26, Vitest, paquet complet (dmg, zip) construit sans certificat ; **ne bloque pas** tant que le portage est en cours | `bin/test macos-rust macos-swift macos-build`, `SIGN_ID=- TEAM=UNSIGNED bin/build macos`, sur un Mac ([`macos/README.md`](macos/README.md)) |
 
 Ne tournent pas en CI (pas de stack ni de VM sur les runners) : `bin/test core`, les suites e2e qui parlent au
 serveur (`wizard`, `flow`, `app-real`, `office`, `apps`), les VM. Le mainteneur les lance sur son serveur.

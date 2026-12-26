@@ -1596,3 +1596,30 @@ Préparation du service macOS (lot 10, ADR 035 proposé), sans copier de code. B
   - `bigfile` veut trois valeurs différentes de progression ; ici les 256 Mo partaient en 2,4 s, soit deux relevés. Avec 1 Go (`SIZE_MB=1024`), 17 valeurs sur `main` et 14 sur la branche.
   - `edge` : EDGE-MV-10 cherche « 412 » dans le journal et l'a trouvé dans un nom de fichier temporaire ; EDGE-TR-02 (1 000 fichiers effacés) a échoué quand les deux versions chargeaient le même serveur, qui répondait 503. Les deux réussissent une version à la fois.
 - **Pas vérifié** : les paquets, l'application (`bin/e2e app-real`) et la CI de GitHub, rien n'étant poussé.
+
+## 2026-12-25 — Chantier « macos » : service, superviseur et extension dans le Finder
+
+Le squelette de l'ADR 035, puis tout le dossier Twake Drive. Branches `stream/macos-squelette` et `stream/macos-trousseau` ; mode d'emploi et comportement de macOS dans `macos/README.md`.
+
+- **Fait** : `core/crates/twake-vfs-macos` (service d'un compte, méthodes `fp.*`), `macos/Extension` et `macos/Supervisor` (Swift), `macos/Dev` (application d'essai pilotée par un socket), suites `macos-rust`, `macos-swift`, `macos-build` et job CI `macos`. Jetons dans le Trousseau « session » (branche à part, elle attend la relecture de Ben).
+- **Bibliothèque commune** : le trait `Vfs` a grandi. Il dit aussi qui garde les contenus, comment libérer un fichier, sous quel nom un élément est montré, et traite les méthodes propres à un système. `twake-core` gagne `replica` (journal des changements, corbeille, numéros des noms confondus), sans effet sous Linux ni Windows.
+- **Neuf défauts du moteur trouvés au passage**, qui touchent aussi Linux : modification abandonnée ou faite pendant l'envoi de la précédente, enregistrement noté mais jamais mis en file avant un arrêt, suppression envoyée avant les contenus qu'elle emporte, disque plein pris pour une mauvaise réponse du serveur… Chacun a son test. Corrections isolées sur `main` dans `stream/corrections-moteur`.
+- **Durabilité** : `synchronous=FULL` sur macOS seulement, contenus reçus écrits jusqu'au disque avant de répondre. Ce qui a été répondu au Finder survit à un arrêt brutal du Mac. Coût mesuré : 1 892 à 2 141 créations par seconde avant, 1 595 à 1 966 après.
+- **Impasses** : le Trousseau « data protection » est fermé sans profil de provisionnement (-34018) ; renommer un élément dans la corbeille empêche « Remettre » ; attendre une réponse de `NSFileProviderManager` à l'intérieur d'une autre bloque jusqu'au délai de garde.
+
+## 2026-12-26 — Chantier « macos » : l'application
+
+L'application Electron sur le Mac, son paquet, et des essais avec le paquet installé comme le ferait un utilisateur. Branche `stream/macos-app`.
+
+- **Fait** : `MacAgent` et `MacServiceManager` (`app/src/main/service-macos.ts`), activation de l'extension dans l'assistant, barre des menus et Dock, textes propres au Mac, `bin/build macos` (`.dmg` et `.zip`, Apple Silicon).
+- **« Twake Drive.app » dans l'application** : seul moyen d'afficher « Twake Drive » dans le Finder, qui prend le nom de l'application contenant l'extension.
+- **Défauts que seul le paquet installé a montrés** :
+  - aucun dossier sur un Mac où l'application vient d'être installée : macOS ne trouve l'extension que d'une application déjà ouverte à sa place. Mes essais le cachaient en l'enregistrant eux-mêmes ; le superviseur ouvre maintenant « Twake Drive.app » à chaque démarrage ;
+  - « Ouvrir dans le Finder » gelait l'application, le temps que l'utilisateur réponde à une question de macOS. Première correction, lancer un programme de « Twake Drive.app » : plus de question, mais macOS redémarrait l'extension et coupait le téléchargement en cours. Le service ouvre maintenant lui-même les fichiers (`fp.show`, 0,1 s) ; vérifié pendant un téléchargement de 700 Mo ;
+  - la place occupée restait à 0 dans l'application, l'événement `status` n'étant envoyé que lorsque l'état changeait. Avec 100 000 fichiers épinglés, le compte coûtait 65 ms quatre fois par seconde, sous Linux aussi ;
+  - reconnecter un compte retiré échouait jusqu'au redémarrage de l'application, sur tous les systèmes depuis le multi-compte ;
+  - la première notification d'une application neuve n'est pas affichée : macOS pose à ce moment-là sa question d'autorisation. L'explication de la corbeille vidée passait donc pour donnée. La question est maintenant posée à la fin de l'assistant.
+- **Défauts trouvés par la relecture du code**, corrigés avec un test chacun : le superviseur continuait après le retrait du dernier compte ; « Démarrage… » s'affichait jusqu'à cinq minutes pour un service arrêté ; une ouverture qui échouait ne disait rien ; la corbeille vidée pendant que l'application était fermée n'était pas expliquée.
+- **Trouvé en écrivant un test manquant** : le lanceur est sourd depuis le multi-compte (PR 18), sur tous les systèmes. `broadcastState` n'envoie l'état qu'aux fenêtres de `windowViews`, où le lanceur n'est pas : il gardait l'état du chargement de sa page. Corrigé (`viewOf`), vérifié sous Linux par la suite `multi` et sur le Mac en retirant puis en reconnectant le dernier compte sans relancer l'application.
+- **Vérifié** : application 217 tests, Rust sur le Mac 47 pour le service, Swift 49 ; Linux (conteneur) `fmt`, `clippy`, 235 tests et les suites `sharing`, `drives`, `conflicts`, `write`, `tree`, `recovery`, `names`, `editlock`, `cache`, `read`, `edge`. « Remettre » par les vrais menus du Finder, 17 vérifications sur 17. Les commandes du job CI `macos`, jouées dans une copie neuve du dépôt.
+- **Pas vérifié** : macOS 15 et 26, un paquet notarisé, un serveur de production, la CI de GitHub (rien n'est poussé), les paquets Linux et Windows (leur configuration `electron-builder` est identique octet pour octet).

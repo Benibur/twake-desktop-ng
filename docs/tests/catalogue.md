@@ -51,7 +51,7 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 
 | Suite | Ce qu'elle couvre | Lancer | Durée | Données |
 |---|---|---|---|---|
-| `e2e-app` | assistant (OAuth réel), menu de la barre système (D-Bus), panneau, préférences, conflits, premier lancement avec le vrai service ; plusieurs comptes (ADR 034) : deux services simulés (menu, vues fusionnées, pastilles, lanceur, bande des fenêtres, préférences « Comptes », retrait après envoi) et l'assistant deux fois avec deux vrais `twake-sync` (coffre, montages, retrait d'un compte sans toucher l'autre) (≈ 170 vérifications, captures) ; CI : la partie service simulé | `bin/e2e app` (`ONLY=wizard,tray,panel,prefs,conflicts,refused,reauth,flow,multi,multiflow`) | 6-9 min | `ui`, `perso`, `pro` |
+| `e2e-app` | assistant (OAuth réel), menu de la barre système (D-Bus), panneau, préférences, conflits, premier lancement avec le vrai service ; plusieurs comptes (ADR 034) : deux services simulés (menu, vues fusionnées, pastilles, lanceur, bande des fenêtres, préférences « Comptes », retrait après envoi, dernier compte retiré vu par le lanceur) et l'assistant deux fois avec deux vrais `twake-sync` (coffre, montages, retrait d'un compte sans toucher l'autre) (≈ 170 vérifications, captures) ; CI : la partie service simulé | `bin/e2e app` (`ONLY=wizard,tray,panel,prefs,conflicts,refused,reauth,flow,multi,multiflow`) | 6-9 min | `ui`, `perso`, `pro` |
 | `e2e-app-real` | client TypeScript et interface sur le vrai `twake-sync` : API, pause, épinglage, arbre, cache ; puis deux comptes (perso, pro) sur deux vrais services dans une même application : menu, pause d'un seul compte, activité fusionnée | `bin/e2e app-real` | 3-4 min | `ui`, `perso`, `pro` |
 | `e2e-office` | éditeur intégré : éditeurs et polices du serveur, coédition, hors ligne, bascule en ligne → local, divergence → copie de conflit, verrou, journal anti-plantage (45) | `bin/e2e office` (`ONLY=assets,online,offline,switch,div,lock,crash`) | 5-8 min | `claire` |
 | `e2e-apps` | applications Twake en fenêtres, session web partagée, Drive hors ligne par interception, écritures hors ligne depuis Drive, retour du réseau (68) | `bin/e2e apps` (`ONLY=launcher,online,offline,writes,back`) | 5-8 min | `alice` |
@@ -69,15 +69,18 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 | VFS Windows | 9 scénarios Cloud Files : arbre initial, hydratation, épingler / libérer, changements locaux et distants, hors ligne + rejeu, conflit, corbeille (`results.json`) | `tests/windows/run_tests.py` (après `tests/windows/deploy.sh`) | VM Windows 11 | 10 min |
 | Cas particuliers sous Windows | les scénarios `EDGE-*` de `tests/core/edge.py` rejoués contre `twake-vfs` (§ 2 bis) : 54 sur 58 (DK-01/02, MT-02/03 sans objet), SD-12/13, NM-04 et CR-04 en version Windows | `tests/windows/edge_win.py [--no-build]` (`EDGE_ONLY=…`, `EDGE_VERBOSE=1`) | VM Windows 11 + instances `winedge` / `winedge2` | 12 min |
 | Appli Windows installée | parité de l'API, verrou, Office hors ligne + conflit, applications et Drive hors ligne (48) ; avec les fumées : 62 | `bin/deploy-windows --checks` (`app/tests/e2e/vm-windows.mjs`) | VM Windows 11 | 15 min |
-| CI GitHub | lint, témoin, appli (typecheck, Vitest, build, e2e simulé), paquets Linux, installateur Windows (clippy MSVC), macOS (§ 1.5, non bloquant) | push sur `main` ou `ci/**` | GitHub | 15 min |
+| CI GitHub | lint, témoin, appli (typecheck, Vitest, build, e2e simulé), paquets Linux, installateur Windows (clippy MSVC), macOS 15 et 26 (§ 1.5, Vitest et paquet sans certificat, non bloquant) | push sur `main` ou `ci/**` | GitHub | 15 min |
 
 ### 1.5 macOS (`bin/test macos-rust macos-swift macos-build`, sur un Mac ; jamais dans `all`)
 
 | Suite | Ce qu'elle couvre | Où | Durée |
 |---|---|---|---|
 | `macos-rust` | rustfmt, clippy et tests de `twake-core`, `twake-service` et `twake-vfs-macos` (méthodes `fp.*` : listes, changements depuis une position, création, modification, corbeille, drives partagés, limite de place, contenu sans le serveur ; un test lance le vrai binaire contre un serveur simulé). Ces tests tournent aussi sous Linux dans `rust-unit` | Mac, CI (`macos`) | 30 s (+2 min de compilation) |
-| `macos-swift` | extension File Provider et superviseur contre un faux service sur un vrai socket : ce qui est envoyé au service (seulement les champs modifiés), ce qui est rendu à macOS, chaque erreur, l'annulation, un service qui s'arrête ; relance du service, journal, emplacements | Mac, CI (`macos`) | 30 s |
+| `macos-swift` | extension File Provider et superviseur contre un faux service sur un vrai socket (49) : ce qui est envoyé au service (seulement les champs modifiés), ce qui est rendu à macOS, chaque erreur, l'annulation, un service qui s'arrête ; relance du service, un seul superviseur à la fois, compte retiré, application jetée, remplacée ou déplacée, journal, emplacements | Mac, CI (`macos`) | 30 s |
 | `macos-build` | `macos/build.sh` sans certificat : tout compile, s'assemble et se signe « ad hoc » (le résultat ne peut pas tourner) | Mac, CI (`macos`) | 1 min (+2 min de compilation) |
+| (paquet) | `SIGN_ID=- TEAM=UNSIGNED bin/build macos` : l'application entière en dmg et zip, signatures contrôlées par `codesign --verify --deep` ; le résultat est jeté | Mac, CI (`macos`) | 1 à 2 min |
+
+La partie Electron du Mac est dans `app-unit`, sur tous les systèmes : `macos.test.ts` (fiche des comptes, inscription et réparation du superviseur, ouverture par le service, compte retiré, corbeille vidée, notifications, dossier Applications, menus et Dock) et `app-windows.test.ts` (fenêtre Drive hors ligne, reconnexion d'un compte retiré).
 
 Pas encore couvert par une suite : le Finder lui-même (corbeille, « Remettre », éviction, noms, redémarrages). Essayé à la main sur un Mac avec un certificat, voir [`macos/README.md`](../../macos/README.md) et le journal.
 
@@ -216,9 +219,9 @@ priorité).
   `move_overwriting_dir` (cozy-desktop, § 5) ; déplacement vers un dossier partagé en lecture seule en hors ligne.
 
 ### Noms entre systèmes
-- Couvert : `names.rs` (3), `core-names` (16), EDGE-NM-01…04, `engine.rs::names` (Windows).
-- Manques : ⚠ **Windows/macOS** : deux noms qui ne diffèrent que par la casse ou la normalisation (suffixe local,
-  ADR 020 § 6 : pas encore fait) ; chemins > 260 caractères sous Windows ; noms de plus de 255 octets et noms
+- Couvert : `names.rs` (3), `core-names` (16), EDGE-NM-01…04, `engine.rs::names` (Windows) ; macOS, deux noms qui ne
+  diffèrent que par la casse ou la normalisation (ADR 020 § 6) : `replica.rs` et `fs/tests.rs` (`macos-rust`).
+- Manques : ⚠ **Windows** : ces mêmes noms (suffixe local pas encore fait) ; chemins > 260 caractères sous Windows ; noms de plus de 255 octets et noms
   contenant `/` (unitaires seulement : la stack de test refuse au-delà de ~245 octets, § 4) ; renommage
   compatible → incompatible → compatible (cozy-desktop `platform_incompatibilities`).
 
@@ -265,7 +268,7 @@ priorité).
 - Couvert : ADR 016 de bout en bout (`e2e-office` : online, offline, switch, div, lock, crash), `core-editlock`,
   `office.test.ts`, Windows (`vm-windows.mjs` office).
 - Manques : bascule pendant un enregistrement en cours ; xlsx/pptx hors ligne (docx seulement en e2e) ; deux
-  fenêtres locales sur le même document ; macOS (pas de VFS encore).
+  fenêtres locales sur le même document ; macOS (l'éditeur n'y est pas encore).
 
 ### Applications Twake (interception PWA)
 - Couvert : `apps.test.ts` (19), `e2e-apps` (68), Windows (`vm-windows.mjs` apps).
@@ -396,7 +399,7 @@ du disque côté Linux) ou notre modèle (identité = identifiant serveur).
 | ajout de fichier, de dossiers, accents dans un dossier accentué | `add_file`, `create_dirs`, `create_accentuated_file_in_accentued_dir` | couvert `write`, `tree` |
 | corbeille d'un fichier, d'un dossier avec contenu | `add_trash_*`, `trash_dir_with_content` | couvert `tree`, `conflicts` (`rm -r`) |
 | suppression définitive sur le serveur | `delete_*_permanently`, `permanent_deletion` | partiel : EDGE-DL-03 (avec modification locale) ; sans modification locale non |
-| changement de casse, d'encodage | `case_and_encoding`, `case_or_encoding_change` | couvert Linux (`core-names`, EDGE-NM-01/02) ; Windows/macOS non |
+| changement de casse, d'encodage | `case_and_encoding`, `case_or_encoding_change` | couvert Linux (`core-names`, EDGE-NM-01/02) et macOS (`macos-rust`) ; Windows non |
 | changement de casse non synchronisé puis suppression | `change_unmerged_doc_case_then_delete` | non couvert |
 | dossier créé dans un dossier déplacé | `create_dir_into_moved_one` | non couvert |
 | a → b puis nouveau a (fichier) | `move_a_to_b_and_create_a` | couvert EDGE-MV-05 |
@@ -425,7 +428,7 @@ du disque côté Linux) ou notre modèle (identité = identifiant serveur).
 | bit exécutable | `executable` | couvert EDGE-MT-02 (BUG-EDGE-1 corrigé) |
 | date seule modifiée, dates anciennes (422) | `mtime-update`, `update` (older timestamp) | couvert EDGE-MT-01 (dates non synchronisées par choix) |
 | fichier local vs dossier distant du même nom | `conflict_resolution` | couvert EDGE-TY-03 ; l'inverse non |
-| conflit d'identité (deux noms égaux pour un système insensible à la casse) | `id_conflict` | non couvert (Windows/macOS) |
+| conflit d'identité (deux noms égaux pour un système insensible à la casse) | `id_conflict` | couvert macOS (`macos-rust`) ; Windows non |
 | noms incompatibles avec la plateforme, renommages compatible ↔ incompatible | `platform_incompatibilities`, `user_alert_rename` | partiel `core-names` (Linux) ; Windows non |
 | synchro sélective (dossier exclu) | `differential_sync` | n/a (fichiers à la demande) ; épinglage couvert `cache` |
 | notes Twake (`.cozy-note`) modifiées, déplacées | `notes` | **non couvert** |
@@ -434,7 +437,7 @@ du disque côté Linux) ou notre modèle (identité = identifiant serveur).
 | ADR 019 : déplacement entre drives, même / autre instance, dossier, hors ligne, rename-over → EXDEV | ADR 019 | couvert `core-drives`, `drives.rs` |
 | ADR 019 : déplacement vers un drive retiré entre-temps | ADR 019 | couvert EDGE-SD-04 (hors du drive et vers le drive) |
 | ADR cozy-desktop « Shared drives » : risques H1-H5, M1, M2 (`analyses/adr-cozy-desktop-drives-partages.md`) | analyse 2026-12-17 | couverts EDGE-SD-01…08 (2026-12-22) ; M3-M6, B1-B7 non |
-| ADR 020 : NFC/NFD, casse, noms Windows, noms impossibles sous Linux | ADR 020 | couvert `core-names`, `names.rs`, EDGE-NM-* ; suffixe Windows/macOS non (pas fait) |
+| ADR 020 : NFC/NFD, casse, noms Windows, noms impossibles sous Linux | ADR 020 | couvert `core-names`, `names.rs`, EDGE-NM-* ; suffixe couvert macOS (`macos-rust`), Windows non (pas fait) |
 | ADR 021 : arrêt brutal, « Récupérés », drive retiré | ADR 021 | couvert `core-recovery`, `core-revoke` ; dossier partagé retiré non |
 | ADR 022 : invalidation du cache du noyau | ADR 022 | couvert `core-inval` |
 | architecture § 4.6 : 409 → suffixe, 412 → replanifier, 413 quota, 403 lecture seule | architecture | 409 couvert (EDGE-TY-03, MV-06), 412 couvert (`write`, EDGE-MV-09), 403 couvert (`sharing`), **413 non**, 5xx / 429 couverts (EDGE-ER-01/02/03) |

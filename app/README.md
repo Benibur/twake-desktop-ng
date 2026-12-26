@@ -333,6 +333,32 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
   « Relancer le service » : pid lu dans son `status` (il peut venir de la clé Run), arrêt, redémarrage ; déconnexion :
   clé supprimée, service arrêté. Journal du service : `<userData>\logs\twake-vfs.log`. Détail :
   `docs/environnement/paquets-windows.md`.
+- **macOS** (`src/main/service-macos.ts`, ADR 035, [`macos/README.md`](../macos/README.md)) : l'application ne lance pas le
+  service. Elle écrit la fiche de chaque compte (`accounts/<id>/account.json`) dans le dossier commun du groupe
+  d'applications ; un superviseur, agent que macOS démarre avec la session (`SMAppService`), lance un service par compte et
+  déclare les dossiers dans le Finder. `MacAgent` l'inscrit, le répare et, si l'utilisateur interdit l'activité en
+  arrière-plan, le lance lui-même le temps de l'application. Le compte est dans le Trousseau.
+
+## Particularités de macOS (`src/main/desktop-macos.ts`)
+
+- Le vrai service ne marche que dans l'application empaquetée et signée ; en développement, l'application prend le service
+  simulé.
+- **Emplacement** : macOS le choisit. L'assistant le montre, puis fait activer l'extension dans les Réglages et attend
+  `status.folder.enabled`.
+- **Ouvrir un fichier du Drive** : par le service (`fp.show`, `macOpener`), jamais par `shell.openPath`, qui gèlerait
+  l'application le temps d'une question de macOS. Si rien ne s'ouvre, un message dit pourquoi : service arrêté, élément
+  disparu, extension pas encore activée, aucune application pour ce fichier. Pour la même raison, la fenêtre Drive hors ligne
+  montre la liste des fichiers mais renvoie au Finder pour leur contenu.
+- **Corbeille du Mac vidée** : une notification explique, une seule fois, que rien n'est effacé chez Twake (`TrashNotice`).
+  L'activité lue à la connexion au service compte aussi : l'application pouvait être fermée à ce moment-là.
+- **Dossier Applications** : ouverte d'ailleurs, l'application propose de s'y déplacer ou de quitter, car l'agent retient
+  son emplacement.
+- **Dock** : l'icône n'y est que lorsqu'une fenêtre est ouverte. Un clic ouvre l'« Accueil » (P37), ou ramène l'assistant s'il
+  est ouvert.
+- **Fenêtres des applications Twake** : elles ont les menus du Mac et mettent l'icône de l'application dans le Dock. Pas encore
+  essayées avec de vraies applications.
+- **Pas encore** : éditeur Office, « Nouveau document », mise à jour automatique (elle demande la signature Developer ID).
+- Paquet, installation, mise à jour : [`paquets-macos.md`](../docs/environnement/paquets-macos.md).
 
 ## Extension Nautilus (`linux/nautilus/twake_desktop_ng.py`)
 
@@ -357,7 +383,8 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
   sous Windows, un **tube nommé** réservé à l'utilisateur, dont `twake-vfs` écrit le nom dans
   `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe` : point d'accès `pipefile:<ce fichier>`, relu à chaque connexion
   (`resolveEndpoint`, `src/service/transport.ts`) ; `net.connect` de Node gère les deux. macOS : le même
-  socket Unix, placé dans le conteneur du groupe d'applications (ADR 035, proposé).
+  socket Unix, placé dans le conteneur du groupe d'applications (ADR 035, proposé). Le service y ajoute à `status` le champ
+  `folder {path, enabled, error}` et la méthode `fp.show {path | local_path, reveal?}`.
 - JSON-RPC 2.0, **un objet JSON par ligne** dans chaque sens, plusieurs requêtes par connexion.
 - Le client ouvre **deux connexions** : une pour les requêtes, une dédiée à `subscribe` (après `subscribe`, le
   service n'envoie plus que des notifications sur cette connexion). Reconnexion automatique toutes les secondes ;
@@ -435,6 +462,10 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
   de wine sur le serveur). Mise à jour : `<flux>/<canal>/<canal>.yml`, installation silencieuse à la fermeture ; les
   builds de la CI n'ont pas de jeton : `%APPDATA%\Twake Desktop NG\update-token`. Détail :
   `docs/environnement/paquets-windows.md`.
+- **macOS** : `.dmg` et `.zip` pour Apple Silicon, construits par `bin/build macos` sur un Mac (cible `mac`). « Twake
+  Drive.app » (service, superviseur, extension) est construite et signée à part par `macos/build.sh`, puis prise telle quelle
+  (`TDESK_MACOS_CONTENTS`). Pas de notarisation ni de mise à jour automatique pour l'instant. Détail :
+  [`macos/README.md`](../macos/README.md).
 
 ## Tests
 

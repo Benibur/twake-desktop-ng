@@ -12,36 +12,36 @@ Ce que l'application contient de propre à macOS, selon l'[ADR 035](../docs/deci
 
 ## Construire et installer
 - Il faut un Mac Apple Silicon sous macOS 15 ou plus, Xcode, Rust, et un certificat Apple : sans équipe Apple, pas de dossier commun à l'application et à son extension.
-- **L'application complète** : `SIGN_ID=<identité codesign> TEAM=<équipe Apple> bin/build macos` donne un `.dmg` et un `.zip` dans `.tdesk-out/packages/macos/<version>`. Sans certificat (CI) : `SIGN_ID=- TEAM=UNSIGNED bin/build macos`. Le résultat est complet mais macOS ne lancera pas l'extension.
+- **L'application complète** : `SIGN_ID=<identité codesign> TEAM=<équipe Apple> bin/build macos` donne un `.dmg` et un `.zip` dans `.tdesk-out/packages/macos/<version>`. Sans certificat (CI) : `SIGN_ID=- TEAM=UNSIGNED bin/build macos`. Le résultat est complet mais macOS ne lancera pas l'extension. Installation, mise à jour, diffusion : [`paquets-macos.md`](../docs/environnement/paquets-macos.md).
 - **L'application d'essai** : `SIGN_ID=… TEAM=… macos/build.sh` construit, signe et installe « Twake Desktop NG Dev » dans `~/Applications`. Avec `--no-install`, il s'arrête à la construction. Avec `--package`, il ne fait que ce que l'application Electron emporte.
 - La première fois, macOS demande d'activer l'extension : Réglages > Général > Ouverture et extensions. L'activation tient tant que les identifiants et l'équipe ne changent pas.
-- Après une mise à jour, le superviseur se relance seul en moins d'une minute : il voit que son programme a changé sur le disque.
+- Après une mise à jour, le superviseur se relance seul en quelques secondes : il voit que son programme a changé sur le disque.
 
 ## Ce que l'application contient
 - `Contents/Helpers/Twake Drive.app` : le superviseur, le service et l'extension. C'est une application à part parce que le Finder donne aux dossiers le nom de l'application qui contient l'extension. Elle seule a le droit de déclarer un dossier à macOS.
-- `Contents/Library/LaunchAgents/<application>.supervisor.plist` : l'agent que macOS lance avec la session. Seule l'application de l'utilisateur peut l'inscrire, macOS cherchant ce fichier chez elle.
-- `Contents/Resources/macos.json` : le nom du groupe d'applications et celui de l'agent, que l'application Electron ne peut pas deviner.
+- `Contents/Library/LaunchAgents/<application>.supervisor.plist` : ce qui fait lancer le superviseur par macOS avec la session (un « LaunchAgent »). Seule l'application de l'utilisateur peut l'inscrire, macOS cherchant ce fichier chez elle.
+- `Contents/Resources/macos.json` : le nom du groupe d'applications et celui du fichier précédent, que l'application Electron ne peut pas deviner.
 - **Les identifiants de signature du service et du superviseur ne doivent plus jamais changer** : le premier ouvre le Trousseau, le second est celui que macOS accepte de lancer.
 
 ## Tester
 - `bin/test macos-rust macos-swift macos-build` : Rust, Swift, construction sans signature. Ces suites ne tournent que sur un Mac et ne font pas partie de `fast` ni de `all`.
-- Ce que ces tests ne voient pas : le comportement de macOS lui-même (Finder, corbeille, mise au repos de l'extension). Il faut un dossier réel, un serveur, et l'application de développement (`--serve <socket>`, une ligne JSON par demande).
+- Ce que ces tests ne voient pas : le comportement de macOS lui-même (Finder, corbeille, mise au repos de l'extension). Il faut un dossier réel, un serveur, et l'application d'essai (`--serve <socket>`, une ligne JSON par demande).
 
 ## Regarder ce qui se passe
 - Extension et superviseur : `log stream --level info --predicate 'subsystem == "app.twake.desktop.ng"'`.
-- Service : `logs/<compte>.log` dans le dossier du groupe d'applications. Depuis un terminal, macOS demande une autorisation pour y entrer ; l'opération `log` de l'application de développement s'en passe.
-- Réponses du service : l'opération `service` de l'application de développement (`method`, `params`).
+- Service : `logs/<compte>.log` dans le dossier du groupe d'applications. Depuis un terminal, macOS demande une autorisation pour y entrer ; l'opération `log` de l'application d'essai s'en passe.
+- Réponses du service : l'opération `service` de l'application d'essai (`method`, `params`).
 - Le service seul, sans superviseur ni Finder : `twake-vfs-macos serve --data-dir <dossier> --socket <chemin> --token-file <compte.json> --detached`. `--token-file` remplace le Trousseau (sinon, `--instance <adresse de l'espace>`), `--detached` le garde en marche quand son entrée se ferme (sinon il s'arrête avec le superviseur), `--verbose` détaille le journal, `--poll <secondes>` change l'intervalle entre deux lectures du serveur (30 par défaut, temps réel à part).
 
 ## Quand un compte ou l'application s'en va
 - **Compte ajouté ou renommé** : l'application écrit `accounts/.<id>.json` puis le renomme en `accounts/<id>/account.json`. Le superviseur surveille `accounts/` et réagit dans la seconde ; il relit tout, de toute façon, toutes les 30 secondes.
-- **Compte retiré** : l'application efface l'élément du Trousseau et `account.json`, rien d'autre. Le superviseur arrête le service, sort le dossier du Finder, puis efface la base, le journal et le socket. Ce qui n'était pas envoyé reste dans le dossier daté que macOS crée à côté.
+- **Compte retiré** : l'application efface l'élément du Trousseau et `account.json`, rien d'autre. Le superviseur arrête le service, sort le dossier du Finder, puis efface la base, le journal et le socket. Ce qui n'était pas envoyé reste dans le dossier daté que macOS crée à côté. L'application attend la fin de ce rangement, 30 secondes au plus, avant de désinscrire le superviseur s'il ne reste aucun compte ; au-delà, le superviseur finit seul, à son prochain passage.
 - **Application jetée à la Corbeille, ou effacée** : en 6 secondes environ, les dossiers quittent le Finder et tout s'arrête. Les données des comptes et le Trousseau restent : une application remise à sa place retrouve tout, modifications non envoyées comprises. Pour ne rien laisser, retirer d'abord les comptes.
 - **Application mise à jour** : le superviseur voit que son programme a changé et se relance ; les services suivent.
-- **Application déplacée** : tout continue, mais macOS cherche toujours le superviseur à l'ancien endroit. Ouverte depuis son nouvel emplacement, l'application doit désinscrire puis réinscrire l'agent.
-- **Activité en arrière-plan refusée par l'utilisateur** : l'application lance elle-même le superviseur avec `--attached` et garde son entrée ouverte. Il s'arrête avec elle.
-- **Un seul superviseur à la fois** : un second attend que le premier parte, puis prend sa place aussitôt. `TwakeSupervisor --pid` donne le numéro de celui qui tourne (code de sortie 1 s'il n'y en a pas) ; l'application s'en sert pour savoir s'il faut réparer l'agent.
-- **Superviseur inscrit mais absent** : macOS ne lance que le programme qui a la même signature (identifiant et équipe) qu'à la première inscription. Sinon il échoue une première fois, efface sa fiche une dizaine de secondes plus tard, puis échoue sans fin. Le remède : désinscrire et réinscrire l'agent après ce délai. `launchctl print gui/<uid>/<id>.supervisor` montre `spawn failed`, et le journal de `launchd` dit « Launch Constraint Violation ».
+- **Application déplacée** : macOS cherche toujours le superviseur et l'extension à l'ancien endroit, le dossier ne répond plus. Ouverte une fois depuis son nouvel emplacement, l'application réinscrit le superviseur et le dossier revient (0,4 s).
+- **Activité en arrière-plan refusée par l'utilisateur** : l'application lance elle-même le superviseur avec `--attached` et garde son entrée ouverte. Il s'arrête avec elle. Dans ce mode seulement, macOS prend le service pour un programme de l'application : ouvrir un fichier du Drive depuis l'application fait poser à l'utilisateur la question « souhaite accéder aux fichiers gérés par « Twake Drive » ». L'application n'est pas gelée pendant ce temps.
+- **Un seul superviseur à la fois** : un second attend que le premier parte, puis prend sa place aussitôt. `TwakeSupervisor --pid` donne le numéro de celui qui tourne (code de sortie 1 s'il n'y en a pas) ; l'application s'en sert pour savoir s'il faut le réinscrire.
+- **Superviseur inscrit mais absent** : macOS ne lance que le programme qui a la même signature (identifiant et équipe) qu'à la première inscription. Sinon il échoue une première fois, efface sa fiche une dizaine de secondes plus tard, puis échoue sans fin. Le remède, que l'application applique seule : le désinscrire et le réinscrire après ce délai. `launchctl print gui/<uid>/<id>.supervisor` montre `spawn failed`, et le journal de `launchd` dit « Launch Constraint Violation ».
 
 ## Les noms que macOS confond
 - Chez Twake, « Rapport.txt » et « rapport.txt » sont deux fichiers. Pour macOS c'est un seul nom, comme les deux façons d'écrire un accent.
@@ -53,10 +53,13 @@ Ce que l'application contient de propre à macOS, selon l'[ADR 035](../docs/deci
 
 ## Ce que nous avons appris du Finder
 - **Nom du dossier.** Avec un seul compte, le Finder n'affiche que le nom de l'application qui contient l'extension ; avec plusieurs, « <application> - <libellé> ». Ce nom est celui du fichier `.app` : changer `CFBundleName` ou `CFBundleDisplayName` n'a aucun effet.
+- **Qui peut ouvrir le dossier.** Le dossier appartient à « Twake Drive.app ». Toute autre application qui veut y lire ou l'ouvrir fait poser une question à l'utilisateur, et l'appel ne rend pas la main avant la réponse : `shell.openPath` d'Electron gèle alors toute l'application. L'application passe donc par le service (`fp.show`, `core/crates/twake-vfs-macos/src/open.rs`). Seules exceptions sans question : voir si le dossier existe, et ouvrir le dossier daté d'un compte retiré.
+- **Lancer « Twake Drive.app » redémarre l'extension.** macOS réinscrit l'application et arrête tous les processus de l'extension. Un téléchargement en cours échoue alors pour le programme qui lisait. Le superviseur ne la lance donc qu'à son démarrage (`Supervisor/Known.swift`).
 - **Champs non modifiés.** macOS ne remplit que les champs modifiés d'un élément. Lire les autres donne du vide : les renvoyer effacerait les étiquettes, les dates, etc.
 - **Corbeille.** Le Finder retrouve un élément par le nom qu'il lui a donné dans la corbeille. Un nom changé par le service empêche « Remettre ».
 - **« Remettre »** n'est actif que pour ce que le Finder a jeté lui-même, pas pour ce qu'une application a jeté.
 - **Compte retiré avec des modifications non envoyées** : macOS les laisse dans un dossier daté à côté de l'ancien (`~/Library/CloudStorage/… (25-12-2026 04:04)`). Les fichiers temporaires d'Office suffisent à le faire apparaître, pas les `.DS_Store`. Le Finder ne montre pas ce dossier de lui-même : l'application dit où il est et propose de l'ouvrir.
+- **Notifications** : à la première, macOS demande à l'utilisateur s'il les accepte et n'affiche pas le message ; Electron le dit pourtant montré. Si l'application se ferme avant la réponse, la question n'est plus posée (il reste Réglages › Notifications). L'application la fait donc poser à la fin de l'assistant. Ce qu'une notification annonce est toujours aussi dans l'activité ou dans une fenêtre.
 - **Réponses de macOS au superviseur** : elles arrivent une par une. En attendre une à l'intérieur d'une autre bloque jusqu'au délai de garde.
 - **Emplacement du dossier** : macOS le choisit et le connaît avant même que l'utilisateur ait activé l'extension. Le superviseur le dit au service (`fp.folder`), avec l'activation ; l'application le lit dans `status.folder`.
 - **Date de dernière ouverture** : macOS la donne 0,3 s après une ouverture dans le Finder. Un programme qui lit le fichier ne la change pas.
@@ -68,6 +71,8 @@ Ce que l'application contient de propre à macOS, selon l'[ADR 035](../docs/deci
 - **Drive partagé** : si le propriétaire a vidé sa corbeille, « Remettre » échoue côté serveur. Le fichier n'est recréé que si ce Mac en avait encore le contenu à envoyer.
 
 ## Ce qui manque encore
-- L'application Electron empaquetée pour macOS, l'éditeur Office et les fenêtres des applications Twake.
-- Les badges, les actions « Partager via Twake » et « Résoudre le conflit », les raccourcis vers les Drives imbriqués.
+- L'éditeur Office, « Nouveau document » dans le lanceur et le contenu des fichiers dans la fenêtre Drive hors ligne : ils lisent et écrivent dans le dossier (voir « Qui peut ouvrir le dossier »).
+- La notarisation et, avec elle, la mise à jour automatique.
+- Les badges, les actions « Toujours conserver sur cet appareil » (elle est dans les Préférences), « Partager via Twake » et « Résoudre le conflit », les raccourcis vers les Drives imbriqués.
+- L'index plein texte, que le service n'alimente pas encore sur le Mac.
 - Le retour du réseau vu aussitôt : le service peut mettre jusqu'à 30 secondes à s'en apercevoir.

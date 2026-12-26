@@ -1,6 +1,6 @@
 # Guide — Développer la version macOS (lot 10)
 
-_Version 0.2 — 2026-12-24 (0.1 : même jour, avant le prototype). Pour un contributeur qui travaille sur le lot 10. La conception est dans l'ADR 035 (proposé) ; ce guide dit par où commencer, comment construire et quoi vérifier._
+_Version 0.3 — 2026-12-26 (0.2 : 2026-12-24, après le prototype). Pour un contributeur qui travaille sur le lot 10. La conception est dans l'ADR 035 (proposé) ; ce guide dit par où commencer, comment construire et quoi vérifier._
 
 ## 1. Ce qui est décidé
 
@@ -13,8 +13,10 @@ _Version 0.2 — 2026-12-24 (0.1 : même jour, avant le prototype). Pour un cont
 
 ## 2. À lire avant de commencer
 
-- `prototypes/macos-file-provider/NOTES.md` : ce que le prototype a montré dans le Finder, les mesures, les pièges de macOS et les commandes pour construire, installer et retirer l'essai.
-- `core/crates/twake-sync` : le service Linux, dont le service macOS reprend le moteur et l'API locale.
+- `macos/README.md` : ce que contient l'application, comment la construire, l'essayer et regarder ce qui se passe, et ce que macOS fait vraiment (Finder, corbeille, autorisations).
+- `docs/environnement/paquets-macos.md` : le paquet, son installation, sa mise à jour, et ce qu'il reste à faire avant de le diffuser.
+- `core/README.md` (`twake-service`, `twake-vfs-macos`) et `app/README.md` (« Particularités de macOS »).
+- `prototypes/macos-file-provider/NOTES.md` : le premier essai, ses mesures et les pièges de macOS.
 - `core/crates/twake-vfs-windows/README.md` : l'autre adaptateur, le plus proche pour la limite de place (les fichiers téléchargés sont gardés par le système).
 - `docs/environnement/mesures-performances.md` : seuils à tenir (100 000 éléments, première synchro < 60 s, redémarrage < 5 s, 1 000 changements < 30 s, changement du serveur visible < 2 s).
 
@@ -27,17 +29,18 @@ Correspondances File Provider ↔ service :
 
 ## 3. Étapes
 
-1. **Bibliothèque commune** : sortir de `twake-sync` le moteur, l'API locale et la recherche, sans changement sous Linux (Q4 de `points/macos.md`).
-2. **Squelette** : service, superviseur et extension, un compte, avec les points « à prouver » de l'ADR 035.
-3. **Dossier Twake Drive complet** : corbeille, drives partagés, limite de place, épinglage, conflits, plusieurs comptes.
-4. **Branchement de l'application** : gestion du service (équivalent de `app/src/main/service.ts`), écrans propres au Mac, paquet `.app` et `.dmg` avec l'extension (electron-builder `mac`), mise à jour.
-5. **Parité** : éditeur Office, applications Twake, recherche rapide (raccourci ⌥ Espace), associations de fichiers (`CFBundleDocumentTypes`).
+1. ✅ **Bibliothèque commune** : sortir de `twake-sync` le moteur, l'API locale et la recherche, sans changement sous Linux (Q4 de `points/macos.md`).
+2. ✅ **Squelette** : service, superviseur et extension, avec les points que l'ADR 035 voulait prouver.
+3. ✅ **Dossier Twake Drive complet** : corbeille, drives partagés, limite de place, épinglage, conflits, plusieurs comptes.
+4. ✅ **Branchement de l'application** : gestion du service (`app/src/main/service-macos.ts`), écrans propres au Mac, paquet `.dmg` et `.zip`. C'est la première version de l'ADR 035.
+5. **Avant une diffusion** : notarisation et mise à jour automatique, essais sur macOS 15 et 26, question Q5 (qui peut demander les jetons).
+6. **Parité** : éditeur Office et « Nouveau document » (ils doivent lire et écrire dans le dossier, voir l'ADR 035), associations de fichiers (`CFBundleDocumentTypes`), badges et actions du Finder, index plein texte.
 
 ## 4. Environnement de travail
 
 - **Matériel** : un Mac Apple Silicon avec Xcode, macOS 15 ou plus récent. Le serveur de Ben n'a pas de Mac (ADR 011).
 - **Signature** : un certificat « Apple Development » suffit sur le Mac du développeur (vérifié le 2026-12-24 avec une équipe payante ; pas essayé avec un compte gratuit). Une signature locale sans équipe fait tourner l'extension, mais sans conteneur partagé : pas de socket commun avec le service.
-- **Première installation** : l'extension s'active à la main, une fois, dans Réglages › Général › Ouverture et extensions › Fournisseurs de fichiers.
+- **Première installation** : l'extension s'active à la main, une fois, dans Réglages › Général › Ouverture et extensions › Extensions, ligne « Twake Drive ». L'assistant ouvre cette page.
 - **CI** : GitHub Actions fournit des Mac gratuits pour les dépôts publics (`macos-15`, `macos-26`, Apple Silicon) : construire et tester le moteur et l'extension **sans signature** y est possible ; les tests du Finder se font sur un vrai Mac.
 - **Stack de test** : un compte sur l'instance de test de Ben (Q1 de `points/macos.md`), ou une stack à soi (`bin/stack`, `CONTRIBUTING.md` § 7).
 - **Tests** : `cargo test -p twake-core -p twake-index` tourne tel quel sur macOS. Les scénarios `tests/core` (Python) visent le montage FUSE : leur équivalent passera par le dossier Twake Drive, comme `tests/windows/edge_win.py` l'a fait pour Windows.
