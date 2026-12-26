@@ -262,6 +262,8 @@ export class MockService {
         if (!n) throw new Fail(RPC_ERRORS.NOT_FOUND, 'no such item');
         return n.children.filter(c => c.type === 'directory').map(c => toTreeNode(c));
       }
+      // (all modified at the same time; no favorite, nothing referenced)
+      case 'files.query': return p.view === 'recent' ? this.searchNames({ q: '', type: 'file', limit: p.limit ?? 20 }).items : [];
       case 'search.names': return this.searchNames(p);
       case 'search.query': return this.searchQuery(p);
       case 'search.status': return { available: true, documents: Object.keys(MOCK_TEXTS).length, queued: 0, current: null, paused: null,

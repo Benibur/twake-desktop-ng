@@ -855,6 +855,22 @@ async function testMulti() {
     check('Journal : retrait après envoi', log.includes('"account-removed-after-send"'));
     await sleep(800);
     check('Un seul compte : menu d\'avant', labels(await dbusmenu('layout'))[0].replace(/ /g, ' ') === '✓ Votre Drive est à jour');
+    // The last account goes too. The page of the launcher stays loaded: it follows, and forgets the names of the files.
+    const launcherShows = async () => {
+      await app.evaluate(() => globalThis.__tdesk.launcher.show());
+      await sleep(800);
+      const recent = (await lp.getByTestId('launcher-list').textContent()).includes('Modifiés récemment');
+      const stopped = await lp.getByTestId('launcher-noservice').isVisible();
+      await app.evaluate(() => globalThis.__tdesk.launcher.hide());
+      return { recent, stopped };
+    };
+    const before = await launcherShows();
+    await prefs.getByTestId('logout').click();
+    await prefs.getByTestId('logout-confirm').click();
+    await page(app, 'wizard');
+    const after = await launcherShows();
+    check('Dernier compte retiré : le lanceur, déjà chargé, sait qu\'aucun service ne répond', !before.stopped && after.stopped, JSON.stringify({ before, after }));
+    check('Dernier compte retiré : le lanceur ne montre plus ses fichiers récents', before.recent && !after.recent, JSON.stringify({ before, after }));
   } catch (e) {
     check('Plusieurs comptes (simulés) : déroulé', false, String(e.message || e).split('\n')[0]);
     await shot(app, '*', '14-comptes-erreur.png');
