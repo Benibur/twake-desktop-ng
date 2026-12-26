@@ -110,3 +110,14 @@ l'indexation, fenêtre Drive hors ligne, fusion avec la recherche du serveur, me
 Objectif à long terme : une architecture **entièrement chiffrée de bout en bout**. Les index (plein texte et autres)
 ne se calculent **que sur les postes** ; le serveur n'en voit passer, s'il les stocke (par ex. pour les partager
 entre appareils), que des **versions chiffrées**. La v1 reste un index local à chaque poste.
+
+## 10. Compatibilité avec le multi-compte (points de vigilance, 2026-12-26)
+
+Le multi-compte est dans `main` depuis le 2026-12-24 (ADR 034, `specs/multi-compte.md`). Une vérification d'ensemble avec deux comptes (`perso` et `pro`) est prévue une fois ce chantier fusionné ; d'ici là, à garder en tête :
+
+- **Un index par compte** : chaque compte a son service `twake-sync` et ses dossiers de données et de cache (`accounts/<id>/`, sauf le compte de l'emplacement historique qui garde les anciens chemins). L'index et la file d'extraction doivent vivre sous le dossier de données passé au service (`--data-dir`), jamais à un chemin fixe ; le retrait d'un compte supprime son dossier de données, donc son index (S4).
+- **Recherche « Tous »** : dans le panneau, la fenêtre principale et le lanceur, l'application interroge `search.query` et `search.names` de tous les comptes et fusionne les résultats (liste `MERGED` dans `app/src/main/main.ts`), chaque résultat portant son compte (`SearchHit.account`). Toute nouvelle méthode de recherche à fusionner (état, filtres, curseur de pagination) doit y être ajoutée ; un curseur n'a de sens que pour un compte.
+- **Recherche du serveur (F6)** : `remoteSearch` (`app/src/main/main.ts`) n'interroge aujourd'hui que le compte principal ; il faut interroger chaque compte en ligne avec son propre jeton d'appareil (`AccountRuntime.deviceFetch`) et dédoublonner par compte, pas seulement par identifiant de fichier (deux espaces peuvent avoir le même identifiant).
+- **Fenêtre Drive hors ligne** : `POST /files/search` doit être servi par l'index du compte de la fenêtre (chaque fenêtre d'application a son compte et sa partition `persist:twake-apps-<id>`).
+- **Préférences › Recherche** : réglages et état par compte (l'onglet suit le compte choisi dans la liste des préférences) ; le plafond de taille est à décider : par compte ou global.
+- **Windows** : un seul compte pour l'instant (ADR 034, § Windows) ; les chemins de l'index doivent quand même suivre le dossier de données du compte.

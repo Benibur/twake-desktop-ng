@@ -103,7 +103,10 @@ impl Store {
         let mut obsolete = Vec::new();
         let diverged: Vec<Node> = {
             let sql = format!(
-                "SELECT {} FROM nodes WHERE b_rev IS NOT NULL AND rev != b_rev",
+                // Also an item trashed on the server before its local change started (its
+                // base is then the trashed revision itself, BUG-FUZZ-7): restored below.
+                "SELECT {} FROM nodes WHERE b_rev IS NOT NULL AND (rev != b_rev \
+                 OR (trashed = 1 AND l_trashed IS NULL AND id NOT LIKE 'tmp-%'))",
                 crate::store::NODE_COLS
             );
             let mut st = self.conn.prepare(&sql)?;
@@ -351,10 +354,14 @@ impl Store {
                 // the local change (sent once restored).
                 // Kept visible at its last synced place (the server moved it to the
                 // trash) until the restore is acknowledged.
+                // A base taken in the trash (trashed before the local change, BUG-FUZZ-7) is
+                // no place to show it: hidden until the restore brings it back to its folder.
                 self.conn.execute(
-                    "UPDATE nodes SET l_trashed = 0, l_parent_id = coalesce(l_parent_id, b_parent_id), \
-                     l_name = coalesce(l_name, b_name) WHERE ino = ?1",
-                    params![ino],
+                    "UPDATE nodes SET l_trashed = 0, \
+                     l_parent_id = coalesce(l_parent_id, nullif(b_parent_id, ?2)), \
+                     l_name = coalesce(l_name, CASE WHEN b_parent_id = ?2 THEN NULL ELSE b_name END) \
+                     WHERE ino = ?1",
+                    params![ino, crate::TRASH_DIR_ID],
                 )?;
                 if self.enqueue_restore(n.ino)? {
                     self.log_activity(
@@ -646,6 +653,15 @@ impl Store {
                 .execute("DELETE FROM nodes WHERE ino = ?1", params![ino as i64])?;
             return Ok(false);
         }
+        // Its visible place is the server's trash (trashed before its local change, and gone
+        // for good since, BUG-FUZZ-7): kept in « Récupérés », never created in the trash.
+        let recovered = if n.parent_id.as_deref() == Some(crate::TRASH_DIR_ID) {
+            let dir = crate::recovery::recovered_dir(self, None)?;
+            let name = crate::recovery::recovered_name(self, &dir, &n.name, n.is_dir())?;
+            Some((dir, name))
+        } else {
+            None
+        };
         let id = Store::tmp_id();
         let tx = self.conn.unchecked_transaction()?;
         let seq = crate::store::bump_seq(&tx)?;
@@ -658,6 +674,14 @@ impl Store {
              WHERE ino = ?1",
             params![ino as i64, id, seq],
         )?;
+        if let Some((dir, name)) = &recovered {
+            tx.execute(
+                "UPDATE nodes SET parent_id = ?2, name = ?3 WHERE ino = ?1",
+                params![ino as i64, dir, name],
+            )?;
+            tracing::warn!(id = %n.id, name = %n.name, recovered = %name,
+                "gone from the server's trash: kept in « Récupérés »");
+        }
         // Children follow the new identity (and so does a creation that read the former id).
         crate::store::record_alias(&tx, ino, &n.id, &id)?;
         tx.execute(
@@ -1154,6 +1178,41 @@ mod tests {
         );
         let ops = s.ops(true).unwrap();
         assert_eq!((ops.len(), ops[0].base_rev.as_deref()), (1, None));
+    }
+
+    /// BUG-FUZZ-7: the server trashed the file just before the local write (the pull run by
+    /// the open brought the trash in), so its base is the trashed revision: restored like any
+    /// file modified locally and trashed on the server, never shown or recreated in the trash.
+    #[test]
+    fn local_edit_of_a_file_trashed_just_before_restores_it() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.apply_page(
+            "personal",
+            &page(&format!(r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                r#"{"id":"f1","seq":"6-a","doc":{"_id":"f1","_rev":"2-f","type":"file","name":"a.txt","dir_id":"io.cozy.files.trash-dir","size":"3","md5sum":"x","trashed":true}}"#)),
+        )
+        .unwrap();
+        let ino = edit(&mut s, "f1", "mine", "/p/1");
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.restores, 1);
+        let kinds: Vec<_> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, vec!["upload", "restore"]);
+        let n = s.node_by_ino(ino).unwrap().unwrap();
+        assert!(!n.local_moved, "no local move into the trash: {n:?}");
+        // Planned once: the next cycles do not queue it again.
+        assert_eq!(s.plan("C").unwrap().0.restores, 0);
+        // Gone for good meanwhile (trash emptied): recreated in « Récupérés », not in the trash.
+        assert!(s.recreate_as_new(ino).unwrap());
+        let n = s.node_by_ino(ino).unwrap().unwrap();
+        let dir = s
+            .node_by_id(n.parent_id.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(dir.name, crate::recovery::RECOVERED_DIR_NAME);
+        assert!(
+            n.is_tmp() && n.name.starts_with("a (récupéré ") && n.md5.as_deref() == Some("mine")
+        );
     }
 
     #[test]
