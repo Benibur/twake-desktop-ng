@@ -1,6 +1,6 @@
 // Twake Desktop NG — Electron main process: tray, windows, service client, OAuth wizard.
 // The UI computes nothing about the sync: it subscribes to the service and forwards its events.
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, screen, session, shell, Tray, WebContentsView } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, session, shell, Tray, WebContentsView } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -29,6 +29,7 @@ import type { OAuthClient } from './oauth';
 import { diskInfo, filesToOpen, hasTrayHost, launchRaised, netCheck, OFFICE_EXT, setLaunchAtLogin, systemChecks } from './system';
 import { OfficeManager, registerOfficeSchemes } from '../office';
 import { AppWindows } from '../apps/windows';
+import { notificationJustClicked, notify } from './notify';
 import { startUpdater } from './updater';
 import { Launcher } from './launcher';
 
@@ -197,26 +198,21 @@ function onServiceEvent(r: AccountRuntime, ev: ServiceEvent) {
 }
 
 function notifyConflict(r: AccountRuntime, entry: ActivityEntry) {
-  if (!Notification.isSupported()) return;
   const name = (entry.data.path ?? '').split('/').pop();
-  const n = new Notification({
+  const shown = notify({
     title: multi() ? `${r.config.label} — conflit sur « ${name} »` : `Conflit sur « ${name} »`,
     body: `${entry.data.by ? `${entry.data.by} l'a modifié en même temps que vous.` : 'Modifié à deux endroits.'} Vos deux versions sont conservées.`,
     icon: nativeImage.createFromBuffer(iconPng(64, 'conflict')),
-  });
-  n.on('click', () => openView('conflict', { account: r.id }));
-  n.show();
-  log('notification', { kind: 'conflict', account: r.id, path: entry.data.path });
+  }, { click: () => openView('conflict', { account: r.id }) });
+  if (shown) log('notification', { kind: 'conflict', account: r.id, path: entry.data.path });
 }
 
 /** Move into a shared drive of another instance (C.2): who gets access, history left behind. */
 function notifyDriveMove(r: AccountRuntime, entry: ActivityEntry) {
-  if (!Notification.isSupported()) return;
   const notice = driveMoveNotice(entry);
-  const n = new Notification({ ...notice, title: multi() ? `${r.config.label} — ${notice.title}` : notice.title, icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) });
-  n.on('click', () => openView('activity', { account: r.id }));
-  n.show();
-  log('notification', { kind: 'moved_to_drive', account: r.id, path: entry.data.path, drive: entry.data.drive });
+  const shown = notify({ ...notice, title: multi() ? `${r.config.label} — ${notice.title}` : notice.title, icon: nativeImage.createFromBuffer(iconPng(64, 'ok')) },
+    { click: () => openView('activity', { account: r.id }) });
+  if (shown) log('notification', { kind: 'moved_to_drive', account: r.id, path: entry.data.path, drive: entry.data.drive });
 }
 
 async function restartService(r?: AccountRuntime) {
@@ -229,12 +225,17 @@ async function restartService(r?: AccountRuntime) {
 }
 
 // ---------------------------------------------------------------- state broadcast
+/** What a window shows (undefined: the Office editor, a Twake application). The launcher makes its own window. */
+function viewOf(wcId: number): ViewName | undefined {
+  return windowViews.get(wcId) ?? (launcher?.win && !launcher.win.isDestroyed() && launcher.win.webContents.id === wcId ? 'launcher' : undefined);
+}
+
 /** The account of a window: its `account` argument, else 'all' for the merged views (panel, activity, main window)
  *  when there are several accounts, else the primary account. */
 function windowAccount(wcId: number): string | null {
   const args = windowArgs.get(wcId) ?? {};
   if (args.account && (args.account === 'all' ? multi() : runtimes.has(args.account))) return args.account;
-  const view = windowViews.get(wcId) ?? (launcher?.win && !launcher.win.isDestroyed() && launcher.win.webContents.id === wcId ? 'launcher' : undefined);
+  const view = viewOf(wcId);
   if (multi() && (view === 'panel' || view === 'activity' || view === 'main' || view === 'launcher')) return 'all';
   return primary()?.id ?? null;
 }
@@ -284,7 +285,7 @@ function broadcastState() {
   stateTimer = setTimeout(() => {
     for (const w of BrowserWindow.getAllWindows()) {
       const id = w.webContents.id;
-      if (!windowViews.has(id)) continue;
+      if (!viewOf(id)) continue;
       const s = uiState(windowArgs.get(id) ?? {}, id);
       const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config, keyringBackend: s.keyringBackend, autoLogin: s.autoLogin, accounts: s.accounts, accountId: s.accountId, serviceDescription: s.serviceDescription };
       w.webContents.send(IPC.state, partial);
@@ -299,7 +300,8 @@ const windowArgs = new Map<number, Record<string, string>>();
 const windowViews = new Map<number, ViewName>();
 const SIZES: Record<ViewName, { width: number; height: number; title: string }> = {
   main: { width: 560, height: 720, title: 'Twake Desktop NG' },
-  wizard: { width: 800, height: 580, title: 'Bienvenue dans Twake Desktop NG' },
+  // Its content, title bar not included: the sign-in page of the space shows whole, with its button.
+  wizard: { width: 800, height: 700, title: 'Bienvenue dans Twake Desktop NG' },
   panel: { width: 380, height: 600, title: 'Twake Desktop NG' },
   activity: { width: 440, height: 620, title: 'Activité — Twake Desktop NG' },
   preferences: { width: 900, height: 660, title: 'Préférences — Twake Desktop NG' },
@@ -328,10 +330,12 @@ function openView(view: ViewName, args: Record<string, string> = {}): BrowserWin
     return existing;
   }
   const size = SIZES[view];
-  const panel = view === 'panel';
+  const panel = view === 'panel', wizard = view === 'wizard';
   const w = new BrowserWindow({
-    width: size.width, height: size.height, title: size.title, show: false,
-    resizable: !panel && view !== 'wizard', frame: !panel, skipTaskbar: panel, alwaysOnTop: panel,
+    // The wizard cannot be made larger by hand: it takes what it needs, less on a small screen (40: title bar).
+    width: size.width, height: wizard ? Math.min(size.height, screen.getPrimaryDisplay().workAreaSize.height - 40) : size.height,
+    useContentSize: wizard, title: size.title, show: false,
+    resizable: !panel && !wizard, frame: !panel, skipTaskbar: panel, alwaysOnTop: panel,
     icon: nativeImage.createFromBuffer(iconPng(64)), autoHideMenuBar: true, backgroundColor: '#ffffff',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -645,7 +649,7 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
       waitingRemoval.delete(r.id);
       if (runtimes.get(r.id) !== r) return;
       const res = await removeAccount(r, 'now');
-      if (Notification.isSupported()) new Notification({ title: 'Twake Desktop NG', body: `Modifications envoyées : le compte « ${r.config.label} » a été retiré de cet ordinateur.` }).show();
+      notify({ title: 'Twake Desktop NG', body: `Modifications envoyées : le compte « ${r.config.label} » a été retiré de cet ordinateur.` });
       log('account-removed-after-send', { account: r.id, ...res });
     })();
     return { waiting: true };
@@ -1109,7 +1113,7 @@ app.on('second-instance', (_e, args) => {
 // 'activate' at launch: ignored for a moment after the start (a session autostart with --hidden opens nothing).
 let readyAt = 0;
 app.on('activate', () => {
-  if (!readyAt || Date.now() - readyAt < 3000 || RELAUNCH_X11) return;
+  if (!readyAt || Date.now() - readyAt < 3000 || RELAUNCH_X11 || notificationJustClicked()) return;
   log('activate');
   openHome();
 });

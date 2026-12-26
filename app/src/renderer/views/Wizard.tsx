@@ -254,10 +254,12 @@ function AuthStep({ instance, hostname, onBack, onDone, reauth = false }: { inst
   }, [instance.url, attempt]);
   // The e-mail code hint moves the frame down: the embedded view follows (the observer only sees size changes).
   useLayoutEffect(() => { if (frame.current) void twake().wizard.setAuthBounds(bounds()); }, [stage]);
+  // Past the sign-in page, the space says what it asks: our texts leave their place to its pages, the tallest ones.
+  const signedIn = stage === 'email-code' || stage === 'consent';
   return (
     <section className="wiz-main" data-testid="auth-step" data-stage={stage ?? ''}>
       <h2>{reauth ? 'Ouvrir vos applications Twake sans vous reconnecter' : 'Autorisez Twake Desktop NG'}</h2>
-      {reauth
+      {signedIn ? null : reauth
         ? <p className="muted">Autorisez une fois de plus cet appareil sur votre espace Twake : ses applications s'ouvriront ensuite déjà connectées, dans Twake Desktop NG et dans votre navigateur. La synchronisation continue pendant ce temps.</p>
         : <p className="muted">La connexion se fait sur votre espace Twake : l'application ne voit jamais votre mot de passe. L'appareil apparaîtra sous le nom « Twake Desktop NG ({hostname}) ».</p>}
       {stage === 'email-code' && (
@@ -274,7 +276,7 @@ function AuthStep({ instance, hostname, onBack, onDone, reauth = false }: { inst
             : <Spinner size="xlarge" />}
         </div>
       </div>
-      <p className="small muted">Si vous n'êtes pas connecté à votre espace Twake, son écran de connexion (mot de passe, double authentification) s'affiche d'abord dans ce cadre, puis la vérification par un code reçu par e-mail.</p>
+      {!signedIn && <p className="small muted">Si vous n'êtes pas connecté à votre espace Twake, son écran de connexion (mot de passe, double authentification) s'affiche d'abord dans ce cadre, puis la vérification par un code reçu par e-mail.</p>}
       <div className="wiz-foot"><Button variant="secondary" label="Retour" onClick={onBack} /></div>
     </section>
   );

@@ -126,7 +126,8 @@ body { font-family: Inter, Lato, Cantarell, "Noto Sans", "DejaVu Sans", "Segoe U
 .wiz-main h2 { margin: 0; font-size: 20px; font-weight: 700; }
 .wiz-main p { margin: 0; line-height: 1.5; }
 .wiz-foot { margin-top: auto; display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding-top: 12px; }
-.oauth { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; flex: 1 0 290px; }
+/* Takes the place left, less on a small screen: the button under it always shows. */
+.oauth { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; flex: 1 1 290px; min-height: 200px; }
 .oauth-bar { background: #f1f3f5; padding: 6px 10px; font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .oauth-frame { flex: 1; position: relative; display: grid; place-items: center; color: var(--muted); }
 .choice { border: 1.5px solid var(--line); border-radius: 10px; padding: 12px 14px; display: flex; gap: 12px; cursor: pointer; }
