@@ -2,48 +2,43 @@
 
 use super::TextOut;
 
-/// Text layer of a PDF (scanned PDFs have none: OCR is a later step, P18).
+/// Text layer of a PDF (scanned PDFs have none: OCR is a later step, P18), read by MuPDF (ADR 034):
+/// page by page (a broken page is skipped, not the whole file), words cut at line ends joined
+/// again by MuPDF itself.
 pub fn pdf(bytes: &[u8], out: &mut TextOut) -> Result<(), String> {
-    // pdf-extract panics on some malformed files: caught here (the sandbox would also survive
-    // it, but an error message is more useful than a crash in `search.status`).
-    let r = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes));
-    match r {
-        Ok(Ok(t)) => {
-            out.push(&join_hyphenated(&t));
-            Ok(())
-        }
-        Ok(Err(e)) => Err(format!("pdf: {e}")),
-        Err(_) => Err("pdf: malformed (parser panic)".into()),
+    use mupdf::{Document, TextPageFlags};
+    let doc = Document::from_bytes(bytes, "application/pdf").map_err(|e| format!("pdf: {e}"))?;
+    if doc.needs_password().unwrap_or(false) {
+        return Err("password-protected PDF".into());
     }
-}
-
-/// Words cut at the end of a line (`probabi-` / `lité`) joined again: about half of real PDFs
-/// have some, each one two non-words in the index. Only between lowercase letters, and only
-/// across a line break (a hyphen inside a line is a compound word).
-fn join_hyphenated(t: &str) -> String {
-    let mut out = String::with_capacity(t.len());
-    let mut rest = t;
-    while let Some(p) = rest.find(['-', '\u{AD}']) {
-        let (before, after) = rest.split_at(p);
-        out.push_str(before);
-        let dash = after.chars().next().expect("found above");
-        let tail = &after[dash.len_utf8()..];
-        let ws = tail.len() - tail.trim_start_matches([' ', '\t', '\r', '\n']).len();
-        let gap = &tail[..ws];
-        let next = tail[ws..].chars().next();
-        let prev = out.chars().next_back();
-        if gap.contains('\n')
-            && prev.is_some_and(|c| c.is_alphabetic() && c.is_lowercase())
-            && next.is_some_and(|c| c.is_alphabetic() && c.is_lowercase())
+    let pages = doc.page_count().map_err(|e| format!("pdf: {e}"))?;
+    if pages == 0 {
+        // MuPDF repairs what it can; nothing left of a broken file.
+        return Err("pdf: no page (damaged file)".into());
+    }
+    let mut read = 0;
+    let mut last_err = None;
+    for i in 0..pages {
+        if out.full() {
+            break;
+        }
+        match doc
+            .load_page(i)
+            .and_then(|p| p.to_text_page(TextPageFlags::DEHYPHENATE))
+            .and_then(|t| t.to_text())
         {
-            rest = &tail[ws..];
-        } else {
-            out.push(dash);
-            rest = tail;
+            Ok(t) => {
+                out.push(&t);
+                out.newline();
+                read += 1;
+            }
+            Err(e) => last_err = Some(e),
         }
     }
-    out.push_str(rest);
-    out
+    match last_err {
+        Some(e) if read == 0 => Err(format!("pdf: {e}")),
+        _ => Ok(()),
+    }
 }
 
 /// RTF: text outside control words and destinations (`{\*...}`, font and colour tables,
@@ -287,13 +282,45 @@ mod tests {
         assert!(pdf(b"%PDF-1.4\n1 0 obj << /Type /Catalog >>\ntrailer", &mut o).is_err());
     }
 
+    /// A one-page PDF drawing `content` with Helvetica, not embedded (one of the 14 standard fonts).
+    fn pdf_page(content: &str) -> Vec<u8> {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_owned(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
+        for o in offsets {
+            out.extend(format!("{o:010} 00000 n \n").bytes());
+        }
+        out.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .bytes(),
+        );
+        out
+    }
+
     #[test]
-    fn hyphens_at_line_ends_are_joined() {
-        assert_eq!(
-            join_hyphenated(
-                "la probabi-\nlité environnemen- \n tale, porte-monnaie, Jean-\nPaul, 2026-\n27"
-            ),
-            "la probabilité environnementale, porte-monnaie, Jean-\nPaul, 2026-\n27"
+    fn pdf_text_with_a_standard_font_and_a_word_cut_at_the_line_end() {
+        let c = "BT /F1 12 Tf 72 720 Td (La probabi-) Tj 0 -14 Td (lit\\351 du comit\\351 de pilotage) Tj ET";
+        let mut o = TextOut::new(10_000);
+        pdf(&pdf_page(c), &mut o).unwrap();
+        assert!(
+            o.text.contains("probabilité du comité de pilotage"),
+            "{:?}",
+            o.text
         );
     }
 }

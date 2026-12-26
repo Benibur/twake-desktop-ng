@@ -1559,3 +1559,9 @@ Branche `stream/index-plein-texte-windows`, empilée sur la PR #9 (coupure rése
 - Ouverts : taille de l'index (64 % du texte au lieu de 30 %, Q11), lecteur PDF (plantages sur 5 % des articles arXiv, Q12), couches de reconnaissance de texte de scanners lues vides.
 - Fusion de `main` dans la branche de la PR #9 (elle était en conflit, la CI ne tournait plus) : conflits du journal et de `point-d-etape.md` seulement ; CI verte.
 
+## 2026-12-26 — Index plein texte : Q11 et Q12 appliquées (compression, MuPDF)
+
+- **Q11** (taille de l'index, réponse « ok » à A + B) : objectif P3 corrigé à environ 60 % du texte. Mesuré sur les textes du corpus (4 170 fichiers, 334 Mo de texte), en ne faisant varier que le stockage du texte gardé : zstd 3 → 9 : texte gardé 29 → 26 % du texte, index 62 → 60 %, temps d'indexation et d'extraits inchangés ; zstd 19 avec blocs de 1 Mo : 56 %, mais 5 fois plus lent à indexer ; blocs de 256 Ko au lieu de 64 : rien. Retenu : zstd 9, blocs de 64 Ko.
+- **Q12** (lecteur PDF, « go pour le B ») : MuPDF remplace `pdf-extract` (ADR 034). Essai d'abord hors du dépôt (petit programme, conteneur sans réseau), puis dans le vrai processus isolé sur tout le corpus : 59 PDF de plus indexés, 43 échecs de moins, lecture 2,3 fois plus rapide, texte plus fidèle. Impasse évitée : sans les 14 polices standard de MuPDF (désactivées pour gagner 0,6 Mo), 150 PDF dont les polices ne sont pas incluses (iText, administrations) sortaient **vides** ; elles sont gardées. `bindgen` demande clang : ajouté aux images `tdesk-rust`, `tdesk-rust-windows`, `tdesk-build`, reconstruites sur le serveur (ajout sans effet pour les autres chantiers). Le recollage maison des mots coupés en fin de ligne est retiré (MuPDF le fait).
+- `FORMAT` de l'index passé à 4.
+

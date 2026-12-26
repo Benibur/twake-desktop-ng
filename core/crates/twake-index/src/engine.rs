@@ -26,8 +26,9 @@ use tantivy::{Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Te
 
 /// Version of the index format: bump it when the schema or the analysis changes.
 /// Also bumped when the extraction gives a better text (3: xlsx cells, headers and footers, PDF
-/// hyphens, HTML attributes): the indexer then extracts again what is on the device.
-pub const FORMAT: &str = "3 tantivy-0.27 fr,en fold-then-stem id-fast";
+/// hyphens, HTML attributes; 4: PDF read by MuPDF, stored text at zstd 9): the indexer then
+/// extracts again what is on the device.
+pub const FORMAT: &str = "4 tantivy-0.27 fr,en fold-then-stem id-fast zstd9";
 
 /// Longest word indexed (bytes): longer ones are noise (base64, hashes).
 const MAX_WORD: usize = 40;
@@ -133,7 +134,10 @@ impl ContentIndex {
             let settings = tantivy::IndexSettings {
                 docstore_compression: tantivy::store::Compressor::Zstd(
                     tantivy::store::ZstdCompressor {
-                        compression_level: Some(3),
+                        // 9: the stored text 9 % smaller than at 3, same indexing and
+                        // snippet times on real documents; 19 saves twice that but indexes 5
+                        // times slower (Q11).
+                        compression_level: Some(9),
                     },
                 ),
                 docstore_blocksize: 64 * 1024,

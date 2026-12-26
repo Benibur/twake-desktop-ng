@@ -61,7 +61,7 @@ L'index local **complète** la recherche du serveur, il ne la remplace pas.
 | F6 | En ligne et si la recherche du serveur est active : résultats fusionnés (serveur pour les contenus non téléchargés, local pour le reste), sans doublon. |
 | P1 | 100 000 éléments : recherche par nom < 50 ms ; recherche plein texte < 150 ms (95e centile). |
 | P2 | Indexation en tâche de fond à basse priorité : pause sur batterie faible et pendant les transferts gênés, reprise après redémarrage (file persistante). |
-| P3 | Taille de l'index ≤ environ 30 % du texte extrait ; plafond configurable ; aucun contenu brut copié. |
+| P3 | Taille de l'index : environ 60 % du texte extrait sur de vrais documents (Q11, 2026-12-26 : l'objectif initial de 30 % ne tient pas avec le texte gardé pour les extraits) ; plafond configurable ; aucun contenu brut copié. |
 | S1 | L'index ne quitte **jamais** le poste ; dossier de données de l'utilisateur en mode 700. |
 | S2 | L'extraction lit des fichiers non sûrs : processus séparé, limites de mémoire et de temps, aucun accès réseau ; un fichier qui fait planter l'extracteur est mis de côté. |
 | S3 | Fichiers chiffrés côté client (coffre) : indexés seulement si l'utilisateur l'active (option désactivée par défaut, avertissement : index en clair sur l'ordinateur), et seulement coffre déverrouillé ; pas d'index chiffré (ADR 033, 2026-12-24). |
@@ -75,7 +75,7 @@ L'index local **complète** la recherche du serveur, il ne la remplace pas.
   comparatif (taille, vitesse, qualité en français) est la première tâche du chantier.
 - **Extraction** : sous-processus `twake-extract` (mêmes binaires), une file `index_queue` dans la base du service
   (id, révision indexée, état, essais). Docx/xlsx/pptx/odf : lecture XML directe (zip) ; PDF : bibliothèque Rust
-  (`pdf-extract` / `lopdf`) ou pdfium ; plafonds : 50 Mo de fichier, 2 Mo de texte, 10 s par fichier (réglables).
+  (MuPDF, ADR 034) ; plafonds : 50 Mo de fichier, 2 Mo de texte, 10 s par fichier (réglables).
 - **Déclencheurs** : événements du moteur de synchro déjà existants (contenu arrivé en cache, fichier fermé en
   écriture, renommage, suppression, éviction, retrait de partage).
 - **API (JSON-RPC du service)** : `search.query {q, limit, cursor, filters}` → éléments + extraits + score ;

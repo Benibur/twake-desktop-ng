@@ -10,13 +10,14 @@ _Fichier de décisions entre Ben et la session du chantier « index-plein-texte 
 
 ## Taille de l'index
 
-- **Q11** `🟠 à répondre` — **Taille de l'index sur de vrais documents.** Sur de vrais documents, l'index pèse 64 % du texte extrait (197 Mo pour 308 Mo de texte) ; l'objectif P3 de la spécification était 30 % environ (mesuré à 16 % sur le jeu généré, trop répétitif). La moitié est le texte gardé pour les extraits (31 % du texte, compressé), un quart les positions des mots (26 %, nécessaires aux recherches d'expression « entre guillemets » et à la proximité).
+- **Q11** `🟢 appliquée` — **Taille de l'index sur de vrais documents.** Sur de vrais documents, l'index pèse 64 % du texte extrait (197 Mo pour 308 Mo de texte) ; l'objectif P3 de la spécification était 30 % environ (mesuré à 16 % sur le jeu généré, trop répétitif). La moitié est le texte gardé pour les extraits (31 % du texte, compressé), un quart les positions des mots (26 %, nécessaires aux recherches d'expression « entre guillemets » et à la proximité).
   - Option A : accepter environ 60 % et corriger l'objectif P3. Pour 10 Go de documents bureautiques, cela fait de l'ordre de 0,5 à 1 Go d'index (plafond réglable, 2 Go par défaut).
   - Option B : compresser plus fort le texte gardé (zstd plus élevé, blocs plus grands) : gain attendu de 15 à 25 % sur cette partie, extraits un peu plus lents (à mesurer).
   - Option C : ne plus garder le texte des gros fichiers au-delà des premiers 256 Ko : les extraits d'un mot trouvé plus loin seraient moins précis.
   - Option D : renoncer aux positions (plus de recherche d'expression exacte) : gain d'un quart, à déconseiller.
   - *Recommandation* : A + B (mesurer B avant de l'adopter).
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok
+  - *Appliquée* : A : objectif P3 de la spécification corrigé (environ 60 %). B mesuré sur le corpus : zstd 9 réduit le texte gardé de 9 % (index : 62 → 60 % du texte) sans changer le temps d'indexation ni celui des extraits, retenu ; zstd 19 irait à 56 % mais indexerait 5 fois plus lentement (tâche de fond sur un portable), écarté ; des blocs plus grands ne gagnent presque rien.
 - **Q1** `🟢 appliquée` — **Texte gardé pour les extraits.** Texte gardé dans l'index pour les extraits surlignés. Mesure : sans texte, l'index pèse 26 % du texte extrait (l'objectif de 30 % de la spécification est tenu) ; avec le texte compressé, 61 %. Sans texte, un fichier sorti du cache (P14 : on le garde dans l'index) est retrouvé mais sans extrait, et l'extrait d'un fichier présent est refabriqué en relisant le fichier à l'affichage (lent pour un gros PDF). Le texte stocké ne change rien à la confidentialité : l'index contient déjà tous les mots et leurs positions.
   - *Mise à jour* : sur les 95 000 fichiers du jeu `large`, l'index **avec** le texte ne pèse que 16 % du texte extrait (texte généré, assez répétitif ; de vrais documents donneront plus, sans doute 30 à 60 %).
   - *Recommandation* : garder le texte compressé (extraits toujours disponibles, hors ligne compris) ; plafond par défaut de l'index : 2 Go (réglable) ; au-delà, on retire d'abord les fichiers sortis du cache depuis le plus longtemps. C'est ce qui est codé ; le retirer est un changement d'une ligne.
@@ -25,12 +26,13 @@ _Fichier de décisions entre Ben et la session du chantier « index-plein-texte 
 
 ## Lecture des fichiers (extraction)
 
-- **Q12** `🟠 à répondre` — **Lecteur PDF.** `pdf-extract` (Rust) donne un bon texte pour Word, LibreOffice et Adobe, mais plante sur 5 % des articles scientifiques et sur des PDF exotiques, et colle les mots des PDF de Ghostscript.
+- **Q12** `🟢 appliquée` — **Lecteur PDF.** `pdf-extract` (Rust) donne un bon texte pour Word, LibreOffice et Adobe, mais plante sur 5 % des articles scientifiques et sur des PDF exotiques, et colle les mots des PDF de Ghostscript.
   - Option A : garder `pdf-extract` et contourner : lecture page par page pour ne perdre que la page qui plante, recollage des mots par l'espacement des caractères. Travail moyen, gain partiel.
   - Option B : passer à MuPDF (C, licence AGPL comme Twake Desktop NG) dans le processus fils isolé : c'est le lecteur de référence (celui de SumatraPDF), robuste et rapide ; il ajoute environ 5 Mo au paquet et du code C à compiler pour les trois systèmes.
   - Option C : pdfium (le lecteur de Chrome, BSD) : aussi robuste, mais une bibliothèque de 5 à 10 Mo à livrer par système, sans paquet Rust officiel.
   - *Recommandation* : B, l'isolement du processus fils couvre le risque du code C ; à valider sur le corpus avant d'adopter.
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : go pour le B
+  - *Appliquée* : ADR 034. MuPDF 1.27.2 lit les PDF dans le processus d'extraction isolé. Sur le corpus : 1 052 PDF indexés au lieu de 993, 30 échecs au lieu de 73 (13 protégés par mot de passe), lecture 2,3 fois plus rapide, texte plus fidèle (rappel des mots 0,98 au lieu de 0,93 par rapport à pdftotext), mots collés 5 fois moins nombreux. Environ 5 Mo de plus par binaire ; clang ajouté aux images de compilation.
 - **Q4** `🟢 appliquée` — **Fusion de l'index avant la coupure réseau de l'extraction.** Décision prise sans t'attendre : j'ai fusionné l'index (PR #5) alors que la lecture des fichiers n'est pas encore coupée du réseau. Pourquoi c'est un sujet : pour indexer un PDF ou un document Office, le service doit le décoder avec du code complexe écrit par d'autres ; or une partie des fichiers du Drive ne vient pas de toi (pièce jointe reçue, document déposé dans un dossier partagé). Un fichier fabriqué exprès peut exploiter un bogue de ce code : le plus souvent pour le faire planter ou tourner sans fin, au pire pour lui faire exécuter des instructions de l'attaquant, qui pourrait alors lire tes autres fichiers et les envoyer sur Internet. Ce qui est en place : la lecture se fait dans un processus à part, limité en mémoire et en durée, sans droit d'écrire de fichier (un fichier piégé ne peut ni bloquer ni faire planter le service). Ce qui manque : interdire le réseau à ce processus (l'indexation n'en a jamais besoin), ce qui enlève au pire cas son moyen d'envoyer tes données.
   - *Recommandation* : garder la fusion telle quelle (rien n'est encore distribué aux utilisateurs) ; la coupure du réseau fait l'objet d'une PR à part, que je ne fusionne qu'après ta relecture, à livrer avant toute version publiée ; même règle pour l'équivalent Windows. « non » : je retire l'index de `main` jusqu'à ce que la coupure soit prête.
   - <u>**Réponse**</u> : ok

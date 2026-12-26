@@ -10,7 +10,9 @@ repository.workspace = true
 encoding_rs = "0.8.44"
 libc = "0.2"
 mailparse = "0.19.0"
-pdf-extract = "0.12.1"
+# PDF text (ADR 034): MuPDF, C, built from source by mupdf-sys (bindgen: needs clang); only the PDF reader and
+# the 14 standard fonts (text of PDFs whose fonts are not embedded).
+mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts"] }
 quick-xml = "0.43.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
