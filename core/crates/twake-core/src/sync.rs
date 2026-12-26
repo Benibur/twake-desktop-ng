@@ -58,7 +58,10 @@ pub fn pull_feed(
     }
     // First pull of a drive: where its feed stood when it began, kept until it is complete.
     let began = format!("first_pull:{feed}");
-    if drive.is_some() && since == "0" {
+    if let Some(d) = drive
+        && since == "0"
+    {
+        check_opens(client, store, d)?;
         store.meta_set(&began, &client.changes(drive, "now", 1)?.last_seq)?;
     }
     match store.meta_get(&began)?.filter(|s| !s.is_empty()) {
@@ -74,6 +77,15 @@ pub fn pull_feed(
     }
     stats.seconds = t0.elapsed().as_secs_f64();
     Ok(stats)
+}
+
+/// The server can refuse every folder and file of a drive to this member (404) while the feed of
+/// the drive still answers: without this check, the drive would show files that never open.
+fn check_opens(client: &Client, store: &Store, drive: &str) -> Result<()> {
+    if let Some(share) = crate::discover::share_of(store, drive)? {
+        client.file_meta(Some(drive), &share.root_id)?;
+    }
+    Ok(())
 }
 
 /// The folders of a page of a drive's feed to list (see [`list_entered_folders`]).
@@ -166,7 +178,9 @@ fn list_entered_folders(
         }
         let children = match client.list_dir(Some(drive), &id) {
             // Deleted, or moved out of the drive, since the feed was read: the feed will say so.
+            // Unless the whole drive is refused.
             Err(Error::NotFound(e)) => {
+                check_opens(client, store, drive)?;
                 tracing::warn!(drive, folder = id, "folder not listed: {e}");
                 continue;
             }
@@ -466,6 +480,14 @@ mod tests {
         .into_bytes()
     }
 
+    /// The root of S1, for a member who may open it, and what the others get for anything but the feed.
+    fn drive_root() -> (u16, Vec<u8>) {
+        (200, br#"{"data":{"type":"io.cozy.files","id":"droot","attributes":{"type":"directory","name":"E"}}}"#.to_vec())
+    }
+    fn refused() -> (u16, Vec<u8>) {
+        (404, br#"{"errors":[{"status":"404","title":"Not Found","detail":"shared drive target not found"}]}"#.to_vec())
+    }
+
     /// What the server was asked, in short: `since=2-d`, or the folder listed.
     fn asked(log: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
         let log = std::mem::take(&mut *log.lock().unwrap());
@@ -495,6 +517,7 @@ mod tests {
                 _ if has("since=4-d&") => (200, drive_page("5-d", 0, &["D3"])),
                 _ if has("since=5-d&") => (200, drive_page("5-d", 0, &[])),
                 _ if has("/D3?") => (200, drive_folder("3")),
+                _ if has("/droot") => drive_root(),
                 _ => (500, format!("unexpected {}", req.target).into_bytes()),
             }
         });
@@ -506,7 +529,7 @@ mod tests {
                 .unwrap_err()
                 .is_unavailable()
         );
-        assert_eq!(asked(&log), ["since=now", "since=0", "since=2-d"]);
+        assert_eq!(asked(&log), ["droot", "since=now", "since=0", "since=2-d"]);
         let st = pull_feed(&c, &mut s, "drive:S1", 2).unwrap();
         assert_eq!(asked(&log), ["since=2-d", "since=4-d", "D3"]);
         assert_eq!((st.listed, st.last_seq.as_str()), (1, "5-d"));
@@ -522,18 +545,39 @@ mod tests {
     /// A folder deleted, or moved out of the drive, between the feed and its listing: the rest of the drive goes on.
     #[test]
     fn a_folder_gone_before_it_is_listed_does_not_stop_the_drive() {
-        let handler: Arc<testserver::Handler> = Arc::new(|req| {
-            match req.target.as_str() {
+        let handler: Arc<testserver::Handler> = Arc::new(|req| match req.target.as_str() {
             t if t.contains("since=1-d&") => (200, drive_page("3-d", 0, &["D1", "D2"])),
             t if t.contains("/D1?") => (200, drive_folder("1")),
-            _ => (404, br#"{"errors":[{"status":"404","title":"Not Found","detail":"shared drive target not found"}]}"#.to_vec()),
-        }
+            t if t.ends_with("/droot") => drive_root(),
+            _ => refused(),
         });
         let (base, _) = testserver::start(handler);
         let mut s = drive_store(Some("1-d"));
         let st = pull_feed(&client(&base), &mut s, "drive:S1", 100).unwrap();
         assert_eq!((st.listed, st.last_seq.as_str()), (1, "3-d"));
         assert!(s.resolve("/Drives partagés/E/D1/a.txt").unwrap().is_some());
+    }
+
+    /// The server gives the feed of a drive but refuses all it holds (a member it does not see as ready): the drive is
+    /// refused, not shown with files that never open. Also when an earlier version read a part of it.
+    #[test]
+    fn a_drive_whose_root_is_refused_adds_nothing() {
+        let handler: Arc<testserver::Handler> = Arc::new(|req| match req.target.as_str() {
+            t if t.contains("/_changes?") => (200, drive_page("3-d", 0, &["D1", "f1"])),
+            _ => refused(),
+        });
+        let (base, log) = testserver::start(handler);
+        for (seq, requests) in [
+            (None, vec!["droot"]),
+            (Some("1-d"), vec!["since=1-d", "D1", "droot"]),
+        ] {
+            let mut s = drive_store(seq);
+            let e = pull_feed(&client(&base), &mut s, "drive:S1", 100).unwrap_err();
+            assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+            assert_eq!(asked(&log), requests);
+            assert!(s.resolve("/Drives partagés/E/D1").unwrap().is_none());
+            assert_eq!(s.last_seq("drive:S1").unwrap().as_deref(), seq);
+        }
     }
 
     #[test]
