@@ -10,7 +10,7 @@ des VM. Le moteur de synchro a maintenant une batterie de **cas particuliers** (
 BUG-EDGE-8 le 2026-12-23), chacun avec son scénario devenu test de non-régression et des tests
 unitaires. Les erreurs serveur (5xx, 429) ont maintenant un banc d'injection (mandataire Python dans le conteneur,
 EDGE-ER-02/03). Les manques les plus risqués restants : arrêt pendant la synchro initiale, gros arbres côté Windows,
-cas Windows/macOS insensibles à la casse, notes Twake, partage de *dossier* retiré, mises à jour interrompues (§ 3).
+cas Windows/macOS insensibles à la casse, notes Twake, partage de *dossier* retiré, mise à jour interrompue pendant l’installation (§ 3).
 
 ## 1. Les suites
 
@@ -25,7 +25,7 @@ ou les noms de la première colonne). « Verrou » : la suite prend `flock /tmp/
 | `rust-unit` | `cargo test` : 88 tests de `twake-core` au 2026-12-22 (planificateur et règles de conflit `planner.rs` 16, base SQLite `store.rs` 17, file d'opérations `ops.rs` 14, noms `names.rs` 3, drives `drives.rs` 7, rattrapage `recovery.rs` 4, flux `sync.rs` 3, jetons `api.rs` 3 et `secrets.rs` 2, cache, réseau, verrou d'édition…) et des tests Windows (`twake-vfs-windows`, exécutés dans la VM) | `docker run … tdesk-rust:22.04 cargo test` (`core/README.md`) | serveur ; VM Windows pour la partie Windows | 30 s (+1 min de compilation) | aucune (bases temporaires, serveur simulé) |
 | `rust-unit` (index plein texte) | `twake-index` : 24 tests (moteur : racinisation, accents, expression exacte, préfixe, extraits, remplacement et suppression, changement de format ; extraction : encodages, binaire, HTML/XML, docx, pptx dans l'ordre, xlsx, odt, bombe zip, zip abîmé, RTF, courriel sans pièces jointes, PDF abîmé ; indexeur : plan des passages) ; `twake-sync/tests/fulltext.rs` : 2 tests de bout en bout avec le vrai processus fils (indexation à l'arrivée, renommage sans réextraction, modification, corbeille, suppression, éviction gardée, PDF piégé mis de côté, redémarrage sans réextraction ; fils borné en texte et tué au délai) ; mesure `bench_large_tree` (ignorée par défaut, `core/README.md`) | `cargo test -p twake-index -p twake-sync` | serveur, CI (`rust`) | 15 s | bases et fichiers temporaires |
 | `rust-clippy` | lints Rust, avertissements = erreurs (Linux) | `cargo clippy --release -p twake-core -p twake-sync -- -D warnings` | serveur ; CI (Windows, MSVC) | 10 s | — |
-| `app-unit` | typecheck + 83 tests Vitest de l'appli : `apps.test.ts` (19 : hôtes, Mango, réponses hors ligne de Drive, écritures hors ligne), `oauth.test.ts` (16 : PKCE, état du retour, coffre, cycle de vie du service), `office.test.ts` (19 : éditeurs, heuristique D2 bis, journal anti-plantage, verrou d'édition, F.1/F.3), `present.test.ts` (9 : textes du panneau et du menu), `service.test.ts` (9 : client JSON-RPC, socket 600, reconnexion), `windows.test.ts` (11 : tube nommé, clé Run, mises à jour NSIS, associations) | `pnpm --filter twake-desktop-ng-app test` | serveur, CI (`app`) | 10 s | service simulé |
+| `app-unit` | typecheck + 83 tests Vitest de l'appli : `apps.test.ts` (19 : hôtes, Mango, réponses hors ligne de Drive, écritures hors ligne), `oauth.test.ts` (16 : PKCE, état du retour, coffre, cycle de vie du service), `office.test.ts` (19 : éditeurs, heuristique D2 bis, journal anti-plantage, verrou d'édition, F.1/F.3), `present.test.ts` (9 : textes du panneau et du menu), `service.test.ts` (9 : client JSON-RPC, socket 600, reconnexion), `windows.test.ts` (11 : tube nommé, clé Run, mises à jour NSIS, associations), `updater.test.ts` (3 : mise à jour AppImage coupée ou de somme fausse, rien d'installé) | `pnpm --filter twake-desktop-ng-app test` | serveur, CI (`app`) | 10 s | service simulé |
 
 ### 1.2 Moteur de synchro contre la vraie stack (`bin/test core`, verrou)
 
@@ -137,6 +137,7 @@ dont le compte pointe sur le mandataire, puis remettent le service habituel (`pr
 | EDGE-MT-01 | horloge | fichier daté de 2100 et de 1970 (décalage d'horloge) : envoyé normalement | ✅ |
 | EDGE-MT-02 | métadonnées | bit exécutable : serveur → poste ; `chmod +x` / `-x` local → serveur | ✅ (BUG-EDGE-1 corrigé) |
 | EDGE-MT-03 | métadonnées | lien symbolique dans le dossier Twake Drive : refusé, rien envoyé | ✅ |
+| EDGE-SE-01 | sécurité | service démarré avec un umask 022 sur des dossiers de données et de cache neufs : dossiers en 700, fichiers en 600 (base, contenus en attente d'envoi, cache), socket de l'API en 600 | ✅ (BUG-EDGE-11 corrigé) |
 | EDGE-TR-01 | gros arbres | arborescence de 60 niveaux créée localement | ✅ (3 s) |
 | EDGE-TR-02 | gros arbres | 1 000 fichiers écrits dans un dossier puis `rm -r` ; les 1 000 fichiers listés dans le montage | ✅ (≈ 15 s d'envoi, `rm -r` = 1 opération ; a révélé BUG-EDGE-8, corrigé) |
 | EDGE-AU-01 | jetons | appareil déconnecté sur la plateforme (client OAuth révoqué) avec des changements non envoyés : état `auth_expired`, rien de perdu, tout part après reconnexion | ✅ |
@@ -269,14 +270,20 @@ priorité).
   l'état OAuth (`oauth.test.ts`), flux de mise à jour à jeton (`check-feed.sh`), aucun port TCP ouvert (`e2e-apps`),
   jeton retiré des pages gardées (`apps.test.ts`), fuite de jeton dans la VM Windows (`bin/deploy-windows`), droits
   du dossier de données Windows (`tests/windows/deploy.sh`).
-- Manques : ⚠ droits des dossiers de données, en attente d'envoi et cache sous Linux (700 attendu) non vérifiés ;
-  ⚠ aucun jeton dans les **journaux** du service et de l'appli (à vérifier par un `grep` systématique en fin de
+  Droits des dossiers de données, en attente d'envoi et cache sous Linux : 700 / 600 quel que soit l'umask
+  (EDGE-SE-01, BUG-EDGE-11 corrigé).
+- Manques : ⚠ aucun jeton dans les **journaux** du service et de l'appli (à vérifier par un `grep` systématique en fin de
   suite) ; tube nommé Windows accessible à un autre utilisateur ; appli lancée avec un jeton d'une autre instance.
 
 ### Paquets, mises à jour
 - Couvert : `bin/deploy-vms` (installation, service empaqueté, mise à jour AppImage / deb / rpm), `check-feed.sh`,
-  `vm-install-package.sh --via-update`, NSIS (`windows.test.ts`, `bin/deploy-windows`), build CI.
-- Manques : ⚠ mise à jour **interrompue** (téléchargement coupé, installateur tué) ; retour à une version précédente
+  `vm-install-package.sh --via-update`, NSIS (`windows.test.ts`, `bin/deploy-windows`), build CI. Mise à jour
+  interrompue au téléchargement (`updater.test.ts` : le vrai electron-updater AppImage, réglé par notre
+  `configureUpdater`, contre un flux local) : téléchargement coupé ou somme SHA-512 fausse, rien n'est installé, même
+  à la fermeture, l'AppImage en place reste ; un bon téléchargement la remplace à la fermeture.
+- Manques : ⚠ mise à jour interrompue **à l'installation** sous Linux (AppImage : electron-updater 6.8.11 supprime
+  l'ancien fichier avant de mettre le nouveau à sa place, un arrêt entre les deux laisse le poste sans application ;
+  test en VM à faire, correctif non retenu pour l'instant, `points/robustesse.md` Q2) ; retour à une version précédente
   (base d'un schéma plus récent) ; mise à jour pendant une synchro ou une édition Office ; Debian 12/13 et Ubuntu
   22.04/26.04 (seules Ubuntu 24.04 et Fedora ont une VM).
 
@@ -328,6 +335,7 @@ Tableau d'origine (comportement constaté avant correction) :
 | BUG-FUZZ-6 (**corrigé** 2026-12-24) | tests aléatoires (`tests/core/fuzz.py`, graine 23899, exécution courte), puis EDGE-MV-11 | un fichier déplacé puis aussitôt renommé par-dessus un autre (enregistrement d'éditeur) pendant que la requête du déplacement est en route : le renommage donne à la ligne du fichier l'identité de sa cible, puis la réponse du déplacement lui rendait l'identité du fichier déplacé ; le contenu destiné à la cible partait alors **par-dessus le fichier déplacé**, effaçant la version qu'un autre poste venait d'y envoyer (aucune copie de conflit). Corrigé : la réponse d'un déplacement, d'une méta ou d'un nouvel envoi n'est appliquée à la ligne que si celle-ci porte toujours l'identité visée par la requête ; sinon le flux des changements apporte l'état du serveur. Tests : `ops.rs::answer_for_an_item_replaced_meanwhile_is_not_applied_to_its_row` (échoue sans la correction : la ligne reprend l'identité du fichier déplacé), EDGE-MV-11 (échoue sans la correction) | **haute** (version d'un autre poste écrasée sans trace) |
 | BUG-EDGE-9 (**corrigé** 2026-12-24) | EDGE-ER-04 | lecture d'un fichier jamais téléchargé quand le serveur répond 503 ou que la réponse est coupée en route : **EIO** immédiat ; après une réponse coupée, le montage se croyait de plus **« hors ligne »** (la coupure était lue comme une erreur réseau) et refusait toute lecture à la demande pendant une dizaine de secondes, alors que le serveur répondait. Corrigé : un téléchargement est réessayé deux fois (attente courte : `Retry-After` plafonné à 2 s, sinon 300 ms × essai) sur 5xx, 429 ou réponse coupée ; une réponse coupée est une erreur à part (`Error::Interrupted`), pas « hors ligne » ; un serveur injoignable n'est pas réessayé (le lecteur est fixé tout de suite). Tests : `cache.rs::transient_server_error_on_a_download_is_retried`, `cut_answer_is_retried_and_not_offline`, `unreachable_server_is_not_retried`, EDGE-ER-04 (échoue sans la correction : EIO puis « hors ligne ») | moyenne (lecture refusée, rien de perdu) |
 | BUG-EDGE-10 (**corrigé** 2026-12-24) | EDGE-CR-04 | service tué au milieu d'un téléchargement à la demande : le fichier partiel reste pour toujours dans `cache/tmp` (jamais nettoyé, ni au redémarrage ni par l'éviction du cache, qui ne voit que les entrées enregistrées) ; un gros fichier interrompu plusieurs fois remplit le disque sans que l'utilisateur le voie. Corrigé : au démarrage, le cache supprime les téléchargements laissés par un processus mort (les fichiers temporaires portent le pid : `<id>.<pid>.<n>` ; ceux d'un processus vivant sont gardés ; hors Unix, ceux de plus d'un jour). Tests : `cache.rs::downloads_left_by_a_dead_process_are_removed`, EDGE-CR-04 (échoue sans la correction : un fichier laissé) | basse (place disque perdue, rien de perdu) |
+| BUG-EDGE-11 (**corrigé** 2026-12-24) | EDGE-SE-01 | les dossiers de données et de cache suivaient l'umask de la session : avec l'umask courant (022), **dossiers en 755 et fichiers en 644**, donc la base (noms et arborescence de tous les fichiers), les contenus en attente d'envoi et le cache des fichiers lus étaient **lisibles par les autres comptes du poste**. Corrigé : le service fixe son umask à 077 au démarrage et ferme (700) les dossiers de données et de cache créés plus ouverts par une version antérieure. Test : EDGE-SE-01 (échoue sans la correction : 755 / 644) | **haute** (fuite de contenus sur un poste partagé) |
 
 Autres constats, non marqués comme bogues :
 - EDGE-DK-02 : disque des données plein → l'application recevait **EIO** et non **ENOSPC** : corrigé le 2026-12-16

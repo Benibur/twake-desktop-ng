@@ -264,6 +264,27 @@ fn close_inherited_fds() {
     }
 }
 
+/// What the service writes (database with the names of the files, pending contents, cache,
+/// status) is readable by the user only, whatever the session's umask (EDGE-SE-01): files 600,
+/// folders 700. Folders made by an earlier version with looser rights are closed too (their
+/// content is then out of reach of the other users).
+#[cfg(unix)]
+fn private_dirs(dirs: &[&Path]) {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: umask only sets the process's file mode creation mask.
+    unsafe { libc::umask(0o077) };
+    for d in dirs {
+        if let Ok(m) = std::fs::metadata(d)
+            && m.permissions().mode() & 0o077 != 0
+        {
+            match std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)) {
+                Ok(()) => tracing::info!(dir = %d.display(), "folder made private (700)"),
+                Err(e) => tracing::warn!(dir = %d.display(), "cannot make the folder private: {e}"),
+            }
+        }
+    }
+}
+
 fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     close_inherited_fds();
@@ -295,6 +316,8 @@ fn main() -> Result<()> {
         .clone()
         .unwrap_or_else(|| home().join(".cache/twake-desktop"));
     let db_path = data_dir.join("twake.db");
+    #[cfg(unix)]
+    private_dirs(&[&data_dir, &cache_dir]);
 
     match &cli.cmd {
         Cmd::Sync {
