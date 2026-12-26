@@ -40,7 +40,8 @@ _Décidé par Ben le 2026-12-23. S'applique aux sessions Claude Code comme aux c
 - Tests ajoutés pour toute nouveauté, et un test de non-régression pour tout bogue corrigé (`docs/tests/conventions.md`) ; catalogue mis à jour.
 - Documentation en français à jour ; entrée datée dans `docs/journal.md` ; nouvel ADR si une décision structurante (numéro : prendre le suivant après `main` **et** les PR ouvertes — `gh pr list`, `git ls-tree` — ; en cas de collision, renuméroter à la fusion).
 - Se mettre à jour sur `main` avant la fusion (`git fetch && git rebase origin/main`, ou fusion de `main` dans la branche) ; résoudre les conflits dans le worktree, relancer les tests concernés.
-- Puis `bin/stream merge <nom>` (attend la CI, fusionne en « squash », supprime la branche distante, met à jour la copie principale) et `bin/stream done <nom>` (retire le worktree, libère les VM du chantier).
+- Puis `bin/stream merge <nom>` (attend la CI, fusionne en « squash », supprime la branche distante, met à jour la copie principale) et `bin/stream done <nom>` (retire le worktree et sa branche locale, libère les VM du chantier).
+- **Paseo** : les worktrees de chantier sont créés par `bin/stream`, pas par Paseo. Paseo les montre comme espaces de travail « worktree » mais ne les gère pas : son archivage automatique après fusion ne vaut que pour les worktrees qu'il crée lui-même (`~/.paseo/worktrees/…`, ouverts par « nouvel espace de travail en worktree »). Après `bin/stream done`, archiver l'espace de travail Paseo du chantier (application, ou `paseo workspace archive <id>`) : cela archive aussi sa session. Un worktree créé par Paseo pour une petite PR se retire par Paseo (`paseo worktree archive <nom>`), pas par `bin/stream done`.
 
 ## 5. Fichiers partagés entre chantiers
 
