@@ -48,7 +48,7 @@ _2026-12-26 — statut : proposé, en attente de validation par Ben. Décisions 
 
 - Signer avec le certificat Developer ID et **faire notariser** le paquet, c'est-à-dire l'envoyer à Apple : accord de Ben et de Michel-Marie nécessaire.
 - Refaire alors ce que seul un paquet notarisé et téléchargé peut montrer : première ouverture avec la mise en quarantaine, « Déplacer dans Applications », ouverture de « Twake Drive.app » sans avertissement.
-- Essayer sur macOS 15 et 26 : tout a été vu sous macOS 27.2.1 seulement.
+- Essayer le dossier Twake Drive sur macOS 15 et 26 : le code s'y construit et ses tests y passent (CI), mais l'application n'a été vue que sous macOS 27.2.1.
 - Trancher Q5 de [`points/macos.md`](../points/macos.md) : quel programme peut demander les jetons au service.
 
 ## Limites
