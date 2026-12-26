@@ -10,7 +10,7 @@ des VM. Le moteur de synchro a maintenant une batterie de **cas particuliers** (
 BUG-EDGE-8 le 2026-12-23), chacun avec son scénario devenu test de non-régression et des tests
 unitaires. Les erreurs serveur (5xx, 429) ont maintenant un banc d'injection (mandataire Python dans le conteneur,
 EDGE-ER-02/03). Les manques les plus risqués restants : arrêt pendant la synchro initiale, gros arbres côté Windows,
-cas Windows/macOS insensibles à la casse, notes Twake, partage de *dossier* retiré, mises à jour interrompues (§ 3).
+cas Windows/macOS insensibles à la casse, notes Twake, partage de *dossier* retiré, mise à jour interrompue pendant l’installation (§ 3).
 
 ## 1. Les suites
 
@@ -25,7 +25,7 @@ ou les noms de la première colonne). « Verrou » : la suite prend `flock /tmp/
 | `rust-unit` | `cargo test` : 88 tests de `twake-core` au 2026-12-22 (planificateur et règles de conflit `planner.rs` 16, base SQLite `store.rs` 17, file d'opérations `ops.rs` 14, noms `names.rs` 3, drives `drives.rs` 7, rattrapage `recovery.rs` 4, flux `sync.rs` 3, jetons `api.rs` 3 et `secrets.rs` 2, cache, réseau, verrou d'édition…) et des tests Windows (`twake-vfs-windows`, exécutés dans la VM) | `docker run … tdesk-rust:22.04 cargo test` (`core/README.md`) | serveur ; VM Windows pour la partie Windows | 30 s (+1 min de compilation) | aucune (bases temporaires, serveur simulé) |
 | `rust-unit` (index plein texte) | `twake-index` : 24 tests (moteur : racinisation, accents, expression exacte, préfixe, extraits, remplacement et suppression, changement de format ; extraction : encodages, binaire, HTML/XML, docx, pptx dans l'ordre, xlsx, odt, bombe zip, zip abîmé, RTF, courriel sans pièces jointes, PDF abîmé ; indexeur : plan des passages) ; `twake-sync/tests/fulltext.rs` : 2 tests de bout en bout avec le vrai processus fils (indexation à l'arrivée, renommage sans réextraction, modification, corbeille, suppression, éviction gardée, PDF piégé mis de côté, redémarrage sans réextraction ; fils borné en texte et tué au délai) ; mesure `bench_large_tree` (ignorée par défaut, `core/README.md`) | `cargo test -p twake-index -p twake-sync` | serveur, CI (`rust`) | 15 s | bases et fichiers temporaires |
 | `rust-clippy` | lints Rust, avertissements = erreurs (Linux) | `cargo clippy --release -p twake-core -p twake-sync -- -D warnings` | serveur ; CI (Windows, MSVC) | 10 s | — |
-| `app-unit` | typecheck + 83 tests Vitest de l'appli : `apps.test.ts` (19 : hôtes, Mango, réponses hors ligne de Drive, écritures hors ligne), `oauth.test.ts` (16 : PKCE, état du retour, coffre, cycle de vie du service), `office.test.ts` (19 : éditeurs, heuristique D2 bis, journal anti-plantage, verrou d'édition, F.1/F.3), `present.test.ts` (9 : textes du panneau et du menu), `service.test.ts` (9 : client JSON-RPC, socket 600, reconnexion), `windows.test.ts` (11 : tube nommé, clé Run, mises à jour NSIS, associations) | `pnpm --filter twake-desktop-ng-app test` | serveur, CI (`app`) | 10 s | service simulé |
+| `app-unit` | typecheck + 83 tests Vitest de l'appli : `apps.test.ts` (19 : hôtes, Mango, réponses hors ligne de Drive, écritures hors ligne), `oauth.test.ts` (16 : PKCE, état du retour, coffre, cycle de vie du service), `office.test.ts` (19 : éditeurs, heuristique D2 bis, journal anti-plantage, verrou d'édition, F.1/F.3), `present.test.ts` (9 : textes du panneau et du menu), `service.test.ts` (9 : client JSON-RPC, socket 600, reconnexion), `windows.test.ts` (11 : tube nommé, clé Run, mises à jour NSIS, associations), `updater.test.ts` (3 : mise à jour AppImage coupée ou de somme fausse, rien d'installé) | `pnpm --filter twake-desktop-ng-app test` | serveur, CI (`app`) | 10 s | service simulé |
 
 ### 1.2 Moteur de synchro contre la vraie stack (`bin/test core`, verrou)
 
@@ -277,8 +277,13 @@ priorité).
 
 ### Paquets, mises à jour
 - Couvert : `bin/deploy-vms` (installation, service empaqueté, mise à jour AppImage / deb / rpm), `check-feed.sh`,
-  `vm-install-package.sh --via-update`, NSIS (`windows.test.ts`, `bin/deploy-windows`), build CI.
-- Manques : ⚠ mise à jour **interrompue** (téléchargement coupé, installateur tué) ; retour à une version précédente
+  `vm-install-package.sh --via-update`, NSIS (`windows.test.ts`, `bin/deploy-windows`), build CI. Mise à jour
+  interrompue au téléchargement (`updater.test.ts` : le vrai electron-updater AppImage, réglé par notre
+  `configureUpdater`, contre un flux local) : téléchargement coupé ou somme SHA-512 fausse, rien n'est installé, même
+  à la fermeture, l'AppImage en place reste ; un bon téléchargement la remplace à la fermeture.
+- Manques : ⚠ mise à jour interrompue **à l'installation** sous Linux (AppImage : electron-updater 6.8.11 supprime
+  l'ancien fichier avant de mettre le nouveau à sa place, un arrêt entre les deux laisse le poste sans application ;
+  test en VM à faire, correctif non retenu pour l'instant, `points/robustesse.md` Q2) ; retour à une version précédente
   (base d'un schéma plus récent) ; mise à jour pendant une synchro ou une édition Office ; Debian 12/13 et Ubuntu
   22.04/26.04 (seules Ubuntu 24.04 et Fedora ont une VM).
 
