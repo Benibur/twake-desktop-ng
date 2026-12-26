@@ -33,8 +33,9 @@ jobs:
         run: tail -n 100 "$RUNNER_TEMP"/test/*.log
 
   macos:
-    # macOS side (ADR 035): sync service, File Provider extension, supervisor. Built and tested without a certificate
-    # (ADR 012): what macOS itself does with the extension is only tried on a Mac that has one (macos/README.md).
+    # macOS side (ADR 035): sync service, File Provider extension, supervisor, then the whole application. Built and tested
+    # without a certificate (ADR 012): what macOS itself does with the extension is only tried on a Mac that has one
+    # (macos/README.md). The package is not kept: macOS would not start its extension.
     # Does not block a pull request while the port is under way.
     strategy:
       fail-fast: false
@@ -49,6 +50,20 @@ jobs:
       - name: Logs
         if: always()
         run: tail -n 100 "$RUNNER_TEMP"/test/*.log
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - name: Electron binary (darwin-arm64)
+        working-directory: app
+        run: node node_modules/electron/install.js
+      - name: Unit tests of the app
+        run: pnpm --filter twake-desktop-ng-app test
+      - name: Package (dmg, zip), signed without a certificate
+        run: SIGN_ID=- TEAM=UNSIGNED bin/build macos --out "$RUNNER_TEMP/packages"
 
   e2e-temoin:
     # Harness self-test: graphical Linux container (Xvfb, FUSE, tray, network cut) driving the
