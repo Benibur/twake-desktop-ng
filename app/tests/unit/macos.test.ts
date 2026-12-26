@@ -9,9 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** Stand-in for Electron: what it was asked, and what it answers. */
 const electron = vi.hoisted(() => {
-  const seen = { installed: false, move: (): boolean => true, button: 0, did: [] as unknown[], notification: undefined as Notification | undefined };
+  const seen = { installed: false, move: (): boolean => true, button: 0, did: [] as unknown[], notification: undefined as Notification | undefined, allowed: true };
   class Notification {
-    static isSupported = () => true;
+    /** The first time, macOS asks the user whether they want the notifications of this app. */
+    static isSupported = () => { if (!seen.allowed) seen.did.push('macOS asks'); return seen.allowed = true; };
     /** What follows each event: `show` once macOS has shown it, `click`. */
     readonly then: Record<string, () => void> = {};
     constructor(readonly text: { title: string; body: string }) {}
@@ -35,7 +36,7 @@ vi.mock('electron', () => electron);
 
 import { AccountRuntime } from '../../src/main/account-runtime';
 import { defaultMountPoint, labelConflict } from '../../src/main/accounts';
-import { DockIcon, TrashNotice, cannotOpen, inApplications, macMenu, tellWhatIsLeft } from '../../src/main/desktop-macos';
+import { DockIcon, TrashNotice, askForNotifications, cannotOpen, inApplications, macMenu, tellWhatIsLeft } from '../../src/main/desktop-macos';
 import { MacAgent, MacServiceManager, macInstallation, macOpener, macPaths } from '../../src/main/service-macos';
 import type { AgentStatus, MacInstallation } from '../../src/main/service-macos';
 import { RpcError } from '../../src/service/client';
@@ -132,6 +133,16 @@ describe('files that a removed account leaves on this Mac', () => {
     expect(await t.opened()).toBe(0);
     electron.seen.notification!.then.click!();
     expect(await t.opened()).toBe(1);
+  });
+});
+
+describe('notifications', () => {
+  it('macOS is made to ask about them ahead: it does not show the message that raises the question', () => {
+    Object.assign(electron.seen, { did: [], allowed: false });
+    askForNotifications();
+    expect(electron.seen.did).toEqual(['macOS asks']);
+    tellWhatIsLeft({ label: 'Pro', folder: '/f', open: () => {} });
+    expect(electron.seen.did).toEqual(['macOS asks', 'notified']);
   });
 });
 

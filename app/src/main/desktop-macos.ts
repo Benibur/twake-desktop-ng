@@ -35,6 +35,10 @@ export async function inApplications(log: (event: string, data?: Record<string, 
   return false;
 }
 
+/** At the first notification of an app, macOS asks the user whether they want them, and does not show the message itself.
+ *  Asked ahead, while the user is there, so that no message is lost: Electron does it as soon as it looks at them. */
+export function askForNotifications() { Notification.isSupported(); }
+
 /** macOS keeps what a removed account had not sent, or never does (temporary files), in a folder that the Finder does not
  *  show by itself. Asked in `window`: on its own, the question would stop the whole application until the answer. */
 export function tellWhatIsLeft(o: { label: string; folder: string; window?: BrowserWindow; open: () => void }) {

@@ -21,7 +21,7 @@ import { ConfigStore } from './config';
 import { findSyncBinary } from './service';
 import type { ServiceMode } from './service';
 import { MacAgent, macInstallation, macOpener, macShow } from './service-macos';
-import { cannotOpen, DockIcon, EXTENSION_SETTINGS, inApplications, macMenu, menuBarIcon, tellWhatIsLeft, TrashNotice } from './desktop-macos';
+import { askForNotifications, cannotOpen, DockIcon, EXTENSION_SETTINGS, inApplications, macMenu, menuBarIcon, tellWhatIsLeft, TrashNotice } from './desktop-macos';
 import { AccountRuntime } from './account-runtime';
 import { accountIdOf, accountOfPath, accountOfUrl, accountPaths, defaultLabel, defaultMountPoint, folderConflict, labelConflict, newAccount, sameSpace } from './accounts';
 import { setSyncService } from '../office/mount';
@@ -1102,6 +1102,7 @@ function registerIpc() {
     log('wizard-finished', { account: r.id, offlineMode: c.offlineMode, pinned: targets });
     writeMountsIndex();
     if (runtimes.size === 1) void offerGnomeShortcut('wizard'); // GNOME under Wayland: the launcher's shortcut (P42)
+    if (MACOS && !TEST) askForNotifications();
     broadcastState();
   });
 }
