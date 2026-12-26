@@ -1213,9 +1213,10 @@ app.whenReady().then(async () => {
   log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE ?? 'managed', trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED, accounts: config.accounts().map(a => a.id) });
   // SIGTERM (end of the session, systemctl, pkill) and Ctrl+C: quit like "Quitter" does. Electron's own handling
   // ended in a SIGTRAP crash under X11 (Ubuntu's crash report dialog at the next login, seen in the VM). Not before
-  // 'ready': Electron sets its own after this file is loaded, and it would replace this one.
+  // 'ready': Electron sets its own after this file is loaded, and it would replace this one. At the end of the session
+  // nobody answers the question of a window (« Les dernières modifications… »): not longer than 10 s.
   if (process.platform !== 'win32') {
-    for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => { log('signal', { signal: sig }); app.quit(); });
+    for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => { log('signal', { signal: sig }); app.quit(); setTimeout(() => app.exit(), 10_000); });
   }
   if (dock) menuBar();
   if (mac && !TEST && !(await inApplications(log))) return;
@@ -1244,7 +1245,7 @@ app.whenReady().then(async () => {
   openedFiles.forEach(openOffice);
   createTray();
   startLauncher();
-  startUpdater({ userData: USER_DATA, channel: config.get().updateChannel, log, enabled: !TEST });
+  startUpdater({ userData: USER_DATA, channel: config.get().updateChannel, log, enabled: !TEST, closeWindows: closeAppWindows });
   const p = primary();
   void p?.secrets.describe().then(() => broadcastState()).catch(() => {});
   // macOS keeps the login items of the installed app: the user can also remove it in System Settings.
@@ -1329,4 +1330,18 @@ app.whenReady().then(async () => {
   }
 });
 
-app.on('before-quit', () => { launcher?.dispose(); office?.dispose(); mac?.agent.stop(); for (const r of runtimes.values()) void r.stop(); log('quit'); });
+/** The application windows close before the application quits or restarts: their pages may have something to send.
+ *  Null: none is open. False: the user keeps one. */
+function closeAppWindows(): Promise<boolean> | null {
+  const closing = [...runtimes.values()].map(r => r.appWindows?.closeAll()).filter(x => !!x);
+  return closing.length ? Promise.all(closing).then(closed => closed.every(Boolean)) : null;
+}
+app.on('before-quit', e => {
+  const closing = closeAppWindows();
+  if (closing) {
+    e.preventDefault();
+    void closing.then(closed => { if (closed) app.quit(); });
+    return;
+  }
+  launcher?.dispose(); office?.dispose(); mac?.agent.stop(); for (const r of runtimes.values()) void r.stop(); log('quit');
+});

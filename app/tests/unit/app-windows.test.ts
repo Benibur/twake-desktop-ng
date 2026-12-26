@@ -42,13 +42,29 @@ const electron = await vi.hoisted(async () => {
       return cr;
     },
   };
+  /** The hosts whose page has something to send: it refuses to go. */
+  const unsent = new Set<string>();
+  const dialog = {
+    answer: '', asked: [] as string[],
+    showMessageBox: async (_w: unknown, o: { buttons: string[]; detail: string }) => { dialog.asked.push(o.detail); return { response: o.buttons.indexOf(dialog.answer) }; },
+  };
   /** A page is asked through the interception of its partition: ERR_UNEXPECTED (-9) when that one fails. */
   class WebContentsView {
     webContents;
     constructor(o: { webPreferences: { partition?: string } }) {
-      let url = '';
+      let url = '', destroyed = false;
+      const asked = (gone: () => void) => {
+        let ignored = !url.startsWith('https:') || !unsent.has(new URL(url).host);
+        if (!ignored) wc.emit('will-prevent-unload', { preventDefault: () => { ignored = true; } });
+        if (ignored) gone();
+      };
       const wc = Object.assign(new EventEmitter(), {
-        getURL: () => url, isDestroyed: () => false, close: () => {}, setWindowOpenHandler: () => {}, executeJavaScript: async () => {},
+        getURL: () => url, isDestroyed: () => destroyed, setWindowOpenHandler: () => {}, executeJavaScript: async () => {},
+        close: (c?: { waitForBeforeUnload: boolean }) => {
+          const gone = () => { destroyed = true; wc.emit('destroyed'); };
+          if (c?.waitForBeforeUnload) asked(gone); else gone();
+        },
+        reload: () => { asked(() => { wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }); }); },
         loadURL: async (to: string) => {
           url = to;
           const { partition } = o.webPreferences;
@@ -73,7 +89,7 @@ const electron = await vi.hoisted(async () => {
     close() { let kept = false; this.emit('close', { preventDefault: () => { kept = true; } }); if (!kept) this.destroy(); }
     destroy() { if (!this.destroyed) { this.destroyed = true; this.emit('closed'); } }
   }
-  return { online, session: { fromPartition }, net, WebContentsView, BaseWindow, Menu: { buildFromTemplate: () => ({}) } };
+  return { online, unsent, dialog, session: { fromPartition }, net, WebContentsView, BaseWindow, Menu: { buildFromTemplate: () => ({}) } };
 });
 vi.mock('electron', () => electron);
 
@@ -136,7 +152,7 @@ it('« Ouvrir Twake Drive » on the page « a besoin du réseau » opens another
 /** The window of an application never opened before, while only `hosts` answer. */
 async function withWindow(slug: string, name: string, hosts: string[], check: (h: { windows: AppWindows; page: () => string; band: () => string; later: (ms: number) => Promise<unknown> }) => Promise<void>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-app-'));
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   try {
     for (const h of hosts) electron.online.add(h);
     const windows = new AppWindows({
@@ -182,6 +198,64 @@ it('an address opened in a window that waits for the network is still there once
   windows.open('settings', 'https://alice-settings.example.org/#/profile');
   await later(5000 + 1500);
   expect(page()).toBe('https://alice-settings.example.org/#/profile');
+}));
+
+/** The window of Notes, whose page has something to send. */
+const unsentNotes = (check: (h: { windows: AppWindows; later: (ms: number) => Promise<unknown>; asked: string[]; answer: (button: string) => void }) => Promise<void>) =>
+  withWindow('notes', 'Notes', ['alice.example.org', 'alice-notes.example.org'], async ({ windows, page, later }) => {
+    await vi.waitFor(() => expect(page()).toBe('https://alice-notes.example.org/'));
+    electron.dialog.asked.length = 0;
+    electron.unsent.add('alice-notes.example.org');
+    try { await check({ windows, later, asked: electron.dialog.asked, answer: button => { electron.dialog.answer = button; } }); } finally { electron.unsent.clear(); }
+  });
+
+it('a window that closes gives its page the time to send what was typed last', () => unsentNotes(async ({ windows, later, asked }) => {
+  windows.get('notes')!.base.close();
+  await later(1500);
+  expect(windows.get('notes')).toBeDefined();
+  electron.unsent.clear();
+  await later(500);
+  expect(windows.get('notes')).toBeUndefined();
+  expect(asked).toEqual([]);
+}));
+
+it('what cannot be sent is only lost if the user says so, when they close the window or quit', () => unsentNotes(async ({ windows, later, asked, answer }) => {
+  answer('Annuler');
+  const quit = windows.closeAll();
+  await later(4500);
+  expect(await quit).toBe(false);
+  expect(windows.get('notes')).toBeDefined();
+  windows.setServiceOffline(true); // nothing to wait for
+  answer('Fermer quand même');
+  windows.get('notes')!.base.close();
+  await later(200);
+  expect(windows.get('notes')).toBeUndefined();
+  expect(asked).toHaveLength(2);
+  expect(windows.closeAll()).toBeNull();
+}));
+
+it('« Recharger » asks too, then loads the page again', () => unsentNotes(async ({ windows, later, asked, answer }) => {
+  const w = windows.get('notes')!, loaded = vi.fn();
+  w.wc.on('did-start-navigation', loaded);
+  answer('Annuler');
+  void w.leave('reload');
+  await later(4500);
+  expect(loaded).not.toHaveBeenCalled();
+  answer('Recharger quand même');
+  void w.leave('reload');
+  await later(4500);
+  expect(loaded).toHaveBeenCalledTimes(1);
+  expect(asked).toHaveLength(2);
+}));
+
+it('an application opened while its window closes gets a new window', () => unsentNotes(async ({ windows, later }) => {
+  const first = windows.get('notes')!;
+  first.base.close();
+  windows.open('notes');
+  electron.unsent.clear();
+  await later(500);
+  expect(first.base.isDestroyed()).toBe(true);
+  expect(windows.get('notes')?.base.isDestroyed()).toBe(false);
 }));
 
 it('a window closed while its band shows a message for a few seconds', () => withWindow('notes', 'Notes', ['alice.example.org', 'alice-notes.example.org'], async ({ windows, later }) => {
