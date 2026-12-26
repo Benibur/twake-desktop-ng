@@ -362,8 +362,10 @@ sur macOS, il est placé dans le conteneur du groupe d'applications partagé ave
   déplacements vers ou depuis un **drive partagé** passent par `POST /sharings/drives/move` (422 sinon).
 - **Suppressions** : toujours vers la **corbeille** du Drive (`DELETE /files/:id`), jamais de
   suppression définitive par le client.
-- **Versions** : la plateforme conserve les anciennes versions (`old_versions`, restauration par
-  `POST /files/revert/:id/:version-id`). Les résolutions de conflit s'appuient dessus pour ne rien perdre.
+- **Versions** : la plateforme conserve d'anciennes versions (`old_versions`, restauration par
+  `POST /files/revert/:id/:version-id`), mais pas toutes : par défaut, 20 au plus par fichier, et pas une version
+  remplacée moins de 15 minutes après la dernière gardée. Les résolutions de conflit ne s'appuient donc pas dessus :
+  la version écartée va à la corbeille (§ 4.5).
 
 ---
 
@@ -381,7 +383,7 @@ sur macOS, il est placé dans le conteneur du groupe d'applications partagé ave
    journal `ops`. Un exécuteur les applique une à une. Chaque opération est **idempotente** et
    enregistrée avant d'être exécutée : après un plantage ou une coupure, on reprend là où on en était.
 4. **Ne jamais perdre de données.** Pas de suppression définitive. Toute version écartée reste
-   récupérable (corbeille ou historique des versions de Twake Drive). Un fichier modifié localement et
+   récupérable (corbeille de Twake Drive). Un fichier modifié localement et
    pas encore envoyé n'est jamais écrasé ni libéré.
 
 ### 4.2 Changements distants
@@ -444,9 +446,14 @@ Dès qu'un conflit de contenu est détecté :
 
 La résolution (maquette, écran 5) ne fait que **ranger** :
 - **Conserver les deux** : on enlève simplement le marquage « conflit ».
-- **Garder ma version** : la copie de conflit est envoyée comme nouvelle version du fichier d'origine
-  (l'ancienne reste dans l'historique), puis la copie est mise à la corbeille.
+- **Garder ma version** : la copie de conflit est envoyée comme nouvelle version du fichier d'origine, puis
+  mise à la corbeille. _Précisé le 2026-12-26_ : avant cet envoi, la version du serveur qu'il remplace est
+  **mise de côté** : copiée par le serveur lui-même (`POST /files/:id/copy`, rien n'est téléchargé) sous le nom
+  `Nom (version écartée AAAA-MM-JJ).ext`, et cette copie va aussitôt à la corbeille. L'historique ne la garderait
+  pas toujours (§ 3.6). Tant que ce n'est pas fait (réseau, droits, quota), l'envoi ne part pas.
 - **Garder la version du serveur** : la copie de conflit va à la corbeille (restaurable 30 jours).
+
+Dans un drive partagé, c'est la corbeille du compte à qui appartient le drive.
 
 Le serveur confirme lui-même les conflits : un `If-Match` périmé renvoie 412. L'exécuteur remet alors
 l'opération au planificateur, qui la traite comme un conflit potentiel.
