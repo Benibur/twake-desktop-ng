@@ -210,7 +210,7 @@ class AppWindow {
     });
     wc.on('did-finish-load', () => { if (!this.showsNeedsNetwork) this.owner.afterLoad(this); });
     if (slug === 'drive') wc.on('dom-ready', () => { if (/^https:/.test(wc.getURL())) void wc.insertCSS(DRIVE_CSS).catch(() => {}); });
-    this.base.on('closed', () => { this.owner.forget(this); if (!wc.isDestroyed()) wc.close(); if (!this.band.webContents.isDestroyed()) this.band.webContents.close(); if (!this.accBand.webContents.isDestroyed()) this.accBand.webContents.close(); });
+    this.base.on('closed', () => { this.owner.forget(this); if (this.bandTimer) clearTimeout(this.bandTimer); if (!wc.isDestroyed()) wc.close(); if (!this.band.webContents.isDestroyed()) this.band.webContents.close(); if (!this.accBand.webContents.isDestroyed()) this.accBand.webContents.close(); });
   }
 
   get wc() { return this.view.webContents; }
