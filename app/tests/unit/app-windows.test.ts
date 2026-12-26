@@ -36,7 +36,7 @@ const electron = await vi.hoisted(async () => {
         end: () => {
           const e = refused(url);
           if (e) cr.emit('error', e);
-          else cr.emit('response', Object.assign(Readable.from(['<h1>page</h1>']), { statusCode: 200, statusMessage: 'OK', headers: { 'content-type': 'text/html' } }));
+          else cr.emit('response', Object.assign(Readable.from(['<h1>page</h1>']), { statusCode: 200, statusMessage: 'OK', headers: { 'content-type': 'text/html', ...url.endsWith('.pdf') ? { 'content-disposition': 'inline; filename="l’été.pdf"' } : {} } }));
         },
       });
       return cr;
@@ -191,6 +191,15 @@ it('a window closed while its band shows a message for a few seconds', () => wit
   expect(w.base.isDestroyed()).toBe(true);
   await later(5000); // the message ends: nothing left to change
 }));
+
+it('gives the page a file whose name is not plain ASCII, as the server sent it (a document printed from OnlyOffice)', async () => {
+  windowsOf('persist:twake-print');
+  electron.online.add('office.example.org');
+  try {
+    const { headers } = await electron.session.fromPartition('persist:twake-print').ask('https://office.example.org/print.pdf');
+    expect(Buffer.from(headers.get('content-disposition')!, 'latin1').toString('utf8')).toBe('inline; filename="l’été.pdf"');
+  } finally { electron.online.clear(); }
+});
 
 it('answers for an account removed, then connected again while the application runs', async () => {
   const removed = windowsOf('persist:twake-apps');
