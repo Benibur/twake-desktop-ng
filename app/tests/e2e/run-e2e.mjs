@@ -893,9 +893,9 @@ async function testMulti() {
     while (Date.now() - t0 < 10000 && (await hook(app, 'accounts')).length !== 1) await sleep(300);
     const left = await hook(app, 'accounts');
     check('Modifications envoyées : compte retiré tout seul, l\'autre continue', left.length === 1 && left[0].id === PERSO_ID && left[0].primary, left.map(a => a.label).join(', '));
+    await sleep(800); // The account leaves the list before its removal ends and is logged.
     const log = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
     check('Journal : retrait après envoi', log.includes('"account-removed-after-send"'));
-    await sleep(800);
     check('Un seul compte : menu d\'avant', labels(await dbusmenu('layout'))[0].replace(/ /g, ' ') === '✓ Votre Drive est à jour');
     // The last account goes too. The page of the launcher stays loaded: it follows, and forgets the names of the files.
     const launcherShows = async () => {
