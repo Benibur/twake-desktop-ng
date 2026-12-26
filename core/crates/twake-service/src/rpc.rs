@@ -19,15 +19,16 @@
 //! full-text index, ADR 028: `search_rpc.rs`).
 
 use crate::engine::{Shared, Wake};
+use crate::kept::Kept;
 use crate::vfs::item_state;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use twake_core::planner::Resolution;
 use twake_core::settings::Settings;
 use twake_core::store::{CacheEntry, Node, Store};
@@ -144,41 +145,6 @@ fn write_line(out: &mut UnixStream, v: &Value) -> std::io::Result<()> {
     out.write_all(s.as_bytes())
 }
 
-/// What the contents kept on this computer take. Counting goes through everything pinned (0.2 s for 100,000 files): it is
-/// done again only once the database has changed, and takes a tenth of the time at most.
-#[derive(Default)]
-struct Kept {
-    /// Version of the database counted, and when it may be counted again.
-    counted: Option<(i64, Instant)>,
-    figures: Map<String, Value>,
-}
-
-impl Kept {
-    fn figures(&mut self, store: &Store) -> Map<String, Value> {
-        let version = store.version().unwrap_or(0);
-        if self
-            .counted
-            .is_none_or(|(v, next)| v != version && Instant::now() >= next)
-        {
-            let t0 = Instant::now();
-            let (cache_bytes, cache_files) = store.cache_usage().unwrap_or((0, 0));
-            let (pinned_roots, pinned_files) = store.pinned_counts().unwrap_or((0, 0));
-            self.figures = Map::from_iter(
-                [
-                    ("cache_bytes", cache_bytes),
-                    ("cache_files", cache_files),
-                    ("pinned_bytes", store.pinned_bytes().unwrap_or(0)),
-                    ("pinned_files", pinned_files),
-                    ("pinned_roots", pinned_roots),
-                ]
-                .map(|(k, v)| (k.to_owned(), json!(v))),
-            );
-            self.counted = Some((version, Instant::now() + t0.elapsed() * 9));
-        }
-        self.figures.clone()
-    }
-}
-
 /// Pushes `event` notifications (new activity entries, status changes) until the client
 /// disconnects. The activity table is the event source: nothing is lost between polls.
 fn stream_events(
@@ -236,7 +202,11 @@ fn stream_events(
             st["error_kind"],
             st["warning_kind"],
             st["folder"],
-            kept.figures
+            st["cache_bytes"],
+            st["cache_files"],
+            st["pinned_bytes"],
+            st["pinned_files"],
+            st["pinned_roots"]
         ])
         .to_string();
         if key != last_status {

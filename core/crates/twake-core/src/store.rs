@@ -1249,7 +1249,7 @@ impl Store {
     }
 
     /// Another number each time another connection has changed the database.
-    pub fn version(&self) -> Result<i64> {
+    pub fn data_version(&self) -> Result<i64> {
         Ok(self
             .conn
             .query_row("PRAGMA data_version", [], |r| r.get(0))?)
