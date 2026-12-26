@@ -229,12 +229,17 @@ async function restartService(r?: AccountRuntime) {
 }
 
 // ---------------------------------------------------------------- state broadcast
+/** What a window shows (undefined: the Office editor, a Twake application). The launcher makes its own window. */
+function viewOf(wcId: number): ViewName | undefined {
+  return windowViews.get(wcId) ?? (launcher?.win && !launcher.win.isDestroyed() && launcher.win.webContents.id === wcId ? 'launcher' : undefined);
+}
+
 /** The account of a window: its `account` argument, else 'all' for the merged views (panel, activity, main window)
  *  when there are several accounts, else the primary account. */
 function windowAccount(wcId: number): string | null {
   const args = windowArgs.get(wcId) ?? {};
   if (args.account && (args.account === 'all' ? multi() : runtimes.has(args.account))) return args.account;
-  const view = windowViews.get(wcId) ?? (launcher?.win && !launcher.win.isDestroyed() && launcher.win.webContents.id === wcId ? 'launcher' : undefined);
+  const view = viewOf(wcId);
   if (multi() && (view === 'panel' || view === 'activity' || view === 'main' || view === 'launcher')) return 'all';
   return primary()?.id ?? null;
 }
@@ -284,7 +289,7 @@ function broadcastState() {
   stateTimer = setTimeout(() => {
     for (const w of BrowserWindow.getAllWindows()) {
       const id = w.webContents.id;
-      if (!windowViews.has(id)) continue;
+      if (!viewOf(id)) continue;
       const s = uiState(windowArgs.get(id) ?? {}, id);
       const partial: Partial<UiState> = { status: s.status, connected: s.connected, conflicts: s.conflicts, config: s.config, keyringBackend: s.keyringBackend, autoLogin: s.autoLogin, accounts: s.accounts, accountId: s.accountId, serviceDescription: s.serviceDescription };
       w.webContents.send(IPC.state, partial);
