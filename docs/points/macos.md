@@ -11,6 +11,7 @@ _Fichier de décisions entre Ben et la session du chantier « macos » (créé l
 
 ### 2026-12-26 — Première version, telle que l'ADR 035 la définit
 
+- **Où** : branche `stream/macos-app`, pas encore fusionnée. Mode d'emploi dans son `macos/README.md`.
 - **Ce qui marche**, dans l'application empaquetée et installée sur un Mac (macOS 27.2.1, Apple Silicon) contre un vrai cozy-stack local : assistant et connexion, activation de l'extension, dossier « Twake Drive » dans le Finder, plusieurs comptes, corbeille avec « Remettre », téléchargement à la demande, « Toujours disponible hors ligne » depuis les Préférences, limite de place, conflits, drives partagés, panneau, préférences, lanceur, jetons dans le Trousseau. Le `.dmg` et le `.zip` se construisent par `bin/build macos`.
 - **Ce qui a été éprouvé pour de vrai** : arrêt brutal du service et du superviseur, disque plein, jeton refusé, réseau coupé, compte retiré avec un envoi en attente puis reconnecté, application mise à jour, déplacée, jetée puis remise, activité en arrière-plan interdite.
 - **Ce qui n'est pas vérifié** : macOS 15 et 26, un paquet notarisé, Intel, un serveur Twake de production, le démarrage caché à l'ouverture de session.
@@ -18,7 +19,7 @@ _Fichier de décisions entre Ben et la session du chantier « macos » (créé l
 - **Ajouté au Mac sans que l'ADR le demande** : hors du dossier Applications, l'application propose de s'y déplacer ou de quitter (Q6). Les fenêtres des applications Twake s'ouvrent déjà, avec les menus du Mac, mais n'ont pas pu être essayées faute d'applications sur le serveur local.
 - **Limites connues et acceptées** : une application déplacée doit être rouverte une fois ; pendant la première synchro d'un compte, l'application dit « Démarrage… » cinq minutes au plus, puis « Service arrêté » même si elle dure encore ; un retrait de compte qui dépasse 30 secondes se termine sans message ; « Supprimer immédiatement » depuis un dossier n'est pas expliqué.
 - **Changé pour tous les systèmes** : neuf corrections du moteur, toutes avec un test qui échoue sans elles, dans une branche à part (`stream/corrections-moteur`). La place occupée est envoyée à l'application dès qu'elle change (elle pouvait rester fausse jusqu'à l'événement suivant). Dans l'application : reconnecter un compte retiré sans la relancer, ne plus compter deux fois les contenus épinglés, oublier les fichiers récents d'un compte retiré.
-- **À reprendre sans attendre le Mac** : depuis la PR 18, le lanceur ne reçoit plus l'état de l'application, sous Linux et Windows aussi. Il garde celui du chargement de sa page : service arrêté ou revenu, compte ajouté ou retiré, il ne le voit pas avant un redémarrage. Corrigé ici, avec un test (`3025a0d`).
+- **À reprendre sans attendre le Mac** : depuis la PR 18, le lanceur ne reçoit plus l'état de l'application, sous Linux et Windows aussi. Il garde celui du chargement de sa page : service arrêté ou revenu, compte ajouté ou retiré, il ne le voit pas avant un redémarrage. Corrigé dans la branche, avec un test (`3025a0d`).
 
 ### 2026-12-24 — Faisabilité et conception
 
