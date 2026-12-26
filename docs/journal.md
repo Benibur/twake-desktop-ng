@@ -1576,6 +1576,15 @@ Demande de Ben : amener `twake-vfs-windows` au niveau de `twake-sync` (drives pa
 - **Performances** : seuils (a), (c), (d) tenus ; (b) redémarrage 4,1 à 9,2 s, mais `main` mesuré dans les mêmes conditions donne 4,1 à 7,5 s : serveur chargé ce jour-là, à remesurer au calme (`environnement/mesures-performances.md`).
 - **Pas fait** : multi-compte sous Windows (ADR 034 le confie à ce chantier, mais la consigne de Ben était de ne pas y toucher ici) ; collisions de casse venant du serveur ; Q1 (lecture seule) attend la réponse de Ben.
 
+## 2026-12-24 — Chantier « macos » : faisabilité démontrée, conception proposée (ADR 035)
+
+Demande de Ben : lever le doute sur le portage macOS (issue 15). Branche `stream/macos` ; décisions dans `points/macos.md`.
+
+- **Faisabilité** : le prototype `prototypes/macos-file-provider` tourne dans le Finder (macOS 27.2.1, Apple Silicon), en lecture, en écriture, hors ligne et avec deux comptes, contre un faux serveur. Mesures et limites : son `NOTES.md`.
+- **Ce que l'essai change** : macOS met l'extension au repos 5 à 8 s après la dernière demande et termine son processus environ 20 s après. Le moteur ne peut donc pas y vivre (ADR 001) : un service permanent par compte fait la synchro, l'extension relaie le Finder.
+- **ADR 035** (proposé) : service commun avec Linux sous forme de bibliothèque, superviseur démarré par macOS, socket local, corbeille du Mac reliée à la corbeille Twake, macOS 15 et suivants sur Apple Silicon. Quatre questions attendent Ben (Q1-Q4), dont les deux écarts à ses ADR 001 et 006.
+- **Vocabulaire** : `GLOSSARY.md` à la racine (service, superviseur, extension, corbeille Twake, corbeille du Mac…).
+
 ## 2026-12-24 — Robustesse : BUG-EDGE-11 (droits des dossiers de données)
 
 Chantier « robustesse » (`points/robustesse.md`) : manque ⚠ « droits des dossiers de données » du catalogue. Nouveau domaine `SE` (sécurité) et scénario EDGE-SE-01 (service lancé avec l'umask 022 sur des dossiers neufs). Il a montré dossiers en 755 et fichiers en 644 : base, contenus en attente et cache lisibles par les autres comptes du poste. Correction dans `twake-sync` (`main.rs`, `private_dirs` : umask 077, dossiers existants fermés en 700). PR de sécurité : attend la revue de Ben (décision A). Vérifié : EDGE-SE-01 sur l'instance `robust`, échoue sans la correction. Pas vérifié : Windows (droits déjà testés par `tests/windows/deploy.sh`).
