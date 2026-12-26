@@ -71,8 +71,8 @@ function ConflictDetail({ conflict: c, onResolved, onLater }: { conflict: Confli
     { v: 'server', title: 'Accepter la suppression', text: 'Le fichier est retiré de cet ordinateur. Votre version est mise dans la corbeille de Twake Drive (restaurable 30 jours).' },
   ] : [
     { v: 'keep_both', title: 'Conserver les deux (recommandé)', text: <>La version du serveur garde le nom d'origine. La vôtre est envoyée sous le nom <code>{c.copy_name}</code>, dans le même dossier. Vous pourrez fusionner plus tard.</> },
-    { v: 'mine', title: 'Garder ma version', text: `Votre version devient la version courante. Celle ${by ? `de ${by}` : 'du serveur'} reste dans l'historique des versions du fichier.` },
-    { v: 'server', title: 'Garder la version du serveur', text: 'Votre version est enregistrée dans l\'historique des versions du fichier, puis remplacée sur cet ordinateur.' },
+    { v: 'mine', title: 'Garder ma version', text: `Votre version devient la version courante. Celle ${by ? `de ${by}` : 'du serveur'} est mise dans la corbeille de Twake Drive.` },
+    { v: 'server', title: 'Garder la version du serveur', text: 'La version du serveur reste la version courante. La vôtre est mise dans la corbeille de Twake Drive.' },
   ];
   return (
     <div className="cdlg" data-testid="view-conflict" data-conflict={c.id}>
@@ -106,7 +106,7 @@ function ConflictDetail({ conflict: c, onResolved, onLater }: { conflict: Confli
           </div>
         ))}
       </div>
-      {!deleted && <div className="safe"><Icon icon={Check} size={14} />Quel que soit votre choix, aucune version n'est perdue : toutes restent dans l'historique des versions de Twake Drive.</div>}
+      {!deleted && <div className="safe"><Icon icon={Check} size={14} />Quel que soit votre choix, rien n'est perdu : la version écartée va dans la corbeille de Twake Drive.</div>}
       {error && <div className="notice err">{error}</div>}
       <div className="row">
         {!deleted && <Button variant="secondary" startIcon={<Icon icon={Compare} />} label="Ouvrir les deux côte à côte" disabled={!c.copy_path}
