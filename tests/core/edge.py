@@ -971,6 +971,20 @@ def dl10(t):
     t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()})")
     t.same_tree()
 
+@scenario("EDGE-DL-11", "data-loss", "folder deleted locally (rm -r) while the server adds a file in it that the computer has not seen: the folder and the new file are kept, the rest stays deleted (BUG-FUZZ-10)")
+def dl11(t):
+    os.mkdir(t.p("Dossier")); wf(t.p("Dossier", "a.txt"), "a"); SVC.settle()
+    did = xattr(t.p("Dossier"), "id")
+    SVC.pause()
+    subprocess.run(["rm", "-r", t.p("Dossier")], check=True)
+    API.create(did, "nouveau.txt", "créé sur le serveur pendant la suppression")
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    t.check(API.ls(t.r("Dossier")) == ["nouveau.txt"], f"server: the new file kept in its folder, a.txt deleted ({API.ls(t.rpath)})")
+    t.check(os.path.exists(t.p("Dossier", "nouveau.txt")), "local: the new file shows up in the folder")
+    t.check(not os.path.exists(t.p("Dossier", "a.txt")), "local: a.txt stays deleted")
+    t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
+    t.same_tree()
+
 # ----------------------------------------------------------------------------- types (risk: types)
 @scenario("EDGE-TY-01", "types", "file replaced locally by a folder of the same name")
 def ty01(t):
