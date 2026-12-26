@@ -71,6 +71,8 @@ export interface SyncStatus {
   items?: number;
   /** Bytes kept because they are pinned ("toujours disponible"). */
   pinned_bytes?: number;
+  /** Size of everything pinned, downloaded or not. */
+  pinned_total_bytes?: number;
   /** Account quota, as known by the service. */
   quota?: { used_bytes: number; total_bytes?: number };
   /** Local local-database size. */

@@ -220,11 +220,13 @@ export class MockService {
           const t = setTimeout(() => {
             n.downloading = undefined;
             this.addActivity('pinned_downloaded', { path: n.path, files: 12 });
+            this.status = { ...this.status, pinned_bytes: pinnedSize(this.root) };
             this.pushStatus();
           }, 1500);
           this.timers.push(t);
         }
-        this.status = { ...this.status, pinned_roots: countPinnedRoots(this.root) };
+        const total = pinnedSize(this.root);
+        this.status = { ...this.status, pinned_roots: countPinnedRoots(this.root), pinned_total_bytes: total, pinned_bytes: Math.min(this.status.pinned_bytes ?? 0, total) };
         this.pushStatus();
         return { id: n.id, path: n.path, pinned: pin };
       }
@@ -423,6 +425,7 @@ function pinPath(root: Node, p: string, pinned: boolean) {
 
 const anyPinned = (n: Node): boolean => n.children.some(c => c.pinned || anyPinned(c));
 const countPinnedRoots = (n: Node): number => n.children.reduce((s, c) => s + (c.pinned ? 1 : countPinnedRoots(c)), 0);
+const pinnedSize = (n: Node): number => n.children.reduce((s, c) => s + (c.pinned ? c.size : pinnedSize(c)), 0);
 
 function toTreeNode(n: Node): TreeNode {
   return {

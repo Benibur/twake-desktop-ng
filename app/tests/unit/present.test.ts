@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeActivity, describeOp, driveMoveNotice, formatBytes, formatDuration, formatRelative, spaceKept, statusView } from '../../src/shared/present';
+import { describeActivity, describeOp, driveMoveNotice, formatBytes, formatDuration, formatRelative, roomWarning, spaceKept, statusView } from '../../src/shared/present';
 import { buildLinuxMenu, buildPanelContextMenu } from '../../src/shared/trayMenu';
 import { buildScenario, SCENARIOS } from '../../src/service/mock/scenarios';
 import { conflictTrash } from '../../src/shared/present';
@@ -28,6 +28,20 @@ describe('formatting', () => {
     expect(space(500, 300)).toEqual({ pinned: 300, auto: 200 });
     expect(space(500)).toEqual({ pinned: 0, auto: 500 }); // Windows does not tell them apart
     expect(spaceKept(null)).toEqual({ pinned: 0, auto: 0 });
+  });
+});
+
+describe('room on the disk for what is kept offline', () => {
+  const GB = 1024 ** 3, disk = (free: number) => ({ path: '/', free: free * GB, total: 500 * GB });
+  it('warns when what is to download does not fit, or fills the disk', () => {
+    expect(nb(roomWarning(12 * GB, disk(10))!)).toBe('Place insuffisante sur ce disque : 12 Go à télécharger, 10 Go libres. Gardez-en moins hors ligne, ou libérez de la place.');
+    expect(nb(roomWarning(9.5 * GB, disk(10))!)).toContain('Ce disque serait presque plein : 9,5 Go à télécharger, 10 Go libres.');
+  });
+  it('says nothing when it fits, when nothing is left to download, or when the disk is unknown', () => {
+    expect(roomWarning(8 * GB, disk(10))).toBeNull();
+    expect(roomWarning(0, disk(0.1))).toBeNull();
+    expect(roomWarning(12 * GB, null)).toBeNull();
+    expect(roomWarning(12 * GB, { path: '/', free: 0, total: 0 })).toBeNull();
   });
 });
 

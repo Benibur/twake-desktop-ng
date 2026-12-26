@@ -11,9 +11,9 @@ import TextField from 'cozy-ui/transpiled/react/TextField';
 import Switch from 'cozy-ui/transpiled/react/Switch';
 import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import Spinner from 'cozy-ui/transpiled/react/Spinner';
-import type { Account, SystemChecks, UiState, WizardAccount, WizardStage } from '../../shared/ipc';
+import type { Account, DiskInfo, SystemChecks, UiState, WizardAccount, WizardStage } from '../../shared/ipc';
 import type { TreeNode } from '../../service/contract';
-import { formatBytes } from '../../shared/present';
+import { formatBytes, roomWarning } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
 import { Logo, Wordmark } from '../components';
 import { LABELS } from '../../shared/trayMenu';
@@ -98,6 +98,9 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
   // Selected folders, without counting a folder inside another selected one twice.
   const total = [...selected].filter(p => ![...selected].some(o => o !== p && p.startsWith(o + '/'))).reduce((s, p) => s + (sizes[p] ?? 0), 0);
   const allSize = roots.reduce((s, n) => s + (n.size ?? 0), 0);
+  const [disk, setDisk] = useState<DiskInfo | null>(null);
+  useEffect(() => { if (step === 4) void twake().diskInfo().then(setDisk); }, [step]);
+  const room = roomWarning(mode === 'keep_all' ? allSize : total, disk);
 
   // Added account: its proposed label and folder, once authorized.
   useEffect(() => {
@@ -189,7 +192,7 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
           </div>
           <div className={`choice${mode === 'keep_all' ? ' sel' : ''}`} onClick={() => setMode('keep_all')} data-testid="mode-keep-all">
             <input type="radio" readOnly checked={mode === 'keep_all'} />
-            <div><b>Tout garder hors ligne</b><span className="small muted">Télécharge tout le Drive{allSize ? ` (${formatBytes(allSize)})` : ''}.</span></div>
+            <div><b>Tout garder hors ligne</b><span className="small muted">Télécharge tout le Drive{allSize ? ` (${formatBytes(allSize)})` : ''}.{disk?.total ? ` Espace libre sur ce disque : ${formatBytes(disk.free)}.` : ''}</span></div>
           </div>
           {mode === 'on_demand' && (
             <div>
@@ -198,6 +201,7 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
               <div className="small muted" style={{ marginTop: 6 }}>À précharger : <b data-testid="prefetch-total">{formatBytes(total)}</b> · modifiable à tout moment dans les Préférences.</div>
             </div>
           )}
+          {room && <div className="notice err" data-testid="room-warning">{room}</div>}
           <div className="wiz-foot">
             <Button variant="secondary" label="Retour" onClick={() => setStep(3)} />
             <Button label="Terminer" onClick={() => void finish()} busy={finishing} data-testid="finish" />

@@ -1367,18 +1367,23 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Number of pinned roots and of files under them.
-    pub fn pinned_counts(&self) -> Result<(u64, u64)> {
+    /// Number of pinned roots, then number and size of the files under them, downloaded or not.
+    pub fn pinned_counts(&self) -> Result<(u64, u64, u64)> {
         let sql = format!(
-            "WITH RECURSIVE p(id, kind) AS ( \
-               SELECT id, kind FROM nodes WHERE pinned = 1 \
-               UNION SELECT n.id, n.kind FROM p CROSS JOIN nodes n ON n.vis_parent = p.id \
+            "WITH RECURSIVE p(id, kind, size) AS ( \
+               SELECT id, kind, coalesce(l_size, size) FROM nodes WHERE pinned = 1 \
+               UNION SELECT n.id, n.kind, coalesce(n.l_size, n.size) \
+                 FROM p CROSS JOIN nodes n ON n.vis_parent = p.id \
                  WHERE {V_TRASHED} = 0) \
              SELECT (SELECT count(*) FROM nodes WHERE pinned = 1), \
-                    (SELECT count(*) FROM p WHERE kind = 'file')"
+                    count(*), coalesce(sum(size), 0) FROM p WHERE kind = 'file'"
         );
         Ok(self.conn.query_row(&sql, [], |r| {
-            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64))
+            Ok((
+                r.get::<_, i64>(0)? as u64,
+                r.get::<_, i64>(1)? as u64,
+                r.get::<_, i64>(2)? as u64,
+            ))
         })?)
     }
 
@@ -4118,7 +4123,9 @@ pub(crate) mod tests {
         assert!(s.is_pinned(&f1).unwrap(), "inherited from the parent");
         let todo = s.pinned_to_fetch(10).unwrap();
         assert_eq!(todo.len(), 1);
-        assert_eq!(s.pinned_counts().unwrap(), (1, 1));
+        let size = todo[0].size;
+        assert!(size > 0);
+        assert_eq!(s.pinned_counts().unwrap(), (1, 1, size), "to download");
         s.cache_put(&CacheEntry {
             id: "f1".into(),
             rev: "1-f".into(),
@@ -4128,6 +4135,7 @@ pub(crate) mod tests {
         })
         .unwrap();
         assert!(s.pinned_to_fetch(10).unwrap().is_empty());
+        assert_eq!(s.pinned_counts().unwrap(), (1, 1, size), "downloaded");
         assert!(
             s.cache_eviction_candidates(10).unwrap().is_empty(),
             "pinned content is never evicted"
