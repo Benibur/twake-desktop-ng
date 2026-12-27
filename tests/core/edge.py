@@ -34,6 +34,7 @@ import http.client
 import http.server
 import json
 import os
+import re
 import signal
 import socket
 import sqlite3
@@ -767,7 +768,8 @@ def mv10(t):
     t.check(rf(t.p("D", "f.txt")) == "à déplacer", "local: D/f.txt, content kept")
     parked = [o for o in SVC.ops() if o.get("state") in ("conflict", "failed")]
     t.check(not parked, f"no move parked as a conflict ({parked})")
-    t.check("412" not in log_since(mark), "the move carries the restored revision (no 412)")
+    # A 412 in a message, not in a timestamp (« 12:58:54.412638Z » made this check flaky).
+    t.check(not re.search(r"(?<![\d.:])412(?!\d)", log_since(mark)), "the move carries the restored revision (no 412)")
     t.same_tree()
 
 
@@ -999,6 +1001,25 @@ def dl12(t):
     t.check(API.content(fid) == b"v2 locale", "server: the local version sent")
     names = sorted(os.listdir(t.local))
     t.check(names == ["x.txt"], f"local: shown under the server's name ({names})")
+    t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
+    t.same_tree()
+
+@scenario("EDGE-DL-13", "data-loss", "folder created locally (with a file) while its parent is trashed on the server, after the last pull: the parent is restored, the new folder and its file reach the server (BUG-FUZZ-12)",
+          tags=("net",))
+def dl13(t):
+    os.mkdir(t.p("F")); wf(t.p("F", "a.txt"), "a"); SVC.settle()
+    fid = xattr(t.p("F"), "id")
+    with proxied() as px:
+        px.delay("POST", "Name=Nouveau", 3)  # the creation of the folder, held
+        os.mkdir(t.p("F", "Nouveau")); wf(t.p("F", "Nouveau", "n.txt"), "contenu de n")
+        t.check(wait_for(lambda: px.injected, 10), "the creation of F/Nouveau is in flight")
+        API.trash(fid)
+        time.sleep(4)
+        SVC.kick(); SVC.settle(); SVC.kick(); SVC.settle()
+    i = API.info(fid)
+    t.check(i is not None and not i["trashed"], "server: F restored")
+    m = API.meta(t.r("F/Nouveau/n.txt"))
+    t.check(m is not None and API.content(m["id"]) == b"contenu de n", f"server: F/Nouveau/n.txt with its content ({API.ls(t.r('F'))})")
     t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
     t.same_tree()
 
