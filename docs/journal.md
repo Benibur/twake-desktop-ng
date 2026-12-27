@@ -1692,3 +1692,7 @@ En reprenant BUG-FUZZ-5 : son cas réduit ne reproduit plus rien (4 rejeux, aucu
   - recherche du worktree par sa branche, pour les worktrees de Paseo comme pour ceux de `twake-desktop-wt` ;
   - `prune --dry-run` : ne garderait à supprimer que `stream/stream-merge-fix`, déjà fusionnée.
 - **Non vérifié** : la création d'un vrai espace de travail Paseo avec ce `paseo.json` (setup, nom de branche) ; à voir au prochain chantier.
+
+## 2026-12-27 — Documentation générale alignée sur le service Windows
+
+Après la clôture du chantier « windows » (PR #20, #44), plusieurs documents généraux décrivaient encore l'état d'avant : `core/README.md` (« Windows n'a pas encore de partages ni de drives partagés »), `app/README.md` (`drives.refused` et `ops.revert` annoncés absents sous Windows), le dossier d'architecture (crate `cloud-filter` « à valider », rien sur la lecture seule sous Cloud Files), et les renvois de `CLAUDE.md`, `app/README.md` et `specs/multi-compte.md` au chantier `windows` pour le multi-compte, qui ira dans un chantier à part. Corrigés ; la mise à jour de la documentation générale du multi-compte (architecture, paquets Linux, parcours utilisateurs, README racine) est confiée au futur chantier multi-compte Windows.

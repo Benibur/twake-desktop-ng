@@ -364,13 +364,7 @@ Un miroir = `MirrorSpec { doctype, source, selector }` :
   `sharings::tests`, `realtime::tests::refused_subscription_is_recognized`, `recovery::tests::read_only_drive_holds_its_pending_changes`
   ; contre la stack : EDGE-SD-09 (droits vus par le temps réel), EDGE-SD-10 (jeton sans `io.cozy.sharings`).
 
-**Windows (`twake-vfs`)** : n'a pas encore de partages ni de drives partagés (pas de découverte) ; il compile avec ces
-changements (`run` garde l'abonnement aux seuls fichiers). Pour s'en servir : appeler
-`twake_core::mirror::MirrorSpec::sharings().refresh(client, store)` dans son cycle (au démarrage, toutes les minutes,
-sur `Signal::Doc`), passer à `realtime::run_with(&instance, &[mirror::SHARINGS], …)`, et exposer `sharings.list`,
-`sharings.get`, `mirror.status` (lecture de la base : `twake_core::sharings::list`, `get`, `mirror::states`) ; sans
-elles (`-32601`), la fenêtre Drive garde la dernière liste vue en ligne. L'état `warning` (P49) et
-`drive_changes_dropped` (P51) viendront avec les drives partagés.
+**Windows (`twake-vfs`)** (depuis le 2026-12-24, PR #20) : mêmes partages et drives partagés que Linux. Découverte par `twake_core::discover` (au démarrage, toutes les minutes, au retour du réseau, sur `Signal::Doc`), temps réel par `realtime::run_with(&instance, &[mirror::SHARINGS], …)`, un flux par drive, état `warning` (P49) et `drive_changes_dropped` (P51) ; il expose `sharings.list`, `sharings.get`, `mirror.status`, `drives.refused[.send|.cancel]` et `drives.links`. Différences propres à Cloud Files (lecture seule par l'attribut du fichier, écritures forcées rangées dans « Récupérés », raccourcis `.lnk` pour les drives imbriqués) : `crates/twake-vfs-windows/README.md`.
 
 ## API locale du service (JSON-RPC 2.0)
 
