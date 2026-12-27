@@ -2194,6 +2194,20 @@ impl Store {
         Ok(())
     }
 
+    /// Clears the local name and folder of `ino` unless a local rename or move still has to
+    /// be sent (its `move` op): the item shows the server's name and place.
+    pub fn drop_overrides_without_move(&mut self, ino: u64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE nodes SET l_name = NULL, l_parent_id = NULL WHERE ino = ?1 \
+             AND NOT EXISTS (SELECT 1 FROM ops o WHERE o.ino = ?1 AND o.kind = 'move')",
+            params![ino as i64],
+        )?;
+        clean_if_synced(&tx, ino)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// After a successful request: node `ino` takes the server state (id, rev, name, md5…).
     /// A temporary id becomes the server id; the inode is kept. Local overrides equal to
     /// the new remote state are cleared; others (changed meanwhile) stay, rebased.
