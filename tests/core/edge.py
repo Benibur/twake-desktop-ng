@@ -985,6 +985,23 @@ def dl11(t):
     t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
     t.same_tree()
 
+@scenario("EDGE-DL-12", "data-loss", "file renamed then trashed on the server while edited locally: restored with the local version under the server's name, nothing left to send (BUG-FUZZ-11)")
+def dl12(t):
+    wf(t.p("a.txt"), "v1"); SVC.settle()
+    fid = xattr(t.p("a.txt"), "id")
+    SVC.pause()
+    wf(t.p("a.txt"), "v2 locale")
+    API.patch(fid, name="x.txt")
+    API.trash(fid)
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    i = API.info(fid)
+    t.check(i is not None and not i["trashed"] and API.ls(t.rpath) == ["x.txt"], f"server: restored as x.txt ({API.ls(t.rpath)})")
+    t.check(API.content(fid) == b"v2 locale", "server: the local version sent")
+    names = sorted(os.listdir(t.local))
+    t.check(names == ["x.txt"], f"local: shown under the server's name ({names})")
+    t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
+    t.same_tree()
+
 # ----------------------------------------------------------------------------- types (risk: types)
 @scenario("EDGE-TY-01", "types", "file replaced locally by a folder of the same name")
 def ty01(t):

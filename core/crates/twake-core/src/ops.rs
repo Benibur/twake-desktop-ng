@@ -1379,6 +1379,11 @@ fn apply(
         (Req::Restore { id, .. }, Ok(doc)) => {
             store.op_done(op.id)?;
             store.adopt_remote(op.ino, &doc)?;
+            // The place shown until now (last synced name and folder, set by the planner) was
+            // only a stand-in: the item is where the server restored it. A local rename or
+            // move made meanwhile keeps its op and its override (BUG-FUZZ-11: renamed on the
+            // server before being trashed, the computer kept the old name, said up to date).
+            store.drop_overrides_without_move(op.ino)?;
             // The pending changes now apply to the restored revision.
             store.transaction(|tx| {
                 tx.execute(
@@ -2523,6 +2528,49 @@ mod tests {
             (n.rev.as_str(), n.parent_id.as_deref()),
             ("4-f", Some(ROOT_DIR_ID))
         );
+    }
+
+    /// BUG-FUZZ-11: a file renamed on the server, then trashed, while edited locally: the
+    /// restore brings it back under the server's name, the stand-in name does not stay.
+    #[test]
+    fn restore_takes_the_name_the_server_gave_before_trashing() {
+        use crate::store::tests::initial;
+        let (base, _) = testserver::start(Arc::new(|req| {
+            match (req.method.as_str(), req.target.as_str()) {
+                ("POST", "/files/trash/f1") => (
+                    200,
+                    br#"{"data":{"type":"io.cozy.files","id":"f1","meta":{"rev":"4-f"},
+                    "attributes":{"type":"file","name":"x.txt","dir_id":"d1","size":"3","md5sum":"x"}}}"#
+                        .to_vec(),
+                ),
+                other => panic!("unexpected request {other:?}"),
+            }
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap().ino;
+        // What the planner leaves: trashed on the server under its new name, shown at its
+        // last synced place (a.txt in d1) until the restore is acknowledged.
+        s.transaction(|tx| {
+            tx.execute(
+                "UPDATE nodes SET b_rev = rev, b_name = name, b_parent_id = parent_id, \
+                 trashed = 1, rev = '3-f', name = 'x.txt', parent_id = ?1, \
+                 l_trashed = 0, l_name = 'a.txt', l_parent_id = 'd1' WHERE id = 'f1'",
+                [crate::TRASH_DIR_ID],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        s.enqueue_restore(f).unwrap();
+        run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        let n = s.node_by_ino(f).unwrap().unwrap();
+        assert_eq!(
+            (n.name.as_str(), n.parent_id.as_deref(), n.local_moved),
+            ("x.txt", Some("d1"), false),
+            "{n:?}"
+        );
+        assert!(s.ops(false).unwrap().is_empty());
     }
 
     /// BUG-EDGE-1 (EDGE-MT-02): `chmod +x` is sent (PATCH executable with If-Match), then the
