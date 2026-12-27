@@ -1185,6 +1185,14 @@ fn apply(
         }
         (Req::Mkdir { .. }, Err(e)) => match e {
             Error::Http { status: 409, .. } => on_409(store, ctx, op, true),
+            Error::NotFound(_) => {
+                // Its folder is gone on the server (trashed since the last pull, or deleted):
+                // the next pull shows it and the planner restores or recreates it, then the
+                // creation goes (same as a file creation). It used to fail for good, and what
+                // was written inside never reached the server (BUG-FUZZ-12).
+                store.op_error(op.id, "pending", "404: destination folder not found")?;
+                Ok(Outcome::Replan)
+            }
             Error::Http {
                 status: s @ (403 | 413),
                 body,
@@ -2571,6 +2579,33 @@ mod tests {
             "{n:?}"
         );
         assert!(s.ops(false).unwrap().is_empty());
+    }
+
+    /// BUG-FUZZ-12: a folder created locally in a folder trashed on the server since the last
+    /// pull gets a 404: the op waits for the planner (pull, restore), it does not fail for good.
+    #[test]
+    fn folder_creation_in_a_folder_gone_on_the_server_waits_for_the_planner() {
+        use crate::store::tests::initial;
+        let (base, _) = testserver::start(Arc::new(|req| {
+            assert_eq!(req.method, "POST");
+            (
+                404,
+                br#"{"errors":[{"status":"404","title":"Not Found","detail":"Parent directory is in the trash"}]}"#
+                    .to_vec(),
+            )
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let ino = s.create_local_dir("d1", "Nouveau").unwrap().ino;
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.failed, st.replan), (0, 1), "{st:?}");
+        let ops = s.ops(false).unwrap();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert_eq!(
+            (ops[0].kind.as_str(), ops[0].ino, ops[0].state.as_str()),
+            ("mkdir", ino, "pending")
+        );
     }
 
     /// BUG-EDGE-1 (EDGE-MT-02): `chmod +x` is sent (PATCH executable with If-Match), then the
