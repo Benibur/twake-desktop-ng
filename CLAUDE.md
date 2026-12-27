@@ -23,12 +23,15 @@ Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html
 See `docs/journal.md` (history) and `README.md` / `CONTRIBUTING.md`.
 
 ## How we work (MUST read `docs/organisation.md` before starting)
-- **One stream = one session = one branch `stream/<name>` = one worktree** `~/dev/twake-desktop-wt/<name>/`, created
-  with `bin/stream new <name>`. Never work in the main checkout `~/dev/twake-desktop`: it stays clean on `main`
+- **One stream = one session = one branch `stream/<name>` = one worktree, created and removed by Paseo** (workspace
+  isolation "worktree", ADR 038): work only in the folder Paseo gave you, run `bin/stream adopt` at the start (decision
+  file from the branch name), never create a second worktree for yourself (no `bin/stream new` in a Paseo session;
+  it is for work without Paseo). Never work in the main checkout `~/dev/twake-desktop`: it stays clean on `main`
   (the docs site and mockup are served from it); only `git pull --ff-only` there.
 - **`main` is protected**: pull request + green CI, squash merge. Decision A (Ben, 2026-12-23): the stream session
   merges its own PR when CI is green and its domain tests pass on the server (`bin/stream merge <name>`), then tells
-  Ben; **security / encryption / tokens / keys PRs wait for Ben's review**. Then `bin/stream done <name>`.
+  Ben; **security / encryption / tokens / keys PRs wait for Ben's review**. Then `bin/stream done <name>`, and the
+  Paseo workspace is archived (removes the folder; `bin/stream prune` deletes merged local branches).
 - **Ben's decisions**: each stream has `docs/points/<name>.md` (from `docs/points/_modele.md`), indexed in
   `docs/point-d-etape.md`. The file is organised by theme and kept up to date (reorganising is fine, ids are never
   renumbered). Format, statuses and Paseo session header: Ben's skill `points` (`~/.claude/skills/points`);

@@ -1,0 +1,11 @@
+{
+  "worktree": {
+    "setup": ["bin/stream setup"],
+    "teardown": ["bin/stream teardown"]
+  },
+  "metadataGeneration": {
+    "branchName": {
+      "instructions": "Always stream/<name>: <name> is the short name of the work stream, lowercase letters, digits and hyphens only (2 to 40 characters, no other slash). When the prompt names the stream (for example « chantier index-plein-texte »), use that name exactly (stream/index-plein-texte); otherwise summarise the task in 2 to 4 words in the prompt's language (stream/multi-compte)."
+    }
+  }
+}

@@ -1677,3 +1677,18 @@ En reprenant BUG-FUZZ-5 : son cas réduit ne reproduit plus rien (4 rejeux, aucu
 - **Tests** : `planner.rs::rm_r_of_a_folder_keeps_a_file_the_server_added_meanwhile` et EDGE-DL-11, qui échouent sans la correction ; DL, MV et TY 26/26 ; Rust 177 tests, clippy et fmt verts.
 - **Reste ouvert** : un fichier ajouté entre la lecture du flux et l'envoi de la suppression (fenêtre de quelques dixièmes de seconde) part encore à la corbeille. Fermer cette fenêtre demanderait de lister le dossier sur le serveur avant de le supprimer ; à faire si le fuzz la retrouve.
 - **EDGE-MV-11** (échec intermittent vu dans la suite complète) : 10 passages sur 10 réussis quand il tourne seul, l'échec ne se reproduit pas hors de la suite. Il reste suivi par les exécutions de nuit.
+
+## 2026-12-27 — Worktrees des chantiers créés par Paseo (ADR 038)
+
+- **Constat** : pour un même chantier, Paseo (isolation « worktree ») et `bin/stream new` créaient chacun leur worktree. Cela donnait deux copies, et une session déclarée dans un dossier qui travaillait dans l'autre : le Carnet de dev ne savait plus quelle session prévenir.
+- **Décision de Ben (ADR 038)** : Paseo crée et retire les worktrees des sessions.
+  - `paseo.json` : branches `stream/<nom>`, `bin/stream setup` à la création, `bin/stream teardown` (libère les VM) à l'archivage.
+  - Nouvelles commandes `bin/stream adopt` (fichier de décisions créé à partir de la branche) et `bin/stream prune` (branches fusionnées).
+  - `pr`, `merge` et `done` retrouvent le worktree par sa branche.
+  - `bin/stream new` reste pour qui travaille sans Paseo.
+- **Analyse du comportement de Paseo** : `~/dev/agent-workflow/docs/worktrees-paseo.md`.
+- **Vérifié** :
+  - `adopt` dans une copie jetable : crée le fichier avec l'identifiant de la session, sans effet à la seconde exécution ; refuse une branche qui n'est pas `stream/<nom>` ;
+  - recherche du worktree par sa branche, pour les worktrees de Paseo comme pour ceux de `twake-desktop-wt` ;
+  - `prune --dry-run` : ne garderait à supprimer que `stream/stream-merge-fix`, déjà fusionnée.
+- **Non vérifié** : la création d'un vrai espace de travail Paseo avec ce `paseo.json` (setup, nom de branche) ; à voir au prochain chantier.
