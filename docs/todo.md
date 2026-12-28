@@ -56,7 +56,7 @@ en parle.
     - [ ] Mesurer sur un portable lent (VM bridée) : délai de 10 s par fichier, temps des extraits.
     - [ ] Coût du lancement du processus d'extraction (~5 ms par fichier) : réutiliser un processus pour plusieurs
       fichiers, à peser contre l'isolement (un fichier piégé verrait les suivants) ; décision de Ben.
-    - [ ] Mémoire de l'indexeur sur plusieurs jours.
+    - [ ] Mémoire de l'indexeur sur plusieurs jours. Croissance trouvée par le test d'endurance et corrigée le 2026-12-28 (BUG-SOAK-1, une session d'écriture gardée) ; reste à observer sur plusieurs jours.
     - [ ] Banc de vrais documents automatique : partie redistribuable du corpus (Gutenberg, Wikipédia, conversions
       LibreOffice) rejouée en CI contre les régressions de lecture.
     - [ ] Alerte de mises à jour de sécurité de MuPDF (code C exposé à des fichiers d'autres personnes) : Dependabot
