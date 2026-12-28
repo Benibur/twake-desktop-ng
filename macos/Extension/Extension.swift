@@ -1,5 +1,5 @@
 // The File Provider extension: relays each request of macOS to the sync service of the account, and its answer back.
-// It keeps nothing: macOS ends its process at any time, and may run several at once (ADR 035).
+// It keeps nothing: macOS ends its process at any time, and may run several at once (ADR 037).
 import FileProvider
 import Foundation
 
@@ -22,6 +22,10 @@ func systemError(_ error: Error, on id: NSFileProviderItemIdentifier, in parent:
     case Refusal.cannotSynchronize: return NSFileProviderError(.cannotSynchronize)
     case Refusal.cancelled: return CocoaError(.userCancelled)
     case Refusal.diskFull: return CocoaError(.fileWriteOutOfSpace)
+    case Refusal.keptByFolder: // the Finder shows these words
+        return CocoaError(.featureUnsupported, userInfo: [
+            NSLocalizedDescriptionKey: "Cet élément est dans un dossier toujours conservé sur cet appareil.",
+            NSLocalizedRecoverySuggestionErrorKey: "Libérez plutôt ce dossier."])
     default: // unexpected: macOS tries again
         let cause = NSError(domain: "app.twake.desktop.ng", code: refusal.code, userInfo: [NSLocalizedDescriptionKey: refusal.message])
         return NSError(domain: NSCocoaErrorDomain, code: NSXPCConnectionReplyInvalid, userInfo: [NSUnderlyingErrorKey: cause])
@@ -50,7 +54,18 @@ final class TwakeExtension: NSObject, NSFileProviderReplicatedExtension {
         }
         let account = AccountFolder(group: group, id: domain.identifier.rawValue)
         self.init(service: Service(path: account.socket.path), exchange: account.exchange) { try manager.temporaryDirectoryURL() }
+        calls.addOperation { [weak self] in self?.tidy() }
         logger.info("started, pid \(getpid())")
+    }
+
+    /// macOS deletes each content it was given, unless it or the extension stopped in between: one this old belongs to nobody
+    /// any more.
+    func tidy(older seconds: TimeInterval = 3600) {
+        guard let given = try? FileManager.default.contentsOfDirectory(at: temporary(), includingPropertiesForKeys: [.attributeModificationDateKey]) else { return }
+        for file in given where UUID(uuidString: file.lastPathComponent) != nil {
+            let at = try? file.resourceValues(forKeys: [.attributeModificationDateKey]).attributeModificationDate
+            if let at, Date().timeIntervalSince(at) > seconds { try? FileManager.default.removeItem(at: file) }
+        }
     }
 
     func invalidate() { logger.info("released, pid \(getpid())") }
@@ -168,12 +183,30 @@ final class TwakeExtension: NSObject, NSFileProviderReplicatedExtension {
         run("delete \(id.rawValue)", fail: { completionHandler(systemError($0, on: id)) }) { [service] _ in
             guard case .folder(let number) = try Place(id) else { throw Refusal(code: Refusal.cannotSynchronize, message: "the trash") }
             do {
-                let _: Nothing = try service.call("fp.delete", Delete(id: number, recursive: options.contains(.recursive)))
+                let ask = Delete(number, recursive: options.contains(.recursive), base: baseVersion)
+                let _: Nothing = try service.call("fp.delete", ask)
                 completionHandler(nil)
             } catch let e as Refusal where e.code == Refusal.deletionRejected {
                 let still: One = try service.call("fp.item", Ask(id: number))
                 completionHandler(NSError.fileProviderErrorForRejectedDeletion(of: Item(still.item)))
             }
+        }
+    }
+}
+
+extension TwakeExtension: NSFileProviderCustomAction {
+    /// What the user chose in the menu of the Finder (`Item.userInfo`). An item that is refused does not hold back the others.
+    func performAction(identifier action: NSFileProviderExtensionActionIdentifier, onItemsWithIdentifiers ids: [NSFileProviderItemIdentifier],
+                       completionHandler: @escaping (Error?) -> Void) -> Progress {
+        run("\(action.rawValue) \(ids.count) items", fail: { completionHandler(systemError($0, on: ids[0])) }) { [service] _ in
+            var refused: Error?
+            for case .folder(let id) in try ids.map(Place.init) {
+                do {
+                    let _: Nothing = try service.call("fp.act", Act(id: id, action: action.rawValue))
+                } catch { refused = refused ?? error }
+            }
+            if let refused { throw refused }
+            completionHandler(nil)
         }
     }
 }

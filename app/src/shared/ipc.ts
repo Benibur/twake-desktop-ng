@@ -4,7 +4,7 @@ import type { Conflict, MethodName, ParamsOf, ResultOf, ServiceEvent, SyncStatus
 // 'main': the main window ("Synchronisation et activité": state, shortcuts, Twake apps, activity), always reopenable.
 // 'launcher': the launcher of the global shortcut (frameless, created hidden at start, src/main/launcher.ts).
 export type ViewName = 'main' | 'wizard' | 'panel' | 'activity' | 'preferences' | 'conflict' | 'launcher';
-export type PrefsTab = 'offline' | 'cache' | 'net' | 'account' | 'launcher' | 'adv';
+export type PrefsTab = 'offline' | 'cache' | 'net' | 'account' | 'launcher' | 'index' | 'adv';
 
 export interface Account {
   url: string;
@@ -70,7 +70,7 @@ export interface UiConfig {
   autoLoginOffered?: boolean;
   /** GNOME under Wayland: creating the GNOME custom shortcut of the launcher was offered once (notification, P42). */
   launcherGnomeOffered?: boolean;
-  /** macOS: what emptying the Mac's trash does was said once (notification, ADR 035). */
+  /** macOS: what emptying the Mac's trash does was said once (notification, ADR 037). */
   trashExplained?: boolean;
 }
 
@@ -103,6 +103,8 @@ export interface TwakeApp {
   slug: string; name: string; url: string; icon?: string;
   /** Several accounts (ADR 034, Q15): the accounts that have this application, the primary one first. */
   accounts?: { id: string; label: string; color: string }[];
+  /** Hidden by the space (its flags): never sent to the views, known for the title of its window. */
+  hidden?: boolean;
 }
 export interface AppsList { apps: TwakeApp[]; error?: string }
 

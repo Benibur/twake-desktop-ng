@@ -159,7 +159,7 @@ module.exports = {
     // Stops twake-vfs.exe before files are replaced; removes the Run key and the sync root on a real uninstall.
     include: 'packaging/windows/installer.nsh',
   },
-  // macOS (ADR 035): « Twake Drive.app » (service, supervisor, Finder extension) is built and signed by macos/build.sh and
+  // macOS (ADR 037): « Twake Drive.app » (service, supervisor, Finder extension) is built and signed by macos/build.sh and
   // taken in as it is: electron-builder signs around it. The certificate comes from the command line (bin/build macos).
   // No update by itself before the Developer ID signature (ADR 012).
   extraFiles: macContents ? [{ from: macContents, to: '.' }] : [],

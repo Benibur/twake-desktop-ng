@@ -19,7 +19,8 @@ impl Kept {
         let start = Instant::now();
         if self.is_due(version, start) {
             let (cache_bytes, cache_files) = store.cache_usage().unwrap_or((0, 0));
-            let (pinned_roots, pinned_files) = store.pinned_counts().unwrap_or((0, 0));
+            let (pinned_roots, pinned_files, pinned_total_bytes) =
+                store.pinned_counts().unwrap_or_default();
             self.figures = Map::from_iter(
                 [
                     ("cache_bytes", cache_bytes),
@@ -27,6 +28,7 @@ impl Kept {
                     ("pinned_bytes", store.pinned_bytes().unwrap_or(0)),
                     ("pinned_files", pinned_files),
                     ("pinned_roots", pinned_roots),
+                    ("pinned_total_bytes", pinned_total_bytes),
                 ]
                 .map(|(k, v)| (k.to_owned(), json!(v))),
             );

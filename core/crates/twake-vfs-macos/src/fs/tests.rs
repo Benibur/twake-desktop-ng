@@ -1,6 +1,7 @@
 //! The methods as the extension calls them, on a real store, without a server.
 
 use super::*;
+use crate::contents::FolderContents;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
@@ -11,6 +12,7 @@ use twake_core::model::ChangesPage;
 use twake_core::replicated_fs::content_version;
 use twake_core::store::Share;
 use twake_core::{PERSONAL_FEED, SHARED_DRIVES_DIR_ID, drive_feed};
+use twake_index::indexer::Contents;
 use twake_service::rpc;
 
 struct Mac {
@@ -169,6 +171,11 @@ impl Mac {
     /// Changes of the server, then the end of an engine cycle.
     fn server(&mut self, docs: &[Value]) {
         feed(&mut self.store, docs);
+        self.end_of_cycle();
+    }
+
+    fn end_of_cycle(&mut self) {
+        self.store.plan("Alice").unwrap();
         self.fs.changed(&self.store, &[]);
     }
 
@@ -178,7 +185,7 @@ impl Mac {
         self.store
             .apply_deferred_deletes(&Default::default())
             .unwrap();
-        self.fs.changed(&self.store, &[]);
+        self.end_of_cycle();
     }
 
     /// Everything queued for `ino` was sent.
@@ -222,6 +229,32 @@ impl Mac {
         std::fs::remove_file(path).unwrap();
         text
     }
+
+    /// What the system asks for a rename over the file `ino`, whose content it holds is `text`, before anything else.
+    fn gives_way(&mut self, ino: u64, text: &str) {
+        self.ok("fp.delete", json!({"id": ino, "base": version(text)}));
+    }
+
+    /// The system creates a file: its number.
+    fn creates(&mut self, parent: u64, name: &str, text: &str) -> u64 {
+        let p = json!({"parent": parent, "name": name, "path": self.gives(text)});
+        let item = self.ok("fp.create", p)["item"].clone();
+        assert_eq!(item["name"], name);
+        item["id"].as_u64().unwrap()
+    }
+
+    /// The system calls `ino`, whose content it holds is `text`, `name` in `parent`.
+    fn renames(&mut self, ino: u64, text: &str, parent: u64, name: &str) {
+        let p = json!({"id": ino, "fields": ["parent", "name"], "parent": parent, "name": name, "base": version(text)});
+        let done = self.ok("fp.modify", p);
+        let item = &done["item"];
+        assert_eq!((&item["id"], &item["name"]), (&json!(ino), &json!(name)));
+        assert_eq!(done["fetch"], false);
+    }
+}
+
+fn version(text: &str) -> String {
+    twake_core::util::md5_base64(text.as_bytes())
 }
 
 /// The document of a change, as the server answers a request.
@@ -834,6 +867,19 @@ fn the_trash() {
     let p = json!({"id": f1, "fields": ["parent"], "parent": d1, "name": "a.txt"});
     assert_eq!(m.ok("fp.modify", p)["item"]["parent"], d1);
     assert_eq!(m.queue(), Vec::<String>::new());
+    // But for the name it was given just before.
+    for (parent, name) in [
+        (json!(d1), "b.txt"),
+        (json!("trash"), "b.txt"),
+        (json!(d1), "b.txt"),
+    ] {
+        let p = json!({"id": f1, "fields": ["parent", "name"], "parent": parent, "name": name});
+        assert_eq!(m.ok("fp.modify", p)["item"]["name"], "b.txt");
+    }
+    assert_eq!(m.queue(), ["move"]);
+    m.renames(f1, "one", d1, "a.txt");
+    m.sent(f1);
+    m.end_of_cycle();
     // Deleted at Twake, put back here: restored there.
     m.server(&[file_doc("f1", "2-b", TRASH_DIR_ID, "a.txt", "one", true)]);
     assert_eq!(m.names(json!("trash")), ["a.txt"]);
@@ -1014,6 +1060,39 @@ fn emptying_the_trash_deletes_nothing_at_twake() {
     assert_eq!(said(&m), ["trash_emptied", "trash_emptied"]);
 }
 
+/// The system may ask for the deletion several seconds after the user emptied the trash.
+#[test]
+fn an_item_restored_at_twake_while_the_trash_is_emptied_stays() {
+    let mut m = Mac::new();
+    m.server(&[
+        file_doc("f1", "2-b", TRASH_DIR_ID, "a.txt", "one", true),
+        dir_doc("d2", "2-d", TRASH_DIR_ID, "Notes", true),
+        file_doc("f2", "2-b", "d2", "b.txt", "two", true),
+    ]);
+    let items = [m.ino("f1"), m.ino("d2")];
+    let item = |m: &mut Mac, id: u64| m.ok("fp.item", json!({"id": id}))["item"].clone();
+    let known = items.map(|id| item(&mut m, id));
+    m.server(&[
+        file_doc("f1", "3-c", ROOT_DIR_ID, "a.txt", "one", false),
+        dir_doc("d2", "3-d", ROOT_DIR_ID, "Notes", false),
+        file_doc("f2", "3-b", "d2", "b.txt", "two", false),
+    ]);
+    for (id, known) in items.into_iter().zip(known) {
+        let ask = |was: &Value| json!({"id": id, "recursive": true, "meta": was["meta"]});
+        assert_eq!(m.code("fp.delete", ask(&known)), code::DELETION_REJECTED);
+        assert_eq!(m.queue(), Vec::<String>::new());
+        let now = item(&mut m, id);
+        assert_eq!(
+            (&known["parent"], &now["parent"]),
+            (&json!("trash"), &json!(1))
+        );
+        // Deleted from its folder, it goes to the trash of Twake.
+        m.ok("fp.delete", ask(&now));
+        assert_eq!(m.queue(), ["trash"]);
+        m.sent(id);
+    }
+}
+
 #[test]
 fn a_direct_deletion_goes_to_the_twake_trash() {
     let mut m = Mac::new();
@@ -1032,6 +1111,280 @@ fn a_direct_deletion_goes_to_the_twake_trash() {
     let drives = m.ino(SHARED_DRIVES_DIR_ID);
     let p = json!({"id": drives, "recursive": true});
     assert_eq!(m.code("fp.delete", p), code::DELETION_REJECTED);
+}
+
+/// macOS does not say that a file was renamed over another one: it asks to delete that one, then to give its name to the
+/// first, or to create it when it had not told about it yet. For Twake it is one document, as on Linux and Windows.
+#[test]
+fn a_file_renamed_over_another_one_is_a_new_version_of_it() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    m.api("pin", json!({"path": "/Docs/a.txt"}));
+
+    // Not told about yet.
+    m.gives_way(f1, "one");
+    assert_eq!(m.names(json!(d1)), Vec::<String>::new());
+    let ask =
+        |m: &Mac| json!({"template": "t", "parent": d1, "name": "a.txt", "path": m.gives("two")});
+    let p = ask(&m);
+    let item = m.ok("fp.create", p)["item"].clone();
+    let two = item["id"].as_u64().unwrap();
+    assert_eq!(m.ino("f1"), two, "under the number macOS knows now");
+    assert_eq!(
+        (&item["name"], &item["pinned"]),
+        (&json!("a.txt"), &json!(true))
+    );
+    let p = ask(&m);
+    assert_eq!(m.ok("fp.create", p)["item"]["id"], two, "asked again");
+    assert_eq!(m.queue(), ["upload"]);
+    assert_eq!(m.fetched(two), "two");
+
+    // Told about, and not sent yet; from another folder.
+    let three = m.creates(1, "neuf", "three");
+    m.gives_way(two, "two");
+    m.renames(three, "three", d1, "a.txt");
+    assert_eq!(m.ino("f1"), three);
+    assert_eq!(m.names(json!(1)), ["Docs", "Drives partagés"]);
+    assert_eq!(m.names(json!(d1)), ["a.txt"]);
+    assert_eq!(m.queue(), ["upload"]);
+    assert_eq!(m.pending_files(), 1, "the only content that counts");
+    assert_eq!(m.fetched(three), "three");
+
+    // Under a name Twake does not know yet, or that this Mac alone gives.
+    m.sent(three);
+    m.renames(three, "three", d1, "b.txt");
+    m.gives_way(three, "three");
+    let four = m.creates(d1, "b.txt", "four");
+    let n = m.store.node_by_ino(four).unwrap().unwrap();
+    assert_eq!((&*n.id, &*n.name), ("f1", "b.txt"));
+    let mut queue = m.queue();
+    queue.sort();
+    assert_eq!(queue, ["move", "upload"]);
+    m.server(&[
+        file_doc("f2", "1-a", "d1", "c.txt", "x", false),
+        file_doc("f3", "1-a", "d1", "C.txt", "y", false),
+    ]);
+    let (f3, here) = (m.ino("f3"), "C (2).txt");
+    assert_eq!(m.names(json!(d1)), [here, "b.txt", "c.txt"]);
+    m.gives_way(f3, "y");
+    let five = m.creates(d1, here, "five");
+    let n = m.store.node_by_ino(five).unwrap().unwrap();
+    assert_eq!((&*n.id, &*n.name), ("f3", "C.txt"));
+    m.server(&[]);
+    assert_eq!(m.names(json!(d1)), [here, "b.txt", "c.txt"]);
+}
+
+/// Twake has the file already: it needs the content once more, for the other document.
+#[test]
+fn a_file_of_twake_renamed_over_another_one() {
+    let twake = || {
+        twake(|mut s| {
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntwo";
+            s.write_all(answer).unwrap();
+        })
+    };
+    // Where macOS has it, or else at Twake. When neither has it, the user has a new document, and the old one is in the
+    // trash: nothing is lost.
+    for (here, server, over) in [
+        ("two", None, true),
+        ("another version", Some(twake()), true),
+        ("another version", None, false),
+    ] {
+        let mut m = Mac::with(server);
+        m.drive(
+            &drive_feed("s1"),
+            &[file_doc("g1", "1-a", "r1", "neuf", "two", false)],
+        );
+        let (d1, f1, g1) = (m.ino("d1"), m.ino("f1"), m.ino("g1"));
+        let root = m.dir.join("TwakeDrive-Pro");
+        std::fs::create_dir_all(root.join("Docs")).unwrap();
+        std::fs::write(root.join("Docs/a.txt"), here).unwrap(); // macOS asks once it is done on the disk
+        m.ok("fp.folder", json!({"path": root, "enabled": true}));
+
+        m.gives_way(f1, "one");
+        m.renames(g1, "two", d1, "a.txt");
+        assert_eq!(m.names(json!(d1)), ["a.txt"]);
+        let ops = m.store.ops(true).unwrap();
+        let left = ops.iter().find(|o| o.kind == "trash").unwrap();
+        if over {
+            assert_eq!(m.ino("f1"), g1);
+            assert_eq!(m.fetched(g1), "two");
+            assert_eq!((left.remote_id.as_deref(), ops.len()), (Some("g1"), 2));
+        } else {
+            assert_eq!((m.ino("f1"), m.ino("g1"), left.ino), (f1, g1, f1));
+        }
+        assert_eq!(
+            (m.exchange_files(), m.pending_files()),
+            (0, usize::from(over))
+        );
+    }
+}
+
+#[test]
+fn a_new_file_under_the_name_of_a_deleted_one() {
+    // The deletion is on its way to Twake.
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    m.gives_way(f1, "one");
+    m.store.release_held_trash("d1", "a.txt", 0).unwrap();
+    let new = m.creates(d1, "a.txt", "two");
+    assert_eq!(m.ino("f1"), f1);
+    assert_eq!(m.queue(), ["trash", "upload"]);
+    // It waits when reading the new content may take a while.
+    m.gives_way(new, "two");
+    let new = m.creates(d1, "a.txt", "three"); // never sent: nothing to replace
+    assert_eq!(m.queue(), ["trash", "upload"]);
+    m.shared.inflight.lock().unwrap().insert(new);
+    m.gives_way(new, "three");
+    let gone = m.dir.join("exchange/gone");
+    let p = json!({"parent": d1, "name": "a.txt", "path": gone});
+    m.call("fp.create", p).unwrap_err();
+    let held = m
+        .store
+        .ops_of(new)
+        .unwrap()
+        .into_iter()
+        .find(|o| o.kind == "trash");
+    assert!(held.unwrap().not_before > now_s() + 60.0);
+    // In the trash of the Mac, from where the user may take it out.
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let p = json!({"id": f1, "fields": ["parent"], "parent": "trash", "name": "a.txt"});
+    m.ok("fp.modify", p);
+    m.creates(d1, "a.txt", "two");
+    assert_eq!(m.ino("f1"), f1);
+    assert_eq!(m.names(json!("trash")), ["a.txt"]);
+    // One created and thrown away at once goes through the root, but takes nobody's place there.
+    let mut m = Mac::new();
+    m.server(&[file_doc("f2", "1-a", ROOT_DIR_ID, "b.txt", "one", false)]);
+    let f2 = m.ino("f2");
+    m.gives_way(f2, "one");
+    let path = m.gives("two");
+    let p = json!({"parent": "trash", "name": "b.txt", "path": path});
+    m.ok("fp.create", p);
+    assert_eq!(m.ino("f2"), f2);
+    // A folder is no version of a file.
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    m.gives_way(f1, "one");
+    m.ok(
+        "fp.create",
+        json!({"parent": d1, "name": "a.txt", "dir": true}),
+    );
+    assert_eq!(
+        (m.ino("f1"), m.queue()),
+        (f1, vec!["trash".into(), "mkdir".into()])
+    );
+}
+
+/// A program renamed a file, then wrote another one under its first name: macOS calls that one the document, and may forget the
+/// renamed file.
+#[test]
+fn a_file_left_where_the_document_was_is_noticed() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let root = m.dir.join("TwakeDrive-Pro");
+    std::fs::create_dir_all(root.join("Docs")).unwrap();
+    m.ok("fp.folder", json!({"path": root, "enabled": true}));
+    let old = root.join("Docs/old.txt");
+    std::fs::write(&old, "one").unwrap();
+    m.renames(f1, "one", d1, "old.txt");
+
+    let seen = || std::fs::metadata(&old).unwrap();
+    let before = seen();
+    std::thread::sleep(Duration::from_millis(20)); // the clock of a disk is coarse
+    let p = json!({"id": f1, "fields": ["name"], "parent": d1, "name": "a.txt", "path": m.gives("two"),
+        "base": version("one")});
+    m.ok("fp.modify", p);
+    let after = seen();
+    assert_ne!(
+        (after.ctime(), after.ctime_nsec()),
+        (before.ctime(), before.ctime_nsec())
+    );
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+}
+
+/// Twake has a version that the Mac did not know when it deleted, or replaced, the file: it is not lost.
+#[test]
+fn a_version_this_mac_never_had_stays() {
+    let newer = || [file_doc("f1", "2-b", "d1", "a.txt", "server", false)];
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    m.server(&newer());
+    m.gives_way(f1, "one");
+    m.server(&[]);
+    assert_eq!(m.names(json!(d1)), ["a.txt"]);
+    assert_eq!(m.queue(), Vec::<String>::new());
+
+    m.gives_way(f1, "one");
+    m.creates(d1, "a.txt", "mine");
+    m.server(&[]);
+    let names = m.names(json!(d1));
+    assert_eq!((names.len(), &*names[1]), (2, "a.txt"), "{names:?}");
+    assert!(names[0].starts_with("a (conflit"), "{names:?}");
+    let n = m.store.node_by_ino(m.ino("f1")).unwrap().unwrap();
+    assert_eq!(content_version(&n), version("server"));
+    assert_eq!(m.store.conflicts(true).unwrap().len(), 1);
+
+    // Nor is it when it comes in the meantime.
+    let mut m = Mac::new();
+    m.gives_way(f1, "one");
+    m.creates(d1, "a.txt", "mine");
+    m.server(&newer());
+    assert_eq!(m.names(json!(d1)).len(), 2);
+}
+
+/// macOS only names the folder: what it held at that time goes with it, not what came at Twake since then.
+#[test]
+fn a_folder_deleted_here_goes_with_what_it_held() {
+    let mut m = Mac::new();
+    m.server(&[
+        dir_doc("d2", "1-d", "d1", "Sous", false),
+        file_doc("f2", "1-a", "d2", "b.txt", "two", false),
+        file_doc("f3", "1-a", ROOT_DIR_ID, "c.txt", "three", false),
+    ]);
+    let (d1, d2, f1) = (m.ino("d1"), m.ino("d2"), m.ino("f1"));
+    let trash = json!({"id": d1, "fields": ["parent"], "parent": "trash", "name": "Docs"});
+    let nothing = Vec::<String>::new();
+
+    // Edited just before: the answer to our own upload is nothing new.
+    let base = twake_core::util::md5_base64(b"one");
+    let p = json!({"id": f1, "fields": ["content"], "parent": d1, "name": "a.txt",
+        "path": m.gives("mine"), "base": base});
+    m.ok("fp.modify", p);
+    m.ok("fp.modify", trash.clone());
+    m.server(&[]);
+    assert_eq!(m.names(json!("trash")), ["Docs"]);
+    assert_eq!(m.queue(), ["upload", "trash"]);
+    let ours = file_doc("f1", "2-b", "d1", "a.txt", "mine", false);
+    let upload = m.store.pending_upload(f1).unwrap().unwrap();
+    m.store.op_done(upload.id).unwrap();
+    m.store.adopt_remote(f1, &doc(&ours)).unwrap();
+    m.server(&[ours]);
+    // Nor is another revision of a file with the same content.
+    m.server(&[file_doc("f2", "2-b", "d2", "b.txt", "two", false)]);
+    assert_eq!(m.names(json!("trash")), ["Docs"]);
+    assert_eq!(m.names(json!(d2)), ["b.txt"], "with what it holds");
+    assert_eq!(m.queue(), ["trash"]);
+
+    // A new item, one moved there, a new version, however deep: the folder comes back.
+    for news in [
+        file_doc("f4", "1-a", "d2", "neuf.txt", "new", false),
+        file_doc("f3", "2-b", "d2", "c.txt", "three", false),
+        file_doc("f2", "3-c", "d2", "b.txt", "deux", false),
+    ] {
+        m.ok("fp.modify", trash.clone());
+        assert_eq!(m.names(json!("trash")), ["Docs"]);
+        m.server(std::slice::from_ref(&news));
+        assert_eq!(m.names(json!("trash")), nothing, "{news}");
+        assert_eq!(m.names(json!(d1)), ["Sous", "a.txt"]);
+        assert_eq!(m.queue(), nothing);
+    }
+    // Deleted again, once that was seen.
+    m.ok("fp.delete", json!({"id": d1, "recursive": true}));
+    m.server(&[]);
+    assert_eq!(m.queue(), ["trash"]);
+    assert_eq!(m.names(json!(1)), ["Drives partagés"]);
 }
 
 #[test]
@@ -1185,13 +1538,17 @@ fn a_content_without_the_server() {
 
 /// A Twake server that answers one request.
 fn twake(answer: impl FnOnce(TcpStream) + Send + 'static) -> Arc<Client> {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let instance = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
+    twake_server(|listener| {
         let (mut s, _) = listener.accept().unwrap();
         let _ = s.read(&mut [0; 4096]);
         answer(s);
-    });
+    })
+}
+
+fn twake_server(run: impl FnOnce(TcpListener) + Send + 'static) -> Arc<Client> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let instance = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || run(listener));
     let access_token = "t".into();
     let c = Credentials {
         instance,
@@ -1327,7 +1684,7 @@ fn watchers_hear_about_changes() {
     let (fs, shared) = (m.fs.clone(), m.shared.clone());
     let t = std::thread::spawn(move || {
         let mut store = Store::open(&shared.db_path).unwrap();
-        let mut left = 3;
+        let mut left = 4;
         fs.call(&mut store, &shared, "fp.watch", &json!({}), &mut |v| {
             tx.send(v).unwrap();
             left -= 1;
@@ -1347,7 +1704,76 @@ fn watchers_hear_about_changes() {
     let third = rx.recv_timeout(wait).unwrap();
     assert_eq!(second["anchor"], third["anchor"]);
     assert_ne!(second["limits"], third["limits"]);
+    // The service was updated, and tells more of an item: macOS reads again what is in the folders it holds.
+    m.store.meta_set("replica_format", "1").unwrap();
+    let held = json!({"items": [m.ino("d1")]});
+    m.ok("fp.evictable", held);
+    let fourth = rx.recv_timeout(wait).unwrap();
+    assert_ne!(third["anchor"], fourth["anchor"]);
     t.join().unwrap();
+}
+
+/// Our own changes may take long to send (a big file, a thousand small ones): what changed at Twake shows meanwhile.
+#[test]
+fn what_changed_at_twake_shows_before_ours_is_sent() {
+    let (tx, sending) = std::sync::mpsc::channel();
+    let mut m = Mac::with(Some(twake_server(move |listener| {
+        for s in listener.incoming() {
+            let mut s = s.unwrap();
+            let mut asked = [0; 4096];
+            let n = s.read(&mut asked).unwrap();
+            let asked = String::from_utf8_lossy(&asked[..n]);
+            if asked.starts_with("POST") {
+                tx.send(s).unwrap(); // no answer yet
+                continue;
+            }
+            let (status, body) = if asked.starts_with("GET /files/_changes") {
+                let new = file_doc("f2", "1-a", "d1", "b.txt", "two", false);
+                (200, json!({"last_seq": "2", "results": [new]}))
+            } else if asked.contains("/_changes") {
+                (200, json!({"last_seq": "1"}))
+            } else if asked.starts_with("GET /sharings/drives/s1/r1") {
+                let root = json!({"type": "directory", "name": "Équipe"});
+                (200, json!({"data": {"id": "r1", "attributes": root}}))
+            } else {
+                (404, json!({}))
+            };
+            let (body, close) = (body.to_string(), "Connection: close");
+            let length = body.len();
+            write!(
+                s,
+                "HTTP/1.1 {status} X\r\nContent-Length: {length}\r\n{close}\r\n\r\n{body}"
+            )
+            .unwrap();
+        }
+    })));
+    m.ok(
+        "fp.create",
+        json!({"template": "t", "parent": 1, "name": "Ici", "dir": true}),
+    );
+    m.fs.changed(&m.store, &[]);
+    let before = m.ok("fp.anchor", json!({}))["anchor"].clone();
+    let engine = twake_service::engine::Engine {
+        shared: m.shared.clone(),
+        status_path: m.dir.join("status.json"),
+        poll: Duration::from_secs(60),
+        push: true,
+        parallel: 1,
+        drives_down: Default::default(),
+    };
+    let (stop, wakes) = std::sync::mpsc::channel();
+    let running = std::thread::spawn(move || engine.run(wakes));
+
+    let sent = sending.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_ne!(
+        m.fs.news.lock().unwrap().anchor,
+        before,
+        "watchers were told"
+    );
+    let told = m.ok("fp.changes", json!({"anchor": before}));
+    assert_eq!(told["items"][0]["name"], "b.txt", "{told}");
+    drop((sent, stop));
+    running.join().unwrap();
 }
 
 /// macOS chooses where the folder is, and the user allows it in the Settings: only the supervisor knows.
@@ -1450,6 +1876,112 @@ fn opens_an_item_for_the_application() {
     assert!(t.elapsed() < Duration::from_secs(2));
 }
 
+/// « Toujours conserver sur cet appareil » and « Libérer de l'espace », in the menu of the Finder. The system reads the item
+/// again after each: its entries and its badge follow.
+#[test]
+fn keeps_an_item_on_this_mac_and_frees_it() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let mut from = m.ok("fp.anchor", json!({}))["anchor"].clone();
+    let mut told = |m: &mut Mac| {
+        m.fs.changed(&m.store, &[]);
+        let news = m.ok("fp.changes", json!({"anchor": from}));
+        from = news["anchor"].clone();
+        let items = news["items"].as_array().unwrap().iter();
+        items
+            .map(|i| (i["id"].clone(), i["kept"] == true, i["pinned"] == true))
+            .collect::<Vec<_>>()
+    };
+    let act = |action: &str, id: u64| json!({"id": id, "action": action});
+    m.ok("fp.act", act("keep", f1));
+    assert_eq!(told(&mut m), [(json!(f1), true, true)]);
+    m.ok("fp.act", act("free", f1));
+    assert_eq!(told(&mut m), [(json!(f1), false, false)]);
+
+    // macOS applies it to what the folder holds: a file in it cannot be freed on its own, and stays as it is.
+    m.ok("fp.act", act("keep", f1));
+    m.ok("fp.act", act("keep", d1));
+    assert_eq!(told(&mut m).len(), 2);
+    assert_eq!(m.code("fp.act", act("free", f1)), code::KEPT_BY_FOLDER);
+    assert_eq!(told(&mut m), []);
+    m.ok("fp.act", act("free", d1));
+    assert_eq!(told(&mut m), [(json!(d1), false, false)]);
+    m.ok("fp.act", act("free", f1));
+
+    assert_eq!(m.code("fp.act", act("keep", 999)), code::NO_SUCH_ITEM);
+    assert_eq!(m.code("fp.act", act("eat", f1)), -32602);
+}
+
+/// The other entries need a window: the application is given an address. « ls » stands for « open » here: it takes « -a » too,
+/// and says what is not there.
+#[test]
+fn has_the_application_show_an_item() {
+    let mut m = Mac::new();
+    let copy = "a (conflit).txt";
+    m.server(&[file_doc("f2", "1-a", "d1", copy, "mine", false)]);
+    let (d1, f1, f2) = (m.ino("d1"), m.ino("f1"), m.ino("f2"));
+    let says = |m: &mut Mac, action: &str, id: u64| {
+        let asked = json!({"id": id, "action": action});
+        m.call("fp.act", asked).unwrap_err().message
+    };
+    let alone = "no application around the service";
+    assert_eq!(says(&mut m, "open", f1), alone);
+
+    let around = |app: &str| {
+        let program = "Contents/Helpers/Twake Drive.app/Contents/MacOS/twake-vfs-macos";
+        let data = Path::new("/c/accounts/alice.twake.app/data");
+        Application::around(&Path::new(app).join(program), data)
+    };
+    assert!(around("/usr/local/lib").is_none());
+    let own = Store::open(&m.dir.join("twake.db")).unwrap();
+    let mut fs = MacFs::new(own, m.dir.join("pending"), m.dir.join("exchange")).unwrap();
+    fs.opener.program = "/bin/ls".into();
+    fs.application = around("/nowhere/Twake Desktop NG.app");
+    m.fs = Arc::new(fs);
+
+    let conflict = m.store.add_conflict("content", f1, f2, "a.txt", copy);
+    let conflict = format!("&conflict={}", conflict.unwrap());
+    let (r1, g2) = (m.ino("r1"), m.ino("g2"));
+    for (action, ino, about) in [
+        ("open", f1, "&id=f1&type=file&dir=d1&drive="),
+        (
+            "share",
+            d1,
+            "&id=d1&type=directory&dir=io.cozy.files.root-dir&drive=",
+        ),
+        ("open", g2, "&id=g2&type=file&dir=r2&drive=s2"),
+        ("open", r1, "&id=r1&type=directory&dir=&drive=s1"),
+        ("solve", f1, &conflict),
+        ("solve", f2, &conflict),
+        ("solve", d1, ""),
+    ] {
+        let said = says(&mut m, action, ino);
+        assert!(said.contains("/nowhere/Twake Desktop NG.app"), "{said}");
+        let address = format!("twake-desktop-ng:{action}?account=alice.twake.app{about}");
+        let mut words = said.split_whitespace();
+        let given = words.any(|w| w.trim_matches(['\'', ':']) == address);
+        assert!(given, "{address}: {said}");
+    }
+}
+
+/// The Finder only offers to open or to share what Twake has.
+#[test]
+fn tells_whether_twake_has_the_item() {
+    let mut m = Mac::new();
+    let new = json!({"template": "t", "parent": m.ino("d1"), "name": "Neuf", "dir": true});
+    let new = m.ok("fp.create", new)["item"].clone();
+    assert_eq!(
+        (&new["known"], &new["state"]),
+        (&json!(false), &json!("pending"))
+    );
+    for (id, known) in [("f1", true), ("r1", true), (SHARED_DRIVES_DIR_ID, false)] {
+        let item = m.ino(id);
+        let item = m.ok("fp.item", json!({"id": item}))["item"].clone();
+        let said = (&item["known"], &item["state"]);
+        assert_eq!(said, (&json!(known), &Value::Null), "{id}");
+    }
+}
+
 /// macOS keeps the contents. The application shows which ones are there all the same.
 #[test]
 fn tells_the_application_what_is_on_this_mac() {
@@ -1506,28 +2038,62 @@ fn tells_the_application_what_is_on_this_mac() {
     );
 }
 
+/// The full-text index reads a file where macOS put it, and only the content that the database knows.
+#[test]
+fn what_the_index_reads() {
+    let mut m = Mac::new();
+    let (d1, f1) = (m.ino("d1"), m.ino("f1"));
+    let index = FolderContents::new(Store::open(&m.shared.db_path).unwrap(), m.shared.clone());
+    let read = |m: &Mac| -> HashMap<String, Option<PathBuf>> {
+        let all = index.candidates(&m.store).unwrap();
+        all.iter()
+            .map(|lc| (lc.name.clone(), index.locate(lc)))
+            .collect()
+    };
+    m.ok("fp.evictable", json!({"items": [f1]}));
+    assert_eq!(read(&m).len(), 0, "the user has not allowed the folder yet");
+
+    let ask = json!({"template": "t", "parent": d1, "name": "b.txt", "path": m.gives("new")});
+    m.ok("fp.create", ask);
+    let queued = read(&m)["b.txt"].clone().unwrap(); // not sent yet
+    assert_eq!(std::fs::read_to_string(queued).unwrap(), "new");
+
+    let root = m.dir.join("TwakeDrive-Pro");
+    std::fs::create_dir_all(root.join("Docs")).unwrap();
+    m.ok("fp.folder", json!({"path": root, "enabled": true}));
+    assert_eq!(read(&m)["a.txt"], None, "macOS has not put it there yet");
+    let at = root.join("Docs/a.txt");
+    std::fs::write(&at, "two").unwrap();
+    assert_eq!(read(&m)["a.txt"], None, "another version");
+    std::fs::write(&at, "one").unwrap();
+    assert_eq!(read(&m)["a.txt"], Some(at));
+}
+
 /// macOS downloads and frees by itself, nothing happens in the engine: the application is told what it takes on the disk.
 #[test]
 fn tells_the_application_the_space_used() {
     let mut m = Mac::new();
     let (d1, f1) = (m.ino("d1"), m.ino("f1"));
     let mut states = m.states();
-    let mut told = |figures: [u64; 5]| {
+    let mut told = |figures: [u64; 6]| {
         let names = [
             "cache_bytes",
             "cache_files",
             "pinned_bytes",
+            "pinned_total_bytes",
             "pinned_files",
             "pinned_roots",
         ];
         let mut states = states.by_ref().map(|s| names.map(|n| s[n].as_u64()));
         states.find(|s| *s == figures.map(Some)).unwrap()
     };
-    told([0, 0, 0, 0, 0]);
-    m.ok("fp.evictable", json!({"items": [d1, f1]}));
-    told([3, 1, 0, 0, 0]);
+    told([0, 0, 0, 0, 0, 0]);
     m.api("pin", json!({"path": "/Docs"}));
-    told([3, 1, 3, 1, 1]);
+    told([0, 0, 0, 3, 1, 1]); // still to download
+    m.ok("fp.evictable", json!({"items": [d1, f1]}));
+    told([3, 1, 3, 3, 1, 1]);
+    m.api("unpin", json!({"path": "/Docs"}));
+    told([3, 1, 0, 0, 0, 0]);
 }
 
 /// The server has nothing new, or a cycle ends before anyone looks: the application still says when it was, and what it holds.

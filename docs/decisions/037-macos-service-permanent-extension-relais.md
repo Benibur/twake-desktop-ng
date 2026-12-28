@@ -1,7 +1,7 @@
-# 035 — macOS : un service permanent par compte, une extension qui relaie le Finder
+# 037 — macOS : un service permanent par compte, une extension qui relaie le Finder
 
 _Date : 2026-12-24, complété le 2026-12-26 avec ce que la réalisation a montré — Statut : **proposé** par Michel-Marie Maudet
-(chantier « macos », `points/macos.md`), à valider par Ben. Amende les ADR 001 (moteur dans l'extension, XPC) et 006
+(chantier « macos », `points/macos.md`), à valider par Ben. Portait le numéro 035 jusqu'au 2026-12-26. Amende les ADR 001 (moteur dans l'extension, XPC) et 006
 (macOS 13) ; précise les ADR 002, 003, 012, 015, 020 et 034. Vocabulaire : `GLOSSARY.md` à la racine du dépôt._
 
 ## Contexte
@@ -62,8 +62,8 @@ flowchart LR
 - **Envois** : le service enregistre la modification, répond aussitôt à macOS, puis envoie. L'élément reste marqué « pas
   encore envoyé » (`isUploaded = false`), ce qui interdit à macOS de le libérer. Conflits, pause et reprise sont ceux du moteur
   commun.
-- **Contenus téléchargés** : macOS les garde, le service n'en garde pas de copie. L'index lit le texte au passage, pendant le
-  téléchargement ou l'envoi.
+- **Contenus téléchargés** : macOS les garde, le service n'en garde pas de copie. L'index les lit dans le dossier Twake Drive, une
+  fois téléchargés, sans jamais les faire télécharger.
 - **Limite de place** : celle des Préférences, comme sous Windows. Le service choisit les fichiers les moins récemment utilisés,
   le superviseur demande à macOS de les libérer. macOS en libère aussi de lui-même. Un fichier « Toujours disponible hors
   ligne » n'est jamais libéré (`contentPolicy`, macOS 13).
@@ -82,6 +82,10 @@ flowchart LR
   supprime jamais définitivement (ADR 003). L'application l'explique par une notification la première fois qu'un fichier quitte
   la corbeille du Mac, car le Finder annonce l'inverse. « Supprimer immédiatement » depuis un dossier n'en déclenche pas :
   l'activité montre alors « Mis à la corbeille ».
+- Un fichier supprimé sans passer par la corbeille du Mac attend 5 secondes avant de partir dans celle de Twake. Beaucoup
+  d'éditeurs enregistrent en remplaçant le fichier, et macOS demande alors de supprimer l'un puis de créer l'autre : celui qui
+  prend le même nom entre-temps devient une nouvelle version du document, avec son historique et ses partages. Conséquence
+  acceptée : un fichier supprimé ainsi, puis créé de nouveau sous le même nom dans ce délai, en est une aussi.
 - Drive partagé : le serveur annonce la mise à la corbeille aux autres membres comme une suppression. La corbeille du Mac ne
   montre donc que ce qui a été supprimé depuis ce Mac.
 

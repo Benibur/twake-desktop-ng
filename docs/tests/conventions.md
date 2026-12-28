@@ -15,6 +15,7 @@ marquer et lancer un test ; le catalogue dit ce qui est couvert et ce qui manque
 | `bin/test e2e` | `bin/e2e app`, `app-real`, `office`, `apps` | 15-20 min | image `tdesk-e2e:22.04`, instances `ui`, `claire`, `alice` |
 | `bin/test all` | fast + core + e2e | 35-45 min | tout ce qui précède |
 | `bin/test macos-rust macos-swift macos-build` | service, extension et superviseur macOS | 2 min (première fois : 6 min) | un Mac avec Rust et Xcode, sans Docker |
+| `bin/test macos-finder` | le dossier Twake Drive dans le vrai Finder, contre un petit serveur Twake à lui | 3 min | un Mac avec Docker et l'application d'essai signée et activée ([`macos/README.md`](../../macos/README.md), § « Tester ») |
 | `bin/test <suite>…` | suites nommées, par exemple `bin/test rust-unit core-edge` | | |
 | `bin/test list` | liste des suites, groupe, verrou | | |
 
@@ -51,7 +52,7 @@ pour un nom de conteneur unique.
 | L'interface Electron | `app/tests/e2e/run-e2e.mjs` (service simulé) ou `app/tests/integration/real-service.mjs` (vrai service) | |
 | Office, applications Twake | `app/tests/e2e/office/`, `app/tests/e2e/apps/` | |
 | Windows | `tests/windows/run_tests.py` (VFS), `app/tests/e2e/vm-windows.mjs` (appli installée) | |
-| macOS | ce que le service répond : `core/crates/twake-vfs-macos/src/fs/tests.rs` ; ce que l'extension et le superviseur en font : `macos/Tests/` (faux service) | `the_trash` |
+| macOS | ce que le service répond : `core/crates/twake-vfs-macos/src/fs/tests.rs` ; ce que l'extension et le superviseur en font : `macos/Tests/` (faux service) ; ce que macOS fait du tout : `tests/macos/finder.py` (un `@scenario`) | `the_trash` |
 | Paquets, mises à jour | `tests/packaging/`, `tests/demo/` | |
 
 Règle de choix : **le niveau le plus bas qui reproduit le problème**. Un test unitaire tourne en millisecondes à

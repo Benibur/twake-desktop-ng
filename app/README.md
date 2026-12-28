@@ -164,7 +164,8 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter (ADR 018).
 
 - **Lanceur** (fenêtre principale) : toutes les applications installées (`GET /apps/` avec le jeton de l'appareil,
-  sauf `onboarding`), liste gardée dans `<userData>/apps.json` ; un clic ouvre l'application **dans sa fenêtre**.
+  sauf `onboarding` et celles que l'espace cache de son Accueil web, `GET /settings/flags`), liste gardée dans
+  `<userData>/apps.json` ; un clic ouvre l'application **dans sa fenêtre**.
 - **Fenêtres** (`windows.ts`) : une `BaseWindow` par application, page dans une `WebContentsView` de la partition
   `persist:twake-apps` (bac à sable, aucun pont, aucune IPC), bandeau d'information de Twake Desktop NG au-dessus
   (vue séparée), titre « Application — domaine », menu Navigation / Fenêtre. Liens : même application → même
@@ -329,8 +330,8 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
   `twake-sync mount` en processus détaché, un par compte (pid dans `<userData>/run/twake-sync.pid` pour le compte de
   l'emplacement historique, `<userData>/run/<id>/` pour les autres ; journal `<userData>/logs/twake-sync.log` ou
   `twake-sync-<id>.log`), et le relance au démarrage de l'application. `TDESK_SERVICE_MODE=spawn|systemd` force le mode.
-- Le coffre : un élément par compte (`twake-sync --instance <espace> account save|show|delete`, ADR 034).
-- Windows n'a encore qu'un compte dans l'application (« Ajouter un compte » y est refusé) : chantier `windows`.
+- Le coffre : un élément par compte (`twake-sync --instance <espace> account save|show|delete`, ADR 034). Sous Windows, qui n'a qu'un compte, l'option n'est pas passée : `twake-vfs.exe` la refuse.
+- Windows n'a encore qu'un compte dans l'application (« Ajouter un compte » y est refusé) : la partie Windows de l'ADR 034 reste à faire, dans un chantier à part (« multi-compte Windows »).
 - Le service n'est géré que si aucun autre n'a été choisi (`--service=`, `TDESK_SERVICE`, `TDESK_SERVICES` absents).
 - **Windows** (`src/main/service-windows.ts`, ADR 024) : `twake-vfs.exe` pris dans `resources\bin\` ; compte écrit par
   `twake-vfs account save` (Gestionnaire d'identifiants) ; démarrage à l'ouverture de session par la **clé Run** de
@@ -339,7 +340,7 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
   « Relancer le service » : pid lu dans son `status` (il peut venir de la clé Run), arrêt, redémarrage ; déconnexion :
   clé supprimée, service arrêté. Journal du service : `<userData>\logs\twake-vfs.log`. Détail :
   `docs/environnement/paquets-windows.md`.
-- **macOS** (`src/main/service-macos.ts`, ADR 035, [`macos/README.md`](../macos/README.md)) : l'application ne lance pas le
+- **macOS** (`src/main/service-macos.ts`, ADR 037, [`macos/README.md`](../macos/README.md)) : l'application ne lance pas le
   service. Elle écrit la fiche de chaque compte (`accounts/<id>/account.json`) dans le dossier commun du groupe
   d'applications ; un superviseur, agent que macOS démarre avec la session (`SMAppService`), lance un service par compte et
   déclare les dossiers dans le Finder. `MacAgent` l'inscrit, le répare et, si l'utilisateur interdit l'activité en
@@ -363,8 +364,12 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
   son emplacement.
 - **Dock** : l'icône n'y est que lorsqu'une fenêtre est ouverte. Un clic ouvre l'« Accueil » (P37), ou ramène l'assistant s'il
   est ouvert.
-- **Fenêtres des applications Twake** : elles ont les menus du Mac et mettent l'icône de l'application dans le Dock. Pas encore
-  essayées avec de vraies applications.
+- **Menu du Finder** : « Ouvrir dans Twake Drive », « Partager via Twake… » et « Résoudre le conflit… » arrivent par
+  l'évènement `open-url`, une adresse `twake-desktop-ng:…` que le service donne à l'application (`fromFinder`,
+  `src/main/main.ts` ; [`macos/README.md`](../macos/README.md)). Reçue pendant le démarrage, elle attend que les comptes
+  soient prêts, et l'« Accueil » ne s'ouvre pas en plus.
+- **Fenêtres des applications Twake** : elles ont les menus du Mac et mettent l'icône de l'application dans le Dock. Essayées
+  avec Accueil et Drive.
 - **Pas encore** : éditeur Office, « Nouveau document », mise à jour automatique (elle demande la signature Developer ID).
 - Paquet, installation, mise à jour : [`paquets-macos.md`](../docs/environnement/paquets-macos.md).
 
@@ -391,7 +396,7 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
   sous Windows, un **tube nommé** réservé à l'utilisateur, dont `twake-vfs` écrit le nom dans
   `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe` : point d'accès `pipefile:<ce fichier>`, relu à chaque connexion
   (`resolveEndpoint`, `src/service/transport.ts`) ; `net.connect` de Node gère les deux. macOS : le même
-  socket Unix, placé dans le conteneur du groupe d'applications (ADR 035, proposé). Le service y ajoute à `status` le champ
+  socket Unix, placé dans le conteneur du groupe d'applications (ADR 037, proposé). Le service y ajoute à `status` le champ
   `folder {path, enabled, error}` et la méthode `fp.show {path | local_path, reveal?}`.
 - JSON-RPC 2.0, **un objet JSON par ligne** dans chaque sens, plusieurs requêtes par connexion.
 - Le client ouvre **deux connexions** : une pour les requêtes, une dédiée à `subscribe` (après `subscribe`, le
@@ -404,14 +409,14 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
 
 | Méthode | Paramètres | Résultat | Utilisée par |
 |---|---|---|---|
-| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error`, `warning`, `starting` (`warning`, P49 : un drive partagé injoignable, le reste à jour → en-tête et pastille **orange**, `drives_unavailable` le nomme) ; `refused_ops`, `drives_refused` (P35) | en-tête, icône, menu |
+| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, pinned_total_bytes (taille de tout ce qui est préchargé, reçu ou non), since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error`, `warning`, `starting` (`warning`, P49 : un drive partagé injoignable, le reste à jour → en-tête et pastille **orange**, `drives_unavailable` le nomme) ; `refused_ops`, `drives_refused` (P35) | en-tête, icône, menu |
 | `activity` | `{limit?, after_id?}` | `[{id, at, kind, data}]`, les plus récentes d'abord | onglet « Activité récente », sous-menu |
 | `ops.list` | `{all?}` | `[{id, kind, state, attempts, last_error, not_before, item_path, …}]` | onglet « En attente » |
 | `ops.retry` | `{id?}` | `{retried}` | « Modifications refusées » : « Réessayer » (une, toutes) |
-| `drives.refused` | — | `[{sharing_id, name, read_only, ops, items, next_retry}]` (`-32601` sous Windows : rien n'est affiché) | « Modifications refusées » : un groupe par drive (P48) |
+| `drives.refused` | — | `[{sharing_id, name, read_only, ops, items, next_retry}]` (Linux et Windows) | « Modifications refusées » : un groupe par drive (P48) |
 | `drives.refused.send` / `drives.refused.cancel` | `{sharing_id}` | `{retried}` / `{cancelled, recovered}` | « Envoyer maintenant » / « Annuler » (nos versions dans « Récupérés/<drive> ») |
 | `sharings.list` / `sharings.get` | `{filter?}` / `{id}` | partages gardés par le service (P6 b) | fenêtre Drive hors ligne (« Partagés avec moi / par moi ») |
-| `ops.revert` | `{id}` | `{reverted, kind, recovered_path}` ; `-32000` si non annulable, `-32601` sous Windows (`twake-vfs`) | « Annuler la modification » (affiché si `ops.list {all}` donne `revertible: true`) |
+| `ops.revert` | `{id}` | `{reverted, kind, recovered_path}` ; `-32000` si non annulable (Linux et Windows) | « Annuler la modification » (affiché si `ops.list {all}` donne `revertible: true`) |
 | `conflicts.list` | `{all?}` | `[{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution}]` | onglet « Conflits », dialogue |
 | `conflicts.resolve` | `{id, choice: keep_both \| mine \| server}` | `{resolved}` | dialogue de conflit |
 | `pin` / `unpin` | `{path}` ou `{id}` | `{id, path, pinned}` | assistant (étape 4), Préférences › Hors ligne |

@@ -9,7 +9,8 @@ import UniformTypeIdentifiers
 func answer(_ changes: [String: Any] = [:]) -> String {
     var item: [String: Any] = [
         "id": 42, "parent": 7, "name": "Note.odt", "dir": false, "size": 12, "mtime": 1_798_139_449.0, "exec": false, "content": "md5", "meta": "3",
-        "uploaded": true, "uploading": false, "read_only": false, "fixed": false, "pinned": false, "used": NSNull(), "extra": NSNull(),
+        "uploaded": true, "uploading": false, "read_only": false, "known": true, "fixed": false, "kept": false, "pinned": false,
+        "used": NSNull(), "extra": NSNull(), "state": NSNull(),
     ]
     item.merge(changes) { $1 }
     return String(decoding: try! JSONSerialization.data(withJSONObject: item, options: .sortedKeys), as: UTF8.self)
@@ -97,6 +98,27 @@ private func json(_ v: some Encodable) throws -> NSDictionary {
         #expect(i.fileSystemFlags == [.userReadable, .userWritable, .userExecutable, .hidden, .pathExtensionHidden])
         #expect(i.typeAndCreator.type == 1 && i.typeAndCreator.creator == 2 && i.lastUsedDate == Date(timeIntervalSince1970: 9))
         #expect(!i.isUploaded && i.isUploading && i.contentPolicy == .downloadEagerlyAndKeepDownloaded)
+    }
+
+    /// Entries of the menu of the Finder, by the names their rules read (macos/build.sh).
+    static let menus: [([String: Any], [String])] = [
+        ([:], ["keep", "open", "share"]), (["kept": true, "pinned": true], ["free", "open", "share"]),
+        (["state": "conflict", "pinned": true], ["keep", "open", "share", "solve"]), // both files stay on this Mac: the user did not ask for it
+        (["known": false, "state": "pending"], ["keep"]), (["dir": true, "fixed": true], ["keep", "open", "share"]),
+        (["id": 1, "parent": 1, "name": "", "dir": true, "fixed": true], ["open"]), (["parent": "trash"], []),
+    ]
+
+    @Test(arguments: menus.indices) func theMenuOfTheFinder(_ n: Int) throws {
+        let (given, entries) = Self.menus[n]
+        let told = try item(given).userInfo as? [String: Bool] ?? [:]
+        #expect(told.filter(\.value).keys.sorted() == entries)
+    }
+
+    @Test func theBadges() throws {
+        func badges(_ changes: [String: Any]) throws -> [String]? { try item(changes).decorations?.map { $0.rawValue.components(separatedBy: ".").last ?? "" } }
+        #expect(try badges([:]) == [] && badges(["pinned": true]) == [])
+        #expect(try badges(["kept": true]) == ["kept"] && badges(["state": "conflict", "kept": true]) == ["conflict", "kept"])
+        #expect(try badges(["state": "pending"]) == ["pending"])
     }
 
     @Test func onlyTheChangedFieldsAreReadAndSent() throws {

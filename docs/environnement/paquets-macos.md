@@ -1,6 +1,6 @@
 # macOS : paquet, service, mise à jour (lot 10)
 
-_2026-12-26 — statut : proposé, en attente de validation par Ben. Décisions : ADR 035 (précise les ADR 006, 012 et 015)._
+_2026-12-26 — statut : proposé, en attente de validation par Ben. Décisions : ADR 037 (précise les ADR 006, 012 et 015)._
 
 ## En bref
 
@@ -17,7 +17,7 @@ _2026-12-26 — statut : proposé, en attente de validation par Ben. Décisions 
 - Il faut un Mac Apple Silicon sous macOS 15 ou plus, Xcode, Rust, Node et pnpm. Pas de conteneur : Apple n'autorise macOS que sur ses machines.
 - Comme `bin/build windows`, la commande part de l'**arbre de travail**. `build-info.json` dit le commit et s'il y avait des modifications.
 - Étapes : interface (`pnpm build`) et icônes, puis « Twake Drive.app » (`macos/build.sh --package` : service en Rust, superviseur et extension en Swift, signés), puis electron-builder, qui l'emporte telle quelle et signe l'application autour. `codesign --verify --strict --deep` contrôle le tout.
-- **Certificat** : `security find-identity -v -p codesigning` donne la liste. « Apple Development » suffit pour essayer sur ce Mac, « Developer ID Application » servira à la diffusion. Le certificat Linagora ne quitte pas le Mac de Michel-Marie (ADR 035) : la CI construit et teste sans signer.
+- **Certificat** : `security find-identity -v -p codesigning` donne la liste. « Apple Development » suffit pour essayer sur ce Mac, « Developer ID Application » servira à la diffusion. Le certificat Linagora ne quitte pas le Mac de Michel-Marie (ADR 037) : la CI construit et teste sans signer.
 - Version `aa.MMjj.HHmm`, comme les autres systèmes (ADR 024). Jamais de jeton du flux dans le paquet.
 
 ## Contenu de l'installation

@@ -173,6 +173,47 @@ private func make(_ files: URL...) throws {
         #expect(asked == 1 && opened == 0)
     }
 
+    /// macOS may leave the database of a folder locked when it loads the extension again: loading it once more is enough.
+    @Test func aFolderThatMacOSKeepsLocked() throws {
+        func failure(_ domain: String, _ code: Int) -> Error {
+            CocoaError(.xpcConnectionReplyInvalid, userInfo: [NSUnderlyingErrorKey: NSError(domain: domain, code: code)])
+        }
+        let locked = failure("SqliteErrorDomain", 5)
+        var asked = 0, loads = 0
+        func ask(_ answers: Error?...) throws {
+            (asked, loads) = (0, 0)
+            try onceUnlocked(pauses: [0, 0, 0], load: { loads += 1 }) {
+                asked += 1
+                if let e = answers[asked - 1] { throw e }
+            }
+        }
+        try ask(locked, nil)
+        #expect(asked == 2 && loads == 0, "locked for a moment")
+        try ask(locked, locked, nil)
+        #expect(asked == 3 && loads == 1)
+        #expect(throws: CocoaError.self) { try ask(locked, locked, locked, locked) }
+        #expect(asked == 4 && loads == 2)
+        #expect(throws: CocoaError.self, "another error") { try ask(failure("NSFileProviderInternalErrorDomain", 12)) }
+        #expect(asked == 1 && loads == 0)
+    }
+
+    /// « Vider le cache » just after a folder is no longer kept on this Mac: macOS may not have heard of it, and refuses.
+    @Test func aFileThatMacOSDoesNotFreeYet() {
+        let kept = NSError(domain: NSFileProviderErrorDomain, code: NSFileProviderError.nonEvictable.rawValue)
+        func free(_ answers: Error?...) -> (pauses: [TimeInterval], asked: Int, last: Error??) {
+            let later = Later()
+            var asked = 0, last: Error??
+            evictOnceAllowed(after: later.add) { asked += 1; $0(answers[min(asked, answers.count) - 1]) } done: { last = .some($0) }
+            while last == nil && asked < 20 { later.doLast() }
+            return (later.seconds, asked, last)
+        }
+        let atOnce = free(nil), soon = free(kept, kept, nil), never = free(kept), open = free(POSIXError(.EBUSY))
+        #expect(atOnce.asked == 1 && atOnce.last! == nil)
+        #expect(soon.pauses == [1, 2] && soon.asked == 3 && soon.last! == nil)
+        #expect(never.pauses == [1, 2, 4, 8, 16, 32] && (never.last! as? NSFileProviderError)?.code == .nonEvictable)
+        #expect(open.asked == 1 && open.last! is POSIXError, "a file in use: with the next ones, later")
+    }
+
     /// A second supervisor waits for the first one to leave, and the application can ask which one runs.
     @Test func oneSupervisorAtATime() throws {
         let s = try Setting(), group = s.account.group, alone = try #require(Alone(in: group))

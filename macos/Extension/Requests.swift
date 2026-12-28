@@ -6,7 +6,23 @@ import UniformTypeIdentifiers
 struct Ask: Encodable { let id: UInt64 }
 struct Children: Encodable { let id: Place, after: UInt64, limit: Int }
 struct Changes: Encodable { let anchor: String, limit: Int }
-struct Delete: Encodable { let id: UInt64, recursive: Bool }
+struct Act: Encodable { let id: UInt64, action: String }
+
+/// The version of the content on disk, or of the rest of the item, empty when the service never gave it.
+private func known(_ version: Data) -> String {
+    version == NSFileProviderItemVersion.beforeFirstSyncComponent ? "" : String(decoding: version, as: UTF8.self)
+}
+
+struct Delete: Encodable {
+    let id: UInt64
+    let recursive: Bool
+    let base: String
+    let meta: String
+
+    init(_ id: UInt64, recursive: Bool, base version: NSFileProviderItemVersion) {
+        (self.id, self.recursive, base, meta) = (id, recursive, known(version.contentVersion), known(version.metadataVersion))
+    }
+}
 
 struct One: Decodable { let item: FileItem }
 struct Page: Decodable { let items: [FileItem], next: UInt64? }
@@ -50,7 +66,6 @@ struct Modify: Encodable {
     let parent: Place
     let name: String
     let path: String?
-    /// Version of the content on disk, empty when the service never gave it.
     let base: String
     let mtime: Double?
     let used: Double?
@@ -67,7 +82,7 @@ struct Modify: Encodable {
         parent = try Place(item.parentItemIdentifier)
         name = item.filename
         self.path = path
-        base = version == NSFileProviderItemVersion.beforeFirstSyncComponent ? "" : String(decoding: version, as: UTF8.self)
+        base = known(version)
         mtime = changed.contains(.contentModificationDate) ? (item.contentModificationDate ?? nil)?.timeIntervalSince1970 : nil
         used = changed.contains(.lastUsedDate) ? (item.lastUsedDate ?? nil)?.timeIntervalSince1970 : nil
         exec = changed.contains(.fileSystemFlags) ? item.fileSystemFlags?.contains(.userExecutable) : nil

@@ -1,6 +1,6 @@
 # Twake Drive dans le Finder (macOS)
 
-Ce que l'application contient de propre à macOS, selon l'[ADR 035](../docs/decisions/035-macos-service-permanent-extension-relais.md). Vocabulaire : [`GLOSSARY.md`](../GLOSSARY.md).
+Ce que l'application contient de propre à macOS, selon l'[ADR 037](../docs/decisions/037-macos-service-permanent-extension-relais.md). Vocabulaire : [`GLOSSARY.md`](../GLOSSARY.md).
 
 ## Ce que contient ce dossier
 - `Extension/` : l'extension File Provider. Elle traduit chaque demande de macOS en une requête au service, sans rien garder.
@@ -25,7 +25,11 @@ Ce que l'application contient de propre à macOS, selon l'[ADR 035](../docs/deci
 
 ## Tester
 - `bin/test macos-rust macos-swift macos-build` : Rust, Swift, construction sans signature. Ces suites ne tournent que sur un Mac et ne font pas partie de `fast` ni de `all`.
-- Ce que ces tests ne voient pas : le comportement de macOS lui-même (Finder, corbeille, mise au repos de l'extension). Il faut un dossier réel, un serveur, et l'application d'essai (`--serve <socket>`, une ligne JSON par demande).
+- `bin/test macos-finder` (`tests/macos/finder.py`) : ce que ces tests ne voient pas, macOS lui-même. La suite fait dans le vrai dossier ce que ferait l'utilisateur, change des choses chez Twake pendant ce temps, coupe le réseau, tue le service, et compare les deux côtés.
+  - Il faut Docker (un petit serveur Twake, démarré en 10 secondes puis jeté), l'application d'essai installée, et son extension activée une fois à la main.
+  - Elle travaille dans un compte à elle, retiré à la fin. Les autres comptes et leurs dossiers ne sont pas touchés, et le Mac reste utilisable pendant ce temps.
+  - Un scénario seul : `python3 -I tests/macos/finder.py trash` (`list` donne leurs noms). `big`, à demander, mesure un Drive de 100 000 éléments : au calme, sinon les durées ne veulent rien dire.
+  - Pas couverts : ce que le Finder montre (badges, menus, dont « Remettre »), les drives partagés, une mise à jour de l'application.
 - **Avant une diffusion, essayer aussi le paquet sans l'application d'essai, sur un compte connecté à l'instant** : ouvrir depuis l'application un fichier d'un dossier que personne n'a ouvert. L'application d'essai a déjà caché deux défauts en faisant à la place du superviseur ce qu'il oubliait. Un dossier déjà parcouru en cache d'autres.
 
 ## Regarder ce qui se passe
@@ -60,12 +64,22 @@ Ce que l'application contient de propre à macOS, selon l'[ADR 035](../docs/deci
 - **Lancer « Twake Drive.app » redémarre l'extension.** macOS réinscrit l'application et arrête tous les processus de l'extension. Un téléchargement en cours échoue alors pour le programme qui lisait. Le superviseur ne la lance donc qu'à son démarrage (`Supervisor/Known.swift`).
 - **Champs non modifiés.** macOS ne remplit que les champs modifiés d'un élément. Lire les autres donne du vide : les renvoyer effacerait les étiquettes, les dates, etc.
 - **Corbeille.** Le Finder retrouve un élément par le nom qu'il lui a donné dans la corbeille. Un nom changé par le service empêche « Remettre ».
+  - Quand l'utilisateur vide la corbeille du Mac, macOS demande les suppressions plus tard, parfois plusieurs secondes après. Un élément restauré entre-temps depuis le web n'est plus dans celle de Twake : le service refuse de le supprimer, et macOS le remet à sa place. Il le reconnaît à la version que macOS en avait (`item::was_in_trash`).
+- **Fichier renommé par-dessus un autre**, comme le font beaucoup d'éditeurs pour enregistrer : macOS n'en dit rien. Dès qu'il connaît le fichier neuf, au bout d'une demi-seconde, il demande de supprimer l'ancien, puis, jusqu'à une seconde plus tard, de créer le neuf ou de le renommer. Le service attend donc 5 secondes avant d'envoyer une suppression directe : un fichier qui prend entre-temps le nom du fichier supprimé en devient une nouvelle version (`MacFs::rename_over`). L'historique, les partages et l'adresse du document restent.
+  - Un fichier supprimé puis créé de nouveau dans les 5 secondes, sous le même nom, est donc aussi une nouvelle version : macOS demande la même chose dans les deux cas. Un fichier mis dans la corbeille du Mac n'est pas concerné.
+  - Un éditeur qui met d'abord l'original de côté sous un nom technique (`~WRL0002.tmp` pour Word, `note.txt~` pour vim) passe par la même règle : ce nom reste sur le Mac, macOS demande donc de supprimer l'original, puis de créer le neuf.
+  - L'échange de deux fichiers (`renamex_np`, celui de TextEdit et d'Aperçu) garde toujours le document.
+  - Un original renommé sous un nom ordinaire, puis un autre fichier écrit à sa place : cela dépend de qui le fait. Si c'est le même programme, macOS considère que le document est le fichier qui porte le nom : le neuf en est la nouvelle version, l'original renommé devient un autre document. Avec deux programmes, l'original garde son document et le neuf en est un autre, comme sous Linux et Windows (EDGE-MV-05).
+  - Dans le premier cas, macOS peut ne plus jamais regarder l'original renommé, qui n'arriverait donc pas chez Twake. Le service le lui fait revoir en reposant sa date (`contents::notice`).
+- **Dossier que macOS laisse verrouillé** (vu sous macOS 27.3) : macOS tient une base de données par dossier. S'il recharge l'extension, pour une mise à jour par exemple, pendant qu'il travaille sur un dossier, cette base peut rester verrouillée : plus rien ne part vers Twake ni n'en arrive, sans aucun message. Toute demande sur ce dossier échoue alors avec `SqliteErrorDomain 5`. Le plus souvent, macOS le voit et redémarre son service Fichiers : le dossier remarche en moins d'une minute, et tous les dossiers de ce genre (iCloud Drive…) sont absents quelques secondes. S'il ne le fait pas, le superviseur s'en aperçoit une minute après une mise à jour, puis toutes les 10 minutes, et fait recharger l'extension, ce qui suffit (`onceUnlocked`, `Supervisor/Known.swift`).
 - **« Remettre »** n'est actif que pour ce que le Finder a jeté lui-même, pas pour ce qu'une application a jeté.
 - **Compte retiré avec des modifications non envoyées** : macOS les laisse dans un dossier daté à côté de l'ancien (`~/Library/CloudStorage/… (25-12-2026 04:04)`). Les fichiers temporaires d'Office suffisent à le faire apparaître, pas les `.DS_Store`. Le Finder ne montre pas ce dossier de lui-même : l'application dit où il est et propose de l'ouvrir.
 - **Notifications** : à la première, macOS demande à l'utilisateur s'il les accepte et n'affiche pas le message ; Electron le dit pourtant montré. Si l'application se ferme avant la réponse, la question n'est plus posée (il reste Réglages › Notifications). L'application la fait donc poser à la fin de l'assistant. Ce qu'une notification annonce est toujours aussi dans l'activité ou dans une fenêtre.
 - **Réponses de macOS au superviseur** : elles arrivent une par une. En attendre une à l'intérieur d'une autre bloque jusqu'au délai de garde.
 - **Emplacement du dossier** : macOS le choisit et le connaît avant même que l'utilisateur ait activé l'extension. Le superviseur le dit au service (`fp.folder`), avec l'activation ; l'application le lit dans `status.folder`.
-- **Fichiers à garder** (« Toujours disponible hors ligne », conflits) : macOS télécharge aussitôt un fichier qu'il connaît déjà. Un fichier nouveau, comme une copie de conflit, n'arrive qu'au bout de 27 à 42 s (mesuré). Il refuse de libérer un fichier à garder (erreur -2008).
+- **Fichiers à garder** (« Toujours disponible hors ligne », conflits) : macOS télécharge aussitôt un fichier qu'il connaît déjà. Un fichier nouveau, comme une copie de conflit, n'arrive qu'au bout de 27 à 42 s (mesuré). Il refuse de libérer un fichier à garder (erreur -2008), et le refuse encore un moment après qu'on a cessé de le garder : le superviseur refait la demande pendant une minute (`DriveFolder.evictOnceAllowed`).
+- **Très gros dossier** : à la première ouverture, macOS enregistre les entrées une par une (10 000 fichiers en 16 s) et fait attendre les changements du serveur, une minute environ. Les ouvertures suivantes sont immédiates. Mesures : [`mesures-performances.md`](../docs/environnement/mesures-performances.md).
+- **Contenus rendus à macOS** : il efface chaque fichier que l'extension lui donne une fois qu'il l'a pris. Si l'un des deux s'arrête entre-temps, le fichier reste : l'extension efface au démarrage ceux qui ont plus d'une heure.
 - **Date de dernière ouverture** : macOS la donne 0,3 s après une ouverture dans le Finder. Un programme qui lit le fichier ne la change pas.
 - **Trousseau** : sans profil de provisionnement, seul le Trousseau « session » est ouvert à l'application. macOS y reconnaît le service à sa signature : garder l'identifiant et l'équipe d'une version à l'autre, sinon les comptes deviennent illisibles.
 - **Jetons refusés par le serveur** : ouvrir un fichier non téléchargé échoue en moins d'une seconde (`notAuthenticated`), et réussit dès que le compte est réparé, sans relancer quoi que ce soit.
@@ -74,9 +88,29 @@ Ce que l'application contient de propre à macOS, selon l'[ADR 035](../docs/deci
 - **Socket** : son chemin ne peut dépasser 104 octets. Avec l'identifiant définitif, le nom de session du Mac peut avoir 28 caractères au plus (vérifié par un test).
 - **Drive partagé** : si le propriétaire a vidé sa corbeille, « Remettre » échoue côté serveur. Le fichier n'est recréé que si ce Mac en avait encore le contenu à envoyer.
 
+## Le menu et les badges du Finder
+- **Les entrées du clic droit** sont déclarées dans `macos/build.sh`, chacune avec la condition qui la montre. Cette condition lit ce que l'extension dit de chaque élément (`userInfo`, `Extension/Item.swift`).
+  - « Toujours conserver sur cet appareil », ou « Libérer de l'espace » si l'utilisateur l'a déjà demandé pour cet élément. macOS l'applique à ce qu'un dossier contient, mais un fichier de ce dossier ne le sait pas : il propose encore « Toujours conserver ».
+  - « Ouvrir dans Twake Drive » et « Partager via Twake… », pour un seul élément, que le serveur connaît déjà.
+  - « Résoudre le conflit… », pour un fichier en conflit ou sa copie.
+- **Ce qu'elles font.** L'extension appelle `fp.act`, une fois par élément. Le service conserve et libère lui-même. Pour les trois autres, il donne à l'application une adresse `twake-desktop-ng:…` (`Opener::tell`, `core/crates/twake-vfs-macos/src/open.rs`), et elle ouvre la bonne fenêtre, même si elle était fermée. Elle ne déclare pas ce type d'adresse à macOS : une page web ne peut pas s'en servir.
+- **Les badges** : « Conflit à résoudre », « En attente d'envoi », « Toujours conservé sur cet appareil ». Le Finder ne montre que le premier de la liste. Le nuage et la progression sont ceux de macOS.
+- **Les entrées de macOS** restent là : « Télécharger » et « Retirer le téléchargement ». Sur un fichier conservé, la seconde répond qu'il « ne peut pas être expulsé ». On ne peut la cacher que pour tous les fichiers à la fois (`NSExtensionFileProviderAllowsUserControlledEviction`).
+- **Un refus** s'affiche avec les mots donnés dans l'erreur (`systemError`, `Extension/Extension.swift`). Sans eux, le Finder dit « Impossible de communiquer avec une application d'aide ».
+- **macOS ne relit un élément que s'il change.** Un champ de plus, ou une autre façon d'en déduire le menu, ne se voit donc pas sur ce qu'il connaît déjà, sauf à relever `FORMAT` (`core/crates/twake-core/src/replicated_fs.rs`). Le service redit alors, une fois, ce que contiennent les dossiers ouverts sur ce Mac, dans la minute qui suit la mise à jour. Il ne redit pas tout : macOS met une dizaine de secondes pour 2 000 éléments.
+  - Ne pas renouveler pour cela `replica_generation` : le superviseur retire alors le dossier du Finder et le recrée, et tout ce qui était téléchargé est perdu.
+  - Une fenêtre du Finder ouverte pendant la mise à jour peut garder l'ancien menu et les anciens badges jusqu'à ce qu'on la rouvre (vu une fois).
+
+## La recherche dans le contenu
+- Le service lit les fichiers dans le dossier Twake Drive lui-même (`core/crates/twake-vfs-macos/src/contents.rs`), une fois que macOS les a téléchargés, et ceux qui attendent leur envoi. Il commence quand le dossier est activé.
+- **Il ne fait jamais rien télécharger.** Un fichier libéré par macOS garde son nom et sa taille dans le dossier (`SF_DATALESS`) : le service le saute, et son fil d'indexation refuse d'avance tout téléchargement (`setiopolicy_np`), que la fiche du superviseur autorise pour les autres.
+- macOS ne dit pas qu'un fichier vient d'arriver. L'indexeur est prévenu quand le superviseur apporte la liste des fichiers gardés, 10 secondes après un téléchargement ; il a donc un peu de retard sur Linux et Windows.
+- Le contenu est comparé à la version connue avant d'être lu : une application peut l'avoir changé à l'instant, ou macOS ne pas l'avoir encore remplacé.
+- Un fichier libéré reste dans l'index.
+- L'extraction tourne dans un processus à part, que le bac à sable de macOS prive de réseau et de fichiers : [ADR 032](../docs/decisions/032-isolement-du-processus-d-extraction.md).
+
 ## Ce qui manque encore
 - L'éditeur Office, « Nouveau document » dans le lanceur et le contenu des fichiers dans la fenêtre Drive hors ligne : ils lisent et écrivent dans le dossier (voir « Qui peut ouvrir le dossier »).
 - La notarisation et, avec elle, la mise à jour automatique.
-- Les badges, les actions « Toujours conserver sur cet appareil » (elle est dans les Préférences), « Partager via Twake » et « Résoudre le conflit », les raccourcis vers les Drives imbriqués.
-- L'index plein texte, que le service n'alimente pas encore sur le Mac.
+- Les raccourcis vers les Drives imbriqués.
 - Le retour du réseau vu aussitôt : le service peut mettre jusqu'à 30 secondes à s'en apercevoir.

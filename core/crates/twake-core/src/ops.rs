@@ -16,6 +16,11 @@
 //! the Twake trash. The version history is no substitute: by default cozy-stack drops a version
 //! replaced less than 15 minutes after the last one it kept.
 //!
+//! The file system goes on while a request is in flight. Its answer goes to the row that stands
+//! for the item it was sent for by then; when there is none any more (a new file renamed over
+//! another, an item deleted during its creation), what the request left on the server goes to
+//! the trash at the end of the same run, before the next pull shows it here.
+//!
 //! Errors: network → the op stays pending, the run stops (replayed later); transient server
 //! errors (5xx, 429, 408) → the op stays pending, held with an exponential backoff (2 s, 4 s …
 //! 10 min, or the server's `Retry-After`), logged once in the activity (`sync_retry`), the
@@ -210,15 +215,46 @@ fn already_moved(
     }
 }
 
+/// A creation sent before without an answer: is it on the server already? A file in the folder
+/// with the same content and size that this device does not know is that creation (the name
+/// may differ: renamed locally since). Returned as the answer of the creation (adopted, then
+/// renamed by a move if needed).
+fn already_created(
+    c: &Client,
+    drive: Option<&str>,
+    parent: &str,
+    md5: &str,
+    size: u64,
+    known: &[String],
+) -> Result<Option<FileDoc>> {
+    let found = c.list_dir(drive, parent)?.into_iter().find(|d| {
+        !d.is_dir()
+            && !d.is_in_trash()
+            && d.md5sum.as_deref() == Some(md5)
+            && d.size == Some(size)
+            && !known.contains(&d.id)
+    });
+    if let Some(d) = &found {
+        tracing::warn!(id = %d.id, name = ?d.name, "creation already on the server (answer lost): adopted");
+    }
+    Ok(found)
+}
+
 /// A prepared request (no store access needed to execute it).
 #[derive(Debug, Clone)]
 enum Req {
     UploadNew {
+        /// Temporary id of the item, until the answer gives it one.
+        id: String,
         drive: Option<String>,
         parent: String,
         name: String,
         src: UploadSource,
         md5: String,
+        /// Sent before without an answer (cut, lost, service killed): the server may have
+        /// created it. Ids this device knows in `parent`; an unknown file there with the same
+        /// content is that creation (BUG-FUZZ-9).
+        verify: Option<Vec<String>>,
     },
     UploadUpdate {
         drive: Option<String>,
@@ -240,6 +276,8 @@ enum Req {
         verify: Option<MoveCheck>,
     },
     Mkdir {
+        /// As for `UploadNew`.
+        id: String,
         drive: Option<String>,
         parent: String,
         name: String,
@@ -273,6 +311,38 @@ enum Req {
 }
 
 impl Req {
+    /// The item it is sent for. By the time of the answer another row may stand for that item: a
+    /// file renamed over another takes its identity ([`Store::replace_target`]).
+    fn item(&self) -> &str {
+        match self {
+            Req::UploadNew { id, .. }
+            | Req::UploadUpdate { id, .. }
+            | Req::DriveMove { id, .. }
+            | Req::Mkdir { id, .. }
+            | Req::Move { id, .. }
+            | Req::Meta { id, .. }
+            | Req::Trash { id, .. }
+            | Req::Restore { id, .. } => id,
+        }
+    }
+
+    /// The shared drive (of another account) that holds the item once the request is done.
+    fn drive(&self) -> Option<&str> {
+        match self {
+            Req::DriveMove { dest_zone, .. } => dest_zone
+                .as_ref()
+                .filter(|z| z.member)
+                .map(|z| z.sharing_id.as_str()),
+            Req::UploadNew { drive, .. }
+            | Req::UploadUpdate { drive, .. }
+            | Req::Mkdir { drive, .. }
+            | Req::Move { drive, .. }
+            | Req::Meta { drive, .. }
+            | Req::Trash { drive, .. }
+            | Req::Restore { drive, .. } => drive.as_deref(),
+        }
+    }
+
     fn execute(&self, c: &Client) -> Result<FileDoc> {
         // Uploads are streamed from the pending folder and counted in the status "transfer"
         // (and per item: `progress_bytes` in ops.list) as the body is sent.
@@ -282,8 +352,18 @@ impl Req {
                 parent,
                 name,
                 src,
+                md5,
+                verify,
                 ..
-            } => c.upload_new(drive.as_deref(), parent, name, src),
+            } => {
+                if let Some(known) = verify
+                    && let Some(doc) =
+                        already_created(c, drive.as_deref(), parent, md5, src.size, known)?
+                {
+                    return Ok(doc);
+                }
+                c.upload_new(drive.as_deref(), parent, name, src)
+            }
             Req::UploadUpdate {
                 drive,
                 id,
@@ -327,6 +407,7 @@ impl Req {
                 drive,
                 parent,
                 name,
+                ..
             } => c.mkdir(drive.as_deref(), parent, name),
             Req::Move {
                 drive,
@@ -371,7 +452,9 @@ pub fn run_pending(client: &Client, store: &mut Store, ctx: &Ctx<'_>) -> Result<
     let mut stats = RunStats::default();
     let now = now_f();
     let mut ops: Vec<Op> = Vec::new();
+    let mut last = 0;
     for op in store.ops(true)? {
+        last = op.id;
         if op.not_before > now {
             stats.held += 1;
         } else {
@@ -432,6 +515,29 @@ pub fn run_pending(client: &Client, store: &mut Store, ctx: &Ctx<'_>) -> Result<
             &mut retry,
             &mut net_err,
         )?;
+    }
+    // Items the changes made meanwhile left on the server: to the trash before the 409s are tried
+    // again (they may hold the name), and before the next pull shows them here.
+    if net_err.is_none() {
+        let left: Vec<Op> = store
+            .ops(true)?
+            .into_iter()
+            .filter(|o| o.id > last && o.kind == "trash" && o.remote_id.is_some())
+            .collect();
+        for some in left.chunks(parallel) {
+            run_batch(
+                client,
+                store,
+                ctx,
+                some.to_vec(),
+                &mut stats,
+                &mut retry,
+                &mut net_err,
+            )?;
+            if net_err.is_some() {
+                break;
+            }
+        }
     }
     // 409s of parallel batches, alone and in order.
     for op in retry {
@@ -534,23 +640,7 @@ fn run_batch(
         return Ok(());
     }
     // Execute (HTTP only), in parallel.
-    let results: Vec<Result<FileDoc>> = if sends.len() == 1 {
-        vec![sends[0].1.execute(client)]
-    } else {
-        std::thread::scope(|s| {
-            let handles: Vec<_> = sends
-                .iter()
-                .map(|(_, req)| s.spawn(move || req.execute(client)))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err(Error::Other("request thread panicked".into())))
-                })
-                .collect()
-        })
-    };
+    let results = crate::util::in_parallel(&sends, |(_, req)| req.execute(client));
     // Apply (store writes), in queue order.
     for ((op, req), res) in sends.into_iter().zip(results) {
         match res {
@@ -564,14 +654,8 @@ fn run_batch(
                 let o = retry_later(store, &op, &e)?;
                 count(stats, o, &op, retry);
             }
-            // Dropped while it was being sent (its item was deleted on this device), or given a
-            // newer content (saved again: sent at the next cycle). The failure is about what is
-            // no longer queued.
-            Err(e)
-                if store
-                    .op(op.id)?
-                    .is_none_or(|now| now.path != op.path || now.md5 != op.md5) =>
-            {
+            // The failure is about what is no longer queued (sent at the next cycle).
+            Err(e) if replaced_meanwhile(store, &op, &req)? => {
                 tracing::debug!(op = op.id, kind = %op.kind, "op replaced meanwhile: {e}");
                 stats.done += 1;
             }
@@ -585,6 +669,16 @@ fn run_batch(
         }
     }
     Ok(())
+}
+
+/// Whether `op` no longer is the change sent as `req`: dropped (its item was deleted on this
+/// device), given a newer content (saved again), or now about another item (renamed over it).
+fn replaced_meanwhile(store: &Store, op: &Op, req: &Req) -> Result<bool> {
+    let Some(now) = store.op(op.id)? else {
+        return Ok(true);
+    };
+    let row = store.node_by_ino(now.ino)?;
+    Ok(now.path != op.path || now.md5 != op.md5 || row.is_some_and(|n| n.id != req.item()))
 }
 
 fn count(stats: &mut RunStats, o: Outcome, op: &Op, retry: &mut Vec<Op>) {
@@ -754,13 +848,19 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                 return Ok(Prep::Skip(Outcome::Replan)); // the deletion of the old one first
             }
             Ok(Prep::Send(if node.is_tmp() {
+                let verify = (op.sent_at > 0.0)
+                    .then(|| store.known_ids_in(&parent, &md5, op.size))
+                    .transpose()?;
+                store.op_mark_sent(op.id)?;
                 Req::UploadNew {
+                    id: node.id.clone(),
                     // The parent's drive (it may have moved across drives meanwhile).
                     drive: store.creation_drive(&parent)?,
                     parent,
                     name: node.name.clone(),
                     src,
                     md5,
+                    verify,
                 }
             } else {
                 let base = op
@@ -794,6 +894,7 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
                 return Ok(Prep::Skip(Outcome::Replan));
             }
             Ok(Prep::Send(Req::Mkdir {
+                id: node.id.clone(),
                 drive: store.creation_drive(&parent)?,
                 parent,
                 name: node.name.clone(),
@@ -934,7 +1035,7 @@ fn prepare(store: &mut Store, op: &Op) -> Result<Prep> {
         "trash" => {
             // Either a node trashed locally, or a server id with no row left (rename-over source).
             let (id, drive) = match (&op.remote_id, &node) {
-                (Some(rid), _) => (rid.clone(), None),
+                (Some(rid), _) => (rid.clone(), op.remote_drive.clone()),
                 (None, Some(n)) => (n.id.clone(), drive_of(&n.feed).map(str::to_owned)),
                 (None, None) => {
                     store.op_done(op.id)?;
@@ -1166,19 +1267,24 @@ fn apply(
     res: Result<FileDoc>,
     alone: bool,
 ) -> Result<Outcome> {
-    // The row may stand for another item by now: a rename-over made while this request was in
-    // flight gave it the identity of its target. The answer is about the item the request was
-    // sent for: applied to the row, it would give it that identity back, and the content meant
-    // for the target would then be sent over it (BUG-FUZZ-6). The changes feed brings the
-    // server state of that item instead.
-    if let (Req::Move { id, .. } | Req::Meta { id, .. } | Req::UploadUpdate { id, .. }, Ok(_)) =
-        (req, &res)
-        && !store.node_by_ino(op.ino)?.is_some_and(|n| n.id == *id)
+    // The answer is about the item the request was sent for: it goes to the row that stands for
+    // that item now. A rename-over made while the request was in flight gave the row the identity
+    // of its target: applied to it, the answer would give it that identity back, and the content
+    // meant for the target would then be sent over the item (BUG-FUZZ-6).
+    let row = store.node_by_id(req.item())?;
+    if let Ok(doc) = &res
+        && row.is_none()
+        && !matches!(req, Req::Trash { .. })
     {
-        tracing::warn!(op = op.id, kind = %op.kind, id = %id,
-            "item replaced while its request was in flight: answer not applied to its row");
+        tracing::info!(op = op.id, kind = %op.kind, id = %doc.id,
+            "item deleted or renamed over another while its request was in flight: to the trash");
+        store.trash_left_behind(req.item(), doc, req.drive())?;
         return Ok(Outcome::Done);
     }
+    let op = &Op {
+        ino: row.map_or(op.ino, |n| n.ino),
+        ..op.clone()
+    };
     match (req, res) {
         // ---------------------------------------------------------------- uploads
         (Req::UploadNew { md5, .. } | Req::UploadUpdate { md5, .. }, Ok(doc)) => {
@@ -1254,6 +1360,14 @@ fn apply(
         }
         (Req::Mkdir { .. }, Err(e)) => match e {
             Error::Http { status: 409, .. } => on_409(store, ctx, op, true),
+            Error::NotFound(_) => {
+                // Its folder is gone on the server (trashed since the last pull, or deleted):
+                // the next pull shows it and the planner restores or recreates it, then the
+                // creation goes (same as a file creation). It used to fail for good, and what
+                // was written inside never reached the server (BUG-FUZZ-12).
+                store.op_error(op.id, "pending", "404: destination folder not found")?;
+                Ok(Outcome::Replan)
+            }
             Error::Http {
                 status: s @ (403 | 413),
                 body,
@@ -1464,6 +1578,11 @@ fn apply(
         (Req::Restore { id, .. }, Ok(doc)) => {
             store.op_done(op.id)?;
             store.adopt_remote(op.ino, &doc)?;
+            // The place shown until now (last synced name and folder, set by the planner) was
+            // only a stand-in: the item is where the server restored it. A local rename or
+            // move made meanwhile keeps its op and its override (BUG-FUZZ-11: renamed on the
+            // server before being trashed, the computer kept the old name, said up to date).
+            store.drop_overrides_without_move(op.ino)?;
             // The pending changes now apply to the restored revision.
             store.transaction(|tx| {
                 tx.execute(
@@ -1507,6 +1626,153 @@ mod tests {
               "attributes":{{"type":"file","name":"{name}","dir_id":"io.cozy.files.root-dir","size":"{size}","md5sum":"{md5}"}}}}}}"#
         )
         .into_bytes()
+    }
+
+    /// BUG-FUZZ-9 (fuzz, seed 31): a creation the server made but whose answer never came back
+    /// (lost, cut, service killed), renamed locally before it is sent again: the file already
+    /// on the server is adopted (then renamed by a move), not created a second time.
+    #[test]
+    fn creation_whose_answer_was_lost_is_adopted_not_sent_twice() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let created = Arc::new(AtomicUsize::new(0));
+        let c2 = created.clone();
+        let (base, log) = testserver::start(Arc::new(move |req| {
+            let md5 = md5_base64(b"hello");
+            match (req.method.as_str(), req.target.as_str()) {
+                ("POST", t) if t.starts_with("/files/io.cozy.files.root-dir?") => {
+                    c2.fetch_add(1, SeqCst); // created on the server...
+                    (502, br#"{"errors":[{"status":"502"}]}"#.to_vec()) // ...answer lost
+                }
+                ("GET", t) if t.starts_with("/files/io.cozy.files.root-dir") => {
+                    let items = if c2.load(SeqCst) > 0 {
+                        format!(
+                            r#"{{"type":"io.cozy.files","id":"srv1","meta":{{"rev":"1-s"}},"attributes":{{"type":"file","name":"n.txt","dir_id":"io.cozy.files.root-dir","size":"5","md5sum":"{md5}"}}}}"#
+                        )
+                    } else {
+                        String::new()
+                    };
+                    (
+                        200,
+                        format!(
+                            r#"{{"data":{{"type":"io.cozy.files","id":"io.cozy.files.root-dir","attributes":{{"type":"directory"}}}},"included":[{items}]}}"#
+                        )
+                        .into_bytes(),
+                    )
+                }
+                ("PATCH", "/files/srv1") => (200, file_json("srv1", "2-s", "x.txt", 5, &md5)),
+                (m, t) => panic!("unexpected {m} {t}"),
+            }
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = Ctx::default();
+        let n = s.create_local_file(crate::ROOT_DIR_ID, "n.txt").unwrap();
+        let p1 = dir.join("1");
+        std::fs::write(&p1, b"hello").unwrap();
+        s.set_local_content(n.ino, 5, &md5_base64(b"hello"))
+            .unwrap();
+        s.enqueue_upload(n.ino, None, p1.to_str().unwrap(), &md5_base64(b"hello"), 5)
+            .unwrap();
+        run_pending(&c, &mut s, &ctx).unwrap();
+        assert_eq!(created.load(SeqCst), 1);
+        // Renamed before the creation is sent again.
+        s.local_move(n.ino, crate::ROOT_DIR_ID, "x.txt").unwrap();
+        for op in s.ops(true).unwrap() {
+            s.op_hold(op.id, 0.0).unwrap();
+        }
+        run_pending(&c, &mut s, &ctx).unwrap();
+        run_pending(&c, &mut s, &ctx).unwrap();
+        assert_eq!(
+            created.load(SeqCst),
+            1,
+            "not created twice: {:?}",
+            log.lock().unwrap()
+        );
+        let node = s.node_by_ino(n.ino).unwrap().unwrap();
+        assert_eq!((node.id.as_str(), node.name.as_str()), ("srv1", "x.txt"));
+        assert_eq!(node.remote.name, "x.txt", "renamed on the server");
+        assert!(
+            s.ops(true).unwrap().is_empty(),
+            "{:?}",
+            s.ops(true).unwrap()
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// BUG-FUZZ-9, as seen on a real server: the feed brings the lost creation (same name, same
+    /// content) before it is sent again. It used to be taken for someone else's file: the local
+    /// item was renamed « (conflit …) » and sent as a second copy. Now the queue adopts it.
+    #[test]
+    fn lost_creation_brought_by_the_feed_is_adopted_not_renamed() {
+        use crate::store::tests::{file_md5, page};
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let md5 = md5_base64(b"abc");
+        let posts = Arc::new(AtomicUsize::new(0));
+        let (p2, m2) = (posts.clone(), md5.clone());
+        let (base, log) = testserver::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.target.as_str()) {
+                ("POST", t) if t.starts_with("/files/io.cozy.files.root-dir?") => {
+                    p2.fetch_add(1, SeqCst);
+                    (502, br#"{"errors":[{"status":"502"}]}"#.to_vec())
+                }
+                ("GET", t) if t.starts_with("/files/io.cozy.files.root-dir") => (
+                    200,
+                    format!(
+                        r#"{{"data":{{"type":"io.cozy.files","id":"io.cozy.files.root-dir","attributes":{{"type":"directory"}}}},"included":[{{"type":"io.cozy.files","id":"srv1","meta":{{"rev":"1-s"}},"attributes":{{"type":"file","name":"n.txt","dir_id":"io.cozy.files.root-dir","size":"3","md5sum":"{m2}"}}}}]}}"#
+                    )
+                    .into_bytes(),
+                ),
+                (m, t) => panic!("unexpected {m} {t}"),
+            }
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("twake-ops-lostfeed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = Ctx::default();
+        let n = s.create_local_file(crate::ROOT_DIR_ID, "n.txt").unwrap();
+        let p1 = dir.join("1");
+        std::fs::write(&p1, b"abc").unwrap();
+        s.set_local_content(n.ino, 3, &md5).unwrap();
+        s.enqueue_upload(n.ino, None, p1.to_str().unwrap(), &md5, 3)
+            .unwrap();
+        run_pending(&c, &mut s, &ctx).unwrap();
+        // The feed brings the file the server made.
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"9-a","results":[{}]}}"#,
+                file_md5("srv1", "1-s", crate::ROOT_DIR_ID, "n.txt", "9-a", &md5)
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.name_clashes, 0, "not taken for someone else's file");
+        for op in s.ops(true).unwrap() {
+            s.op_hold(op.id, 0.0).unwrap();
+        }
+        run_pending(&c, &mut s, &ctx).unwrap();
+        assert_eq!(
+            posts.load(SeqCst),
+            1,
+            "not created twice: {:?}",
+            log.lock().unwrap()
+        );
+        let node = s.node_by_ino(n.ino).unwrap().unwrap();
+        assert_eq!((node.id.as_str(), node.name.as_str()), ("srv1", "n.txt"));
+        assert_eq!(
+            s.resolve("/n.txt").unwrap().map(|r| r.ino),
+            Some(n.ino),
+            "one row"
+        );
+        assert!(
+            s.ops(true).unwrap().is_empty(),
+            "{:?}",
+            s.ops(true).unwrap()
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -2147,7 +2413,11 @@ mod tests {
         let content = dir.join("c");
         std::fs::write(&content, b"old").unwrap();
         let (db2, cp) = (db.clone(), content.to_string_lossy().into_owned());
-        let (base, log) = testserver::start(Arc::new(move |_| {
+        let (base, log) = testserver::start(Arc::new(move |req| {
+            if req.method == "DELETE" {
+                assert_eq!(req.header("If-Match"), Some("2-g"), "as the move left it");
+                return (200, file_json("f2", "3-g", "c.txt", 3, "x"));
+            }
             // The file system replaces a.txt with c.txt while the move is in flight.
             let mut fs = Store::open(&db2).unwrap();
             fs.replace_target(y, x, Some((cp.as_str(), "m-old", 3)))
@@ -2155,7 +2425,10 @@ mod tests {
             (200, file_json("f2", "2-g", "c.txt", 3, "x"))
         }));
         run_pending(&client(base), &mut engine, &Ctx::default()).unwrap();
-        assert_eq!(log.lock().unwrap().len(), 1, "the move only");
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["PATCH /files/f2", "DELETE /files/f2"]
+        );
         let n = engine.node_by_ino(y).unwrap().unwrap();
         assert_eq!(n.id, "f1", "the row keeps the target's identity");
         let up = engine
@@ -2164,6 +2437,272 @@ mod tests {
             .expect("new version of the target");
         assert_eq!(up.base_rev.as_deref(), Some("1-f"), "based on the target");
         drop(engine);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The files of the tests in a store on disk: the file system changes it on its own connection
+    /// while the server answers.
+    fn on_disk(test: &str) -> (std::path::PathBuf, std::path::PathBuf, Store) {
+        let dir = std::env::temp_dir().join(format!("twake-ops-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        let mut s = Store::open(&db).unwrap();
+        crate::store::tests::initial(&mut s);
+        (dir, db, s)
+    }
+
+    /// The file `ino` is saved with this text, to send.
+    fn save(s: &mut Store, dir: &std::path::Path, ino: u64, text: &str) {
+        let path = dir.join(text);
+        std::fs::write(&path, text).unwrap();
+        let (md5, size) = (md5_base64(text.as_bytes()), text.len() as u64);
+        s.set_local_content(ino, size, &md5).unwrap();
+        s.enqueue_upload(ino, None, path.to_str().unwrap(), &md5, size)
+            .unwrap();
+    }
+
+    /// A new file of /Docs, as an application writes one before it renames it over another.
+    fn written_next_to_it(s: &mut Store, dir: &std::path::Path, name: &str, text: &str) -> u64 {
+        let ino = s.create_local_file("d1", name).unwrap().ino;
+        save(s, dir, ino, text);
+        ino
+    }
+
+    /// Answer of the server for a file of /Docs.
+    fn in_docs(id: &str, rev: &str, name: &str, text: &str) -> Vec<u8> {
+        let json = file_json(id, rev, name, text.len(), &md5_base64(text.as_bytes()));
+        String::from_utf8(json)
+            .unwrap()
+            .replace(crate::ROOT_DIR_ID, "d1")
+            .into_bytes()
+    }
+
+    /// The rename-over is made while the new file is being created on the server: a new version of
+    /// the target all the same, and what was just created goes to the trash.
+    #[test]
+    fn a_new_file_renamed_over_another_while_it_is_being_created() {
+        let (dir, db, mut engine) = on_disk("creating");
+        let x = engine.node_by_id("f1").unwrap().unwrap().ino;
+        let y = written_next_to_it(&mut engine, &dir, "a.tmp", "new");
+        let (base, log) = testserver::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.target.as_str()) {
+                ("POST", t) if t.starts_with("/files/d1?") => {
+                    let mut fs = Store::open(&db).unwrap();
+                    fs.replace_target(y, x, None).unwrap();
+                    (201, in_docs("n1", "1-n", "a.tmp", "new"))
+                }
+                ("DELETE", "/files/n1") => (200, in_docs("n1", "2-n", "a.tmp", "new")),
+                ("PUT", "/files/f1") => (200, in_docs("f1", "2-f", "a.txt", "new")),
+                (m, t) => panic!("unexpected {m} {t}"),
+            }
+        }));
+        let c = client(base);
+        run_pending(&c, &mut engine, &Ctx::default()).unwrap();
+        run_pending(&c, &mut engine, &Ctx::default()).unwrap();
+        let n = engine.node_by_ino(y).unwrap().unwrap();
+        assert_eq!((&*n.id, &*n.name, &*n.rev), ("f1", "a.txt", "2-f"));
+        let log = log.lock().unwrap();
+        assert!(log.iter().any(|l| l == "DELETE /files/n1"), "{log:?}");
+        assert!(engine.ops(true).unwrap().is_empty(), "{log:?}");
+        drop(engine);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Saved a second time, again by a rename-over, while the first version is being sent: the second
+    /// one follows the first. The answer to the first went to nobody, and the two versions of the user
+    /// were in conflict.
+    #[test]
+    fn saved_again_by_a_rename_over_while_the_first_version_is_being_sent() {
+        let (dir, db, mut engine) = on_disk("saved-again");
+        let x = engine.node_by_id("f1").unwrap().unwrap().ino;
+        let y = written_next_to_it(&mut engine, &dir, "a1.tmp", "one");
+        engine.replace_target(y, x, None).unwrap();
+        let (base, log) = {
+            let (db, dir) = (db.clone(), dir.clone());
+            testserver::start(Arc::new(move |req| match req.header("If-Match") {
+                Some("1-f") => {
+                    let mut fs = Store::open(&db).unwrap();
+                    let z = written_next_to_it(&mut fs, &dir, "a2.tmp", "two");
+                    fs.replace_target(z, y, None).unwrap();
+                    (200, in_docs("f1", "2-f", "a.txt", "one"))
+                }
+                Some("2-f") => (200, in_docs("f1", "3-f", "a.txt", "two")),
+                other => panic!("unexpected {} {} {other:?}", req.method, req.target),
+            }))
+        };
+        let c = client(base);
+        run_pending(&c, &mut engine, &Ctx::default()).unwrap();
+        let n = engine.node_by_id("f1").unwrap().unwrap();
+        assert_eq!((&*n.rev, n.local_content), ("2-f", true), "still to send");
+        let up = engine.pending_upload(n.ino).unwrap().unwrap();
+        assert_eq!(up.base_rev.as_deref(), Some("2-f"));
+        run_pending(&c, &mut engine, &Ctx::default()).unwrap();
+        let n = engine.node_by_id("f1").unwrap().unwrap();
+        assert_eq!((&*n.rev, n.local_content), ("3-f", false));
+        assert_eq!(log.lock().unwrap().len(), 2);
+        assert!(engine.ops(true).unwrap().is_empty());
+        drop(engine);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A new file saved again while its first version is being sent, in place or by a rename-over:
+    /// the second one follows, to the same item. The file showed its first version again meanwhile,
+    /// or was sent as another item.
+    #[test]
+    fn a_new_file_saved_again_while_it_is_being_created() {
+        type Save = fn(&mut Store, &std::path::Path, u64);
+        let cases: [Save; 2] = [
+            |s, dir, ino| save(s, dir, ino, "second"),
+            |s, dir, ino| {
+                let tmp = written_next_to_it(s, dir, "n.tmp", "second");
+                s.replace_target(tmp, ino, None).unwrap();
+            },
+        ];
+        for (case, again) in cases.into_iter().enumerate() {
+            let (dir, db, mut engine) = on_disk(&format!("new-again-{case}"));
+            let ino = written_next_to_it(&mut engine, &dir, "n.txt", "one");
+            let (base, log) = {
+                let dir = dir.clone();
+                testserver::start(Arc::new(move |req| match req.header("If-Match") {
+                    None => {
+                        again(&mut Store::open(&db).unwrap(), &dir, ino);
+                        (201, in_docs("n1", "1-n", "n.txt", "one"))
+                    }
+                    Some("1-n") => (200, in_docs("n1", "2-n", "n.txt", "second")),
+                    other => panic!("unexpected {} {} {other:?}", req.method, req.target),
+                }))
+            };
+            let c = client(base);
+            for (rev, to_send) in [("1-n", true), ("2-n", false)] {
+                run_pending(&c, &mut engine, &Ctx::default()).unwrap();
+                let n = engine.node_by_id("n1").unwrap().unwrap();
+                assert_eq!((&*n.rev, n.local_content), (rev, to_send), "case {case}");
+                assert_eq!((&*n.name, n.size), ("n.txt", 6), "case {case}");
+                assert_eq!(n.md5, Some(md5_base64(b"second")), "case {case}");
+            }
+            assert_eq!(log.lock().unwrap().len(), 2, "case {case}");
+            assert!(engine.ops(false).unwrap().is_empty(), "case {case}");
+            drop(engine);
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    /// An item deleted here while it is being created on the server goes to the trash there. It was
+    /// an error in the activity, and the item came back with the next pull.
+    #[test]
+    fn an_item_deleted_while_it_is_being_created_goes_to_the_trash() {
+        for folder in [false, true] {
+            let (dir, db, mut engine) = on_disk(&format!("deleted-new-{folder}"));
+            let ino = if folder {
+                engine.create_local_dir("d1", "new").unwrap().ino
+            } else {
+                written_next_to_it(&mut engine, &dir, "new", "one")
+            };
+            let (base, log) = testserver::start(Arc::new(move |req| {
+                if req.method == "DELETE" {
+                    assert_eq!(req.header("If-Match"), Some("1-n"));
+                    return (200, in_docs("n1", "2-n", "new", "one"));
+                }
+                let mut fs = Store::open(&db).unwrap();
+                fs.local_trash(ino, 0.0, false).unwrap();
+                (201, in_docs("n1", "1-n", "new", "one"))
+            }));
+            let st = run_pending(&client(base), &mut engine, &Ctx::default()).unwrap();
+            assert_eq!((st.done, st.failed), (2, 0), "folder: {folder}");
+            assert_eq!(log.lock().unwrap()[1], "DELETE /files/n1");
+            assert!(engine.ops(false).unwrap().is_empty(), "folder: {folder}");
+            assert!(engine.node_by_id("n1").unwrap().is_none());
+            drop(engine);
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    /// A file renamed, then replaced by a new one while the server refuses that name (taken): the
+    /// file that stands for it now gets the conflict suffix. The rename was dropped, unseen.
+    #[test]
+    fn a_name_taken_on_the_server_after_a_rename_over_gets_a_suffix() {
+        let (dir, db, mut engine) = on_disk("taken");
+        let x = engine.node_by_id("f1").unwrap().unwrap().ino;
+        engine.local_move(x, "d1", "b.txt").unwrap();
+        let (base, _log) = {
+            let dir = dir.clone();
+            testserver::start(Arc::new(move |_| {
+                let mut fs = Store::open(&db).unwrap();
+                let y = written_next_to_it(&mut fs, &dir, "b.tmp", "new");
+                fs.replace_target(y, x, None).unwrap();
+                (409, b"{}".to_vec())
+            }))
+        };
+        run_pending(&client(base), &mut engine, &Ctx::default()).unwrap();
+        let n = engine.node_by_id("f1").unwrap().unwrap();
+        assert!(
+            n.name.starts_with("b (") && n.name.ends_with(".txt"),
+            "{n:?}"
+        );
+        let ops = engine.ops(true).unwrap();
+        let ops: Vec<_> = ops.iter().map(|o| (&*o.kind, o.ino)).collect();
+        assert_eq!(ops, [("move", n.ino), ("upload", n.ino)]);
+        drop(engine);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// In a shared drive of somebody else, the file renamed over another is trashed where it is: on
+    /// that drive. Asked for in the personal one (404, taken for done), it stayed there for everybody.
+    #[test]
+    fn a_file_renamed_over_another_in_a_shared_drive_is_trashed_there() {
+        use crate::store::Share;
+        use crate::store::tests::{file, initial, page};
+        let (base, log) = testserver::start(Arc::new(|req| {
+            match (req.method.as_str(), req.target.as_str()) {
+                ("DELETE", "/sharings/drives/S1/f9") => {
+                    (200, file_json("f9", "2-n", "b.txt", 3, "x"))
+                }
+                ("PUT", "/sharings/drives/S1/f8") => {
+                    (200, file_json("f8", "2-f", "a.txt", 3, &md5_base64(b"new")))
+                }
+                _ => (404, b"{}".to_vec()),
+            }
+        }));
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.upsert_share(&Share {
+            sharing_id: "S1".into(),
+            kind: "drive".into(),
+            root_id: "droot".into(),
+            name: "Drive Équipe".into(),
+            read_only: false,
+            owner: Some("Alice".into()),
+            instance: Some("https://alice.example".into()),
+        })
+        .unwrap();
+        s.ensure_drive_root("S1", "droot", "Drive Équipe").unwrap();
+        s.apply_page(
+            "drive:S1",
+            &page(&format!(
+                r#"{{"last_seq":"2-d","pending":0,"results":[{},{}]}}"#,
+                file("f8", "1-f", "droot", "a.txt", "1-d"),
+                file("f9", "1-n", "droot", "b.txt", "2-d"),
+            )),
+        )
+        .unwrap();
+        let ino = |s: &Store, id: &str| s.node_by_id(id).unwrap().unwrap().ino;
+        let dir = std::env::temp_dir().join(format!("twake-ops-over-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("b.txt");
+        std::fs::write(&path, b"new").unwrap();
+        let content = (path.to_str().unwrap(), &*md5_base64(b"new"), 3);
+        let (src, dst) = (ino(&s, "f9"), ino(&s, "f8"));
+        s.replace_target(src, dst, Some(content)).unwrap();
+        run_pending(&client(base), &mut s, &Ctx::default()).unwrap();
+        let mut log = log.lock().unwrap().clone();
+        log.sort();
+        assert_eq!(
+            log,
+            [
+                "DELETE /sharings/drives/S1/f9",
+                "PUT /sharings/drives/S1/f8"
+            ]
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -2915,6 +3454,76 @@ mod tests {
         assert_eq!(
             (n.rev.as_str(), n.parent_id.as_deref()),
             ("4-f", Some(ROOT_DIR_ID))
+        );
+    }
+
+    /// BUG-FUZZ-11: a file renamed on the server, then trashed, while edited locally: the
+    /// restore brings it back under the server's name, the stand-in name does not stay.
+    #[test]
+    fn restore_takes_the_name_the_server_gave_before_trashing() {
+        use crate::store::tests::initial;
+        let (base, _) = testserver::start(Arc::new(|req| {
+            match (req.method.as_str(), req.target.as_str()) {
+                ("POST", "/files/trash/f1") => (
+                    200,
+                    br#"{"data":{"type":"io.cozy.files","id":"f1","meta":{"rev":"4-f"},
+                    "attributes":{"type":"file","name":"x.txt","dir_id":"d1","size":"3","md5sum":"x"}}}"#
+                        .to_vec(),
+                ),
+                other => panic!("unexpected request {other:?}"),
+            }
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let f = s.node_by_id("f1").unwrap().unwrap().ino;
+        // What the planner leaves: trashed on the server under its new name, shown at its
+        // last synced place (a.txt in d1) until the restore is acknowledged.
+        s.transaction(|tx| {
+            tx.execute(
+                "UPDATE nodes SET b_rev = rev, b_name = name, b_parent_id = parent_id, \
+                 trashed = 1, rev = '3-f', name = 'x.txt', parent_id = ?1, \
+                 l_trashed = 0, l_name = 'a.txt', l_parent_id = 'd1' WHERE id = 'f1'",
+                [crate::TRASH_DIR_ID],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        s.enqueue_restore(f).unwrap();
+        run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        let n = s.node_by_ino(f).unwrap().unwrap();
+        assert_eq!(
+            (n.name.as_str(), n.parent_id.as_deref(), n.local_moved),
+            ("x.txt", Some("d1"), false),
+            "{n:?}"
+        );
+        assert!(s.ops(false).unwrap().is_empty());
+    }
+
+    /// BUG-FUZZ-12: a folder created locally in a folder trashed on the server since the last
+    /// pull gets a 404: the op waits for the planner (pull, restore), it does not fail for good.
+    #[test]
+    fn folder_creation_in_a_folder_gone_on_the_server_waits_for_the_planner() {
+        use crate::store::tests::initial;
+        let (base, _) = testserver::start(Arc::new(|req| {
+            assert_eq!(req.method, "POST");
+            (
+                404,
+                br#"{"errors":[{"status":"404","title":"Not Found","detail":"Parent directory is in the trash"}]}"#
+                    .to_vec(),
+            )
+        }));
+        let c = client(base);
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let ino = s.create_local_dir("d1", "Nouveau").unwrap().ino;
+        let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+        assert_eq!((st.failed, st.replan), (0, 1), "{st:?}");
+        let ops = s.ops(false).unwrap();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert_eq!(
+            (ops[0].kind.as_str(), ops[0].ino, ops[0].state.as_str()),
+            ("mkdir", ino, "pending")
         );
     }
 

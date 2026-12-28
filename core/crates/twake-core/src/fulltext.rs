@@ -67,6 +67,24 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Server ids of the files below the folders `dirs` (server ids), at any depth, as they
+    /// are seen (local moves included): what `index_exclude` leaves out of the index.
+    pub fn file_ids_under(&self, dirs: &[String]) -> Result<HashSet<String>> {
+        let mut out = HashSet::new();
+        let mut st = self.conn.prepare_cached(
+            "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT n.id FROM d CROSS JOIN nodes n \
+               ON n.vis_parent = d.id WHERE n.kind = 'directory') \
+             SELECT n.id FROM d CROSS JOIN nodes n ON n.vis_parent = d.id WHERE n.kind = 'file'",
+        )?;
+        for dir in dirs {
+            let rows = st.query_map(params![dir], |r| r.get::<_, String>(0))?;
+            for r in rows {
+                out.insert(r?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Inode of a server id (`None`: unknown).
     pub fn ino_of(&self, id: &str) -> Result<Option<u64>> {
         use rusqlite::OptionalExtension;

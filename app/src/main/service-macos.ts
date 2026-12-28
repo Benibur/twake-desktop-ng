@@ -1,4 +1,4 @@
-// Lifecycle of the sync services on macOS (ADR 035, macos/README.md).
+// Lifecycle of the sync services on macOS (ADR 037, macos/README.md).
 //
 // - One service per account (twake-vfs-macos), all held by one supervisor (TwakeSupervisor), an agent that macOS starts
 //   with the session. The app does not start the services: it records each account in `accounts/<id>/account.json` of

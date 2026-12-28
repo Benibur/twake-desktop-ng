@@ -186,10 +186,10 @@ final class DriveFolder {
     private func free() {
         guard let manager, !watching.isCancelled else { return }
         do {
-            let files = try Downloads.list(manager)
+            let files = try onceUnlocked { try Downloads.list(manager) }
             let answer: Evict = try service.call("fp.evictable", Evictable(items: files))
             for id in answer.evict {
-                manager.evictItem(identifier: NSFileProviderItemIdentifier(String(id))) { e in
+                evictOnceAllowed { manager.evictItem(identifier: NSFileProviderItemIdentifier(String(id)), completionHandler: $0) } done: { e in
                     if let e { logger.error("item \(id) not freed: \(brief(e), privacy: .public)") }
                 }
             }
@@ -197,6 +197,17 @@ final class DriveFolder {
         } catch {
             logger.error("\(self.account.id, privacy: .public): freeing: \(brief(error), privacy: .public)")
         }
+    }
+}
+
+/// Has macOS free a file. It refuses as long as it has not heard that the folder is no longer kept on this Mac: asked again, for
+/// a minute.
+func evictOnceAllowed(pause: TimeInterval = 1,
+                      after: @escaping (TimeInterval, @escaping () -> Void) -> Void = { DispatchQueue.global().asyncAfter(deadline: .now() + $0, execute: $1) },
+                      evict: @escaping (@escaping (Error?) -> Void) -> Void, done: @escaping (Error?) -> Void) {
+    evict { e in
+        guard (e as? NSFileProviderError)?.code == .nonEvictable, pause < 60 else { return done(e) }
+        after(pause) { evictOnceAllowed(pause: pause * 2, after: after, evict: evict, done: done) }
     }
 }
 

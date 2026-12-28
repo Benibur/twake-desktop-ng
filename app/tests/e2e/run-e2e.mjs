@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
-const OUT =process.env.OUT || '/out';
+const OUT = process.env.OUT || '/out';
 const SHOTS = path.join(OUT, 'screenshots');
 const LOGS = path.join(OUT, 'logs');
 for (const d of [SHOTS, LOGS]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); }
@@ -295,7 +295,8 @@ async function testWizard() {
 }
 
 /** The sign-in step of the wizard shows whole, with its buttons. No test server needed: a space simulated here serves
- *  pages as tall as those of cozy-stack in this frame, their button at the same height (measured on 2026-12-26). */
+ *  pages as tall as those of cozy-stack in this frame, their button at the same height (the lowest ones, measured on
+ *  Windows on 2026-12-28), in a window of the usual height, then in the one a 1210 × 679 screen leaves. */
 async function testSignInSize() {
   console.log('\n# Assistant : les pages de connexion tiennent dans la fenêtre (espace simulé)');
   const answers = {
@@ -306,7 +307,7 @@ async function testSignInSize() {
   const space = http.createServer((req, res) => {
     const at = req.url.split('?')[0], json = answers[at];
     res.writeHead(200, { 'Content-Type': json ? 'application/json' : 'text/html; charset=utf-8' });
-    res.end(json ? JSON.stringify(json) : at === '/consent' ? html('<form action="/auth/authorize">', 468, 423) : html('<form id="login-form" action="/consent">', 341, 325));
+    res.end(json ? JSON.stringify(json) : at === '/consent' ? html('<form action="/auth/authorize">', 491, 446) : html('<form id="login-form" action="/consent">', 341, 325));
   });
   await new Promise(r => space.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${space.address().port}`;
@@ -317,16 +318,19 @@ async function testSignInSize() {
     await wiz.getByTestId('address-continue').click();
     for (const [stage, name] of [['login', 'Connexion'], ['consent', 'Accord']]) {
       await wiz.locator(`[data-testid="auth-step"][data-stage="${stage}"]`).waitFor({ timeout: 15000 });
-      await sleep(500);
       const inner = app.context().pages().find(p => p.url().startsWith(url));
-      const [go, frame] = await inner.evaluate(() => [document.getElementById('go').getBoundingClientRect().bottom, innerHeight]);
-      const [hidden, back, height] = await wiz.evaluate(() => {
-        const m = document.querySelector('.wiz-main');
-        return [m.scrollHeight - m.clientHeight, Math.round(m.querySelector('.wiz-foot button').getBoundingClientRect().bottom), innerHeight];
-      });
-      check(`${name} : le bouton de la page et « Retour » visibles sans défiler`, go <= frame && hidden <= 0 && back <= height,
-        `bouton à ${go} sur ${frame}, « Retour » à ${back} sur ${height}, ${hidden} à défiler`);
-      await shot(app, 'wizard', `01-assistant-7-${stage === 'login' ? 'connexion' : 'accord'}-taille.png`);
+      for (const [size, tall] of [['fenêtre basse', 594], ['taille habituelle', 700]]) {
+        await app.evaluate(({ BrowserWindow }, h) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=wizard')).setContentSize(800, h), tall);
+        await sleep(500);
+        const [go, frame] = await inner.evaluate(() => [document.getElementById('go').getBoundingClientRect().bottom, innerHeight]);
+        const [hidden, back, height] = await wiz.evaluate(() => {
+          const m = document.querySelector('.wiz-main');
+          return [m.scrollHeight - m.clientHeight, Math.round(m.querySelector('.wiz-foot button').getBoundingClientRect().bottom), innerHeight];
+        });
+        check(`${name}, ${size} : le bouton de la page et « Retour » visibles sans défiler`, height === tall && go <= frame && hidden <= 0 && back <= height,
+          `bouton à ${go} sur ${frame}, « Retour » à ${back} sur ${height}, ${hidden} à défiler`);
+        await shot(app, 'wizard', `01-assistant-7-${stage === 'login' ? 'connexion' : 'accord'}-${tall}.png`);
+      }
       if (stage === 'login') await inner.locator('#go').click();
     }
   } catch (e) {
@@ -336,7 +340,7 @@ async function testSignInSize() {
 }
 
 // ------------------------------------------------------------------------------------------------
-const ACCOUNT =JSON.stringify({ url: `https://${INSTANCE}`, name: 'Ui', deviceName: 'Twake Desktop NG (e2e)' });
+const ACCOUNT = JSON.stringify({ url: `https://${INSTANCE}`, name: 'Ui', deviceName: 'Twake Desktop NG (e2e)' });
 
 async function testTrayMenu() {
   console.log('\n# Linux : menu de la barre système (D-Bus) et fenêtre Activité');
@@ -508,6 +512,13 @@ async function testPreferences() {
     await shot(app, 'preferences', '05-preferences-hors-ligne.png');
     await p.getByTestId('pin-/Photos').check();
     await p.locator('[data-path="/Photos"]').getByText(/Téléchargement/).waitFor({ timeout: 3000 });
+    const kept = p.getByTestId('pinned'); // follows the status, which reaches the window after the tree
+    check('Préchargement en cours : ce qui est reçu sur le total',
+      await kept.filter({ hasText: /^Préchargé : 4\sGo sur 42,9\sGo/ }).waitFor({ timeout: 3000 }).then(() => true, () => false),
+      (await kept.textContent()).replace(/\s+/g, ' '));
+    const { free } = await p.evaluate(() => window.twake.diskInfo());
+    check('Avertissement seulement si Photos (38,9 Go) ne tient pas sur ce disque',
+      await p.getByTestId('room-warning').isVisible() === free < 38.9 * 1024 ** 3 + 1e9, `${Math.round(free / 1024 ** 3)} Go libres`);
     let calls = (await hook(app, 'mock', ['mock.state'])).calls;
     check('Épingler « Photos » → pin {path: "/Photos"}', calls.some(c => c.method === 'pin' && c.params.path === '/Photos'));
     await shot(app, 'preferences', '05-preferences-hors-ligne-epinglage.png');
@@ -536,6 +547,24 @@ async function testPreferences() {
     await shot(app, 'preferences', '05-preferences-reseau.png');
     await p.getByTestId('tab-account').click();
     await shot(app, 'preferences', '05-preferences-compte.png');
+    // Recherche (ADR 028): index state, pause, excluded folder (service settings index_enabled / index_exclude).
+    await p.getByTestId('tab-index').click();
+    await p.getByTestId('index-state').getByText('À jour').waitFor({ timeout: 8000 });
+    check('Recherche : état de l\'index et isolement de la lecture', /isolée : sans réseau/.test(await p.getByTestId('index-status').textContent()),
+      (await p.getByTestId('index-state').textContent()));
+    await p.getByTestId('index-exclude-choose').click();
+    await p.getByTestId('folder-tree').waitFor();
+    const firstRow = p.getByTestId('tree-row').first();
+    const folder = await firstRow.getAttribute('data-path');
+    await firstRow.locator('input[type=checkbox]').check();
+    await p.getByTestId('index-excluded').getByText(folder).waitFor({ timeout: 5000 });
+    const svc = await p.evaluate(() => window.twake.rpc('settings.get'));
+    check('Recherche : dossier exclu enregistré par le service', svc.index_exclude?.length === 1, `${folder} → ${JSON.stringify(svc.index_exclude)}`);
+    await p.getByTestId('index-enabled').uncheck();
+    await p.getByTestId('index-state').getByText('En pause').waitFor({ timeout: 8000 });
+    check('Recherche : pause de l\'indexation', true);
+    await shot(app, 'preferences', '05-preferences-recherche.png');
+    await p.getByTestId('index-enabled').check();
     await p.getByTestId('tab-adv').click();
     await shot(app, 'preferences', '05-preferences-avance.png');
     check('Avancé : coffre de secrets affiché', (await p.getByTestId('advanced').textContent()).includes('secret-service'));

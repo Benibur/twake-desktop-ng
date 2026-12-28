@@ -9,29 +9,43 @@
 //! | `fp.fetch` | `id` | `item`, `path` (a file of the exchange folder, given away); events `{done, total}` |
 //! | `fp.create` | `template`, `parent`, `name`, `dir`, `path`, `link`, attributes | `item`, or null (no content, nothing to match); `fetch` |
 //! | `fp.modify` | `id`, `fields`, `parent`, `name`, `path`, `base`, attributes | `item` as it is now; `fetch` |
-//! | `fp.delete` | `id`, `recursive` | |
-//! | `fp.evictable` | `items`: numbers of all the downloaded ones | `evict`: those to free, least recently opened first |
+//! | `fp.delete` | `id`, `recursive`, `base`, `meta` | |
+//! | `fp.evictable` | `items`: numbers of all the files downloaded and folders opened | `evict`: files to free, least recently opened first |
 //! | `fp.watch` | | events `{anchor, limits, online}` until the caller leaves; other `limits`: ask `fp.evictable` again |
 //! | `fp.folder` | `path`, `enabled` (the user allows it), `error` | |
 //! | `fp.show` | an item, designated as for `item.info`; `reveal` | |
+//! | `fp.act` | `id`, `action` | |
 //!
 //! The supervisor alone sees the folder: the application learns from the service where it is (`folder` of `status`) and what
 //! it holds (`fp.evictable` lists it, for `cache.list` and the like), and has it open what the user asks for (`fp.show`).
 //!
+//! `fp.act`: what the user chose in the menu of the Finder. `keep` on this Mac, or `free` it; `open` or `share` in Twake
+//! Drive, and `solve` the conflict, in a window of the application. It is given an address
+//! `twake-desktop-ng:<action>?account=…`, with the item as the server knows it (`id`, `type`, `dir` its folder, `drive` the
+//! shared drive it is in), or the number of the `conflict`.
+//!
 //! Attributes: `mtime`, `used` (last opening), `exec`, `extra` (JSON object; only the keys given change, null removes one).
 //!
-//! `base`: version of the content on disk, empty when the service never gave it. `fetch`: the content on disk is not the
-//! one of the answer, to be read again.
+//! `base`: version of the content on disk, `meta`: of the rest of the item, empty when the service never gave them. `fetch`:
+//! the content on disk is not the one of the answer, to be read again.
 //!
 //! The rule for a change that cannot be made (read-only item, structure of the account): the answer is the item as it is,
 //! and the system puts it back. A content is never lost that way: an edit is always taken, and the engine decides.
 //!
+//! The system does not tell that a file was renamed over another one, as many applications do to save: it asks to delete
+//! that one, then to rename the first, or to create it. A file that gets the name of one deleted a moment ago is a new
+//! version of it, as on Linux: the document keeps its history and its shares ([`MacFs::rename_over`]).
+//!
+//! When a program renames a file, then writes another one under the first name, the system calls the new one the document, and
+//! may forget the renamed file: the service has it looked at again ([`notice`]).
+//!
 //! The system repeats a request until it is answered, a creation under the same `template`: each step is recorded whole or
 //! not at all, and done again when it is missing.
 
+use crate::contents::{clone_here, notice};
 use crate::item::{self, fixed};
 use crate::names::{before_trash, ignored, trash_name};
-use crate::open::Opener;
+use crate::open::{Application, Opener};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -49,9 +63,9 @@ use twake_core::settings::{Settings, free_bytes};
 use twake_core::store::{Node, Store};
 use twake_core::transfer::{Counting, Direction, transfers};
 use twake_core::util::{Md5Writer, now_s};
-use twake_core::{Error, ROOT_DIR_ID, TRASH_DIR_ID, drive_of, recovery};
+use twake_core::{Error, ROOT_DIR_ID, SHARED_DRIVES_DIR_ID, TRASH_DIR_ID, drive_of, recovery};
 use twake_service::engine::{Shared, Wake};
-use twake_service::rpc::{RpcError, err, shown_at};
+use twake_service::rpc::{RpcError, cache_evict, err, pin, shown_at};
 use twake_service::vfs::Vfs;
 
 /// Error codes of the methods, besides those of the local API. The extension maps each to the error Apple defines.
@@ -68,10 +82,15 @@ pub mod code {
     pub const CANNOT_SYNCHRONIZE: i64 = -32027;
     pub const CANCELLED: i64 = -32028;
     pub const DISK_FULL: i64 = -32029;
+    pub const KEPT_BY_FOLDER: i64 = -32030;
 }
 
 /// A deletion waits this long before it is sent, to send one for a whole folder (`rm -r`), as on Linux.
 const TRASH_HOLD_S: f64 = 1.5;
+/// The deletion of a file that another one may replace waits longer: the system takes up to a second to name the other one.
+const DELETE_HOLD_S: f64 = 5.0;
+/// And as long as this once it is known, for its content to be read.
+const CONTENT_HOLD_S: f64 = 120.0;
 /// Attempts of a download cut in the middle, or refused by a server in trouble, as for the content cache.
 const DOWNLOAD_ATTEMPTS: u32 = 3;
 /// An exchange file this old belongs to nobody any more: the process that was to take it is gone.
@@ -126,6 +145,8 @@ pub struct MacFs {
     /// When an item last left the trash for good.
     emptied: Mutex<f64>,
     opener: Opener,
+    /// None when the service runs on its own.
+    pub application: Option<Application>,
 }
 
 fn no_such(what: impl std::fmt::Display) -> RpcError {
@@ -244,6 +265,7 @@ impl MacFs {
             folder: Mutex::default(),
             emptied: Mutex::default(),
             opener: Opener::default(),
+            application: None,
         };
         fs.tidy(ABANDONED);
         Ok(fs)
@@ -278,10 +300,23 @@ impl MacFs {
         }
     }
 
-    fn receive(&self, p: &Value, event: Event) -> Result<Option<Received>, RpcError> {
+    fn receive(
+        &self,
+        store: &Store,
+        p: &Value,
+        event: Event,
+    ) -> Result<Option<Received>, RpcError> {
         let Some(path) = p["path"].as_str().map(PathBuf::from) else {
             return Ok(None);
         };
+        // The file it replaces must still be there at the end.
+        if let (Some(parent), Some(name)) = (p["parent"].as_u64(), p["name"].as_str())
+            && let Some(folder) = store.node_by_ino(parent).map_err(fault)?
+        {
+            store
+                .replica_hold_deletion(&folder.id, &nfc(name), CONTENT_HOLD_S)
+                .map_err(fault)?;
+        }
         // The extension only gives files of the exchange folder: anything else is a bug, not to be moved away.
         if path.parent() != Some(&*self.exchange)
             && path
@@ -396,7 +431,7 @@ impl MacFs {
     }
 
     fn create(&self, store: &mut Store, shared: &Arc<Shared>, p: &Value, event: Event) -> Answer {
-        let content = self.receive(p, event)?;
+        let content = self.receive(store, p, event)?;
         let done = self.create_with(store, shared, p, content.as_ref());
         if let Some(c) = &content {
             let _ = std::fs::remove_file(&c.path); // not taken: nothing new in it
@@ -461,18 +496,22 @@ impl MacFs {
             }
             let made = match content {
                 _ if dir => store
-                    .replica_create(&folder.id, name, template, None)
+                    .replica_create(&folder.id, name, template, None, false)
                     .map_err(fault),
                 Some(c) => self.record(c, |c| {
-                    store.replica_create(&folder.id, name, template, Some(c))
+                    store.replica_create(&folder.id, name, template, Some(c), !trash)
                 }),
                 // Found on disk without its content: nothing to match it with.
                 None => return Ok(json!({"item": null})),
             };
-            made.map_err(|e| match e.code {
+            let (ino, obsolete) = made.map_err(|e| match e.code {
                 code::NO_SUCH_ITEM => err(code::NO_SUCH_FOLDER, e.message), // gone just now
                 _ => e,
-            })?
+            })?;
+            for path in obsolete {
+                self.discard(store, &path);
+            }
+            ino
         };
         self.attributes(store, ino, p)?;
         if trash {
@@ -484,8 +523,8 @@ impl MacFs {
     }
 
     fn modify(&self, store: &mut Store, shared: &Arc<Shared>, p: &Value, event: Event) -> Answer {
-        let content = self.receive(p, event)?;
-        let mut done = self.modify_with(store, shared, p, content.as_ref());
+        let content = self.receive(store, p, &mut *event)?;
+        let mut done = self.modify_with(store, shared, p, content.as_ref(), event);
         if let Some(c) = &content {
             // Gone: the system removes the file from the disk, with this edit.
             if done.as_ref().is_err_and(|e| e.code == code::NO_SUCH_ITEM)
@@ -507,6 +546,7 @@ impl MacFs {
         shared: &Arc<Shared>,
         p: &Value,
         content: Option<&Received>,
+        event: Event,
     ) -> Answer {
         let ino = ino_of(&p["id"])?;
         let has = |f: &str| {
@@ -533,6 +573,9 @@ impl MacFs {
             Some(Ok(t)) => Some(t),
             None => None,
         };
+        let left = (to.is_some() && !n.is_dir())
+            .then(|| shown_at(store, shared, &json!({"id": n.id})).ok())
+            .flatten();
         let mut changed = false;
 
         if let Some(c) = content {
@@ -563,20 +606,25 @@ impl MacFs {
                     changed = true;
                 }
                 Target::Folder(f) => {
-                    let name = match has("name") {
-                        true => called(store, ino, &n.name, &name)?,
-                        false => &n.name,
-                    };
-                    let parent = if has("parent") {
-                        Some(f.id.as_str())
-                    } else {
-                        n.parent_id.as_deref()
-                    };
-                    if let Some(parent) = parent
-                        && (n.parent_id.as_deref() != Some(parent) || n.name != *name)
-                    {
-                        store.local_move(ino, parent, name).map_err(fault)?;
-                        changed = true;
+                    changed |= self.rename_over(store, shared, &n, &f, &name, event)? || {
+                        let name = match has("name") {
+                            true => called(store, ino, &n.name, &name)?,
+                            false => &n.name,
+                        };
+                        let parent = if has("parent") {
+                            Some(f.id.as_str())
+                        } else {
+                            n.parent_id.as_deref()
+                        };
+                        match parent {
+                            Some(parent)
+                                if n.parent_id.as_deref() != Some(parent) || n.name != *name =>
+                            {
+                                store.local_move(ino, parent, name).map_err(fault)?;
+                                true
+                            }
+                            _ => false,
+                        }
                     }
                 }
             }
@@ -584,6 +632,13 @@ impl MacFs {
         self.attributes(store, ino, p)?;
         if changed || has("exec") {
             shared.wake_local();
+        }
+        // Another file may be there now: the one that was the document until this change.
+        if let Some(path) = left
+            && let Err(e) = notice(&path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(ino, "another file, where this one was: {e}");
         }
         Ok(json!({"item": answer(store, shared, ino)?}))
     }
@@ -618,9 +673,10 @@ impl MacFs {
                         (dir, name.map_err(fault)?)
                     }
                 };
-                self.record(c, |c| {
-                    store.replica_create(&folder, &name, &template, Some(c))
-                })?
+                let made = self.record(c, |c| {
+                    store.replica_create(&folder, &name, &template, Some(c), false)
+                });
+                made?.0
             }
         };
         self.attributes(store, ino, p)?;
@@ -634,6 +690,84 @@ impl MacFs {
         );
         shared.wake_local();
         Ok(())
+    }
+
+    /// `n` gets `name` in `folder`: when the system has just deleted the file of that name there, `n` becomes a new version of
+    /// it. False when there was none, or without the content of `n`: it is only renamed, the other one goes to the trash.
+    fn rename_over(
+        &self,
+        store: &mut Store,
+        shared: &Shared,
+        n: &Node,
+        folder: &Node,
+        name: &str,
+        event: Event,
+    ) -> Result<bool, RpcError> {
+        if n.is_dir()
+            || !store
+                .replica_hold_deletion(&folder.id, name, CONTENT_HOLD_S)
+                .map_err(fault)?
+        {
+            return Ok(false);
+        }
+        // The engine cannot start to send its content meanwhile.
+        let sending = shared.inflight.lock().unwrap();
+        let to_send =
+            !sending.contains(&n.ino) && store.pending_upload(n.ino).map_err(fault)?.is_some();
+        let done = if to_send {
+            store
+                .replica_replace(n.ino, &folder.id, name, None)
+                .map_err(fault)?
+        } else {
+            drop(sending);
+            // Twake has it, or is about to, but in another document.
+            let Some(c) = self.own_content(store, shared, n, &folder.id, name, event) else {
+                return Ok(false);
+            };
+            let done = self.record(&c, |c| {
+                store.replica_replace(n.ino, &folder.id, name, Some(c))
+            });
+            let _ = std::fs::remove_file(&c.path); // not taken
+            done?
+        };
+        let Some(obsolete) = done else {
+            return Ok(false);
+        };
+        for path in obsolete {
+            self.discard(store, &path);
+        }
+        tracing::info!(ino = n.ino, "renamed over a file: a new version of it");
+        Ok(true)
+    }
+
+    /// The content of `n`: the system asks once it has done the change on the disk, where the file is `name` in the folder
+    /// `parent_id`. When it is not there, from Twake.
+    fn own_content(
+        &self,
+        store: &Store,
+        shared: &Shared,
+        n: &Node,
+        parent_id: &str,
+        name: &str,
+        event: Event,
+    ) -> Option<Received> {
+        let md5 = n.md5.clone()?;
+        let path = self
+            .exchange
+            .join(format!("own-{}-{}", std::process::id(), self.serial()));
+        let here = shown_at(store, shared, &json!({"id": parent_id}))
+            .is_ok_and(|folder| clone_here(&folder.join(name), &path, n.size, &md5));
+        if !here && let Err(e) = self.content(store, shared, n, &path, event) {
+            tracing::warn!(ino = n.ino, "renamed over a file, without its content: {e}");
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        let _ = File::open(&path).and_then(|f| flush(&f)); // here, not in the transaction
+        Some(Received {
+            path,
+            size: n.size,
+            md5,
+        })
     }
 
     /// Puts `ino` in the trash, under the name the system gives it there. False when it already was in it.
@@ -719,11 +853,22 @@ impl MacFs {
                 format!("{}: cannot be deleted", n.name),
             ));
         }
+        // The user emptied the trash, and the item was restored elsewhere before the system asked: it puts the item back.
+        if p["meta"].as_str().is_some_and(item::was_in_trash) {
+            tracing::info!(ino, "no longer in the trash: not deleted");
+            return Err(err(
+                code::DELETION_REJECTED,
+                format!("{}: no longer in the trash", n.name),
+            ));
+        }
         if n.is_dir()
             && !p["recursive"].as_bool().unwrap_or(false)
             && !store.children(&n.id).map_err(fault)?.is_empty()
         {
             return Err(err(code::NOT_EMPTY, format!("{}: not empty", n.name)));
+        }
+        if let Some(base) = p["base"].as_str().filter(|b| !b.is_empty() && !n.is_dir()) {
+            store.replica_deletion_made_on(ino, base).map_err(fault)?;
         }
         self.remove(store, shared, &n)?;
         tracing::info!(ino, "deleted on this Mac (to the Twake trash)");
@@ -747,7 +892,7 @@ impl MacFs {
         };
         let known = !n.is_tmp() || sending.contains(&n.ino);
         for path in store
-            .local_trash(n.ino, TRASH_HOLD_S, known)
+            .local_trash(n.ino, DELETE_HOLD_S, known)
             .map_err(fault)?
         {
             self.discard(store, &path);
@@ -882,7 +1027,7 @@ impl MacFs {
 
     /// Which of the downloaded `items` to free: those the user asked for, then what it takes to respect the Preferences, as
     /// the content cache does on Linux.
-    fn evictable(&self, store: &mut Store, p: &Value) -> Answer {
+    fn evictable(&self, store: &mut Store, shared: &Shared, p: &Value) -> Answer {
         let s = Settings::load(store).map_err(fault)?;
         let now = now_s();
         let items = p["items"].as_array().into_iter().flatten().map(ino_of);
@@ -890,6 +1035,16 @@ impl MacFs {
         store
             .replica_downloaded(&items, now - LISTING_S)
             .map_err(fault)?;
+        let anchor = store.replica_anchor().map_err(fault)?.to_string();
+        let mut news = self.news.lock().unwrap();
+        if news.anchor != anchor {
+            news.anchor = anchor; // all of it is told again after an update
+            self.changed.notify_all();
+        }
+        drop(news);
+        if let Some(index) = shared.index.get() {
+            index.recheck_absent(); // macOS has put in their place the files it had not yet when the indexer looked
+        }
         let asked = std::mem::take(&mut *self.to_free.lock().unwrap());
         let mut evict = Vec::new();
         let mut total: u64 = 0;
@@ -950,6 +1105,47 @@ impl MacFs {
             *known = folder;
         }
         Ok(json!({}))
+    }
+
+    /// The Finder shows its menu for the item as macOS last read it: it may have changed since.
+    fn act(&self, store: &Store, shared: &Shared, p: &Value) -> Answer {
+        let ino = ino_of(&p["id"])?;
+        let n = store.node_by_ino(ino).map_err(fault)?;
+        let n = n.ok_or_else(|| no_such(ino))?;
+        let action = p["action"].as_str().unwrap_or("");
+        let about = match action {
+            "keep" => return pin(store, shared, &n, true),
+            "free" => {
+                let above = store.ancestors(&n).map_err(fault)?;
+                if above.iter().any(|a| a.pinned) {
+                    return Err(err(code::KEPT_BY_FOLDER, "kept on this Mac by a folder"));
+                }
+                return cache_evict(store, shared, &json!({"id": n.id}));
+            }
+            "open" | "share" => {
+                let kind = if n.is_dir() { "directory" } else { "file" };
+                let dir = n
+                    .parent_id
+                    .as_deref()
+                    .filter(|d| *d != SHARED_DRIVES_DIR_ID);
+                let (dir, drive) = (dir.unwrap_or(""), drive_of(&n.feed).unwrap_or(""));
+                format!("&id={}&type={kind}&dir={dir}&drive={drive}", n.id)
+            }
+            "solve" => {
+                let open = store.conflicts(true).map_err(fault)?;
+                let this = open
+                    .iter()
+                    .find(|c| [c.orig_ino, c.copy_ino].contains(&ino));
+                // None: settled meanwhile. The window says so.
+                this.map_or(String::new(), |c| format!("&conflict={}", c.id))
+            }
+            _ => return Err(err(-32602, format!("unknown action: {action:?}"))),
+        };
+        let app = self.application.as_ref();
+        let app = app.ok_or_else(|| err(-32000, "no application around the service"))?;
+        let address = format!("twake-desktop-ng:{action}?account={}{about}", app.account);
+        let told = self.opener.tell(&app.path, &address);
+        told.map(|()| json!({})).map_err(|e| err(-32000, e))
     }
 
     /// Tells the caller what the system should look at, until it leaves.
@@ -1122,7 +1318,7 @@ impl MacFs {
             "fp.create" => self.create(store, shared, p, event),
             "fp.modify" => self.modify(store, shared, p, event),
             "fp.delete" => self.delete(store, shared, p),
-            "fp.evictable" => self.evictable(store, p),
+            "fp.evictable" => self.evictable(store, shared, p),
             "fp.watch" => self.watch(shared, event),
             "fp.folder" => self.set_folder(shared, p),
             "fp.show" => {
@@ -1130,6 +1326,7 @@ impl MacFs {
                 let opened = self.opener.open(&path, p["reveal"] == true);
                 opened.map(|()| json!({})).map_err(|e| err(-32000, e))
             }
+            "fp.act" => self.act(store, shared, p),
             _ => Err(err(-32601, format!("method not found: {method}"))),
         }
     }

@@ -87,6 +87,17 @@ private func code(_ e: Error?) -> NSFileProviderError.Code? { (e as? NSFileProvi
         #expect(got?.1?.itemIdentifier.rawValue == "42" && progress?.totalUnitCount == 6 && progress?.completedUnitCount == 3)
     }
 
+    /// The extension or macOS stopped before macOS deleted the content it was given.
+    @Test func aContentLeftBehindIsDeleted() throws {
+        let s = try Setting { _ in .silence }
+        func left() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: s.taken.path) }
+        for name in [UUID().uuidString, "not ours"] { try "bonjour".write(to: s.taken.appending(path: name), atomically: false, encoding: .utf8) }
+        s.ext.tidy()
+        #expect(try left().count == 2, "macOS may still be taking it")
+        s.ext.tidy(older: 0)
+        #expect(try left() == ["not ours"])
+    }
+
     @Test func aDownloadGivenUp() throws {
         let s = try Setting { _ in .silence }
         let start = Date()
@@ -168,11 +179,26 @@ private func code(_ e: Error?) -> NSFileProviderError.Code? { (e as? NSFileProvi
             return try #require(answer)
         }
         #expect(try delete(NSFileProviderItemIdentifier("42"), .recursive) == nil && s.fake.asked.last?.params["recursive"] as? Bool == true)
+        #expect(s.fake.asked.last?.params["base"] as? String == "md5" && s.fake.asked.last?.params["meta"] as? String == "1") // what macOS had
         #expect(try code(delete(.rootContainer)) == .directoryNotEmpty && s.fake.asked.last?.params["recursive"] as? Bool == false)
         // Refused: macOS puts the item it is given back.
         let refused = try delete(NSFileProviderItemIdentifier("2"))
         #expect(code(refused) == .deletionRejected && ((refused as NSError?)?.userInfo[NSFileProviderErrorItemKey] as? NSFileProviderItem)?.filename == "gardé")
         #expect(try code(delete(.trashContainer)) == .cannotSynchronize)
+    }
+
+    @Test func anActionOfTheMenu() throws {
+        let s = try Setting { $0.params["id"] as? Int == 5 ? .refusal(Refusal.keptByFolder) : .result(#"{"pinned":true}"#) }
+        func act(_ ids: String...) throws -> Error? {
+            let items = ids.map { NSFileProviderItemIdentifier($0) }, free = NSFileProviderExtensionActionIdentifier("free")
+            let answer: Error?? = given { done in _ = s.ext.performAction(identifier: free, onItemsWithIdentifiers: items) { done($0) } }
+            return try #require(answer)
+        }
+        #expect(try act("42", "43") == nil)
+        #expect(s.fake.asked.map(\.method) == ["fp.act", "fp.act"] && s.fake.asked.map { $0.params["action"] as? String } == ["free", "free"])
+        #expect(s.fake.asked.map { $0.params["id"] as? Int } == [42, 43])
+        #expect(try act("5", "6")?.localizedDescription.contains("toujours conservé") == true) // said by the Finder
+        #expect(s.fake.asked.last?.params["id"] as? Int == 6) // the others are done all the same
     }
 
     @Test func aFolderPageByPage() throws {

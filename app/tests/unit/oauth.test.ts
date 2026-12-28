@@ -104,6 +104,13 @@ describe('account store (through twake-sync account …)', () => {
     await st.clear();
     expect(await st.load()).toBeNull();
   });
+  it('names the space of the account, except on Windows: twake-vfs.exe holds a single account and refuses the option', async () => {
+    const calls: string[][] = [];
+    const run: Runner = async args => { calls.push(args); return { code: 0, stdout: '{}', stderr: '' }; };
+    for (const os of ['linux', 'darwin', 'win32'] as const) await new AccountStore(run, 'https://ui.example', os).clear();
+    const named = ['--instance', 'https://ui.example', 'account', 'delete'];
+    expect(calls).toEqual([named, named, ['account', 'delete']]);
+  });
   it('reports a missing secret store', async () => {
     const st = new AccountStore(async () => ({ code: 1, stdout: '', stderr: 'Error: secret service: no secret service found' }));
     await expect(st.save({ instance: 'x', client_id: 'c', client_secret: 's', registration_access_token: 'r', access_token: 'a' })).rejects.toThrow(/coffre de secrets/i);

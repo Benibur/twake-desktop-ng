@@ -1,4 +1,4 @@
-// macOS integration of the app (ADR 035), testable on Linux: what the package says of itself, the places of an account in
+// macOS integration of the app (ADR 037), testable on Linux: what the package says of itself, the places of an account in
 // the container of the app group, the supervisor kept running, the accounts recorded for it, what the user is asked, the
 // menu bar and the Dock.
 import type { BrowserWindow } from 'electron';

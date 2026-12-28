@@ -30,7 +30,7 @@ réglages et les données restent. La mise à jour automatique suivante remplace
 - Exécuteur `windows-2025`. Extraction manuelle du dépôt **sans `infra/datasets/`** : le jeu de test contient
   exprès un nom interdit sous Windows (`a:b interdit sous Windows.txt`) et git refuse alors tout l'arbre sur NTFS.
 - `cargo clippy -D warnings` (twake-core, twake-vfs-windows) puis `cargo build --release -p twake-vfs-windows`, chaîne
-  MSVC, **CRT statique** (`-C target-feature=+crt-static`) : `twake-vfs.exe` ne dépend d'aucun redistribuable.
+  MSVC, **CRT statique** (`-C target-feature=+crt-static`) : `twake-vfs.exe` ne dépend d'aucun redistribuable. MuPDF (ADR 036) est compilé par MSBuild avec `/MD` dans son projet : la variable `_CL_=/MT` de la CI (ajoutée par `cl.exe` après ses options) le passe aussi en CRT statique.
 - `pnpm install --frozen-lockfile`, Electron win32-x64, **x2t-wasm** (`scripts/fetch-x2t.mjs`, depuis le 2026-12-15 :
   sans lui l'éditeur Office ne s'ouvre pas hors ligne ; décompression par le `tar.exe` de Windows), **jeu de polices libres** (`scripts/fetch-fonts.mjs`, depuis le 2026-12-16 ; téléchargé depuis sa publication, pas encore faite : d'ici là un avertissement et l'éditeur local prend les polices du serveur ; `bin/build windows` l'inclut toujours), `pnpm build`, icônes (`scripts/make-icons.mjs` produit aussi
   `icon.ico`), puis `electron-builder --win --x64` (`app/electron-builder.config.cjs`, `TDESK_TWAKE_VFS`).

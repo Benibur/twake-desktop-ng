@@ -46,12 +46,27 @@ application() { # <folder> <identifier> <name> <executable>
     CFBundleDisplayName string "$3" CFBundleExecutable string "$4" CFBundlePackageType string APPL LSUIElement bool true
 }
 application "$drive" "$drive_id" "$drive_name" "$([ -z "${DEV:-}" ] && echo TwakeSupervisor || echo TwakeDesktopDev)"
+# The menu of the Finder. An entry is there when an item of the selection has its action (`userInfo`, Extension/Item.swift),
+# and nothing else is selected for those that open a window. Then the badges (`decorations`): the first of an item is shown.
+entry() { # <action> <name> [<condition>]
+  printf '{"NSExtensionFileProviderActionIdentifier": "%s", "NSExtensionFileProviderActionName": "%s",
+    "NSExtensionFileProviderActionActivationRule": "%sSUBQUERY(fileproviderItems, $i, $i.userInfo.%s == YES).@count > 0"}' "$1" "$2" "${3:-}" "$1"
+}
+alone="fileproviderItems.@count == 1 AND "
+actions="[$(entry solve "Résoudre le conflit…" "$alone"), $(entry keep "Toujours conserver sur cet appareil"), $(entry free "Libérer de l'espace"),
+  $(entry open "Ouvrir dans Twake Drive" "$alone"), $(entry share "Partager via Twake…" "$alone")]"
+badge() { # <name> <image of macOS> <label>
+  printf '{"Identifier": "%s", "BadgeImageType": "com.apple.icon-decoration.badge.%s", "Label": "%s", "Category": "Badge"}' "$drive_id.fileprovider.$1" "$2" "$3"
+}
+badges="[$(badge conflict warning "Conflit à résoudre"), $(badge pending syncing "En attente d'envoi"),
+  $(badge kept pinned "Toujours conservé sur cet appareil")]"
 plist "$ext/Contents/Info.plist" "${common[@]}" CFBundleIdentifier string "$drive_id.fileprovider" CFBundleName string "$ext_name" \
   CFBundleDisplayName string "$drive_name" CFBundleExecutable string "$ext_name" CFBundlePackageType string 'XPC!' \
   NSExtension json "{\"NSExtensionPointIdentifier\": \"com.apple.fileprovider-nonui\", \"NSExtensionPrincipalClass\": \"TwakeExtension\",
     \"NSExtensionFileProviderSupportsEnumeration\": true, \"NSExtensionFileProviderDocumentGroup\": \"$group\",
     \"NSExtensionFileProviderDownloadPipelineDepth\": 8, \"NSExtensionFileProviderUploadPipelineDepth\": 8,
-    \"NSExtensionFileProviderMetadataOnlyUploadPipelineDepth\": 16}"
+    \"NSExtensionFileProviderMetadataOnlyUploadPipelineDepth\": 16,
+    \"NSExtensionFileProviderActions\": $actions, \"NSFileProviderDecorations\": $badges}"
 # macOS looks for this file in the application that registers the agent, and for the program from there. For the programs of
 # an agent, what the Finder has not shown yet does not exist, unless they ask for it (MaterializeDatalessFiles): the service
 # has macOS open a file of the Drive (`fp.show`), maybe in a folder that nobody has opened.

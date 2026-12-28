@@ -11,7 +11,7 @@ struct Refusal: Error, Decodable, Equatable {
     /// The folder where the item goes.
     static let noSuchFolder = -32021
     static let anchorExpired = -32024, notAuthenticated = -32026, cannotSynchronize = -32027, cancelled = -32028
-    static let diskFull = -32029
+    static let diskFull = -32029, keptByFolder = -32030
 }
 
 /// No service at the other end of the socket: not started yet, stopped, or stopped while it was answering.
@@ -42,20 +42,16 @@ private final class Connection {
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(path.utf8) + [0]
         guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
-            close(fd)
             throw ServiceGone(reason: "socket path too long: \(bytes.count) bytes")
         }
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
         let done = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
-        guard done == 0 else {
-            let e = errno
-            close(fd)
-            throw ServiceGone(reason: "connect: errno \(e)")
-        }
+        guard done == 0 else { throw ServiceGone(reason: "connect: errno \(errno)") }
     }
 
+    /// Runs after an `init` that throws too, once `fd` is set: nothing else may close it, another thread has its number by then.
     deinit { close(fd) }
 
     /// Ends the call in progress on this connection, from any thread: its reader gets the end of the stream.

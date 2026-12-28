@@ -46,7 +46,7 @@ Ne jamais committer de secret (jeton, mot de passe, `.env`, clé) : les secrets 
 | Langage | Règle | Vérifié par |
 |---|---|---|
 | Rust (édition 2024) | `rustfmt` (réglages par défaut), `cargo clippy -D warnings` sans avertissement | `bin/test rust-fmt rust-clippy`, CI `rust` (Linux) et `windows-packages` (clippy Windows) |
-| Swift (`macos/`) | compile avec Swift 5 pour macOS 15, sans dépendance ; ne contient que ce qui parle à macOS, le reste est en Rust (ADR 035) | `bin/test macos-swift macos-build`, CI `macos` |
+| Swift (`macos/`) | compile avec Swift 5 pour macOS 15, sans dépendance ; ne contient que ce qui parle à macOS, le reste est en Rust (ADR 037) | `bin/test macos-swift macos-build`, CI `macos` |
 | TypeScript | `tsc` strict sans erreur ; React + cozy-ui pour l'interface (ADR 005) | `bin/test app-unit`, CI `app` |
 | Shell | `bash`, `set -euo pipefail`, `shellcheck -S warning` sans avertissement | `bin/test lint`, CI `lint` |
 | Python (aides de test) | bibliothèque standard seulement, lancé avec `python3 -I` | `bin/test lint` (syntaxe) |

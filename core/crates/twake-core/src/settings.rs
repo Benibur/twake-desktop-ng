@@ -24,6 +24,9 @@ pub struct Settings {
     /// limit (over it, the contents no longer on the device are dropped first; P14).
     pub index_enabled: bool,
     pub index_limit_bytes: u64,
+    /// Folders (server ids) whose files are not indexed, at any depth; their files already
+    /// indexed are dropped.
+    pub index_exclude: Vec<String>,
 }
 
 /// Default size limit of the full-text index: 2 GB.
@@ -40,6 +43,7 @@ impl Default for Settings {
             prefetch_on_metered: false,
             index_enabled: true,
             index_limit_bytes: DEFAULT_INDEX_LIMIT,
+            index_exclude: Vec::new(),
         }
     }
 }
@@ -53,7 +57,11 @@ const KEYS: &[&str] = &[
     "prefetch_on_metered",
     "index_enabled",
     "index_limit_bytes",
+    "index_exclude",
 ];
+
+/// Settings holding a list of strings (stored as a JSON array).
+const LIST_KEYS: &[&str] = &["index_exclude"];
 
 /// Settings holding a boolean (the others are non-negative integers).
 const BOOL_KEYS: &[&str] = &["prefetch_on_metered", "index_enabled"];
@@ -79,6 +87,10 @@ impl Settings {
             prefetch_on_metered: flag("prefetch_on_metered", d.prefetch_on_metered)?,
             index_enabled: flag("index_enabled", d.index_enabled)?,
             index_limit_bytes: num("index_limit_bytes", d.index_limit_bytes)?,
+            index_exclude: store
+                .setting("index_exclude")?
+                .and_then(|v| serde_json::from_str(&v).ok())
+                .unwrap_or(d.index_exclude),
         })
     }
 
@@ -96,7 +108,13 @@ impl Settings {
                     KEYS.join(", ")
                 )));
             };
-            let value = if BOOL_KEYS.contains(key) {
+            let value = if LIST_KEYS.contains(key) {
+                let list = v
+                    .as_array()
+                    .filter(|a| a.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty())))
+                    .ok_or_else(|| Error::Other(format!("{k}: array of strings expected")))?;
+                serde_json::to_string(list).map_err(|e| Error::Other(e.to_string()))?
+            } else if BOOL_KEYS.contains(key) {
                 v.as_bool()
                     .ok_or_else(|| Error::Other(format!("{k}: boolean expected")))?
                     .to_string()
@@ -160,6 +178,10 @@ mod tests {
         .unwrap();
         assert_eq!((n.index_enabled, n.index_limit_bytes), (false, 1000));
         assert!(Settings::update(&s, &serde_json::json!({"index_enabled": 1})).is_err());
+        let n = Settings::update(&s, &serde_json::json!({"index_exclude": ["d1", "d2"]})).unwrap();
+        assert_eq!(n.index_exclude, vec!["d1".to_owned(), "d2".to_owned()]);
+        assert!(Settings::update(&s, &serde_json::json!({"index_exclude": "d1"})).is_err());
+        assert!(Settings::update(&s, &serde_json::json!({"index_exclude": [""]})).is_err());
         assert!(Settings::update(&s, &serde_json::json!({"nope": 1})).is_err());
         assert!(Settings::update(&s, &serde_json::json!({"min_free_bytes": -1})).is_err());
         assert!(Settings::update(&s, &serde_json::json!({"evict_after_days": 3, "x": 1})).is_err());

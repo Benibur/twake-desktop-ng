@@ -31,6 +31,7 @@ import type { OAuthClient } from './oauth';
 import { diskInfo, filesToOpen, hasTrayHost, launchRaised, netCheck, OFFICE_EXT, setLaunchAtLogin, systemChecks } from './system';
 import { OfficeManager, registerOfficeSchemes } from '../office';
 import { AppWindows } from '../apps/windows';
+import { itemUrl, spaceHosts } from '../apps/hosts';
 import { notificationJustClicked, notify } from './notify';
 import { startUpdater } from './updater';
 import { Launcher } from './launcher';
@@ -84,7 +85,7 @@ function log(event: string, data: Record<string, unknown> = {}) {
 }
 
 const config = new ConfigStore(USER_DATA);
-/** What differs on macOS, packaged or not (ADR 035); what depends on its supervisor: `mac`. */
+/** What differs on macOS, packaged or not (ADR 037); what depends on its supervisor: `mac`. */
 const MACOS = process.platform === 'darwin';
 /** macOS package: the service comes with the Finder extension, in « Twake Drive.app ». */
 const MAC_PACKAGE = MACOS ? macInstallation(process.resourcesPath) : null;
@@ -97,7 +98,7 @@ const runner = SYNC_BIN ? binaryRunner(SYNC_BIN) : async () => ({ code: 127, std
 const MANAGED = !SERVICE && !Object.keys(SERVICES).length && (process.platform === 'linux' || process.platform === 'win32' || !!MAC_PACKAGE) && !!SYNC_BIN;
 /** Several accounts (ADR 034): Linux, macOS and the tests; the Windows service follows with the windows stream. */
 const MULTI_SUPPORTED = process.platform !== 'win32' || !MANAGED;
-/** The first version for macOS leaves the documents to the applications of the Mac (ADR 035). */
+/** The first version for macOS leaves the documents to the applications of the Mac (ADR 037). */
 const OFFICE = !MACOS;
 const HOME = os.homedir();
 // Tests: accounts given by the e2e (no wizard). TDESK_TEST_ACCOUNT: one account (historical slot);
@@ -694,6 +695,18 @@ function openApp(r: AccountRuntime, slug: string, url?: string) {
   }).then(x => { if (x.response === 0) openView('wizard', { mode: 'reauth', account: r.id }); });
 }
 
+/** macOS: an entry of the menu of the Finder that takes a window (`fp.act`, core/crates/twake-vfs-macos/src/fs.rs). */
+function fromFinder(address: string) {
+  if (!URL.canParse(address)) return;
+  const { pathname: action, searchParams } = new URL(address);
+  const { account, conflict, id, type, dir, drive } = Object.fromEntries(searchParams);
+  const r = runtimes.get(account);
+  log('from-finder', { action, account: r?.id });
+  if (!r) return;
+  if (action === 'solve') openView('conflict', { account, ...(conflict ? { id: conflict } : {}) });
+  else if (id) openApp(r, 'drive', itemUrl(spaceHosts(r.config.url), { id, type, dir, drive }, action === 'share'));
+}
+
 /** « Ajouter un compte… » (Q5): the wizard without the welcome and checks steps. */
 function addAccount() {
   if (!MULTI_SUPPORTED) {
@@ -928,8 +941,8 @@ async function finishAuth(res: { code: string } | { error: string }) {
   if (flow.mode === 'reauth') return finishReauth(flow, res.code);
   try {
     const tokens = await exchangeCode(flow.url, flow.client, res.code, flow.verifier);
-    // The account's own item of the secret store (`--instance`): the other accounts' items are left alone.
-    const store = new AccountStore((args, stdin) => runner(['--instance', flow.url, ...args], stdin));
+    // The account's own item of the secret store: the other accounts' items are left alone.
+    const store = new AccountStore(runner, flow.url);
     await store.save({
       instance: flow.url,
       client_id: flow.client.client_id, client_secret: flow.client.client_secret,
@@ -1046,7 +1059,8 @@ function registerIpc() {
     return configFor(acc);
   });
   ipcMain.handle(IPC.action, (e, a: UiAction) => uiAction(a, e.sender));
-  ipcMain.handle(IPC.disk, e => { const r = rt(windowAccount(e.sender.id)); return diskInfo((!MACOS && r?.config.mountPoint) || HOME); });
+  // Linux: the folder is a file system of our own, which does not tell its size; its contents are in the cache. A Mac: all is in the user's home.
+  ipcMain.handle(IPC.disk, e => { const r = rt(windowAccount(e.sender.id)); return diskInfo((process.platform === 'linux' ? r?.paths.cacheDir : !MACOS && r?.config.mountPoint) || HOME); });
   ipcMain.handle(IPC.net, e => netCheck(rt(windowAccount(e.sender.id))?.config.url));
   ipcMain.handle(IPC.apps, e => listApps(windowAccount(e.sender.id)));
   ipcMain.handle(IPC.wizCheck, async (_e, addr: string) => {
@@ -1205,6 +1219,12 @@ app.on('activate', () => {
   const wizard = windows.get('wizard');
   if (wizard) present(wizard); else openHome();
 });
+/** What the Finder has asked while the application was starting, null once the accounts are there to answer it. */
+let askedAtStart: string[] | null = [];
+app.on('open-url', (e, address) => {
+  e.preventDefault();
+  if (askedAtStart) askedAtStart.push(address); else fromFinder(address);
+});
 app.on('window-all-closed', () => { /* keep running in the tray */ });
 
 app.whenReady().then(async () => {
@@ -1243,6 +1263,9 @@ app.whenReady().then(async () => {
   const openedFiles = filesToOpen(argv);
   for (const r of accountList()) await startRuntime(r);
   openedFiles.forEach(openOffice);
+  const asked = askedAtStart!;
+  askedAtStart = null;
+  asked.forEach(fromFinder);
   createTray();
   startLauncher();
   startUpdater({ userData: USER_DATA, channel: config.get().updateChannel, log, enabled: !TEST, closeWindows: closeAppWindows });
@@ -1255,7 +1278,7 @@ app.whenReady().then(async () => {
   else if (config.get().launchAtLogin) applyLaunchAtLogin(true); // keeps the autostart command current
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
   else if (!p) openView('wizard');
-  else if (openedFiles.length) { /* "Ouvrir avec Twake Desktop NG": only the editor */ }
+  else if (openedFiles.length || asked.length) { /* "Ouvrir avec Twake Desktop NG", menu of the Finder: only what was asked */ }
   else if (LAUNCHER_ARG) launcher!.show('cli');
   else if (!argv.includes('--hidden') && !login?.wasOpenedAtLogin && !TEST) openHome(); // started by the user (not the session autostart): « Accueil »
   else if (process.platform === 'linux' && !(await hasTrayHost())) {
@@ -1279,7 +1302,7 @@ app.whenReady().then(async () => {
       // Public view of the stored account (no secret) and where it is stored.
       storedAccount: (account?: string) => byId(account)?.secrets.describe() ?? null,
       // The item of a space in the OS secret store, whether or not an account uses it (removal checks).
-      storedAccountAt: (url: string) => new AccountStore((args, stdin) => runner(['--instance', url, ...args], stdin)).describe().catch(e => ({ error: String(e) })),
+      storedAccountAt: (url: string) => new AccountStore(runner, url).describe().catch(e => ({ error: String(e) })),
       serviceState: (account?: string) => byId(account)?.service?.state() ?? 'no binary',
       stopMock: (account?: string) => byId(account)?.stopMock(),
       // Proves the stored token works: lists the Drive root with it (status code only).

@@ -269,11 +269,13 @@ const ROOT = () => rpc('tree.list', { path: '/', files: true }).filter(n => !n.i
 async function scLauncher() {
   await launch('launcher', true);
   const l = await hook('listApps');
-  const r = await fetch(`${INSTANCE}/apps/`, { headers: { Authorization: `Bearer ${tok.access_token}`, Accept: 'application/vnd.api+json' } });
-  const server = (await r.json()).data.map(d => d.attributes.slug).filter(s => s !== 'onboarding');
+  const get = async p => (await (await fetch(`${INSTANCE}${p}`, { headers: { Authorization: `Bearer ${tok.access_token}`, Accept: 'application/vnd.api+json' } })).json()).data;
+  const flags = (await get('/settings/flags')).attributes;
+  const hidden = [...(flags['apps.hidden'] ?? []), ...(flags['apps.hidden-in-home'] ?? [])].map(s => s.toLowerCase());
+  const server = (await get('/apps/')).map(d => d.attributes.slug).filter(s => s !== 'onboarding' && !hidden.includes(s));
   const slugs = l.apps.map(a => a.slug);
-  check('Lanceur : toutes les applications installées sur l\'espace (GET /apps/, sauf onboarding)', server.every(s => slugs.includes(s)) && slugs[0] === 'drive',
-    `${slugs.join(', ')} (serveur : ${server.length})`);
+  check('Lanceur : toutes les applications installées sur l\'espace (GET /apps/), sauf onboarding et celles que l\'espace cache (GET /settings/flags)',
+    server.every(s => slugs.includes(s)) && !slugs.some(s => hidden.includes(s)) && slugs[0] === 'drive', `${slugs.join(', ')} (serveur : ${server.length} ; cachées : ${hidden.join(', ') || 'aucune'})`);
   check('Lanceur : icônes chargées', l.apps.filter(a => a.icon).length >= Math.min(3, l.apps.length), `${l.apps.filter(a => a.icon).length}/${l.apps.length}`);
   check('Liste gardée pour l\'usage hors ligne (apps.json)', fs.existsSync(path.join(USER_DATA, 'apps.json')));
   await closeApp();

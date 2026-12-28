@@ -1,4 +1,4 @@
-// Started with the session by macOS (agent of the application, ADR 035): keeps one sync service per account running, and
+// Started with the session by macOS (agent of the application, ADR 037): keeps one sync service per account running, and
 // speaks to macOS for them.
 import FileProvider
 import Foundation

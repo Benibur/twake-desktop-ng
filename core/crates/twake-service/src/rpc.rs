@@ -385,7 +385,7 @@ fn files_query(store: &Store, params: &Value) -> Result<Value, RpcError> {
 /// folder). `{all: true}`: every cached content that is not pinned. Contents waiting to be
 /// sent are never in the cache (pending folder). A file system that keeps the contents itself
 /// does the rest ([`crate::vfs::Vfs::free`]).
-fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
+pub fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
     let entries = if params["all"].as_bool() == Some(true) {
         store.clear_keep_fresh(true)?;
         store
@@ -434,6 +434,16 @@ fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, 
     }
     shared.wake(Wake::Api);
     Ok(json!({"evicted_files": files, "evicted_bytes": bytes}))
+}
+
+/// « Toujours conserver sur cet appareil » (`pin`), or no longer (`unpin`).
+pub fn pin(store: &Store, shared: &Shared, n: &Node, on: bool) -> Result<Value, RpcError> {
+    let path = store.path_of(n)?;
+    store.set_pinned(n.ino, on)?;
+    let kind = if on { "pin" } else { "unpin" };
+    store.log_activity(kind, json!({"path": path, "id": n.id}))?;
+    shared.wake(Wake::Api);
+    Ok(json!({"id": n.id, "path": path, "pinned": on}))
 }
 
 /// Details of a conflict for the dialog: the local version (the conflict copy, made from
@@ -762,10 +772,7 @@ fn dispatch(
         }
         "pin" | "unpin" => {
             let n = target_any(store, shared, params)?;
-            store.set_pinned(n.ino, method == "pin")?;
-            store.log_activity(method, json!({"path": store.path_of(&n)?, "id": n.id}))?;
-            shared.wake(Wake::Api);
-            json!({"id": n.id, "path": store.path_of(&n)?, "pinned": method == "pin"})
+            pin(store, shared, &n, method == "pin")?
         }
         "pause" | "resume" => {
             let pause = method == "pause";

@@ -1,7 +1,8 @@
-// Preferences window: Hors ligne, Cache et espace disque, Réseau, Comptes, Avancé (maquette/preferences.html). Several
-// accounts (ADR 034): the per-account tabs show the window's account, chosen at the top of the navigation.
+// Preferences window: Hors ligne, Cache et espace disque, Réseau, Comptes, Lanceur, Recherche, Avancé
+// (maquette/preferences.html). Several accounts (ADR 034): the per-account tabs show the window's account, chosen at
+// the top of the navigation.
 import React, { useEffect, useState } from 'react';
-import { Icon, Offline, Database, Online, Account as AccountIcon, BugReport, Magnifier } from '@linagora/twake-icons';
+import { Icon, Offline, Database, Online, Account as AccountIcon, BugReport, Magnifier, TextInfo } from '@linagora/twake-icons';
 import Button from 'cozy-ui/transpiled/react/Buttons';
 import Switch from 'cozy-ui/transpiled/react/Switch';
 import Slider from 'cozy-ui/transpiled/react/Slider';
@@ -9,7 +10,8 @@ import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import ConfirmDialog from 'cozy-ui/transpiled/react/CozyDialogs/ConfirmDialog';
 import type { DiskInfo, NetCheck, PrefsTab, UiConfig, UiState } from '../../shared/ipc';
 import { LauncherTab } from './LauncherPrefs';
-import { deviceName, formatBytes, formatRelative, spaceKept, statusView } from '../../shared/present';
+import { IndexTab } from './IndexPrefs';
+import { deviceName, formatBytes, formatRelative, roomWarning, spaceKept, statusView } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
 import { FileIcon } from '../fileIcon';
 import { AccountBadge } from '../components';
@@ -22,6 +24,7 @@ const TABS: { id: PrefsTab; label: string; icon: React.ComponentType<React.SVGAt
   { id: 'net', label: 'Réseau', icon: Online },
   { id: 'account', label: 'Comptes', icon: AccountIcon },
   { id: 'launcher', label: 'Lanceur', icon: Magnifier },
+  { id: 'index', label: 'Recherche', icon: TextInfo },
   { id: 'adv', label: 'Avancé', icon: BugReport },
 ];
 
@@ -46,6 +49,7 @@ export function Preferences({ state }: { state: UiState }) {
         {tab === 'net' && <NetTab state={state} set={set} />}
         {tab === 'account' && <AccountTab state={state} set={set} />}
         {tab === 'launcher' && <LauncherTab state={state} />}
+        {tab === 'index' && <IndexTab />}
         {tab === 'adv' && <AdvancedTab state={state} set={set} />}
       </section>
     </div>
@@ -66,9 +70,13 @@ function OfflineTab({ state, set }: TabProps) {
   const [filter, setFilter] = useState('');
   const [version, setVersion] = useState(0);
   useEffect(() => twake().onEvent(e => { if (e.type === 'activity' && ['pin', 'unpin', 'pinned_downloaded'].includes(e.entry.kind)) setVersion(v => v + 1); }), []);
-  // The Finder does not have the command yet (macOS, ADR 035).
+  // The Finder does not have the command yet (macOS, ADR 037).
   const fm = state.platform === 'win32' ? 'l\'Explorateur' : state.platform === 'darwin' ? null : 'Fichiers';
   const s = state.status;
+  const [disk, setDisk] = useState<DiskInfo | null>(null);
+  useEffect(() => { void twake().diskInfo().then(setDisk); }, [s?.pinned_bytes, s?.pinned_total_bytes]);
+  const left = Math.max(0, (s?.pinned_total_bytes ?? 0) - (s?.pinned_bytes ?? 0)), room = roomWarning(left, disk);
+  const got = formatBytes(s?.pinned_bytes), all = left > 0 ? formatBytes(s?.pinned_total_bytes) : got;
   return (
     <>
       <h2>Hors ligne</h2>
@@ -79,7 +87,8 @@ function OfflineTab({ state, set }: TabProps) {
       </div>
       <div className="row"><div className="sect-h grow" style={{ margin: 0 }}>Dossiers à précharger — toujours disponibles</div><input className="text-input" style={{ width: 200 }} placeholder="Filtrer…" value={filter} onChange={e => setFilter(e.target.value)} /></div>
       <FolderTree live showState filter={filter} version={version} />
-      <div className="row small"><span className="muted grow">Préchargé : <b>{formatBytes(s?.pinned_bytes)}</b>{s?.pinned_roots !== undefined ? ` · ${s.pinned_roots} dossier${s.pinned_roots > 1 ? 's' : ''} épinglé${s.pinned_roots > 1 ? 's' : ''}` : ''}{s?.pinned_files !== undefined ? ` · ${s.pinned_files.toLocaleString('fr-FR')} fichiers` : ''}</span></div>
+      {room && <div className="notice err" data-testid="room-warning">{room}</div>}
+      <div className="row small"><span className="muted grow" data-testid="pinned">Préchargé : <b>{got}</b>{all !== got ? ` sur ${all}` : ''}{disk?.total ? ` · espace libre${s?.pinned_total_bytes === undefined ? '' : ' après préchargement'} : ${formatBytes(Math.max(0, disk.free - left))}` : ''}{s?.pinned_roots !== undefined ? ` · ${s.pinned_roots} dossier${s.pinned_roots > 1 ? 's' : ''} épinglé${s.pinned_roots > 1 ? 's' : ''}` : ''}{s?.pinned_files !== undefined ? ` · ${s.pinned_files.toLocaleString('fr-FR')} fichiers` : ''}</span></div>
       {fm && <div className="card small" style={{ background: 'var(--bg)', border: 0 }}>Astuce : vous pouvez aussi utiliser le clic droit › « Toujours conserver sur cet appareil » sur n'importe quel fichier ou dossier dans {fm}. Les éléments choisis ainsi apparaissent ici.</div>}
     </>
   );
@@ -188,7 +197,7 @@ function NetTab({ state, set }: TabProps) {
         <div className="srow"><div className="lbl">Sur une connexion limitée (partage 4G…)<small>Détectée par le système.</small></div><Select value={state.config.meteredPolicy} onChange={v => set({ meteredPolicy: v })} options={[['upload_only', 'Envoyer, mais ne pas précharger'], ['suspend', 'Tout suspendre'], ['normal', 'Comme d\'habitude']]} /></div>
         <div className="srow"><div className="lbl">Proxy</div><Select value={state.config.proxy} onChange={v => set({ proxy: v })} options={[['system', 'Réglages du système'], ['none', 'Aucun'], ['manual', 'Manuel…']]} /></div>
       </div>
-      {/* macOS: the Office editor comes after the first version (ADR 035). */}
+      {/* macOS: the Office editor comes after the first version (ADR 037). */}
       {state.platform !== 'darwin' && <>
         <div className="sect-h">Édition Office</div>
         <div className="sect">

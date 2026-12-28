@@ -118,7 +118,10 @@ impl Store {
         let mut obsolete = Vec::new();
         let diverged: Vec<Node> = {
             let sql = format!(
-                "SELECT {} FROM nodes WHERE b_rev IS NOT NULL AND rev != b_rev",
+                // Also an item trashed on the server before its local change started (its
+                // base is then the trashed revision itself, BUG-FUZZ-7): restored below.
+                "SELECT {} FROM nodes WHERE b_rev IS NOT NULL AND (rev != b_rev \
+                 OR (trashed = 1 AND l_trashed IS NULL AND id NOT LIKE 'tmp-%'))",
                 crate::store::NODE_COLS
             );
             let mut st = self.conn.prepare(&sql)?;
@@ -149,6 +152,7 @@ impl Store {
                 r => r?,
             }
         }
+        self.keep_folders_for_unseen_items(&mut stats)?;
         self.fix_move_cycles(&mut stats)?;
         self.restore_trashed_ancestors(&mut stats)?;
         self.fix_name_clashes(who, &mut stats)?;
@@ -248,7 +252,7 @@ impl Store {
     /// their deletion with an op of their own (they were covered by the folder's). Same
     /// rule as for the item itself: deleted vs modified → the server version stays, in place
     /// (BUG-EDGE-4, ADR 021 « rien n'est perdu »).
-    fn untrash_ancestors(&mut self, n: &Node) -> Result<()> {
+    fn untrash_ancestors(&mut self, n: &Node, reason: &str) -> Result<()> {
         let mut keep_id = n.id.clone();
         let mut pid = n.parent_id.clone();
         while let Some(p) = pid {
@@ -264,8 +268,15 @@ impl Store {
                 "DELETE FROM ops WHERE ino = ?1 AND kind = 'trash' AND state IN ('pending', 'conflict')",
                 params![a.ino as i64],
             )?;
+            // A local rename or move went with the deletion (its op was replaced by the
+            // trash): the folder comes back with the server's name and place (BUG-FUZZ-8).
             tx.execute(
-                "UPDATE nodes SET l_trashed = NULL, local_seq = ?2 WHERE ino = ?1",
+                "UPDATE nodes SET l_trashed = NULL, local_seq = ?2, \
+                   l_name = CASE WHEN EXISTS (SELECT 1 FROM ops o WHERE o.ino = nodes.ino AND o.kind = 'move') \
+                     THEN l_name END, \
+                   l_parent_id = CASE WHEN EXISTS (SELECT 1 FROM ops o WHERE o.ino = nodes.ino AND o.kind = 'move') \
+                     THEN l_parent_id END \
+                 WHERE ino = ?1",
                 params![a.ino as i64, seq],
             )?;
             tx.execute(
@@ -281,8 +292,7 @@ impl Store {
             let path = self.path_of(&a)?;
             self.log_activity(
                 "redownload",
-                serde_json::json!({"path": path, "id": a.id,
-                    "reason": "deleted locally but content inside was modified on the server: folder kept"}),
+                serde_json::json!({"path": path, "id": a.id, "reason": reason}),
             )?;
             keep_id = a.id.clone();
             pid = a.parent_id.clone();
@@ -335,7 +345,10 @@ impl Store {
                     params![ino],
                 )?;
                 self.untrash_subtree(n)?;
-                self.untrash_ancestors(n)?;
+                self.untrash_ancestors(
+                    n,
+                    "deleted locally but content inside was modified on the server: folder kept",
+                )?;
                 self.log_activity(
                     "redownload",
                     serde_json::json!({"path": path, "id": n.id,
@@ -366,10 +379,14 @@ impl Store {
                 // the local change (sent once restored).
                 // Kept visible at its last synced place (the server moved it to the
                 // trash) until the restore is acknowledged.
+                // A base taken in the trash (trashed before the local change, BUG-FUZZ-7) is
+                // no place to show it: hidden until the restore brings it back to its folder.
                 self.conn.execute(
-                    "UPDATE nodes SET l_trashed = 0, l_parent_id = coalesce(l_parent_id, b_parent_id), \
-                     l_name = coalesce(l_name, b_name) WHERE ino = ?1",
-                    params![ino],
+                    "UPDATE nodes SET l_trashed = 0, \
+                     l_parent_id = coalesce(l_parent_id, nullif(b_parent_id, ?2)), \
+                     l_name = coalesce(l_name, CASE WHEN b_parent_id = ?2 THEN NULL ELSE b_name END) \
+                     WHERE ino = ?1",
+                    params![ino, crate::TRASH_DIR_ID],
                 )?;
                 if self.enqueue_restore(n.ino)? {
                     self.log_activity(
@@ -472,14 +489,31 @@ impl Store {
 
     /// A deleted subtree comes back (remote change wins over a local `rm -r`).
     fn untrash_subtree(&mut self, n: &Node) -> Result<()> {
-        self.conn.execute(
-            "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT x.id FROM d CROSS JOIN nodes x ON \
-                   x.vis_parent = d.id WHERE x.l_trashed = 1) \
-                 UPDATE nodes SET l_trashed = NULL WHERE id IN (SELECT id FROM d) \
+        let ids: Vec<String> = {
+            let mut st = self.conn.prepare(
+                "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT x.id FROM d CROSS JOIN nodes x ON \
+                       x.vis_parent = d.id WHERE x.l_trashed = 1) \
+                 SELECT id FROM nodes WHERE id IN (SELECT id FROM d) \
                    AND NOT EXISTS (SELECT 1 FROM ops WHERE ops.ino = nodes.ino AND kind = 'trash' \
                                    AND state = 'pending' AND nodes.id != ?1)",
-            params![n.id],
-        )?;
+            )?;
+            st.query_map(params![n.id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for id in ids {
+            // Back from a local deletion: a local rename or move left without its op (it went
+            // with the deletion) is dropped, the item shows the server's name and place
+            // (BUG-FUZZ-8).
+            self.conn.execute(
+                "UPDATE nodes SET l_trashed = NULL, \
+                   l_name = CASE WHEN EXISTS (SELECT 1 FROM ops o WHERE o.ino = nodes.ino AND o.kind = 'move') \
+                     OR id LIKE 'tmp-%' THEN l_name END, \
+                   l_parent_id = CASE WHEN EXISTS (SELECT 1 FROM ops o WHERE o.ino = nodes.ino AND o.kind = 'move') \
+                     OR id LIKE 'tmp-%' THEN l_parent_id END \
+                 WHERE id = ?1",
+                params![id],
+            )?;
+        }
         Ok(())
     }
 
@@ -569,6 +603,50 @@ impl Store {
         Ok(copy_ino)
     }
 
+    /// A folder deleted locally (`rm -r`) while the server put an item in it that the computer
+    /// had not seen yet (created by Drive web, another computer, or moved there): the folder's
+    /// single trash op would take that item to the trash with it. Both deletion paths (`rmdir`
+    /// on Linux, `trash_local_tree` on Windows) mark every visible child deleted before the
+    /// folder, so a child still alive under a locally deleted folder arrived afterwards: the
+    /// folders above it come back, its locally deleted siblings keep their deletion
+    /// (BUG-FUZZ-10, same rule as BUG-EDGE-4: deleted vs changed on the server, nothing lost).
+    /// macOS deletes the folder alone: what came afterwards is noted as it comes
+    /// ([`Store::replica_unseen`]), and the folder comes back with all it holds.
+    fn keep_folders_for_unseen_items(&mut self, stats: &mut PlanStats) -> Result<()> {
+        let inos: Vec<i64> = match self.replica_unseen()? {
+            Some(inos) => inos,
+            None => {
+                let mut st = self.conn.prepare(
+                    "SELECT c.ino FROM nodes c JOIN nodes p ON p.id = c.vis_parent \
+                     WHERE c.trashed = 0 AND c.l_trashed IS NULL AND c.l_parent_id IS NULL \
+                       AND c.id NOT LIKE 'tmp-%' AND p.l_trashed = 1 AND p.trashed = 0",
+                )?;
+                st.query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            }
+        };
+        for ino in inos {
+            let Some(n) = self.node_by_ino(ino as u64)? else {
+                continue;
+            };
+            // An earlier item of the loop may have brought this folder back already.
+            let parent = match &n.parent_id {
+                Some(p) => self.node_by_id(p)?,
+                None => None,
+            };
+            if parent.is_none_or(|p| p.local_trashed != Some(true)) {
+                continue;
+            }
+            tracing::warn!(id = %n.id, name = %n.name, "new on the server in a folder deleted locally: folder kept");
+            self.untrash_ancestors(
+                &n,
+                "deleted locally while the server added an item inside: folder kept",
+            )?;
+            stats.redownloads += 1;
+        }
+        self.replica_seen()
+    }
+
     /// Dirty or new items under a directory trashed on the server: the directory is
     /// restored (and kept visible meanwhile), so that the local items have a place to go.
     fn restore_trashed_ancestors(&mut self, stats: &mut PlanStats) -> Result<()> {
@@ -612,6 +690,8 @@ impl Store {
 
     /// Items created or renamed locally whose visible name is also taken by another item
     /// (typically one that arrived from the server): the local one gets a conflict suffix.
+    /// Not a creation already sent whose twin (same content) came from the feed: that is our
+    /// own creation, its answer lost; the queue adopts it (BUG-FUZZ-9).
     fn fix_name_clashes(&mut self, who: &str, stats: &mut PlanStats) -> Result<()> {
         let rows: Vec<(i64, String, String)> = {
             let sql = format!(
@@ -621,7 +701,9 @@ impl Store {
                    AND EXISTS (SELECT 1 FROM nodes b WHERE b.vis_parent = {p} \
                      AND b.vis_name = {n} AND coalesce(b.l_trashed, b.trashed) = 0 \
                      AND b.ino != a.ino AND b.id NOT LIKE 'tmp-%' AND b.l_name IS NULL \
-                     AND b.l_parent_id IS NULL)",
+                     AND b.l_parent_id IS NULL \
+                     AND NOT (a.id LIKE 'tmp-%' AND EXISTS (SELECT 1 FROM ops o WHERE o.ino = a.ino \
+                       AND o.kind = 'upload' AND o.sent_at > 0 AND o.md5 = b.md5 AND o.size = b.size)))",
                 p = "a.vis_parent",
                 n = "a.vis_name"
             );
@@ -661,6 +743,15 @@ impl Store {
                 .execute("DELETE FROM nodes WHERE ino = ?1", params![ino as i64])?;
             return Ok(false);
         }
+        // Its visible place is the server's trash (trashed before its local change, and gone
+        // for good since, BUG-FUZZ-7): kept in « Récupérés », never created in the trash.
+        let recovered = if n.parent_id.as_deref() == Some(crate::TRASH_DIR_ID) {
+            let dir = crate::recovery::recovered_dir(self, None)?;
+            let name = crate::recovery::recovered_name(self, &dir, &n.name, n.is_dir())?;
+            Some((dir, name))
+        } else {
+            None
+        };
         let id = Store::tmp_id();
         let tx = self.conn.unchecked_transaction()?;
         let seq = crate::store::bump_seq(&tx)?;
@@ -673,6 +764,14 @@ impl Store {
              WHERE ino = ?1",
             params![ino as i64, id, seq],
         )?;
+        if let Some((dir, name)) = &recovered {
+            tx.execute(
+                "UPDATE nodes SET parent_id = ?2, name = ?3 WHERE ino = ?1",
+                params![ino as i64, dir, name],
+            )?;
+            tracing::warn!(id = %n.id, name = %n.name, recovered = %name,
+                "gone from the server's trash: kept in « Récupérés »");
+        }
         // Children follow the new identity (and so does a creation that read the former id).
         crate::store::record_alias(&tx, ino, &n.id, &id)?;
         tx.execute(
@@ -1230,6 +1329,41 @@ mod tests {
         assert_eq!((ops.len(), ops[0].base_rev.as_deref()), (1, None));
     }
 
+    /// BUG-FUZZ-7: the server trashed the file just before the local write (the pull run by
+    /// the open brought the trash in), so its base is the trashed revision: restored like any
+    /// file modified locally and trashed on the server, never shown or recreated in the trash.
+    #[test]
+    fn local_edit_of_a_file_trashed_just_before_restores_it() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        s.apply_page(
+            "personal",
+            &page(&format!(r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                r#"{"id":"f1","seq":"6-a","doc":{"_id":"f1","_rev":"2-f","type":"file","name":"a.txt","dir_id":"io.cozy.files.trash-dir","size":"3","md5sum":"x","trashed":true}}"#)),
+        )
+        .unwrap();
+        let ino = edit(&mut s, "f1", "mine", "/p/1");
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.restores, 1);
+        let kinds: Vec<_> = s.ops(true).unwrap().into_iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, vec!["upload", "restore"]);
+        let n = s.node_by_ino(ino).unwrap().unwrap();
+        assert!(!n.local_moved, "no local move into the trash: {n:?}");
+        // Planned once: the next cycles do not queue it again.
+        assert_eq!(s.plan("C").unwrap().0.restores, 0);
+        // Gone for good meanwhile (trash emptied): recreated in « Récupérés », not in the trash.
+        assert!(s.recreate_as_new(ino).unwrap());
+        let n = s.node_by_ino(ino).unwrap().unwrap();
+        let dir = s
+            .node_by_id(n.parent_id.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(dir.name, crate::recovery::RECOVERED_DIR_NAME);
+        assert!(
+            n.is_tmp() && n.name.starts_with("a (récupéré ") && n.md5.as_deref() == Some("mine")
+        );
+    }
+
     #[test]
     fn local_delete_vs_remote_modify_redownloads() {
         let mut s = Store::open_in_memory().unwrap();
@@ -1250,6 +1384,47 @@ mod tests {
         let n = s.resolve("/Docs/a.txt").unwrap().expect("back");
         assert!(n.base.is_none() && n.md5.as_deref() == Some("new"));
         assert!(s.ops(true).unwrap().is_empty());
+    }
+
+    /// BUG-FUZZ-8 (fuzz, seed 99476): a folder renamed, then deleted with its content (`rm -r`)
+    /// while a file inside is modified on the server: the folder is kept for the file, under
+    /// the server's name; the local rename went with the deletion (as for a file, BUG-FUZZ-3).
+    /// It used to keep the local name with nothing queued to send it: the computer showed a
+    /// name the server never got, and said it was up to date.
+    #[test]
+    fn renamed_then_deleted_folder_kept_for_a_server_change_takes_the_server_name() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let d = s.node_by_id("d1").unwrap().unwrap();
+        let f = s.node_by_id("f1").unwrap().unwrap();
+        s.local_move(d.ino, crate::ROOT_DIR_ID, "Renamed").unwrap();
+        s.local_trash(f.ino, 0.0, false).unwrap();
+        s.local_trash(d.ino, 0.0, false).unwrap();
+        assert!(s.resolve("/Renamed").unwrap().is_none());
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"6-a","results":[{}]}}"#,
+                file_md5("f1", "2-f", "d1", "a.txt", "6-a", "new")
+            )),
+        )
+        .unwrap();
+        s.plan("C").unwrap();
+        let d = s.node_by_ino(d.ino).unwrap().unwrap();
+        assert!(
+            !d.local_moved && d.local_trashed.is_none(),
+            "no local override left without its op: {d:?}"
+        );
+        assert!(
+            s.resolve("/Docs/a.txt")
+                .unwrap()
+                .is_some_and(|n| n.md5.as_deref() == Some("new"))
+        );
+        assert!(
+            s.ops(true).unwrap().is_empty(),
+            "{:?}",
+            s.ops(true).unwrap()
+        );
     }
 
     /// BUG-FUZZ-5 (fuzz, seed 31): an item that cannot be reconciled (here: local content
@@ -1462,5 +1637,38 @@ mod tests {
         assert_eq!((ops[0].kind.as_str(), ops[0].ino), ("trash", f2.ino));
         let d1 = s.node_by_id("d1").unwrap().unwrap();
         assert!(d1.local_trashed.is_none() && d1.base.is_none(), "{d1:?}");
+    }
+
+    #[test]
+    fn rm_r_of_a_folder_keeps_a_file_the_server_added_meanwhile() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        for id in ["f1", "d1"] {
+            let n = s.node_by_id(id).unwrap().unwrap();
+            s.local_trash(n.ino, 30.0, false).unwrap();
+        }
+        // Created on the server in the folder, not seen by the computer before its deletion.
+        s.apply_page(
+            "personal",
+            &page(&format!(
+                r#"{{"last_seq":"7-a","results":[{}]}}"#,
+                file_md5("f3", "1-n", "d1", "nouveau.txt", "7-a", "n")
+            )),
+        )
+        .unwrap();
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.redownloads, 1);
+        assert!(
+            s.resolve("/Docs/nouveau.txt").unwrap().is_some(),
+            "the new file shows up, its folder is kept"
+        );
+        assert!(s.resolve("/Docs/a.txt").unwrap().is_none(), "still deleted");
+        let f1 = s.node_by_id("f1").unwrap().unwrap();
+        let ops = s.ops(true).unwrap();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert_eq!((ops[0].kind.as_str(), ops[0].ino), ("trash", f1.ino));
+        // Nothing more to do at the next cycle.
+        let (st, _) = s.plan("C").unwrap();
+        assert_eq!(st.redownloads, 0);
     }
 }

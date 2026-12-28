@@ -99,18 +99,21 @@ struct FileItem: Decodable, Equatable {
     let uploaded: Bool
     let uploading: Bool
     let readOnly: Bool
+    let known: Bool
     let fixed: Bool
+    let kept: Bool
     let pinned: Bool
     let used: Double?
     let extra: Extra?
+    let state: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, parent, name, dir, size, mtime, exec, content, meta, uploaded, uploading, fixed, pinned, used, extra
+        case id, parent, name, dir, size, mtime, exec, content, meta, uploaded, uploading, known, fixed, kept, pinned, used, extra, state
         case readOnly = "read_only"
     }
 }
 
-final class Item: NSObject, NSFileProviderItem {
+final class Item: NSObject, NSFileProviderItemDecorating {
     let file: FileItem
 
     init(_ file: FileItem) { self.file = file }
@@ -164,6 +167,21 @@ final class Item: NSObject, NSFileProviderItem {
     var isUploading: Bool { file.uploading }
     var contentPolicy: NSFileProviderContentPolicy {
         file.pinned ? .downloadEagerlyAndKeepDownloaded : place == .root ? .downloadLazily : .inherited
+    }
+
+    /// The menu of the Finder: the actions that make sense for this item, by their names in `fp.act`. The rules that read them
+    /// are in macos/build.sh.
+    var userInfo: [AnyHashable: Any]? {
+        guard file.parent != .trash else { return nil }
+        return [
+            "solve": file.state == "conflict", "keep": !file.kept && place != .root, "free": file.kept,
+            "open": file.known, "share": file.known && place != .root,
+        ]
+    }
+
+    /// The Finder shows the first badge only.
+    var decorations: [NSFileProviderItemDecorationIdentifier]? {
+        [file.state, file.kept ? "kept" : nil].compactMap { $0.map { .init("\(Bundle.main.bundleIdentifier ?? "").\($0)") } }
     }
 }
 

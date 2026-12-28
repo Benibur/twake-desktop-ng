@@ -41,7 +41,7 @@ export function buildScenario(name: ScenarioName, now: number): ScenarioData {
   const base: SyncStatus = {
     state: 'up_to_date', pending_ops: 0, conflicts: 0, offline: false, paused: false,
     cache_bytes: 6.1 * GB, cache_files: 2044, cache_limit_bytes: 10 * GB, pinned_roots: 2, pinned_files: 1830,
-    pinned_bytes: 4.0 * GB, at: now, last_sync_at: min(2), items: 12480, db_bytes: 18 * MB,
+    pinned_bytes: 4.0 * GB, pinned_total_bytes: 4.0 * GB, at: now, last_sync_at: min(2), items: 12480, db_bytes: 18 * MB,
     quota: { used_bytes: 48.2 * GB, total_bytes: 100 * GB },
   };
   const okActivity: Omit<ActivityEntry, 'id'>[] = [
@@ -152,7 +152,7 @@ export function buildScenario(name: ScenarioName, now: number): ScenarioData {
         ops: [], conflicts: [],
       };
     case 'to_enable':
-      // macOS: the user has not allowed the extension of the Finder yet (ADR 035).
+      // macOS: the user has not allowed the extension of the Finder yet (ADR 037).
       return { status: { ...base, folder: { path: '/Users/ben/Library/CloudStorage/TwakeDrive-Ben', enabled: false, error: null } }, activity: okActivity, ops: [], conflicts: [] };
     case 'paused':
       return {

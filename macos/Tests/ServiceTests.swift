@@ -1,5 +1,6 @@
 // The dialogue with the service: its answers, its restarts, its absence.
 import Foundation
+import Synchronization
 import Testing
 @testable import TwakeDrive
 
@@ -88,6 +89,22 @@ private struct Text: Codable, Equatable { var text: String }
         let start = Date()
         #expect(throws: ServiceGone.self) { let _: Nothing = try Service(path: FakeService.newPath(), patience: 0.3).call("a", Nothing()) }
         #expect(Date().timeIntervalSince(start) < 1)
+    }
+
+    /// A descriptor closed twice may be, the second time, the one another thread was just given: the input of a service, that stops.
+    @Test func aFailedConnectionClosesNothingOfTheOthers() {
+        let path = FakeService.newPath(), closedByAnother = Atomic(0), calling = Atomic(true)
+        DispatchQueue.concurrentPerform(iterations: 4) { n in
+            if n == 0 { // nobody listens there
+                for _ in 1...3000 { let _: Nothing? = try? Service(path: path, patience: 0).call("a", Nothing()) }
+                calling.store(false, ordering: .relaxed)
+            }
+            while calling.load(ordering: .relaxed) {
+                let mine = (1...8).map { _ in dup(STDERR_FILENO) }
+                closedByAnother.add(mine.count { close($0) != 0 }, ordering: .relaxed)
+            }
+        }
+        #expect(closedByAnother.load(ordering: .relaxed) == 0)
     }
 
     @Test func aPathTooLongIsSaid() {

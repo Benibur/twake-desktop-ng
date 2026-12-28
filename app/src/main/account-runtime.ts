@@ -49,16 +49,22 @@ export interface RuntimeDeps {
   placed?: (rt: AccountRuntime, mountPoint: string) => void;
 }
 
-/** `twake-sync --instance <space> account …`: the account's own item of the secret store. */
-function forInstance(run: Runner, url: string): Runner {
-  return (args, stdin) => run(['--instance', url, ...args], stdin);
-}
-
 /** macOS: what a service may take to answer. That of a new account reads the list of all the files first. */
 const START_MS = 15_000, FIRST_SYNC_MS = 5 * 60_000;
 
 /** French names for the applications whose manifest name is English. */
 export const APP_NAMES_FR: Record<string, string> = { home: 'Accueil', settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
+
+/** Applications the space hides from its web home, by its flags: an earlier version next to the new one, technical
+ *  applications (same rule as cozy-home, `Applications.jsx`). Null when the flags cannot be read. */
+async function hiddenApps(getFlags: () => Promise<Response>): Promise<Set<string> | null> {
+  try {
+    const r = await getFlags();
+    if (!r.ok) return null;
+    const flags = (await r.json() as { data?: { attributes?: Record<string, unknown> } }).data?.attributes ?? {};
+    return new Set([flags['apps.hidden'], flags['apps.hidden-in-home']].flatMap(f => (Array.isArray(f) ? f.map(s => String(s).toLowerCase()) : [])));
+  } catch { return null; }
+}
 
 export class AccountRuntime {
   readonly paths: AccountPaths;
@@ -82,7 +88,7 @@ export class AccountRuntime {
     const home = d.home ?? os.homedir();
     this.paths = { ...accountPaths(cfg, home, d.userData), ...(d.mac && macPaths(d.mac.installation.container, cfg.id)) };
     const run: Runner = d.syncBin ? binaryRunner(d.syncBin) : async () => ({ code: 127, stdout: '', stderr: 'twake-sync introuvable (paquet incomplet ?)' });
-    this.secrets = new AccountStore(forInstance(run, cfg.url));
+    this.secrets = new AccountStore(run, cfg.url);
     this.mockSocket = path.join(d.userData, 'run', cfg.legacy ? 'mock-service.sock' : `mock-${cfg.id}.sock`);
     const spec = d.serviceSpec;
     const socket = spec?.startsWith('mock') ? this.mockSocket
@@ -275,12 +281,15 @@ export class AccountRuntime {
     return this.appsCache?.list.find(a => a.slug === slug)?.name ?? APP_NAMES_FR[slug] ?? slug.charAt(0).toUpperCase() + slug.slice(1);
   }
 
-  /** Installed web apps of the space (GET /apps/), icons inlined as data URLs; all but "onboarding" and apps being
-   *  installed. Kept on disk for the launcher and the window titles while offline. */
+  /** Installed web apps of the space (GET /apps/), icons inlined as data URLs; all but "onboarding", apps being
+   *  installed and those the space hides from its web home. Kept on disk for the launcher and the window titles while
+   *  offline. */
   async listApps(): Promise<{ apps: TwakeApp[]; error?: string }> {
     const url = this.cfg.url;
-    if (this.appsCache && this.appsCache.url === url && Date.now() - this.appsCache.at < 10 * 60_000) return { apps: this.appsCache.list };
-    const kept = this.appsCache && this.appsCache.url === url ? this.appsCache.list : [];
+    const shown = (list: TwakeApp[]) => list.filter(a => !a.hidden);
+    const before = this.appsCache?.url === url ? this.appsCache : undefined;
+    if (before && Date.now() - before.at < 10 * 60_000) return { apps: shown(before.list) };
+    const kept = shown(before?.list ?? []);
     try {
       const get = async (p: string, token: string) => fetch(`${url}${p}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: AbortSignal.timeout(8000) });
       let sec = await this.loadSecrets();
@@ -289,12 +298,15 @@ export class AccountRuntime {
       if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); sec = (await this.loadSecrets()) ?? sec; r = await get('/apps/', sec.access_token); }
       if (!r.ok) return { apps: kept, error: `HTTP ${r.status}` };
       const body = await r.json() as { data?: { attributes: { slug: string; name: string; state?: string }; links?: { icon?: string } }[] };
-      const hidden = new Set(['onboarding']);
-      const items = (body.data ?? []).filter(x => x.attributes.state !== 'installing' && !hidden.has(x.attributes.slug));
+      const items = (body.data ?? []).filter(x => x.attributes.state !== 'installing' && x.attributes.slug !== 'onboarding');
       const token = sec.access_token;
+      // Flags that cannot be read: what they hid the last time.
+      const hiddenNow = await hiddenApps(() => get('/settings/flags', token));
       const list = await Promise.all(items.map(async x => {
         const a = x.attributes;
         const name = APP_NAMES_FR[a.slug] ?? a.name.replace(/^(Cozy|Twake)\s+/i, '');
+        // Not shown, but known: its window may open from a link, with its name.
+        if (hiddenNow?.has(a.slug.toLowerCase()) ?? before?.list.find(b => b.slug === a.slug)?.hidden) return { slug: a.slug, name, url: this.appUrl(a.slug), hidden: true };
         let icon: string | undefined;
         if (x.links?.icon) {
           try {
@@ -310,8 +322,9 @@ export class AccountRuntime {
       list.sort((x, y) => order(x) - order(y) || x.name.localeCompare(y.name, 'fr'));
       this.appsCache = { at: Date.now(), url, list };
       try { fs.mkdirSync(path.dirname(this.appsListFile), { recursive: true, mode: 0o700 }); fs.writeFileSync(this.appsListFile, JSON.stringify({ url, list }), { mode: 0o600 }); } catch { /* read-only disk */ }
-      this.d.log('apps-listed', { account: this.id, count: list.length });
-      return { apps: list };
+      const apps = shown(list);
+      this.d.log('apps-listed', { account: this.id, count: apps.length, hidden: list.length - apps.length });
+      return { apps };
     } catch (e) {
       this.d.log('apps-error', { account: this.id, error: String(e) });
       return { apps: kept, error: (e as Error).message };

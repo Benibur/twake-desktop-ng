@@ -1,12 +1,12 @@
 # Guide — Développer la version macOS (lot 10)
 
-_Version 0.3 — 2026-12-26 (0.2 : 2026-12-24, après le prototype). Pour un contributeur qui travaille sur le lot 10. La conception est dans l'ADR 035 (proposé) ; ce guide dit par où commencer, comment construire et quoi vérifier._
+_Version 0.3 — 2026-12-26 (0.2 : 2026-12-24, après le prototype). Pour un contributeur qui travaille sur le lot 10. La conception est dans l'ADR 037 (proposé) ; ce guide dit par où commencer, comment construire et quoi vérifier._
 
 ## 1. Ce qui est décidé
 
 - **VFS : extension File Provider « répliquée »** (`NSFileProviderReplicatedExtension`, ADR 002). macOS gère les fichiers fantômes, le téléchargement à la demande et les états.
 - **Le moteur de synchro est la bibliothèque Rust `twake-core`**, partagée par les trois OS (ADR 001, 003).
-- **ADR 035 (proposé, attend Ben)** : un service permanent par compte fait la synchro, comme sous Linux ; un superviseur, démarré par macOS avec la session, le tient en marche ; l'extension relaie le Finder. Application et extension parlent au service par le même JSON-RPC (`app/src/service/contract.ts`, `core/README.md`), sur un socket Unix. macOS 15 et suivants, Apple Silicon.
+- **ADR 037 (proposé, attend Ben)** : un service permanent par compte fait la synchro, comme sous Linux ; un superviseur, démarré par macOS avec la session, le tient en marche ; l'extension relaie le Finder. Application et extension parlent au service par le même JSON-RPC (`app/src/service/contract.ts`, `core/README.md`), sur un socket Unix. macOS 15 et suivants, Apple Silicon.
 - **Jetons** : Trousseau « session » de macOS, lus par le service seulement (ADR 015, note du 2026-12-25).
 - **Panneau** : `Tray` Electron + fenêtre ancrée sous la barre des menus (mode `panel`, déjà utilisé sous Windows ; ADR 004).
 - **Signature et notarisation** : Developer ID + notarisation pour toute version diffusée (ADR 011, ADR 012, lot 11).
@@ -30,11 +30,11 @@ Correspondances File Provider ↔ service :
 ## 3. Étapes
 
 1. ✅ **Bibliothèque commune** : sortir de `twake-sync` le moteur, l'API locale et la recherche, sans changement sous Linux (Q4 de `points/macos.md`).
-2. ✅ **Squelette** : service, superviseur et extension, avec les points que l'ADR 035 voulait prouver.
+2. ✅ **Squelette** : service, superviseur et extension, avec les points que l'ADR 037 voulait prouver.
 3. ✅ **Dossier Twake Drive complet** : corbeille, drives partagés, limite de place, épinglage, conflits, plusieurs comptes.
-4. ✅ **Branchement de l'application** : gestion du service (`app/src/main/service-macos.ts`), écrans propres au Mac, paquet `.dmg` et `.zip`. C'est la première version de l'ADR 035.
+4. ✅ **Branchement de l'application** : gestion du service (`app/src/main/service-macos.ts`), écrans propres au Mac, paquet `.dmg` et `.zip`. C'est la première version de l'ADR 037.
 5. **Avant une diffusion** : notarisation et mise à jour automatique, essais sur macOS 15 et 26, question Q5 (qui peut demander les jetons).
-6. **Parité** : éditeur Office et « Nouveau document » (ils doivent lire et écrire dans le dossier, voir l'ADR 035), associations de fichiers (`CFBundleDocumentTypes`), badges et actions du Finder, index plein texte.
+6. **Parité** : éditeur Office et « Nouveau document » (ils doivent lire et écrire dans le dossier, voir l'ADR 037), associations de fichiers (`CFBundleDocumentTypes`), badges et actions du Finder, index plein texte.
 
 ## 4. Environnement de travail
 

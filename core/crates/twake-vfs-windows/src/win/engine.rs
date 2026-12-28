@@ -170,6 +170,8 @@ pub struct Shared {
     pub hydrating: Arc<Mutex<HashSet<PathBuf>>>,
     /// Edit locks of the office editor (server id -> lease).
     pub edit_locks: EditLocks,
+    /// Local full-text index (ADR 028), once started.
+    pub index: std::sync::OnceLock<twake_index::indexer::Handle>,
     tx: Mutex<Option<Sender<Wake>>>,
     /// Local scans (started, finished): lets an RPC wait for a scan that started after it
     /// ([`Shared::wait_fresh_scan`]).
@@ -212,6 +214,7 @@ impl Shared {
             offline_since,
             hydrating: Arc::new(Mutex::new(HashSet::new())),
             edit_locks: EditLocks::default(),
+            index: std::sync::OnceLock::new(),
             tx: Mutex::new(None),
             scans: Mutex::new((0, 0)),
             scans_cv: Condvar::new(),
@@ -2923,45 +2926,39 @@ impl Engine {
     /// Pulls every feed: the personal drive, then each shared drive (H4, P34: a drive that
     /// cannot be read waits, the others go on). Returns (changes, owners whose deletions wait).
     fn pull_feeds(&mut self, client: &Client) -> twake_core::Result<(u64, HashSet<String>)> {
-        let mut pulled = 0;
+        let mut pulled = sync::pull(client, &mut self.store, 2000)?.changes;
+        // A drive inside a folder shared with us is known before its own feed would be read
+        // (P50).
+        refresh_links(&mut self.store)?;
         // Owners (instances) with a drive that could not be read: the deletions reported by
         // their other drives wait (the item may have moved into the unreadable one).
         let mut blocked: HashSet<String> = HashSet::new();
-        for feed in self.store.feeds_to_pull()? {
-            let sid = drive_of(&feed).map(str::to_owned);
-            let page = if sid.is_some() { sync::PAGE_SIZE } else { 2000 };
-            match sync::pull_feed(client, &mut self.store, &feed, page) {
+        let mut drives = sync::Drives::to_pull(&self.store)?;
+        while let Some((drive, result)) = drives.pull_next(client, &mut self.store, sync::PAGE_SIZE)
+        {
+            match result {
                 Ok(p) => {
                     pulled += p.changes;
-                    match &sid {
-                        Some(sid) => self.drives_down.up(&self.store, sid),
-                        // A drive inside a folder shared with us is known before its own
-                        // feed would be read (P50).
-                        None => refresh_links(&mut self.store)?,
-                    }
+                    self.drives_down.up(&self.store, &drive);
                 }
                 // A drive we lost access to (revoked, deleted): the sharings are read now (the
                 // drive is retired, local changes recovered). Still listed: refused (rights
                 // changed, revocation not propagated yet), named in the status.
-                Err(e)
-                    if sid.is_some()
-                        && matches!(
-                            e,
-                            twake_core::Error::NotFound(_)
-                                | twake_core::Error::Http { status: 403, .. }
-                        ) =>
-                {
-                    tracing::warn!(feed, "shared drive refused ({e}): checking the sharings");
+                Err(
+                    e @ (twake_core::Error::NotFound(_)
+                    | twake_core::Error::Http { status: 403, .. }),
+                ) => {
+                    tracing::warn!(drive, "shared drive refused ({e}): checking the sharings");
                     discover_shares(client, &mut self.store)?;
-                    if let Some(share) = share_of(&self.store, sid.as_deref().unwrap_or(""))? {
+                    if let Some(share) = share_of(&self.store, &drive)? {
                         blocked.insert(Store::owner_key(&share));
                         let d = self.drives_down.down(&self.store, &share, &e);
                         self.drive_retry = Some(self.drive_retry.map_or(d, |x| x.min(d)));
                     }
                 }
                 // The owner's server (or the relay to it) in trouble: this drive waits.
-                Err(e) if sid.is_some() && e.is_unavailable() => {
-                    if let Some(share) = share_of(&self.store, sid.as_deref().unwrap_or(""))? {
+                Err(e) if e.is_unavailable() => {
+                    if let Some(share) = share_of(&self.store, &drive)? {
                         blocked.insert(Store::owner_key(&share));
                         let d = self.drives_down.down(&self.store, &share, &e);
                         self.drive_retry = Some(self.drive_retry.map_or(d, |x| x.min(d)));

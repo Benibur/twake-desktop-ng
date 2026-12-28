@@ -4,7 +4,7 @@ _Fichier de décisions entre Ben et la session du chantier « service-commun » 
 
 ## Objet du chantier
 
-- Préparer le service macOS (lot 10, ADR 035 proposé) sans copier de code : le moteur de synchronisation (`engine.rs`), l'API locale (`rpc.rs`) et la recherche plein texte (`search_rpc.rs`) du service Linux deviennent la bibliothèque `core/crates/twake-service`. Le service Linux et le service macOS s'en servent.
+- Préparer le service macOS (lot 10, ADR 037 proposé) sans copier de code : le moteur de synchronisation (`engine.rs`), l'API locale (`rpc.rs`) et la recherche plein texte (`search_rpc.rs`) du service Linux deviennent la bibliothèque `core/crates/twake-service`. Le service Linux et le service macOS s'en servent.
 - Aucun changement de comportement sous Linux : c'est un déplacement de code, à une exception près, décrite dans « État ».
 - Hors du chantier : le service Windows, qui garde son propre moteur et sa propre API (tuyau nommé).
 

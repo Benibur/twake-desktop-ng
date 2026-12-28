@@ -1,4 +1,4 @@
-// The app on the macOS desktop (ADR 035): its place among the applications, its menu bar, its icon there and in the Dock,
+// The app on the macOS desktop (ADR 037): its place among the applications, its menu bar, its icon there and in the Dock,
 // and what it tells the user about the Mac.
 import { app, dialog, nativeImage, Notification } from 'electron';
 import type { BrowserWindow, MenuItemConstructorOptions } from 'electron';
@@ -54,7 +54,7 @@ export function tellWhatIsLeft(o: { label: string; folder: string; window?: Brow
 }
 
 /** The user has emptied the Trash of the Mac, perhaps while the app was not running, and the Finder has said that the files
- *  are gone for good: not those of Twake Drive (ADR 035). Explained once: again at the next start if macOS did not show it. */
+ *  are gone for good: not those of Twake Drive (ADR 037). Explained once: again at the next start if macOS did not show it. */
 export class TrashNotice {
   private tried = false;
 

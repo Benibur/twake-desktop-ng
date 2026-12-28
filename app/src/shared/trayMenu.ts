@@ -25,7 +25,7 @@ export const LABELS = {
   // Quit closes the interface only: the sync service keeps running and the Twake Drive folder stays available
   // (ADR 004, Ben 2026-12-15, A.1). Stopping sync is "Mettre en pause" or signing out.
   quit: 'Quitter (la synchronisation continue)',
-  // macOS, when the user does not want the app in the background (ADR 035).
+  // macOS, when the user does not want the app in the background (ADR 037).
   quitAll: 'Quitter',
   addAccount: 'Ajouter un compte Twake…',
 } as const;

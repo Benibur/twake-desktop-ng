@@ -12,8 +12,11 @@ use twake_core::cache::ContentCache;
 use twake_core::secrets::{self, Account, AccountAction, FileStore, SecretStore};
 use twake_core::store::Store;
 use twake_core::{PERSONAL_FEED, sync};
+use twake_index::indexer;
 use twake_service::{engine, rpc};
+use twake_vfs_macos::contents::FolderContents;
 use twake_vfs_macos::fs::MacFs;
+use twake_vfs_macos::open::Application;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -72,6 +75,11 @@ struct Serve {
 }
 
 fn main() -> Result<()> {
+    // Hidden: the child that reads the text of one file for the index (`twake_index::sandbox`), before any setup.
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).is_some_and(|a| a == "extract") {
+        std::process::exit(twake_index::sandbox::child_main(&argv[2..]));
+    }
     let cli = Cli::parse();
     let instance = cli.instance.as_deref();
     let o = match cli.cmd {
@@ -141,6 +149,21 @@ fn account(instance: Option<&str>, o: &Serve) -> Result<(Account, Arc<dyn Secret
     Ok((acc, store))
 }
 
+/// The search in the contents (ADR 028). Without it, the rest of the service works.
+fn start_index(db: &Path, o: &Serve, shared: &Arc<engine::Shared>) -> Result<()> {
+    let contents = FolderContents::new(Store::open(db)?, shared.clone());
+    let index = indexer::spawn(indexer::Config {
+        db_path: db.to_owned(),
+        paths: twake_index::Paths::of(&o.data_dir),
+        sandbox: twake_index::sandbox::Sandbox::current_exe()?,
+        contents: Arc::new(contents),
+        round: Duration::from_secs(15),
+        reindex_delay: indexer::REINDEX_DELAY,
+    })?;
+    let _ = shared.index.set(index);
+    Ok(())
+}
+
 fn serve(instance: Option<&str>, o: &Serve) -> Result<()> {
     let started = Instant::now();
     let pending = o.data_dir.join("pending");
@@ -185,22 +208,22 @@ fn serve(instance: Option<&str>, o: &Serve) -> Result<()> {
         Err(e) => tracing::error!("pending folder reconciliation failed: {e}"),
     }
 
-    let vfs = Arc::new(MacFs::new(
-        store,
-        pending.clone(),
-        o.data_dir.join("exchange"),
-    )?);
+    let mut vfs = MacFs::new(store, pending.clone(), o.data_dir.join("exchange"))?;
+    vfs.application = Application::around(&std::env::current_exe()?, &o.data_dir);
     let shared = Arc::new(engine::Shared::new(
         db.clone(),
         pending,
         Arc::new(ContentCache::new(&o.data_dir.join("cache"))?),
         Some(client.clone()),
-        vfs,
+        Arc::new(vfs),
     ));
     let (tx, rx) = std::sync::mpsc::channel::<engine::Wake>();
     shared.set_sender(tx.clone());
     let s2 = shared.clone();
     twake_core::netwatch::spawn(shared.net.clone(), move |ev| s2.wake(engine::Wake::Net(ev)));
+    if let Err(e) = start_index(&db, o, &shared) {
+        tracing::error!("no search in the contents: {e:#}");
+    }
     if let Some(dir) = o.socket.parent() {
         std::fs::create_dir_all(dir)?;
     }
