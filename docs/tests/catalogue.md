@@ -343,6 +343,7 @@ priorité).
 - Couvert : `run_tests.py` (9 scénarios Cloud Files), `vm-windows.mjs` (48), `windows.test.ts` (11),
   `engine.rs::names`, `rpc.rs::drive_paths`, clippy MSVC en CI.
 - Couvert aussi (2026-12-24) : cas particuliers de la § 2 rejoués sous Windows (`edge_win.py`, § 2 bis), dont chemins longs (EDGE-TR-01), renommage de casse (EDGE-NM-01), drives partagés (EDGE-SD-*).
+- Couvert aussi (2026-12-28) : l'application ne passe pas `--instance` à `twake-vfs.exe`, qui refuse cette option (`oauth.test.ts`). Avant, plus aucun compte ne pouvait être connecté sous Windows depuis l'ADR 034 : trouvé en installant le paquet dans une VM.
 - Manques : collisions de casse (deux noms qui ne diffèrent que par la casse sur le serveur) ; fichiers verrouillés par une autre
   application (Word, antivirus) ; déplacement dans l'Explorateur d'un fichier en cours d'hydratation ; veille.
 

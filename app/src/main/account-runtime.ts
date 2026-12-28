@@ -43,11 +43,6 @@ export interface RuntimeDeps {
   event: (rt: AccountRuntime, ev: ServiceEvent) => void;
 }
 
-/** `twake-sync --instance <space> account …`: the account's own item of the secret store. */
-function forInstance(run: Runner, url: string): Runner {
-  return (args, stdin) => run(['--instance', url, ...args], stdin);
-}
-
 /** French names for the applications whose manifest name is English. */
 export const APP_NAMES_FR: Record<string, string> = { home: 'Accueil', settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
 
@@ -73,7 +68,7 @@ export class AccountRuntime {
     const home = d.home ?? os.homedir();
     this.paths = accountPaths(cfg, home, d.userData);
     const run: Runner = d.syncBin ? binaryRunner(d.syncBin) : async () => ({ code: 127, stdout: '', stderr: 'twake-sync introuvable (paquet incomplet ?)' });
-    this.secrets = new AccountStore(forInstance(run, cfg.url));
+    this.secrets = new AccountStore(run, cfg.url);
     this.mockSocket = path.join(d.userData, 'run', cfg.legacy ? 'mock-service.sock' : `mock-${cfg.id}.sock`);
     const spec = d.serviceSpec;
     const socket = spec?.startsWith('mock') ? this.mockSocket

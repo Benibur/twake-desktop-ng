@@ -323,7 +323,7 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
   `twake-sync mount` en processus détaché, un par compte (pid dans `<userData>/run/twake-sync.pid` pour le compte de
   l'emplacement historique, `<userData>/run/<id>/` pour les autres ; journal `<userData>/logs/twake-sync.log` ou
   `twake-sync-<id>.log`), et le relance au démarrage de l'application. `TDESK_SERVICE_MODE=spawn|systemd` force le mode.
-- Le coffre : un élément par compte (`twake-sync --instance <espace> account save|show|delete`, ADR 034).
+- Le coffre : un élément par compte (`twake-sync --instance <espace> account save|show|delete`, ADR 034). Sous Windows, qui n'a qu'un compte, l'option n'est pas passée : `twake-vfs.exe` la refuse.
 - Windows n'a encore qu'un compte dans l'application (« Ajouter un compte » y est refusé) : la partie Windows de l'ADR 034 reste à faire, dans un chantier à part (« multi-compte Windows »).
 - Le service n'est géré que si aucun autre n'a été choisi (`--service=`, `TDESK_SERVICE`, `TDESK_SERVICES` absents).
 - **Windows** (`src/main/service-windows.ts`, ADR 024) : `twake-vfs.exe` pris dans `resources\bin\` ; compte écrit par
