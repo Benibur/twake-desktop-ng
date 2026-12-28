@@ -295,7 +295,8 @@ async function testWizard() {
 }
 
 /** The sign-in step of the wizard shows whole, with its buttons. No test server needed: a space simulated here serves
- *  pages as tall as those of cozy-stack in this frame, their button at the same height (measured on 2026-12-26). */
+ *  pages as tall as those of cozy-stack in this frame, their button at the same height (the lowest ones, measured on
+ *  Windows on 2026-12-28), in a window of the usual height, then in the one a 1210 × 679 screen leaves. */
 async function testSignInSize() {
   console.log('\n# Assistant : les pages de connexion tiennent dans la fenêtre (espace simulé)');
   const answers = {
@@ -306,7 +307,7 @@ async function testSignInSize() {
   const space = http.createServer((req, res) => {
     const at = req.url.split('?')[0], json = answers[at];
     res.writeHead(200, { 'Content-Type': json ? 'application/json' : 'text/html; charset=utf-8' });
-    res.end(json ? JSON.stringify(json) : at === '/consent' ? html('<form action="/auth/authorize">', 468, 423) : html('<form id="login-form" action="/consent">', 341, 325));
+    res.end(json ? JSON.stringify(json) : at === '/consent' ? html('<form action="/auth/authorize">', 491, 446) : html('<form id="login-form" action="/consent">', 341, 325));
   });
   await new Promise(r => space.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${space.address().port}`;
@@ -317,16 +318,19 @@ async function testSignInSize() {
     await wiz.getByTestId('address-continue').click();
     for (const [stage, name] of [['login', 'Connexion'], ['consent', 'Accord']]) {
       await wiz.locator(`[data-testid="auth-step"][data-stage="${stage}"]`).waitFor({ timeout: 15000 });
-      await sleep(500);
       const inner = app.context().pages().find(p => p.url().startsWith(url));
-      const [go, frame] = await inner.evaluate(() => [document.getElementById('go').getBoundingClientRect().bottom, innerHeight]);
-      const [hidden, back, height] = await wiz.evaluate(() => {
-        const m = document.querySelector('.wiz-main');
-        return [m.scrollHeight - m.clientHeight, Math.round(m.querySelector('.wiz-foot button').getBoundingClientRect().bottom), innerHeight];
-      });
-      check(`${name} : le bouton de la page et « Retour » visibles sans défiler`, go <= frame && hidden <= 0 && back <= height,
-        `bouton à ${go} sur ${frame}, « Retour » à ${back} sur ${height}, ${hidden} à défiler`);
-      await shot(app, 'wizard', `01-assistant-7-${stage === 'login' ? 'connexion' : 'accord'}-taille.png`);
+      for (const [size, tall] of [['fenêtre basse', 594], ['taille habituelle', 700]]) {
+        await app.evaluate(({ BrowserWindow }, h) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=wizard')).setContentSize(800, h), tall);
+        await sleep(500);
+        const [go, frame] = await inner.evaluate(() => [document.getElementById('go').getBoundingClientRect().bottom, innerHeight]);
+        const [hidden, back, height] = await wiz.evaluate(() => {
+          const m = document.querySelector('.wiz-main');
+          return [m.scrollHeight - m.clientHeight, Math.round(m.querySelector('.wiz-foot button').getBoundingClientRect().bottom), innerHeight];
+        });
+        check(`${name}, ${size} : le bouton de la page et « Retour » visibles sans défiler`, height === tall && go <= frame && hidden <= 0 && back <= height,
+          `bouton à ${go} sur ${frame}, « Retour » à ${back} sur ${height}, ${hidden} à défiler`);
+        await shot(app, 'wizard', `01-assistant-7-${stage === 'login' ? 'connexion' : 'accord'}-${tall}.png`);
+      }
       if (stage === 'login') await inner.locator('#go').click();
     }
   } catch (e) {
