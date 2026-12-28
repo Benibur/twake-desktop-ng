@@ -1706,3 +1706,15 @@ Après la clôture du chantier « windows » (PR #20, #44), plusieurs documents 
 - **Cas 6 et 10** : ils passent en journée, même sans les corrections (cas 6) ; leurs échecs de la nuit dépendent du timing. Le cas 6 relève du même faux positif que le cas 2 (le flux apporte une nouvelle version entre la lecture du modèle et la suppression) ; le cas 10 (nom différent entre poste et serveur) ressemble à BUG-FUZZ-11 et passe avec sa correction. Les cas 0 et 1 sont gardés dans `~/.local/state/tdesk-robustesse/cases/`.
 - **EDGE-MV-10** : sa vérification « pas de 412 dans le journal » trouvait « 412 » dans un horodatage (`…54.412638Z`) ; elle cherche maintenant un 412 dans un message.
 - **Encore à analyser** : la hausse de mémoire de `core-soak` (128 à 225 Mo en 30 min).
+
+## 2026-12-28 — Robustesse : BUG-SOAK-1, la mémoire du service grimpait avec l'index plein texte
+
+- **Constat** (`core-soak` de la nuit du 2026-12-27, Q5 de `points/robustesse.md`) : EDGE-TR-03, 30 min d'éditions en boucle, voit la mémoire du service passer de 128 à 225 Mo sans palier.
+- **Diagnostic, par élimination** :
+  - 10 min avec l'index : de 19 à 155 Mo ; sans l'index (`index_enabled` coupé) : 21 à 22 Mo. La synchro seule est saine.
+  - Mémoire allouée seule (`RssAnon`) : de 5 à 128 Mo. Ce ne sont donc pas les fichiers de l'index projetés en mémoire.
+  - Hypothèse « segments qui s'accumulent » écartée par un test isolé : 2 000 passes d'écriture, 20 segments, mémoire stable ; pas de threads perdus non plus.
+  - Avec `MALLOC_ARENA_MAX=2` : plat (38 à 40 Mo). C'est la fragmentation de l'allocateur de la glibc : chaque passe de l'indexeur ouvrait une session d'écriture tantivy neuve, avec ses threads ; l'allocateur leur donnait de nouvelles zones et gardait la mémoire libérée.
+- **Correction** (`twake-index/src/indexer.rs`) : une seule session d'écriture, gardée d'une passe à l'autre et abandonnée après une erreur (ses changements non validés partent avec, comme ceux de l'état). Plutôt que borner l'allocateur (`mallopt`), qui ne vaut que pour la glibc et cache la cause.
+- **Test** : EDGE-TR-03 mesure désormais la mémoire allouée (`RssAnon`). 10 min : de 5 à 34 Mo avec la correction, contre 5 à 128 Mo sans.
+- **Vu en route** : la nuit du 2026-12-28 est restée bloquée de 3 h 53 à 8 h 45. Le service d'un poste, tué par le plan de pannes (`kill -9`), ne pouvait pas finir de mourir : un de ses threads attendait le verrou d'une page de cache, que tenait une lecture de l'outil, laquelle attendait la réponse du service. Le montage restait ouvert et la lecture attendait indéfiniment. Débloqué en coupant la connexion FUSE (`/sys/fs/fuse/connections/<n>/abort`, qui appartient à l'utilisateur). À traiter à part : un service qui plante chez un utilisateur peut laisser le même montage coincé ; et l'outil de test doit couper la connexion après un arrêt brutal et borner sa durée totale (les réductions de cas dépassent leur budget).

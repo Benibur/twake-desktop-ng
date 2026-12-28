@@ -1664,8 +1664,10 @@ def proc_fds(pid):
 
 
 def proc_rss_kb(pid):
+    # Memory the service allocated (RssAnon), not the files it maps (tantivy index files count
+    # in VmRSS and the system takes them back when needed).
     for line in open(f"/proc/{pid}/status"):
-        if line.startswith("VmRSS:"):
+        if line.startswith("RssAnon:"):
             return int(line.split()[1])
     return 0
 

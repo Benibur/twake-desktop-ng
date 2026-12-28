@@ -169,6 +169,7 @@ pub fn spawn(cfg: Config) -> Result<Handle> {
                 h: h2,
                 settings: Default::default(),
                 absent: HashMap::new(),
+                writer: None,
             };
             w.run(rx)
         })?;
@@ -183,6 +184,11 @@ struct Worker {
     settings: twake_core::settings::Settings,
     /// Contents found absent ((id, md5) -> when): not checked again before [`ABSENT_RECHECK`].
     absent: HashMap<(String, String), Instant>,
+    /// The index writer, kept from one round to the next. Opening one per round started new
+    /// threads each time: the allocator gave them new arenas and kept what they freed, and
+    /// the service grew by about 100 MB in 10 minutes of edits (BUG-SOAK-1). Dropped after an
+    /// error (its uncommitted changes are discarded, like the state's).
+    writer: Option<tantivy::IndexWriter>,
 }
 
 /// What a round has to do.
@@ -251,6 +257,7 @@ impl Worker {
             };
             if let Err(e) = res {
                 self.state.rollback();
+                self.writer = None;
                 tracing::warn!("indexer: {e}");
                 self.h.status.lock().unwrap().last_error = Some(e.to_string());
                 store = None;
@@ -263,6 +270,14 @@ impl Worker {
             while let Ok(m) = rx.try_recv() {
                 self.handle(m);
             }
+        }
+    }
+
+    /// The kept writer, or a new one.
+    fn take_writer(&mut self) -> Result<tantivy::IndexWriter> {
+        match self.writer.take() {
+            Some(w) => Ok(w),
+            None => Ok(self.h.index.writer()?),
         }
     }
 
@@ -307,11 +322,12 @@ impl Worker {
         self.keep_present(&mut p.index);
         let index = self.h.index.clone();
         if !p.drop.is_empty() {
-            let mut w = index.writer()?;
+            let mut w = self.take_writer()?;
             for id in &p.drop {
                 index.delete(&w, id);
             }
             w.commit()?;
+            self.writer = Some(w);
             index.reload()?;
             for id in &p.drop {
                 self.state.remove(id)?;
@@ -333,7 +349,7 @@ impl Worker {
         if p.index.is_empty() || self.pause_reason().is_some() {
             return Ok(());
         }
-        let mut w = index.writer()?;
+        let mut w = self.take_writer()?;
         let mut pending = 0usize;
         let mut last_commit = Instant::now();
         let total = p.index.len();
@@ -373,6 +389,7 @@ impl Worker {
             }
         }
         w.commit()?;
+        self.writer = Some(w);
         index.reload()?;
         self.state.commit()?;
         let mut st = self.h.status.lock().unwrap();
@@ -503,7 +520,7 @@ impl Worker {
             .collect();
         let target = self.settings.index_limit_bytes / 10 * 9;
         let index = self.h.index.clone();
-        let mut w = index.writer()?;
+        let mut w = self.take_writer()?;
         let mut dropped = Vec::new();
         let candidates: Vec<String> = self
             .state
@@ -524,10 +541,12 @@ impl Worker {
             est = est.saturating_sub(per_doc);
         }
         if dropped.is_empty() {
+            self.writer = Some(w);
             return Ok(());
         }
         w.commit()?;
         w.garbage_collect_files().wait().ok();
+        self.writer = Some(w);
         index.reload()?;
         for id in &dropped {
             self.state.remove(id)?;
