@@ -8,6 +8,7 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 - `points/vm-tableau-de-bord.md` — réservations des VM appliquées par les scripts et tableau de bord https://vms.tdesk.dev.sonadresse.com ; ouvert le 2026-12-24 ; 2 questions (Q1-Q2).
 - `points/multi-compte.md` — plusieurs comptes Twake sur un même poste (`specs/multi-compte.md`, ADR 034) ; ouvert le 2026-12-24 ; Q1-Q17 répondues, maquette validée ; implémenté sous Linux et dans l'application (PR #18), Windows au chantier `windows`.
 - `points/robustesse.md` — robustesse de la synchro : manques du catalogue des tests, tests aléatoires dirigés par un modèle, exécutions courte et nocturne ; ouvert le 2026-12-24.
+- `points/zone-blanche-editeur-oo.md` — bande blanche vide sous la barre de titre de l'éditeur Office (bandeau masqué qui gardait sa hauteur) ; ouvert le 2026-12-30.
 
 ## Historique
 
