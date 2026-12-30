@@ -31,6 +31,8 @@ import { OfficeManager, registerOfficeSchemes } from '../office';
 import { AppWindows } from '../apps/windows';
 import { startUpdater } from './updater';
 import { Launcher } from './launcher';
+import { claimInstance, instanceSocketPath } from './instance';
+import type { InstanceGuard } from './instance';
 
 // ---------------------------------------------------------------- options
 const argv = process.argv.slice(1);
@@ -57,15 +59,13 @@ if (process.env.TDESK_PASSWORD_STORE) app.commandLine.appendSwitch('password-sto
 // process switches to X11: no window at all, seen in the VM), so the app starts itself again with the flag.
 const RELAUNCH_X11 = process.platform === 'linux' && !!process.env.DISPLAY && (process.env.XDG_SESSION_TYPE === 'wayland' || !!process.env.WAYLAND_DISPLAY)
   && !argv.some(a => a.startsWith('--ozone-platform')) && process.env.TDESK_OZONE !== 'wayland' && !TEST;
-// Fast path of `--launcher` while the app runs: hand over to it at once (no X11 relaunch, no initialisation).
-if (LAUNCHER_ARG && SINGLE_INSTANCE) {
+// Single instance: on Linux our own guard (src/main/instance.ts, Electron's lock lost the running instance there), set
+// up below once the data folder is known; elsewhere Electron's lock.
+const OWN_GUARD = SINGLE_INSTANCE && process.platform === 'linux';
+// Fast path of `--launcher` while the app runs: hand over to it at once (no initialisation).
+if (LAUNCHER_ARG && SINGLE_INSTANCE && !OWN_GUARD) {
   if (!app.requestSingleInstanceLock()) app.exit(0);
   else app.releaseSingleInstanceLock();
-}
-if (RELAUNCH_X11) {
-  // AppImage: start the image again (its mount point goes away with this process).
-  app.relaunch({ execPath: process.env.APPIMAGE || process.execPath, args: [...argv, '--ozone-platform=x11'] });
-  app.exit(0);
 }
 app.setName('Twake Desktop NG');
 registerOfficeSchemes(); // privileged oo:// scheme of the embedded office editor (before 'ready')
@@ -79,6 +79,29 @@ const LOG = path.join(LOG_DIR, 'app.jsonl');
 function log(event: string, data: Record<string, unknown> = {}) {
   fs.appendFileSync(LOG, JSON.stringify({ ts: new Date().toISOString(), component: 'ui', event, ...data }) + '\n');
 }
+
+// Linux: the running instance gets the command line of every later launch (handled like 'second-instance' below); a
+// later launch hands its command line over and exits, before any initialisation and before the X11 relaunch.
+const instance: Promise<InstanceGuard> = OWN_GUARD
+  ? claimInstance(instanceSocketPath(USER_DATA), process.argv, args => void app.whenReady().then(() => onSecondInstance(args)), { log })
+  : Promise.resolve({ role: 'primary', note: null, release: () => {} });
+void instance.then(guard => {
+  if (guard.role === 'forwarded') {
+    if (guard.note) log('instance-forward-failed', { note: guard.note });
+    app.exit(0);
+    return;
+  }
+  if (guard.note) log('instance-unguarded', { note: guard.note });
+  if (RELAUNCH_X11) {
+    // The relaunched process claims the instance again.
+    guard.release();
+    // AppImage: start the image again (its mount point goes away with this process).
+    app.relaunch({ execPath: process.env.APPIMAGE || process.execPath, args: [...argv, '--ozone-platform=x11'] });
+    app.exit(0);
+    return;
+  }
+  process.on('exit', () => guard.release());
+});
 
 const config = new ConfigStore(USER_DATA);
 // The sync service binary: it also stores the OAuth accounts in the OS secret store
@@ -1092,9 +1115,10 @@ async function offerGnomeShortcut(reason: 'wizard' | 'start') {
 }
 
 // ---------------------------------------------------------------- lifecycle
-if (SINGLE_INSTANCE && !RELAUNCH_X11 && !app.requestSingleInstanceLock()) app.quit();
+if (SINGLE_INSTANCE && !OWN_GUARD && !app.requestSingleInstanceLock()) app.quit();
 // Launching the app again (app grid, dock, file manager) opens the « Accueil » (Home window, P37).
-app.on('second-instance', (_e, args) => {
+app.on('second-instance', (_e, args) => onSecondInstance(args));
+function onSecondInstance(args: string[]) {
   if (args.includes('--launcher')) { log('second-instance', { launcher: true }); return void launcher?.toggle('cli'); }
   const files = filesToOpen(args.slice(1));
   if (files.length) { files.forEach(openOffice); return; }
@@ -1104,7 +1128,7 @@ app.on('second-instance', (_e, args) => {
   log('second-instance', open ? { open } : {});
   if (open && Object.hasOwn(SIZES, open)) return void openView(open as ViewName);
   openHome();
-});
+}
 // macOS: click on the Dock icon (also when windows are open: the Home window comes to the front). macOS also sends
 // 'activate' at launch: ignored for a moment after the start (a session autostart with --hidden opens nothing).
 let readyAt = 0;
@@ -1122,6 +1146,7 @@ if (process.platform !== 'win32' && !RELAUNCH_X11) {
 
 app.whenReady().then(async () => {
   if (RELAUNCH_X11) return; // this process is exiting (see RELAUNCH_X11)
+  if ((await instance).role === 'forwarded') return; // handed over to the running instance, exiting
   readyAt = Date.now();
   log('start', { electron: process.versions.electron, version: app.getVersion(), service: SERVICE ?? 'managed', trayMode: TRAY_MODE, syncBin: SYNC_BIN, managed: MANAGED, accounts: config.accounts().map(a => a.id) });
   registerIpc();

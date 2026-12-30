@@ -112,6 +112,15 @@ async function mockPart() {
     const shown = await waitFor(() => L(app, 'visible'), 5000);
     const total = Date.now() - t0;
     check('`--launcher` (seconde instance) ouvre le lanceur de l\'application lancée', shown && second.status === 0, `seconde instance terminée en ${secondMs} ms (code ${second.status}), lanceur visible ${total} ms après son lancement`);
+    // Lock files of Electron's ProcessSingleton gone while the app runs (deleted by an instance that quit, seen on the
+    // Ubuntu VM 2026-12-24): a new launch must still hand over (src/main/instance.ts), not start a second instance
+    // (it would keep running: spawnSync would reach its timeout).
+    await L(app, 'hide');
+    for (const f of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) fs.rmSync(path.join(app.userData, f), { force: true });
+    const third = spawnSync(ELECTRON, ['--no-sandbox', '.', '--launcher'], { env: app.env, encoding: 'utf8', timeout: 20000 });
+    check('Verrou Electron supprimé : `--launcher` passe quand même la main (pas de seconde instance)', third.status === 0 && await waitFor(() => L(app, 'visible'), 5000), `code ${third.status}${third.error ? `, ${third.error.code}` : ''}`);
+    const plain = spawnSync(ELECTRON, ['--no-sandbox', '.', '--hidden'], { env: app.env, encoding: 'utf8', timeout: 20000 });
+    check('Relance simple (`--hidden`) : se termine aussitôt, l\'instance lancée reste seule', plain.status === 0, `code ${plain.status}${plain.error ? `, ${plain.error.code}` : ''}`);
     await waitFor(async () => (await L(app, 'timings')).length > 0, 3000);
     const t = await L(app, 'timings');
     check('Affichage en moins de 100 ms (show → première image peinte)', t.length && t[t.length - 1].ms < 100, `${t.map(x => `${x.source} ${x.ms} ms`).join(', ')}`);
