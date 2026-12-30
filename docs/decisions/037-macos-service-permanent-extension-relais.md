@@ -1,7 +1,7 @@
 # 037 — macOS : un service permanent par compte, une extension qui relaie le Finder
 
-_Date : 2026-12-24, complété le 2026-12-26 avec ce que la réalisation a montré — Statut : **proposé** par Michel-Marie Maudet
-(chantier « macos », `points/macos.md`), à valider par Ben. Portait le numéro 035 jusqu'au 2026-12-26. Amende les ADR 001 (moteur dans l'extension, XPC) et 006
+_Date : 2026-12-24, complété le 2026-12-26 avec ce que la réalisation a montré — Statut : **accepté** par Ben le 2026-12-30 (Q1 à Q6 de `points/macos.md`) ; proposé par Michel-Marie Maudet
+(chantier « macos »). Portait le numéro 035 jusqu'au 2026-12-26. Amende les ADR 001 (moteur dans l'extension, XPC) et 006
 (macOS 13) ; précise les ADR 002, 003, 012, 015, 020 et 034. Vocabulaire : `GLOSSARY.md` à la racine du dépôt._
 
 ## Contexte
@@ -20,7 +20,7 @@ verrous et l'index (ADR 028). Tous supposent un processus qui reste en vie.
 2. **Service permanent**, comme sous Linux et Windows ; l'extension ne fait que relayer.
 3. **Moteur dans l'application Electron** : le Finder ne peut plus ouvrir un fichier dès que l'application est quittée.
 
-## Décision proposée
+## Décision
 Option 2.
 
 ```mermaid
