@@ -4,7 +4,8 @@
 //!   references is the leftover of a write handle that was never closed (crash between the
 //!   first `write` and `release`). If its content equals the item's current content (opened
 //!   for writing, nothing changed) it is removed; otherwise it is **recovered**: uploaded as
-//!   a new file into the « Récupérés » folder of the personal drive. An upload op whose
+//!   a new file into the « Récupérés » folder of the personal drive. The content of a save
+//!   recorded but not queued (crash between the two) is queued in place. An upload op whose
 //!   content file vanished (pending folder emptied by hand) is dropped and the item goes
 //!   back to the server version, with an `upload_lost` activity entry.
 //! - **Revoked shares and removed shared drives** ([`retire_share`], at share discovery):
@@ -122,18 +123,27 @@ pub fn reconcile_pending(store: &mut Store, pending_dir: &Path) -> Result<Report
                 continue;
             }
         };
-        // A new file (never sent) without its upload queued: the content goes in place.
-        if let Some(n) = node.as_ref().filter(|n| n.is_tmp() && !n.is_dir())
+        // A new file (never sent), or a recorded save, without its upload queued: the content
+        // goes in place.
+        let saved = |n: &Node| n.local_content && n.md5.as_deref() == Some(md5.as_str());
+        if let Some(n) = node
+            .as_ref()
+            .filter(|n| !n.is_dir() && (n.is_tmp() || saved(n)))
             && store.pending_upload(n.ino)?.is_none()
         {
+            let (base, reason) = if n.is_tmp() {
+                (None, "crash: new file written but never closed")
+            } else {
+                (Some(n.rev.as_str()), "crash: content saved but not queued")
+            };
             store.set_local_content(n.ino, size, &md5)?;
-            store.enqueue_upload(n.ino, None, &p, &md5, size)?;
+            store.enqueue_upload(n.ino, base, &p, &md5, size)?;
             let path = store.path_of(n)?;
-            tracing::warn!(path = %path, "new file never closed before a crash: kept in place");
+            tracing::warn!(path = %path, "{reason}: kept in place");
             store.log_activity(
                 "recovered",
                 serde_json::json!({"path": path, "name": n.name, "size": size, "in_place": true,
-                    "reason": "crash: new file written but never closed"}),
+                    "reason": reason}),
             )?;
             report.recovered += 1;
             continue;
@@ -496,7 +506,10 @@ fn keep_subtree(
                 store.cache_remove(&n.id)?;
                 obsolete.push(c.path);
             }
-        } else if let Some(c) = store.cache_valid_for(n)? {
+        } else if let Some(c) = store
+            .cache_valid_for(n)?
+            .filter(|c| Path::new(&c.path).exists())
+        {
             // The cached copy becomes the content of the new file (not a cache entry any
             // more: the upload moves it back into the cache once sent).
             store.cache_remove(&n.id)?;
@@ -750,6 +763,28 @@ mod tests {
         std::fs::remove_dir_all(d).ok();
     }
 
+    /// Killed after a save was recorded and before it was queued: the item shows the new
+    /// content, the server must get it.
+    #[test]
+    fn a_save_recorded_but_not_queued_is_sent() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let d = tmpdir("half-save");
+        let f1 = s.node_by_id("f1").unwrap().unwrap();
+        let (p, md5) = (d.join(format!("{}-3-999", f1.ino)), md5_base64(b"saved"));
+        std::fs::write(&p, b"saved").unwrap();
+        // Another handle opened on the same content, never closed: nothing new in it.
+        std::fs::write(d.join(format!("{}-4-999", f1.ino)), b"saved").unwrap();
+        s.set_local_content(f1.ino, 5, &md5).unwrap();
+        let r = reconcile_pending(&mut s, &d).unwrap();
+        assert_eq!((r.removed, r.recovered, r.lost), (1, 1, 0), "{r:?}");
+        let up = s.pending_upload(f1.ino).unwrap().expect("queued");
+        assert_eq!((up.md5, up.size), (md5, 5));
+        assert_eq!(up.base_rev, Some(f1.rev));
+        assert!(p.exists() && up.path == p.to_string_lossy());
+        std::fs::remove_dir_all(d).ok();
+    }
+
     #[test]
     fn removed_drive_keeps_unsent_changes() {
         let mut s = Store::open_in_memory().unwrap();
@@ -853,6 +888,15 @@ mod tests {
             md5: "x".into(),
             size: 3,
             path: cached.to_str().unwrap().into(),
+        })
+        .unwrap();
+        // Listed, without a file to send: the system keeps the contents itself (macOS), or someone emptied the cache.
+        s.cache_put(&crate::store::CacheEntry {
+            id: "dnot".into(),
+            rev: "1-y".into(),
+            md5: "x".into(),
+            size: 3,
+            path: String::new(),
         })
         .unwrap();
         // Out: the folder Sub (with plan.txt cached, absent.txt not) into the personal Docs.
