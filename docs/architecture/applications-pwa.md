@@ -159,7 +159,8 @@ flux : `_id,_rev,_deleted,type,name,dir_id,size,md5sum,mime,trashed,executable,u
   prennent l'icône de l'entrée de bureau correspondante ; chaque fenêtre reçoit sa propre classe (même identifiant,
   posée par `window-class.py`, libX11 par ctypes, Electron n'ayant pas de classe par fenêtre) et une entrée cachée
   `~/.local/share/applications/<classe>.desktop` (nom, icône, commande `--app`), retirée avec le compte. Wayland natif :
-  rien (identifiant d'application du processus). macOS : une seule icône dans le Dock (celle de l'application), les
+  rien (identifiant d'application du processus). Fenêtres de l'éditeur Office : icône du type de document (icônes de
+  fichiers de Twake Drive), groupées avec Twake Desktop NG. macOS : une seule icône dans le Dock (celle de l'application), les
   applications dans le menu « Fenêtre ».
 
 ### 3.2 Partition

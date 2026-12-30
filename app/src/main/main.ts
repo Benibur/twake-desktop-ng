@@ -771,6 +771,20 @@ function setAsideOrphanedSlot(a: AccountConfig) {
 // ---------------------------------------------------------------- application windows (lot 8, one set per account)
 /** Linux: per-application window class and desktop entry (src/main/window-class.ts). */
 const windowClasses = new WindowClasses({ x11: isX11(argv), log: (event, data) => log(event, { component: 'apps', ...data }) });
+/** Office editor windows: the icon of the document's type (Drive's file-type icons, rendered to SVG at build time in
+ *  dist/main/office-icons.json, scripts/build-main.mjs), drawn like the applications' icons. */
+let officeIcons: AppIcons | null = null;
+let officeIconSources: Record<string, string> | null = null;
+async function officeDocIcon(name: string) {
+  const ext = /\.(docx|xlsx|pptx)$/i.exec(name)?.[1].toLowerCase();
+  if (!ext) return null;
+  officeIconSources ??= (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'office-icons.json'), 'utf8')); } catch { return {}; } })();
+  const svg = officeIconSources![ext];
+  if (!svg) return null;
+  officeIcons ??= new AppIcons(path.join(USER_DATA, 'icons'), (event, data) => log(event, { component: 'office', ...data }));
+  return officeIcons.get(`office-${ext}`, `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+}
+
 /** Command line opening an application of an account (`--app`, `--account`). */
 const appCommand = (r: AccountRuntime, slug: string) => [...launchCommand(), `--app=${slug}`, ...(r.config.legacy ? [] : [`--account=${r.id}`])];
 
@@ -1198,7 +1212,7 @@ app.whenReady().then(async () => {
   office = new OfficeManager({
     userData: USER_DATA, appRoot: path.join(__dirname, '..', '..'), distMain: __dirname, account: officeAccount,
     mountPoint: () => process.env.TDESK_MOUNT_POINT || (officeRt ?? primary())?.config.mountPoint || '', collaborative: () => config.get().officeCollaborative !== false,
-    userName: () => (officeRt ?? primary())?.config.name || os.userInfo().username, icon: iconPng(64),
+    userName: () => (officeRt ?? primary())?.config.name || os.userInfo().username, icon: iconPng(64), docIcon: officeDocIcon,
     log: (event, data) => log(event, { component: 'office', ...data }), test: TEST,
   });
   await office.start().catch(e => log('office-start-failed', { error: String(e) }));

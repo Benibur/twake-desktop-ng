@@ -5,6 +5,7 @@
 // See app/README-office.md (French) for the design: engine interface, assets from the platform, switch, journal,
 // cooperation with the sync service. Engine-agnostic: the editor product is reached only through OfficeEngine
 // (engine.ts), chosen from the registry (registry.ts, engines/index.ts; ADR 026).
+import type { AppIconFiles } from '../main/app-icons';
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol as electronProtocol, session as electronSession } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -46,6 +47,8 @@ export interface OfficeDeps {
   userName: () => string;
   log: (e: string, d?: Record<string, unknown>) => void;
   icon?: Buffer;
+  /** Icon of a document's type, by its name (session.ts). */
+  docIcon?: (name: string) => Promise<AppIconFiles | null>;
   test: boolean;
 }
 
@@ -167,7 +170,7 @@ export class OfficeManager {
   private host(): SessionHost {
     return {
       engine: this.engine, api: this.api, journal: this.journal, online: () => this.isOnline, log: this.d.log,
-      preloadPath: path.join(this.d.distMain, 'office-preload.cjs'), session: this.ses, icon: this.d.icon,
+      preloadPath: path.join(this.d.distMain, 'office-preload.cjs'), session: this.ses, icon: this.d.icon, docIcon: this.d.docIcon,
       userName: this.d.userName, onBuildSeen: u => this.onBuildSeen(u), onOpenAnswer: a => this.onOpenAnswer(a), test: this.d.test,
       retarget: async (s, t, reason = 'stay-copy') => {
         const store = await this.resolve(t);
