@@ -14,6 +14,8 @@ export function notify(options: NotificationConstructorOptions, on: { click?: ()
   if (click) {
     waiting.add(n);
     n.on('click', () => { waiting.delete(n); clickedAt = Date.now(); click(); });
+    // Windows also says "closed" (timedOut) when it only leaves the screen: it can still be clicked in the notification centre.
+    n.on('close', e => { if (e.reason !== 'timedOut') waiting.delete(n); });
   }
   if (show) n.on('show', show);
   n.show();
