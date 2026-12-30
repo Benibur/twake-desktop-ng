@@ -164,7 +164,8 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter (ADR 018).
 
 - **Lanceur** (fenêtre principale) : toutes les applications installées (`GET /apps/` avec le jeton de l'appareil,
-  sauf `onboarding`), liste gardée dans `<userData>/apps.json` ; un clic ouvre l'application **dans sa fenêtre**.
+  sauf `onboarding` et celles que l'espace cache de son Accueil web, `GET /settings/flags`), liste gardée dans
+  `<userData>/apps.json` ; un clic ouvre l'application **dans sa fenêtre**.
 - **Fenêtres** (`windows.ts`) : une `BaseWindow` par application, page dans une `WebContentsView` de la partition
   `persist:twake-apps` (bac à sable, aucun pont, aucune IPC), bandeau d'information de Twake Desktop NG au-dessus
   (vue séparée), titre « Application — domaine », menu Navigation / Fenêtre. Liens : même application → même

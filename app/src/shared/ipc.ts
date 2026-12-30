@@ -101,6 +101,8 @@ export interface TwakeApp {
   slug: string; name: string; url: string; icon?: string;
   /** Several accounts (ADR 034, Q15): the accounts that have this application, the primary one first. */
   accounts?: { id: string; label: string; color: string }[];
+  /** Hidden by the space (its flags): never sent to the views, known for the title of its window. */
+  hidden?: boolean;
 }
 export interface AppsList { apps: TwakeApp[]; error?: string }
 
