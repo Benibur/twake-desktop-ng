@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { describeActivity, describeOp, driveMoveNotice, formatBytes, formatDuration, formatRelative, statusView } from '../../src/shared/present';
 import { buildLinuxMenu, buildPanelContextMenu } from '../../src/shared/trayMenu';
 import { buildScenario, SCENARIOS } from '../../src/service/mock/scenarios';
+import { conflictTrash } from '../../src/shared/present';
 
 const NOW = new Date(2026, 11, 15, 14, 0, 0).getTime() / 1000;
 const nb = (s: string) => s.replace(/ /g, ' ');
@@ -74,6 +75,13 @@ describe('rows', () => {
     const r = describeOp({ id: 1, kind: 'upload', state: 'running', attempts: 0, item_path: '/a/b.pptx', size: 100, progress_bytes: 45 });
     expect(r.progress).toBe(45);
     expect(describeOp({ id: 2, kind: 'mkdir', state: 'queued', attempts: 0, item_path: '/a/Visuels' }).kind).toBe('folder');
+  });
+  it('says whose trash gets the version of a conflict that is not kept', () => {
+    const [c] = buildScenario('conflict', NOW).conflicts;
+    expect(conflictTrash(c)).toBe('la corbeille de Twake Drive');
+    expect(conflictTrash({ ...c, shared_drive: null })).toBe('la corbeille de Twake Drive');
+    expect(conflictTrash({ ...c, shared_drive: { owner: 'Alice' } })).toBe('la corbeille du propriétaire du drive partagé, Alice');
+    expect(conflictTrash({ ...c, shared_drive: { owner: null } })).toBe('la corbeille du propriétaire du drive partagé');
   });
 });
 

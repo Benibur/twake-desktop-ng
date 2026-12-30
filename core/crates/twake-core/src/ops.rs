@@ -714,7 +714,10 @@ fn set_aside(client: &Client, store: &Store, op: &Op, name: &str) -> Result<()> 
             // Trashed or deleted on the server since the last pull: the upload finds it out (the
             // mark stays, for a file that comes back from the trash). Or a server without this
             // route: the upload leaves as it did before.
-            Err(Error::NotFound(_)) => return Ok(()),
+            Err(Error::NotFound(_)) => {
+                tracing::warn!(id = %node.id, "404 on its copy: replaced version not set aside");
+                return Ok(());
+            }
             Err(e) => return Err(e),
         },
     };
@@ -1930,6 +1933,19 @@ mod tests {
             file("dfile", "1-x", "dsub", "plan.txt", "2-d"),
         ));
         s.apply_page("drive:S1", &p).unwrap();
+    }
+
+    /// What is deleted in a shared drive goes to the trash of its owner: `conflicts.list` says whose.
+    #[test]
+    fn an_item_of_a_shared_drive_tells_its_owner() {
+        let mut s = Store::open_in_memory().unwrap();
+        with_member_drive(&mut s, false);
+        let owner = |id: &str| {
+            let n = s.node_by_id(id).unwrap().unwrap();
+            s.shared_drive_of(&n).unwrap().map(|d| d.owner)
+        };
+        assert_eq!(owner("dfile"), Some(Some("Alice".into())));
+        assert_eq!(owner("f1"), None, "in our own Drive");
     }
 
     /// P35 (EDGE-SD-08): writes refused by a shared drive (403) are kept, `refused`, tried

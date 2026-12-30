@@ -5,7 +5,7 @@ import { Icon, WarningCircle, Check, Trash, Compare } from '@linagora/twake-icon
 import Button from 'cozy-ui/transpiled/react/Buttons';
 import type { Conflict, ConflictChoice } from '../../service/contract';
 import type { UiState } from '../../shared/ipc';
-import { clock, formatBytes, formatRelative } from '../../shared/present';
+import { clock, conflictTrash, formatBytes, formatRelative } from '../../shared/present';
 import { FileIcon } from '../fileIcon';
 import { twake } from '../hooks';
 
@@ -58,6 +58,7 @@ function ConflictDetail({ conflict: c, onResolved, onLater }: { conflict: Confli
   const [busy, setBusy] = useState(false);
   const folder = (c.orig_path ?? '').split('/').slice(1, -1).join(' › ');
   const by = c.remote?.modified_by;
+  const trash = conflictTrash(c);
   const apply = async () => {
     setBusy(true); setError(null);
     try {
@@ -68,11 +69,11 @@ function ConflictDetail({ conflict: c, onResolved, onLater }: { conflict: Confli
   };
   const opts: { v: ConflictChoice; title: string; text: React.ReactNode }[] = deleted ? [
     { v: 'mine', title: 'Restaurer avec mes modifications (recommandé)', text: `Le fichier est remis à sa place sur le serveur avec votre version.${by ? ` ${by} en est informée par son activité Drive.` : ''}` },
-    { v: 'server', title: 'Accepter la suppression', text: 'Le fichier est retiré de cet ordinateur. Votre version est mise dans la corbeille de Twake Drive (restaurable 30 jours).' },
+    { v: 'server', title: 'Accepter la suppression', text: `Le fichier est retiré de cet ordinateur. Votre version est mise dans ${trash} (restaurable 30 jours).` },
   ] : [
     { v: 'keep_both', title: 'Conserver les deux (recommandé)', text: <>La version du serveur garde le nom d'origine. La vôtre est envoyée sous le nom <code>{c.copy_name}</code>, dans le même dossier. Vous pourrez fusionner plus tard.</> },
-    { v: 'mine', title: 'Garder ma version', text: `Votre version devient la version courante. Celle ${by ? `de ${by}` : 'du serveur'} est mise dans la corbeille de Twake Drive.` },
-    { v: 'server', title: 'Garder la version du serveur', text: 'La version du serveur reste la version courante. La vôtre est mise dans la corbeille de Twake Drive.' },
+    { v: 'mine', title: 'Garder ma version', text: `Votre version devient la version courante. Celle ${by ? `de ${by}` : 'du serveur'} est mise dans ${trash}.` },
+    { v: 'server', title: 'Garder la version du serveur', text: `La version du serveur reste la version courante. La vôtre est mise dans ${trash}.` },
   ];
   return (
     <div className="cdlg" data-testid="view-conflict" data-conflict={c.id}>
@@ -88,7 +89,7 @@ function ConflictDetail({ conflict: c, onResolved, onLater }: { conflict: Confli
         </div>
         {deleted ? (
           <div className="ver" style={{ display: 'grid', placeItems: 'center', background: '#fafbfc' }}>
-            <div style={{ textAlign: 'center', color: 'var(--muted)' }}><Icon icon={Trash} size={26} /><div style={{ marginTop: 6 }}><b style={{ color: 'var(--twake-palette-text-primary)' }}>Dans la corbeille de Twake Drive</b><br /><span className="small">Supprimé{by ? ` par ${by}` : ''}{c.remote?.modified_at ? ` à ${clock(c.remote.modified_at)}` : ''}</span></div></div>
+            <div style={{ textAlign: 'center', color: 'var(--muted)' }}><Icon icon={Trash} size={26} /><div style={{ marginTop: 6 }}><b style={{ color: 'var(--twake-palette-text-primary)' }}>Dans {trash}</b><br /><span className="small">Supprimé{by ? ` par ${by}` : ''}{c.remote?.modified_at ? ` à ${clock(c.remote.modified_at)}` : ''}</span></div></div>
           </div>
         ) : (
           <div className="ver">
@@ -106,7 +107,7 @@ function ConflictDetail({ conflict: c, onResolved, onLater }: { conflict: Confli
           </div>
         ))}
       </div>
-      {!deleted && <div className="safe"><Icon icon={Check} size={14} />Quel que soit votre choix, rien n'est perdu : la version écartée va dans la corbeille de Twake Drive.</div>}
+      {!deleted && <div className="safe"><Icon icon={Check} size={14} />Quel que soit votre choix, rien n'est perdu : la version écartée va dans {trash}.</div>}
       {error && <div className="notice err">{error}</div>}
       <div className="row">
         {!deleted && <Button variant="secondary" startIcon={<Icon icon={Compare} />} label="Ouvrir les deux côte à côte" disabled={!c.copy_path}
