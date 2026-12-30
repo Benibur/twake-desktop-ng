@@ -1624,6 +1624,15 @@ Branche `stream/index-plein-texte-windows`, empilée sur la PR #9 (coupure rése
 
 - Ben : la limite de 50 Mo par fichier (Linux et Windows) pourrait monter à 100 Mo. Mesuré dans le processus isolé (seccomp, Landlock, 1 Gio de mémoire) : PDF de 99 Mo (fusion de PDF du corpus) lu en 0,6 s avec 318 Mo de mémoire ; docx de 94 Mo (texte et grande image) en 70 ms, 112 Mo ; xlsx de 34 Mo en 0,3 s, 237 Mo. Limite passée à 100 Mo ; le reste ne change pas (1 Gio de mémoire, 10 s, 200 Mo décompressés au plus dans un zip, 2 Mo de texte gardés). Pire cas restant : un fichier qui dépasse 1 Gio pendant la lecture est arrêté et noté « en échec », sans effet sur le service.
 
+## 2026-12-24 — Chantier « macos » : faisabilité démontrée, conception proposée (ADR 037)
+
+Demande de Ben : lever le doute sur le portage macOS (issue 15). Branche `stream/macos` ; décisions dans `points/macos.md`.
+
+- **Faisabilité** : le prototype `prototypes/macos-file-provider` tourne dans le Finder (macOS 27.2.1, Apple Silicon), en lecture, en écriture, hors ligne et avec deux comptes, contre un faux serveur. Mesures et limites : son `NOTES.md`.
+- **Ce que l'essai change** : macOS met l'extension au repos 5 à 8 s après la dernière demande et termine son processus environ 20 s après. Le moteur ne peut donc pas y vivre (ADR 001) : un service permanent par compte fait la synchro, l'extension relaie le Finder.
+- **ADR 037** (proposé ; 035 jusqu'au 2026-12-26, numéro pris entre-temps par l'index plein texte) : service commun avec Linux sous forme de bibliothèque, superviseur démarré par macOS, socket local, corbeille du Mac reliée à la corbeille Twake, macOS 15 et suivants sur Apple Silicon. Quatre questions attendent Ben (Q1-Q4), dont les deux écarts à ses ADR 001 et 006.
+- **Vocabulaire** : `GLOSSARY.md` à la racine (service, superviseur, extension, corbeille Twake, corbeille du Mac…).
+
 ## 2026-12-24 — Robustesse : BUG-EDGE-11 (droits des dossiers de données)
 
 Chantier « robustesse » (`points/robustesse.md`) : manque ⚠ « droits des dossiers de données » du catalogue. Nouveau domaine `SE` (sécurité) et scénario EDGE-SE-01 (service lancé avec l'umask 022 sur des dossiers neufs). Il a montré dossiers en 755 et fichiers en 644 : base, contenus en attente et cache lisibles par les autres comptes du poste. Correction dans `twake-sync` (`main.rs`, `private_dirs` : umask 077, dossiers existants fermés en 700). PR de sécurité : attend la revue de Ben (décision A). Vérifié : EDGE-SE-01 sur l'instance `robust`, échoue sans la correction. Pas vérifié : Windows (droits déjà testés par `tests/windows/deploy.sh`).
