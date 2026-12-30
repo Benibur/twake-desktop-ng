@@ -14,6 +14,8 @@ Usage: srvapi.py <token.json> mkdir <name>          -> prints the new directory 
        srvapi.py <token.json> restore <id>          -> restore from the trash
        srvapi.py <token.json> rename <id> <name>    -> rename (If-Match: current rev)
        srvapi.py <token.json> trash_ls              -> names at the top level of the trash
+       srvapi.py <token.json> kept <id> <text>      -> where a replaced content of file <id> still is: "history <version id>",
+                                                       or "trash <id> <name>" (from the same folder); exit 1 if it is lost
 """
 import base64
 import hashlib
@@ -100,6 +102,23 @@ elif cmd == "trash_ls":
         names += [i["attributes"]["name"] for i in r.get("data", [])]
         url = (r.get("links") or {}).get("next")
     print("\n".join(sorted(names)))
+elif cmd == "kept":
+    md5 = base64.b64encode(hashlib.md5(sys.argv[4].encode()).digest()).decode()
+    f = call("GET", "/files/" + sys.argv[3])
+    for v in f.get("included", []):
+        if v["type"] == "io.cozy.files.versions" and v["attributes"]["md5sum"] == md5:
+            print("history", v["id"])
+            sys.exit(0)
+    folder = call("GET", "/files/" + f["data"]["attributes"]["dir_id"])["data"]["attributes"]["path"]
+    url = "/files/trash?page%5Blimit%5D=1000"
+    while url:
+        r = call("GET", url)
+        for i in r.get("data", []):
+            if (i["attributes"].get("md5sum"), i["attributes"].get("restore_path")) == (md5, folder):
+                print("trash", i["id"], i["attributes"]["name"])
+                sys.exit(0)
+        url = (r.get("links") or {}).get("next")
+    sys.exit(1)
 elif cmd == "purge":
     call("DELETE", "/files/trash/" + sys.argv[3])
     print("purged")

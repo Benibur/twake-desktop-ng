@@ -228,7 +228,7 @@ projets de l'entreprise (question ouverte).
 | OS | Versions de test (VM, Claude Code) | Versions diffusées (Ben, testeurs, utilisateurs) | Prérequis |
 |---|---|---|---|
 | **Windows** | certificat **auto-signé**, installé automatiquement comme certificat de confiance dans les VM (suffit aussi pour le paquet MSIX clairsemé) | signature reconnue : **Azure Artifact Signing** (ex-Trusted Signing, abonnement mensuel, signature dans le cloud, utilisable depuis Linux avec `jsign`) ou certificat OV d'une autorité, sur clé matérielle ou HSM en ligne (obligatoire depuis 2023) | entité juridique (Linagora) vérifiée ; l'identité du certificat doit correspondre à celle déclarée dans le paquet MSIX |
-| **macOS** | signature « Developer ID » obligatoire dès qu'on teste l'extension File Provider hors Xcode | Developer ID + **notarisation** (`notarytool`) + agrafage | **Apple Developer Program** (99 USD/an), compte d'organisation (numéro D-U-N-S de Linagora) ou individuel ; certificat Developer ID Application ; profils incluant le groupe d'applications et File Provider ; clé d'API App Store Connect pour la CI |
+| **macOS** | certificat « Apple Development » de l'équipe : il suffit pour l'extension File Provider sur le Mac du développeur, sans Xcode ouvert (vérifié le 2026-12-24) ; une signature locale sans équipe la fait tourner aussi, mais sans conteneur partagé avec le service | Developer ID + **notarisation** (`notarytool`) + agrafage | **Apple Developer Program** (99 USD/an), compte d'organisation (numéro D-U-N-S de Linagora) ou individuel ; certificat Developer ID Application ; profils incluant le groupe d'applications et File Provider ; clé d'API App Store Connect pour la CI |
 | **Linux** | aucune | signature GPG des dépôts apt/rpm (quand il y en aura) ; AppImage signable | une clé GPG du projet |
 
 Les secrets de signature restent dans la CI (secrets chiffrés) ou dans `$HOME`, jamais dans `/opt`,
@@ -413,7 +413,8 @@ Apple** (au plus deux VM par machine). Pas de VM macOS sur le serveur Linux.
 | **Mac mini M4 loué** (Scaleway) | environ 149 € HT/mois (0,22 €/h, minimum 24 h) | rien à acheter, en France, accès SSH et partage d'écran | coût récurrent ; machine distante |
 | **Mac mini M4 acheté**, au bureau ou chez Ben | environ 700 € une fois | le moins cher sur un an, puissant | à brancher et à rendre joignable (tunnel SSH sortant vers le serveur) |
 | **Mac personnel de Ben** | 0 € | aucun | tests seulement quand Ben est disponible ; pas d'automatisation |
-| Machines macOS de la CI (GitHub) | minutes facturées (dépôt privé) | parfait pour **construire et signer** | pas d'interface graphique persistante pour tester le Finder |
+| Machines macOS de la CI (GitHub) | gratuites (dépôt public) | parfait pour **construire et tester** le moteur | pas d'interface graphique persistante pour tester le Finder |
+| **Mac de Michel-Marie** (depuis le 2026-12-24) | 0 € | Apple Silicon, macOS 27 ; machine virtuelle macOS 15 prévue (Parallels) | poste de travail : tests du Finder quand il est disponible |
 
 **Proposition** : **Mac mini M4 loué** pour démarrer (à requalifier en achat si le projet dure),
 utilisé comme :

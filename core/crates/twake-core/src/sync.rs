@@ -3,7 +3,7 @@
 
 use crate::api::Client;
 use crate::store::Store;
-use crate::{PERSONAL_FEED, Result};
+use crate::{Error, PERSONAL_FEED, Result};
 use std::time::Instant;
 
 /// Changes per page. With 50 ms of RTT, fewer and bigger pages win (2 000: 0.53 s per page
@@ -41,32 +41,83 @@ pub fn pull_feed(
     page_size: u32,
 ) -> Result<PullStats> {
     let t0 = Instant::now();
-    let mut since = store.last_seq(feed)?.unwrap_or_else(|| "0".to_owned());
+    let since = store.last_seq(feed)?.unwrap_or_else(|| "0".to_owned());
     let mut stats = PullStats {
         since: since.clone(),
+        last_seq: since.clone(),
         ..Default::default()
     };
+    let drive = crate::drive_of(feed);
     // A drive shown inside another drive or a shared folder (P50): its content comes with that
     // place (possibly found earlier in this very round).
-    if let Some(drive) = crate::drive_of(feed)
+    if let Some(drive) = drive
         && let Some(enclosure) = store.drive_enclosure(drive)?
     {
         tracing::debug!(feed, enclosure, "nested shared drive: its feed is not read");
-        stats.last_seq = since;
         return Ok(stats);
     }
+    // First pull of a drive: where its feed stood when it began, kept until it is complete.
+    let began = format!("first_pull:{feed}");
+    if let Some(d) = drive
+        && since == "0"
+    {
+        check_opens(client, store, d)?;
+        store.meta_set(&began, &client.changes(drive, "now", 1)?.last_seq)?;
+    }
+    match store.meta_get(&began)?.filter(|s| !s.is_empty()) {
+        // The feed returns the whole drive, except the files of the folders that entered it
+        // meanwhile: what changed since the beginning is read again.
+        Some(from) => {
+            read_feed(client, store, feed, page_size, List::Nothing, &mut stats)?;
+            stats.last_seq = from;
+            read_feed(client, store, feed, page_size, List::Every, &mut stats)?;
+            store.meta_set(&began, "")?;
+        }
+        None => read_feed(client, store, feed, page_size, List::Unknown, &mut stats)?,
+    }
+    stats.seconds = t0.elapsed().as_secs_f64();
+    Ok(stats)
+}
+
+/// The server can refuse every folder and file of a drive to this member (404) while the feed of
+/// the drive still answers: without this check, the drive would show files that never open.
+fn check_opens(client: &Client, store: &Store, drive: &str) -> Result<()> {
+    if let Some(share) = crate::discover::share_of(store, drive)? {
+        client.file_meta(Some(drive), &share.root_id)?;
+    }
+    Ok(())
+}
+
+/// The folders of a page of a drive's feed to list (see [`list_entered_folders`]).
+#[derive(Clone, Copy, PartialEq)]
+enum List {
+    Nothing,
+    /// Those the store does not know.
+    Unknown,
+    Every,
+}
+
+/// Reads a feed from `stats.last_seq` to its end, page by page.
+fn read_feed(
+    client: &Client,
+    store: &mut Store,
+    feed: &str,
+    page_size: u32,
+    list: List,
+    stats: &mut PullStats,
+) -> Result<()> {
+    let drive = crate::drive_of(feed);
     loop {
         let th = Instant::now();
-        let mut page = client.changes(crate::drive_of(feed), &since, page_size)?;
-        if page.results.is_empty() && page.last_seq == since {
+        let mut page = client.changes(drive, &stats.last_seq, page_size)?;
+        if page.results.is_empty() && page.last_seq == stats.last_seq {
             stats.http_seconds += th.elapsed().as_secs_f64();
-            break;
+            return Ok(());
         }
-        // A first pull returns the whole drive: nothing to complete.
-        if let Some(drive) = crate::drive_of(feed)
-            && since != "0"
+        if let Some(drive) = drive
+            && list != List::Nothing
         {
-            stats.listed += list_entered_folders(client, store, drive, &mut page)?;
+            stats.listed += list_entered_folders(client, store, drive, &mut page, list)?;
         }
         stats.http_seconds += th.elapsed().as_secs_f64();
         let td = Instant::now();
@@ -80,7 +131,7 @@ pub fn pull_feed(
         stats.upserts += applied.upserts;
         stats.unchanged += applied.unchanged;
         stats.deletes += applied.deletes;
-        since = page.last_seq;
+        stats.last_seq = page.last_seq;
         tracing::debug!(
             pages = stats.pages,
             changes = stats.changes,
@@ -88,26 +139,25 @@ pub fn pull_feed(
             "page applied"
         );
         if page.pending == 0 {
-            break;
+            return Ok(());
         }
     }
-    stats.last_seq = since;
-    stats.seconds = t0.elapsed().as_secs_f64();
-    Ok(stats)
 }
 
 /// H1: a folder that enters a shared drive (moved in by its owner, or from another drive of
 /// the same owner) comes through the drive's feed **without its files**: the server only
 /// rewrites the paths of folders, and filters the feed by path. The folders of the page that
-/// the store does not know are listed through the drive's routes (recursively, sub-folders
-/// unknown too), and their content is appended to the page, applied in the same transaction
-/// (an interrupted pull lists again). A listing error fails the pull like the feed's.
-/// Returns how many items were added.
+/// the store does not know (or every one, `List::Every`) are listed through the drive's routes
+/// (recursively, sub-folders unknown too), and their content is appended to the page, applied
+/// in the same transaction (an interrupted pull lists again). A listing error fails the pull
+/// like the feed's, except for a folder that is no longer there. Returns how many items were
+/// added.
 fn list_entered_folders(
     client: &Client,
     store: &Store,
     drive: &str,
     page: &mut crate::model::ChangesPage,
+    list: List,
 ) -> Result<u64> {
     let mut todo: Vec<String> = Vec::new();
     for c in &page.results {
@@ -115,7 +165,7 @@ fn list_entered_folders(
             && !c.is_deleted()
             && d.is_dir()
             && !d.is_in_trash()
-            && store.node_by_id(&c.id)?.is_none()
+            && (list == List::Every || store.node_by_id(&c.id)?.is_none())
         {
             todo.push(c.id.clone());
         }
@@ -126,7 +176,17 @@ fn list_entered_folders(
         if !seen.insert(id.clone()) {
             continue;
         }
-        for doc in client.list_dir(Some(drive), &id)? {
+        let children = match client.list_dir(Some(drive), &id) {
+            // Deleted, or moved out of the drive, since the feed was read: the feed will say so.
+            // Unless the whole drive is refused.
+            Err(Error::NotFound(e)) => {
+                check_opens(client, store, drive)?;
+                tracing::warn!(drive, folder = id, "folder not listed: {e}");
+                continue;
+            }
+            r => r?,
+        };
+        for doc in children {
             if doc.is_dir() && store.node_by_id(&doc.id)?.is_none() {
                 todo.push(doc.id.clone());
             }
@@ -175,6 +235,7 @@ pub(crate) mod testserver {
         }
     }
 
+    /// Status 0: the connection is cut, the answer is lost.
     pub type Handler = dyn Fn(&Request) -> (u16, Vec<u8>) + Send + Sync;
     /// A handler that also sets response headers.
     pub type HandlerH = dyn Fn(&Request) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync;
@@ -258,6 +319,9 @@ pub(crate) mod testserver {
                     body,
                 };
                 let (status, extra, body) = handler(&req);
+                if status == 0 {
+                    return;
+                }
                 let extra: String = extra.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
                 let head = format!(
                     "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nContent-Type: application/json\r\n{extra}Connection: close\r\n\r\n",
@@ -327,7 +391,6 @@ mod tests {
     /// its files; it is listed through the drive's routes (all pages, sub-folders too).
     #[test]
     fn folder_entering_a_drive_is_listed() {
-        use crate::store::Share;
         let handler: Arc<testserver::Handler> = Arc::new(|req| {
             let t = req.target.as_str();
             let body = if t.starts_with("/sharings/drives/S1/_changes?") && t.contains("since=1-d&")
@@ -354,23 +417,7 @@ mod tests {
         });
         let (base, log) = testserver::start(handler);
         let c = client(&base);
-        let mut s = Store::open_in_memory().unwrap();
-        s.upsert_share(&Share {
-            sharing_id: "S1".into(),
-            kind: "drive".into(),
-            root_id: "droot".into(),
-            name: "E".into(),
-            read_only: false,
-            owner: None,
-            instance: None,
-        })
-        .unwrap();
-        s.ensure_drive_root("S1", "droot", "E").unwrap();
-        s.apply_page(
-            "drive:S1",
-            &serde_json::from_str(r#"{"last_seq":"1-d","pending":0,"results":[]}"#).unwrap(),
-        )
-        .unwrap();
+        let mut s = drive_store(Some("1-d"));
         let st = pull_feed(&c, &mut s, "drive:S1", 100).unwrap();
         assert_eq!(st.listed, 3, "r1.txt, Annexes (again), r2.txt");
         for (p, id) in [
@@ -388,6 +435,153 @@ mod tests {
         let n = log.lock().unwrap().len();
         pull_feed(&c, &mut s, "drive:S1", 100).unwrap();
         assert_eq!(log.lock().unwrap().len(), n + 1);
+    }
+
+    /// A store that knows the shared drive S1, shown as « E », its feed read up to `seq`.
+    fn drive_store(seq: Option<&str>) -> Store {
+        let mut s = Store::open_in_memory().unwrap();
+        s.upsert_share(&crate::store::Share {
+            sharing_id: "S1".into(),
+            kind: "drive".into(),
+            root_id: "droot".into(),
+            name: "E".into(),
+            read_only: false,
+            owner: None,
+            instance: None,
+        })
+        .unwrap();
+        s.ensure_drive_root("S1", "droot", "E").unwrap();
+        if let Some(seq) = seq {
+            let page = serde_json::json!({"last_seq": seq, "pending": 0, "results": []});
+            s.apply_page("drive:S1", &serde_json::from_value(page).unwrap())
+                .unwrap();
+        }
+        s
+    }
+
+    /// A page of the feed of S1: folders `D…` under its root, files `f…` in the folder named after them.
+    fn drive_page(last_seq: &str, pending: u64, ids: &[&str]) -> Vec<u8> {
+        let results: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let doc = match id.strip_prefix('f') {
+                    Some(dir) => serde_json::json!({"type": "file", "name": "a.txt", "dir_id": format!("D{dir}"), "size": "1", "md5sum": "m"}),
+                    None => serde_json::json!({"type": "directory", "name": id, "dir_id": "droot", "path": format!("/E/{id}")}),
+                };
+                serde_json::json!({"id": id, "seq": last_seq, "changes": [{"rev": "1-r"}], "doc": doc})
+            })
+            .collect();
+        serde_json::json!({"last_seq": last_seq, "pending": pending, "results": results})
+            .to_string()
+            .into_bytes()
+    }
+
+    /// The answer to the listing of the folder `D<n>`: its file.
+    fn drive_folder(n: &str) -> Vec<u8> {
+        serde_json::json!({"data": {"id": format!("D{n}")}, "included": [{"type": "io.cozy.files", "id": format!("f{n}"),
+            "meta": {"rev": "1-r"}, "attributes": {"type": "file", "name": "a.txt", "dir_id": format!("D{n}"), "size": "1", "md5sum": "m"}}]})
+        .to_string()
+        .into_bytes()
+    }
+
+    /// The root of S1, for a member who may open it, and what the others get for anything but the feed.
+    fn drive_root() -> (u16, Vec<u8>) {
+        (200, br#"{"data":{"type":"io.cozy.files","id":"droot","attributes":{"type":"directory","name":"E"}}}"#.to_vec())
+    }
+    fn refused() -> (u16, Vec<u8>) {
+        (404, br#"{"errors":[{"status":"404","title":"Not Found","detail":"shared drive target not found"}]}"#.to_vec())
+    }
+
+    /// What the server was asked, in short: `since=2-d`, or the folder listed.
+    fn asked(log: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+        let log = std::mem::take(&mut *log.lock().unwrap());
+        log.iter()
+            .map(|t| {
+                let t = t.trim_start_matches("GET /sharings/drives/S1/");
+                let t = t.trim_start_matches("_changes?");
+                t.split(['&', '?']).next().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    /// The first pull of a drive reads its feed, whatever the number of pages, without asking for each folder. D3 enters the
+    /// drive meanwhile, without its file: only that one is listed. Cut in the middle, the pull goes on where it was.
+    #[test]
+    fn first_pull_of_a_drive_only_lists_what_entered_meanwhile() {
+        let cut = std::sync::atomic::AtomicBool::new(true);
+        let handler: Arc<testserver::Handler> = Arc::new(move |req| {
+            let has = |s: &str| req.target.contains(s);
+            match () {
+                _ if has("since=now&") => (200, drive_page("4-d", 0, &[])),
+                _ if has("since=0&") => (200, drive_page("2-d", 3, &["D1", "f1"])),
+                _ if has("since=2-d&") && cut.swap(false, std::sync::atomic::Ordering::Relaxed) => {
+                    (503, Vec::new())
+                }
+                _ if has("since=2-d&") => (200, drive_page("5-d", 0, &["D2", "f2", "D3"])),
+                _ if has("since=4-d&") => (200, drive_page("5-d", 0, &["D3"])),
+                _ if has("since=5-d&") => (200, drive_page("5-d", 0, &[])),
+                _ if has("/D3?") => (200, drive_folder("3")),
+                _ if has("/droot") => drive_root(),
+                _ => (500, format!("unexpected {}", req.target).into_bytes()),
+            }
+        });
+        let (base, log) = testserver::start(handler);
+        let c = client(&base);
+        let mut s = drive_store(None);
+        assert!(
+            pull_feed(&c, &mut s, "drive:S1", 2)
+                .unwrap_err()
+                .is_unavailable()
+        );
+        assert_eq!(asked(&log), ["droot", "since=now", "since=0", "since=2-d"]);
+        let st = pull_feed(&c, &mut s, "drive:S1", 2).unwrap();
+        assert_eq!(asked(&log), ["since=2-d", "since=4-d", "D3"]);
+        assert_eq!((st.listed, st.last_seq.as_str()), (1, "5-d"));
+        for d in ["D1", "D2", "D3"] {
+            let p = format!("/Drives partagés/E/{d}/a.txt");
+            assert!(s.resolve(&p).unwrap().is_some(), "{p}");
+        }
+        // Then one request, as for any feed.
+        pull_feed(&c, &mut s, "drive:S1", 2).unwrap();
+        assert_eq!(asked(&log), ["since=5-d"]);
+    }
+
+    /// A folder deleted, or moved out of the drive, between the feed and its listing: the rest of the drive goes on.
+    #[test]
+    fn a_folder_gone_before_it_is_listed_does_not_stop_the_drive() {
+        let handler: Arc<testserver::Handler> = Arc::new(|req| match req.target.as_str() {
+            t if t.contains("since=1-d&") => (200, drive_page("3-d", 0, &["D1", "D2"])),
+            t if t.contains("/D1?") => (200, drive_folder("1")),
+            t if t.ends_with("/droot") => drive_root(),
+            _ => refused(),
+        });
+        let (base, _) = testserver::start(handler);
+        let mut s = drive_store(Some("1-d"));
+        let st = pull_feed(&client(&base), &mut s, "drive:S1", 100).unwrap();
+        assert_eq!((st.listed, st.last_seq.as_str()), (1, "3-d"));
+        assert!(s.resolve("/Drives partagés/E/D1/a.txt").unwrap().is_some());
+    }
+
+    /// The server gives the feed of a drive but refuses all it holds (a member it does not see as ready): the drive is
+    /// refused, not shown with files that never open. Also when an earlier version read a part of it.
+    #[test]
+    fn a_drive_whose_root_is_refused_adds_nothing() {
+        let handler: Arc<testserver::Handler> = Arc::new(|req| match req.target.as_str() {
+            t if t.contains("/_changes?") => (200, drive_page("3-d", 0, &["D1", "f1"])),
+            _ => refused(),
+        });
+        let (base, log) = testserver::start(handler);
+        for (seq, requests) in [
+            (None, vec!["droot"]),
+            (Some("1-d"), vec!["since=1-d", "D1", "droot"]),
+        ] {
+            let mut s = drive_store(seq);
+            let e = pull_feed(&client(&base), &mut s, "drive:S1", 100).unwrap_err();
+            assert!(matches!(e, Error::NotFound(_)), "{e:?}");
+            assert_eq!(asked(&log), requests);
+            assert!(s.resolve("/Drives partagés/E/D1").unwrap().is_none());
+            assert_eq!(s.last_seq("drive:S1").unwrap().as_deref(), seq);
+        }
     }
 
     #[test]

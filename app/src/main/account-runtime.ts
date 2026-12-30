@@ -51,6 +51,28 @@ function forInstance(run: Runner, url: string): Runner {
 /** French names for the applications whose manifest name is English. */
 export const APP_NAMES_FR: Record<string, string> = { home: 'Accueil', settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
 
+/** What the space's flags say about the applications of its web home (same rules as cozy-home and cozy-bar):
+ *  `hidden`, the slugs it hides (an earlier version next to the new one, technical applications: `apps.hidden`,
+ *  `apps.hidden-in-home`); `sort`, the slugs it puts first, in this order (`apps.sort`), empty when it sets none.
+ *  Null when the flags cannot be read. */
+async function appFlags(getFlags: () => Promise<Response>): Promise<{ hidden: Set<string>; sort: string[] } | null> {
+  try {
+    const r = await getFlags();
+    if (!r.ok) return null;
+    const flags = (await r.json() as { data?: { attributes?: Record<string, unknown> } }).data?.attributes ?? {};
+    const slugs = (f: unknown) => (Array.isArray(f) ? f.map(s => String(s).toLowerCase()) : []);
+    return { hidden: new Set([...slugs(flags['apps.hidden']), ...slugs(flags['apps.hidden-in-home'])]), sort: slugs(flags['apps.sort']) };
+  } catch { return null; }
+}
+
+/** Order of the launcher: the slugs of `apps.sort` first, in its order (as cozy-client's `sortApplicationsList`), then
+ *  ours: Drive first, the home application last ("Accueil" = Twake web), the others by name. */
+export function sortApps(list: TwakeApp[], sort: string[]): TwakeApp[] {
+  const rank = (x: TwakeApp) => { const i = sort.indexOf(x.slug.toLowerCase()); return i === -1 ? sort.length : i; };
+  const ours = (x: TwakeApp) => (x.slug === 'drive' ? 0 : x.slug === 'home' ? 2 : 1);
+  return [...list].sort((x, y) => rank(x) - rank(y) || ours(x) - ours(y) || x.name.localeCompare(y.name, 'fr'));
+}
+
 export class AccountRuntime {
   readonly paths: AccountPaths;
   readonly secrets: AccountStore;
@@ -62,7 +84,7 @@ export class AccountRuntime {
   private mockServer?: { close: () => Promise<void> };
   private readonly mockSocket: string;
   private installedMountPoint?: string;
-  appsCache?: { at: number; url: string; list: TwakeApp[] };
+  appsCache?: { at: number; url: string; list: TwakeApp[]; sort?: string[] };
   readonly appsListFile: string;
   /** The account's Twake application windows (own session partition, ADR 034). */
   appWindows?: AppWindows;
@@ -236,12 +258,15 @@ export class AccountRuntime {
     return this.appsCache?.list.find(a => a.slug === slug)?.name ?? APP_NAMES_FR[slug] ?? slug.charAt(0).toUpperCase() + slug.slice(1);
   }
 
-  /** Installed web apps of the space (GET /apps/), icons inlined as data URLs; all but "onboarding" and apps being
-   *  installed. Kept on disk for the launcher and the window titles while offline. */
+  /** Installed web apps of the space (GET /apps/), icons inlined as data URLs; all but "onboarding", apps being
+   *  installed and those the space hides from its web home, in the order it gives its web home (`sortApps`). Kept on
+   *  disk for the launcher and the window titles while offline. */
   async listApps(): Promise<{ apps: TwakeApp[]; error?: string }> {
     const url = this.cfg.url;
-    if (this.appsCache && this.appsCache.url === url && Date.now() - this.appsCache.at < 10 * 60_000) return { apps: this.appsCache.list };
-    const kept = this.appsCache && this.appsCache.url === url ? this.appsCache.list : [];
+    const shown = (list: TwakeApp[]) => list.filter(a => !a.hidden);
+    const before = this.appsCache?.url === url ? this.appsCache : undefined;
+    if (before && Date.now() - before.at < 10 * 60_000) return { apps: shown(before.list) };
+    const kept = shown(before?.list ?? []);
     try {
       const get = async (p: string, token: string) => fetch(`${url}${p}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.api+json' }, signal: AbortSignal.timeout(8000) });
       let sec = await this.loadSecrets();
@@ -250,12 +275,17 @@ export class AccountRuntime {
       if (r.status === 401) { await new Promise(res => setTimeout(res, 1500)); sec = (await this.loadSecrets()) ?? sec; r = await get('/apps/', sec.access_token); }
       if (!r.ok) return { apps: kept, error: `HTTP ${r.status}` };
       const body = await r.json() as { data?: { attributes: { slug: string; name: string; state?: string }; links?: { icon?: string } }[] };
-      const hidden = new Set(['onboarding']);
-      const items = (body.data ?? []).filter(x => x.attributes.state !== 'installing' && !hidden.has(x.attributes.slug));
+      const items = (body.data ?? []).filter(x => x.attributes.state !== 'installing' && x.attributes.slug !== 'onboarding');
       const token = sec.access_token;
+      // Flags that cannot be read: what they hid, and the order they set, the last time.
+      const flags = await appFlags(() => get('/settings/flags', token));
+      const hiddenNow = flags?.hidden;
+      const sort = flags?.sort ?? before?.sort ?? [];
       const list = await Promise.all(items.map(async x => {
         const a = x.attributes;
         const name = APP_NAMES_FR[a.slug] ?? a.name.replace(/^(Cozy|Twake)\s+/i, '');
+        // Not shown, but known: its window may open from a link, with its name.
+        if (hiddenNow?.has(a.slug.toLowerCase()) ?? before?.list.find(b => b.slug === a.slug)?.hidden) return { slug: a.slug, name, url: this.appUrl(a.slug), hidden: true };
         let icon: string | undefined;
         if (x.links?.icon) {
           try {
@@ -266,13 +296,12 @@ export class AccountRuntime {
         }
         return { slug: a.slug, name, url: this.appUrl(a.slug), icon };
       }));
-      // Drive first, the home application last ("Accueil" = Twake web), the others by name.
-      const order = (x: TwakeApp) => (x.slug === 'drive' ? 0 : x.slug === 'home' ? 2 : 1);
-      list.sort((x, y) => order(x) - order(y) || x.name.localeCompare(y.name, 'fr'));
-      this.appsCache = { at: Date.now(), url, list };
-      try { fs.mkdirSync(path.dirname(this.appsListFile), { recursive: true, mode: 0o700 }); fs.writeFileSync(this.appsListFile, JSON.stringify({ url, list }), { mode: 0o600 }); } catch { /* read-only disk */ }
-      this.d.log('apps-listed', { account: this.id, count: list.length });
-      return { apps: list };
+      const sorted = sortApps(list, sort);
+      this.appsCache = { at: Date.now(), url, list: sorted, sort };
+      try { fs.mkdirSync(path.dirname(this.appsListFile), { recursive: true, mode: 0o700 }); fs.writeFileSync(this.appsListFile, JSON.stringify({ url, list: sorted, sort }), { mode: 0o600 }); } catch { /* read-only disk */ }
+      const apps = shown(sorted);
+      this.d.log('apps-listed', { account: this.id, count: apps.length, hidden: list.length - apps.length });
+      return { apps };
     } catch (e) {
       this.d.log('apps-error', { account: this.id, error: String(e) });
       return { apps: kept, error: (e as Error).message };

@@ -379,11 +379,14 @@ impl Client {
         let url = format!("{}/download/{}", self.files_base(drive), id);
         let mut resp = Self::check(self.send(self.http.get(url).timeout(TRANSFER_TIMEOUT))?)?;
         let mut w = Md5Writer::new(out);
-        // The server answered: a failure from here on is a cut answer, not "offline" (a
-        // disk error while writing stays an I/O error).
-        resp.copy_to(&mut w).map_err(|e| match Error::from(e) {
-            Error::Network(m) => Error::Interrupted(m),
-            other => other,
+        // Not `Response::copy_to`, which calls everything a decoding error.
+        std::io::copy(&mut resp, &mut w).map_err(|e| match e.downcast::<reqwest::Error>() {
+            // The server answered: a failure from here on is a cut answer, not "offline".
+            Ok(read) => match Error::from(read) {
+                Error::Network(m) => Error::Interrupted(m),
+                other => other,
+            },
+            Err(write) => Error::Io(write), // of `out`: the disk is full, the reader gave up
         })?;
         let size = w.written;
         let (mut out, md5) = w.finish();
@@ -473,6 +476,14 @@ impl Client {
                 .post(url)
                 .query(&[("Type", "directory"), ("Name", name)]),
         )?;
+        Ok(Self::check(resp)?.json()?)
+    }
+
+    /// Copies file `id` next to itself under `name` (`POST /files/:id/copy?Name=…`), on the
+    /// server only. A name already taken gets a suffix there (« nom (2) »).
+    pub fn copy(&self, drive: Option<&str>, id: &str, name: &str) -> Result<JsonApiFile> {
+        let url = format!("{}/{}/copy", self.files_base(drive), id);
+        let resp = self.send(self.http.post(url).query(&[("Name", name)]))?;
         Ok(Self::check(resp)?.json()?)
     }
 
@@ -598,7 +609,7 @@ impl Client {
     }
 
     /// Moves `id` to the Twake trash (`DELETE /files/:id`), only if its revision is still
-    /// `if_match`. Returns the trashed document.
+    /// `if_match` (empty: whatever its revision). Returns the trashed document.
     pub fn trash(&self, drive: Option<&str>, id: &str, if_match: &str) -> Result<JsonApiFile> {
         let url = format!("{}/{}", self.files_base(drive), id);
         let resp = self.send(self.http.delete(url).header("If-Match", if_match))?;
@@ -710,5 +721,23 @@ mod tests {
         // Without a refresh token (bin/stack token): auth error, no refresh request.
         let c = Client::with_account(account(&base, None), store.clone()).unwrap();
         assert!(c.public_name().unwrap_err().is_auth());
+    }
+
+    /// The disk is full, or the reader gave up: not a bad answer of the server.
+    #[test]
+    fn a_content_that_cannot_be_written_is_an_io_error() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (base, _) = testserver::start(Arc::new(|_| (200, b"abc".to_vec())));
+        let c = Client::with_account(account(&base, None), tmp_store("full")).unwrap();
+        let e = c.download(None, "f1", Full).err().unwrap();
+        assert!(e.is_disk_full(), "{e:?}");
     }
 }

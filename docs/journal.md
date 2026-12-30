@@ -1624,6 +1624,15 @@ Branche `stream/index-plein-texte-windows`, empilée sur la PR #9 (coupure rése
 
 - Ben : la limite de 50 Mo par fichier (Linux et Windows) pourrait monter à 100 Mo. Mesuré dans le processus isolé (seccomp, Landlock, 1 Gio de mémoire) : PDF de 99 Mo (fusion de PDF du corpus) lu en 0,6 s avec 318 Mo de mémoire ; docx de 94 Mo (texte et grande image) en 70 ms, 112 Mo ; xlsx de 34 Mo en 0,3 s, 237 Mo. Limite passée à 100 Mo ; le reste ne change pas (1 Gio de mémoire, 10 s, 200 Mo décompressés au plus dans un zip, 2 Mo de texte gardés). Pire cas restant : un fichier qui dépasse 1 Gio pendant la lecture est arrêté et noté « en échec », sans effet sur le service.
 
+## 2026-12-24 — Chantier « macos » : faisabilité démontrée, conception proposée (ADR 037)
+
+Demande de Ben : lever le doute sur le portage macOS (issue 15). Branche `stream/macos` ; décisions dans `points/macos.md`.
+
+- **Faisabilité** : le prototype `prototypes/macos-file-provider` tourne dans le Finder (macOS 27.2.1, Apple Silicon), en lecture, en écriture, hors ligne et avec deux comptes, contre un faux serveur. Mesures et limites : son `NOTES.md`.
+- **Ce que l'essai change** : macOS met l'extension au repos 5 à 8 s après la dernière demande et termine son processus environ 20 s après. Le moteur ne peut donc pas y vivre (ADR 001) : un service permanent par compte fait la synchro, l'extension relaie le Finder.
+- **ADR 037** (proposé ; 035 jusqu'au 2026-12-26, numéro pris entre-temps par l'index plein texte) : service commun avec Linux sous forme de bibliothèque, superviseur démarré par macOS, socket local, corbeille du Mac reliée à la corbeille Twake, macOS 15 et suivants sur Apple Silicon. Quatre questions attendent Ben (Q1-Q4), dont les deux écarts à ses ADR 001 et 006.
+- **Vocabulaire** : `GLOSSARY.md` à la racine (service, superviseur, extension, corbeille Twake, corbeille du Mac…).
+
 ## 2026-12-24 — Service commun : le moteur et l'API locale du service Linux deviennent une bibliothèque
 
 Préparation du service macOS (lot 10, ADR 037 proposé), sans copier de code. Branche `stream/service-commun`, question pour Ben dans `points/service-commun.md`.
@@ -1738,9 +1747,21 @@ Après la clôture du chantier « windows » (PR #20, #44), plusieurs documents 
 - **Correction** : `[hidden] { display: none !important; }` en tête de `editor.css`, valable aussi pour les fenêtres surgissantes (« À propos », mode) si on leur donne un jour un `display`.
 - **Vérifié** : en Chromium headless avec la feuille de style, 19 px avant, 0 px après. Pas revu dans l'application réelle.
 
+## 2026-12-30 — Chantier « contrib-mmaudet » : contributions macOS de Michel-Marie Maudet
+
+- Sept PR ouvertes par Michel-Marie Maudet (contributeur extérieur, portage macOS) : #34 (ADR 037), #33, #35, #36, #42, #43, #52. Aucune CI n'avait tourné (premier contributeur, approbation du propriétaire requise) : vérifiée sans risque (`pull_request`, lecture seule, aucun secret) puis autorisée (Q7).
+- Relecture du code des six PR de correction : rien de bloquant, aucune perte de données trouvée ; remarques dans `points/contrib-mmaudet.md` (« État »). #52 touche au coffre des jetons : relecture de Ben.
+- Ben accepte l'ADR 037 (Q1-Q6 de `points/macos.md`) : service permanent par compte sur macOS, macOS 15 minimum sur Apple Silicon, bibliothèque commune Linux/macOS, équipe Apple LINAGORA, dossier Applications obligatoire, durcissement des jetons avant diffusion publique (`todo.md`). Reporté dans la PR #34 par un commit sur sa branche.
+- « Garder ma version » (#36) : la version écartée va dans la corbeille, pas dans l'historique : l'historique de cozy-stack n'est pas plus sûr (versions étiquetées effacées par « libérer de l'espace » ou un contexte à zéro version), et toute version écartée va déjà à la corbeille (Q10).
+- Nouvel espace de test `mac` (`bin/stack reset mac`) pour essayer le Mac contre un espace hébergé (Q1).
+- **Suite (même jour)** : `bin/test all` sur `main` + les sept PR fusionnées localement : 18 suites vertes sur 19 ; le seul échec (`core-fuzz`, cas `17152-4`) se reproduit aussi sur `main` (2 fois sur 12) : course entre une mise à la corbeille et une modification du serveur (409 de cozy-stack, fichier listé sans contenu), notée dans `todo.md`, et l'outil de test la masquait en « erreur du banc » (corrigé). #33, #36, #42, #43 fusionnées ; #34 après mise à jour sur `main` ; #35 attend un clic de Ben (elle modifie `ci.yml` et le jeton `gh` du serveur n'a pas le droit `workflow`) ; #52 attend sa relecture (coffre des jetons).
+- **Suites faites dans ce chantier** : le lanceur suit l'ordre `apps.sort` de l'espace comme Accueil (Q12) ; un drive partagé refusé (403/404) ne retient plus les suppressions des autres drives du même propriétaire, services Linux et Windows (Q11, scénario EDGE-SD-15, qui échoue sans la correction).
+- **Pas vérifié** : `edge_win.py` (cas particuliers sous Windows) ne démarre plus dans la VM, y compris sur `main` avant ces PR (point ouvert dans `todo.md`) ; la CI `windows-packages` compile le code Windows.
+
 ## 2026-12-30 — Service commun : remis à jour sur `main`, avant sa PR
 
 - **Décision de Ben** (Q4 de `points/macos.md`) : ok pour la bibliothèque `twake-service`, dans sa propre PR, avant celle du portage macOS.
-- **Repris de `main`** : ce qui a changé depuis le 2026-12-24 dans `engine.rs`, `rpc.rs` et `search_rpc.rs` de `twake-sync` est maintenant dans `twake-service`. Comparés à ceux de `main`, ces trois fichiers ne diffèrent que par les appels au cache du noyau, qui passent par `Vfs`, et par des commentaires.
-- **Vérifié** (Linux, dans Docker sur un Mac) : `cargo test --locked`, 181 réussis et 4 ignorés ; clippy et fmt verts.
+- **Repris de `main`**, jusqu'à la #54 : ce qui a changé depuis le 2026-12-24 dans `engine.rs`, `rpc.rs` et `search_rpc.rs` de `twake-sync` est maintenant dans `twake-service`. Comparés à ceux de `main`, ces trois fichiers ne diffèrent que par les appels au cache du noyau, qui passent par `Vfs`, et par des commentaires.
+- **Vérifié** (Linux, dans Docker sur un Mac) : `cargo test --locked`, 198 réussis et 4 ignorés ; clippy et fmt verts.
+- **Visionneuse** : la ligne « Chantiers » de `docs/index.html` avait perdu deux crochets à la fusion de la #34 puis de la #54, et le script de la page ne se compilait plus. Réparé ici.
 - **Pas relancé** : les suites de bout en bout (`tests/core`), l'application et les paquets.

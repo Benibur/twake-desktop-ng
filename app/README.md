@@ -164,7 +164,8 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter (ADR 018).
 
 - **Lanceur** (fenêtre principale) : toutes les applications installées (`GET /apps/` avec le jeton de l'appareil,
-  sauf `onboarding`), liste gardée dans `<userData>/apps.json` ; un clic ouvre l'application **dans sa fenêtre**.
+  sauf `onboarding` et celles que l'espace cache de son Accueil web, `GET /settings/flags`), liste gardée dans
+  `<userData>/apps.json` ; un clic ouvre l'application **dans sa fenêtre**.
 - **Fenêtres** (`windows.ts`) : une `BaseWindow` par application, page dans une `WebContentsView` de la partition
   `persist:twake-apps` (bac à sable, aucun pont, aucune IPC), bandeau d'information de Twake Desktop NG au-dessus
   (vue séparée), titre « Application — domaine », menu Navigation / Fenêtre. Liens : même application → même
@@ -356,8 +357,8 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
 - Socket Unix `~/.local/share/twake-desktop/twake-sync.sock` (créé par `twake-sync mount`, **mode 600**) ;
   sous Windows, un **tube nommé** réservé à l'utilisateur, dont `twake-vfs` écrit le nom dans
   `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe` : point d'accès `pipefile:<ce fichier>`, relu à chaque connexion
-  (`resolveEndpoint`, `src/service/transport.ts`) ; `net.connect` de Node gère les deux. macOS (extension File
-  Provider) : un autre `Transport` (pont XPC) avec la même interface `open() → Channel`.
+  (`resolveEndpoint`, `src/service/transport.ts`) ; `net.connect` de Node gère les deux. macOS : le même
+  socket Unix, placé dans le conteneur du groupe d'applications (ADR 037).
 - JSON-RPC 2.0, **un objet JSON par ligne** dans chaque sens, plusieurs requêtes par connexion.
 - Le client ouvre **deux connexions** : une pour les requêtes, une dédiée à `subscribe` (après `subscribe`, le
   service n'envoie plus que des notifications sur cette connexion). Reconnexion automatique toutes les secondes ;
