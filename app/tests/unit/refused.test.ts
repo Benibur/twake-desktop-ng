@@ -44,6 +44,21 @@ describe('shared drives: refusals (P48), unreachable (P49), dropped changes (P51
     // Changes still waiting elsewhere: the service says syncing / error, not warning.
     expect(statusView({ ...base, state: 'syncing', pending_ops: 2 }, true).kind).toBe('sync');
   });
+  it('a drive that Twake refuses (404, 403) is not said to be down', () => {
+    const drive = (name: string, status: number) => ({ sharing_id: name, name, status, since: 0, error: '' });
+    const view = (...drives_unavailable: ReturnType<typeof drive>[]) => {
+      const v = statusView({ ...base, state: 'warning', warning_kind: 'drive_unavailable', drives_unavailable }, true);
+      return [v.title, v.banner?.text.split(' pour le moment')[0]];
+    };
+    expect(view(drive('A', 404))).toEqual(['Drive partagé inaccessible', 'Twake refuse l\'accès à « A »']);
+    expect(view(drive('A', 404), drive('B', 403))).toEqual(['Drives partagés inaccessibles', 'Twake refuse l\'accès à « A », « B »']);
+    expect(view(drive('A', 502), drive('B', 404))).toEqual(['Drives partagés injoignables', '« A » ne répond pas, Twake refuse l\'accès à « B »']);
+    expect(view(drive('A', 502), drive('B', 503))).toEqual(['Drives partagés injoignables', '« A », « B » ne répondent pas']);
+    expect(view()).toEqual(['Drive partagé injoignable', 'Un drive partagé ne répond pas']);
+    const row = (status?: number) => describeActivity({ id: 1, at: 0, kind: 'drive_unavailable', data: { drive: 'A', status } }).meta;
+    expect(row(404)).toMatch(/^Accès refusé par Twake/);
+    expect(row(502)).toMatch(/^Drive partagé injoignable/);
+  });
   it('changes refused by a drive: orange header leading to the list, grouped by drive', () => {
     const d = { sharing_id: 's', name: 'Drive Équipe', read_only: true, ops: 3, items: ['/Drives partagés/Drive Équipe/a.txt', '/Drives partagés/Drive Équipe/B'], next_retry: 1000 + 300 };
     const v = statusView({ ...base, refused_ops: 3, drives_refused: [d] }, true);

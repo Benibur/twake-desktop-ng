@@ -44,6 +44,9 @@ export function formatDuration(s: number): string {
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
 
+/** Twake answers, but does not give this shared drive (rights changed, sharing gone): no server is down. */
+const accessRefused = (httpStatus: unknown) => httpStatus === 403 || httpStatus === 404;
+
 export type ViewKind = 'ok' | 'sync' | 'offline' | 'conflict' | 'error' | 'warning' | 'paused' | 'stopped' | 'starting';
 export interface Banner { tone: 'info' | 'warn' | 'err'; text: string; action?: { id: 'resume' | 'conflicts' | 'free-space' | 'restart-service' | 'reconnect' | 'refused'; label: string } }
 export interface StatusView { kind: ViewKind; title: string; sub: string; banner?: Banner }
@@ -136,11 +139,17 @@ export function statusView(status: SyncStatus | null, connected: boolean, confli
   if (status.state === 'warning') {
     // A shared drive cannot be read while everything else is synchronized (H4): orange, not red (P49).
     const down = status.drives_unavailable ?? [];
-    const names = down.map(d => `« ${d.name} »`).join(', ');
+    const refused = down.filter(d => accessRefused(d.status)), silent = down.filter(d => !accessRefused(d.status));
+    const names = (l: typeof down) => l.map(d => `« ${d.name} »`).join(', ');
+    const what = [
+      ...(silent.length || !refused.length ? [`${names(silent) || 'Un drive partagé'} ${silent.length > 1 ? 'ne répondent pas' : 'ne répond pas'}`] : []),
+      ...(refused.length ? [`Twake refuse l'accès à ${names(refused)}`] : []),
+    ].join(', ');
+    const how = refused.length && !silent.length ? 'inaccessible' : 'injoignable';
     return {
-      kind: 'warning', title: down.length > 1 ? 'Drives partagés injoignables' : 'Drive partagé injoignable',
+      kind: 'warning', title: down.length > 1 ? `Drives partagés ${how}s` : `Drive partagé ${how}`,
       sub: 'Le reste est à jour',
-      banner: { tone: 'warn', text: `${names || 'Un drive partagé'} ne répond pas pour le moment ; nouvel essai automatique. Le reste de votre Drive est synchronisé.` },
+      banner: { tone: 'warn', text: `${what} pour le moment ; nouvel essai automatique. Le reste de votre Drive est synchronisé.` },
     };
   }
   return {
@@ -209,7 +218,7 @@ export function describeActivity(e: ActivityEntry, now = Date.now() / 1000): Row
     case 'evicted': return r(`Espace libéré${e.data.files ? ` · ${plural(e.data.files, 'fichier', 'fichiers')}` : ''}${e.data.bytes ? ` (${formatBytes(e.data.bytes as number)})` : ''}`, 'unpin', name || 'Espace libéré');
     case 'resync': return r('Vérification de tous les fichiers demandée', 'sync', 'Vérification');
     // Shared drives (H4, P35, P51) and sharings.
-    case 'drive_unavailable': return r('Drive partagé injoignable · nouvel essai automatique', 'error', driveName(e));
+    case 'drive_unavailable': return r(`${accessRefused(e.data.status) ? 'Accès refusé par Twake' : 'Drive partagé injoignable'} · nouvel essai automatique`, 'error', driveName(e));
     case 'drive_available': return r('Drive partagé de nouveau joignable', 'online', driveName(e));
     case 'write_refused': return r('Modifications refusées (lecture seule ?) · conservées ici, nouvel essai toutes les 10 min', 'error', driveName(e));
     case 'drive_read_only': return r(`Passé en lecture seule${e.data.held ? ` · ${plural(Number(e.data.held), 'modification conservée', 'modifications conservées')} ici` : ''}`, 'info', driveName(e));
