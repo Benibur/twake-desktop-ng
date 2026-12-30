@@ -79,3 +79,9 @@ en parle.
 - [ ] **Drive partagé refusé (403/404) ≠ drive en panne** : un refus d'accès ne doit plus bloquer les suppressions
   dans les autres drives du même propriétaire (règle H4) ; suite de la PR #42 → `points/contrib-mmaudet.md` Q11
   (2026-12-30).
+- [ ] **Course trouvée par les tests aléatoires (cas `17152-4`, aussi sur `main`, 2 fois sur 12)** : une mise à la
+  corbeille locale envoyée juste après une modification du même fichier par le serveur reçoit un 409 « Document update
+  conflict » (et non 412) ; l'op passe en échec, et le fichier reste listé sur le serveur (`/d/Été/A.txt`) sans contenu
+  lisible (404 au téléchargement) : état incohérent côté cozy-stack à confirmer, puis traiter le 409 de `trash` comme
+  le 412 (le serveur gagne, rien n'est perdu). Cas rejouable : `FUZZ_REPLAY=<case.json> ONLY=fuzz tests/core/run.sh`
+  (chantier « contrib-mmaudet », 2026-12-30).
