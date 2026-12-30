@@ -85,3 +85,7 @@ en parle.
   lisible (404 au téléchargement) : état incohérent côté cozy-stack à confirmer, puis traiter le 409 de `trash` comme
   le 412 (le serveur gagne, rien n'est perdu). Cas rejouable : `FUZZ_REPLAY=<case.json> ONLY=fuzz tests/core/run.sh`
   (chantier « contrib-mmaudet », 2026-12-30).
+- [ ] **`tests/windows/edge_win.py` ne démarre plus** (2026-12-30) : `twake-vfs.exe` construit et déployé, mais il plante
+  dès le démarrage dans la VM (`unregister` : code de sortie -1073741819, soit 0xC0000005, violation d'accès), journal
+  vide. Même chose sur `main` avant la #33 (`6868916`) : ni les PR de Michel-Marie Maudet ni la correction Q11 n'y sont
+  pour rien. À examiner dans la VM Windows (chantier « contrib-mmaudet » ; la CI `windows-packages`, elle, passe).
