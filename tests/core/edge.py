@@ -1966,6 +1966,35 @@ def sd05(t):
         same_drive_tree(t, bid, bloc, "B folder: local == server")
 
 
+@scenario("EDGE-SD-15", "drives", "one drive refused (403) while still listed: the deletions of the same owner's other drives do not wait for it (H4, Q11)", tags=("slow",))
+@needs_drives
+def sd15(t):
+    with proxied() as proxy:
+        aid, aloc = drive_folder(t, "A")
+        bid, bloc = drive_folder(t, "B")
+        OWNER.create(bid, "q.txt", "q")
+        SVC.kick(); SVC.settle()
+        t.check(wait_for(lambda: os.path.exists(os.path.join(bloc, "q.txt")), 20), "B: q.txt seen")
+        proxy.fail("GET", f"/sharings/drives/{DRIVES['A']['sharing_id']}/_changes", 403, times=10000)
+        # The owner moves q.txt from B to A (B's feed reports it deleted; A is refused to us).
+        body = {"source": {"instance": OWNER.base, "sharing_id": DRIVES["B"]["sharing_id"],
+                           "file_id": xattr(os.path.join(bloc, "q.txt"), "id")},
+                "dest": {"instance": OWNER.base, "sharing_id": DRIVES["A"]["sharing_id"], "dir_id": aid}}
+        OWNER.call("POST", "/sharings/drives/move", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        OWNER.create(bid, "nouveau-b.txt", "b")
+        SVC.kick()
+        t.check(wait_for(lambda: os.path.exists(os.path.join(bloc, "nouveau-b.txt")), 30), "B: its new file arrived")
+        t.check(wait_for(lambda: not os.path.exists(os.path.join(bloc, "q.txt")), 30),
+                "B: q.txt gone (its deletion does not wait for the refused drive A)")
+        proxy.clear()
+        SVC.kick()
+        t.check(wait_for(lambda: SVC.status().get("state") == "up_to_date" and SVC.status().get("pending_ops") == 0, 60),
+                "drive A readable again: up to date")
+        t.check(wait_for(lambda: os.path.exists(os.path.join(aloc, "q.txt")), 30), "local: q.txt now in A")
+        same_drive_tree(t, aid, aloc, "A folder: local == server")
+        same_drive_tree(t, bid, bloc, "B folder: local == server")
+
+
 @scenario("EDGE-SD-06", "drives", "move personal -> drive of another instance, answer lost (502 after the server did it), retried: no duplicate (H5)", tags=("slow",))
 @needs_drives
 def sd06(t):

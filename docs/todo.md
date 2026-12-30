@@ -76,7 +76,7 @@ en parle.
   ensemble ; les fuses valent aussi pour Linux et Windows → `points/contrib-mmaudet.md` Q5, ADR 037 (2026-12-30).
 - [ ] **Windows, signalés par Michel-Marie Maudet dans la PR #52** : l'entrée de démarrage reste après la
   désinstallation ; le dossier « Twake Drive » reste dans l'Explorateur après « Déconnecter » (2026-12-30).
-- [ ] **Drive partagé refusé (403/404) ≠ drive en panne** : un refus d'accès ne doit plus bloquer les suppressions
+- [x] **Drive partagé refusé (403/404) ≠ drive en panne** (fait le 2026-12-30, EDGE-SD-15) : un refus d'accès ne doit plus bloquer les suppressions
   dans les autres drives du même propriétaire (règle H4) ; suite de la PR #42 → `points/contrib-mmaudet.md` Q11
   (2026-12-30).
 - [ ] **Course trouvée par les tests aléatoires (cas `17152-4`, aussi sur `main`, 2 fois sur 12)** : une mise à la
