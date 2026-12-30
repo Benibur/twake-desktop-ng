@@ -1669,3 +1669,68 @@ Trouvé par l'exécution courte des tests aléatoires (graine 99476, réduit à 
 - Paseo : ce worktree a été créé par `bin/stream`, pas par Paseo. Paseo l'affiche comme espace de travail « worktree » mais ne le gère pas : son archivage automatique après fusion ne vaut que pour ses propres worktrees (`~/.paseo/worktrees/…`). Après `bin/stream done`, il faut archiver l'espace de travail Paseo à la main (ce qui archive aussi la session).
 - Suites dans `todo.md` : partage et synchronisation de l'index entre appareils (prochaine exploration), 4 chantiers, 11 améliorations.
 
+## 2026-12-26 — Chantier « windows » : Q1 décidée, chantier fermé
+
+- **Q1** (`points/windows.md`) : une création ou une écriture forcée dans un drive en lecture seule sous Windows (ce que Cloud Files ne sait pas refuser) continue de partir dans « Récupérés/<drive> » du Drive de l'utilisateur, le fichier du drive revenant à la version du serveur. Écartés : laisser le fichier non synchronisé sur un seul poste, et effacer la version locale (Windows a déjà accepté l'écriture, ce serait une perte silencieuse). Rien à changer dans le code (comportement livré par la PR #20).
+- **Carnet de dev** : la session déclarée dans l'en-tête n'est prévenue d'office que si son dossier de travail Paseo est dans le worktree du fichier ; une session lancée par Paseo dans son propre worktree (`~/.paseo/worktrees/…`) qui travaille dans `~/dev/twake-desktop-wt/<chantier>` doit être choisie à la main à la soumission.
+
+## 2026-12-26 — Robustesse : BUG-FUZZ-9 (création renvoyée après une réponse perdue)
+
+En reprenant BUG-FUZZ-5 : son cas réduit ne reproduit plus rien (4 rejeux, aucun élément ignoré par le planificateur : la cause de l'état incohérent reste inconnue, la protection de #30 reste en place). Le cas complet (graine 31) échoue 2 fois sur 2 sur autre chose : un même contenu dans `/Note.txt` et `/x`. Le poste b a été tué pendant que la création de « Note.txt » était en route ; le serveur l'a faite quand même, et b, sans réponse, a renommé le fichier puis l'a recréé. Le scénario de départ (renommage pendant une création retardée, sans arrêt) passe : le défaut est la réponse perdue. Sur un vrai serveur, le flux apporte d'abord le fichier créé ; le planificateur le prend pour le fichier d'un autre et renomme le local « (conflit …) » : deux copies identiques, que l'oracle tolérait comme copie de conflit. Correction (`ops.rs`, `store.rs`, `planner.rs`) : `ops.sent_at` noté avant l'envoi d'une création (schéma 10) ; au renvoi, recherche dans le dossier d'un fichier de même contenu et même taille, inconnu ou seulement arrivé par le flux, repris comme réponse (`adopt_remote` fusionne la ligne du flux) ; `fix_name_clashes` ne renomme plus une création envoyée dont le jumeau a le même contenu. Vérifié : deux tests unitaires et EDGE-ER-06, qui échouent sans la correction ; scénarios ER, MV, NM 21/21 ; le premier tour du cas complet passe. Le cas complet trouve ensuite un autre défaut (tour 3 : une écriture de Drive web retrouvée dans la corbeille), à traiter à part. Pas couvert : les dossiers (une création de dossier à la réponse perdue donne encore un dossier « (conflit …) » vide).
+
+## 2026-12-26 — Robustesse : BUG-FUZZ-10 (fichier ajouté par le serveur dans un dossier supprimé localement)
+
+- **Trouvé** en rejouant en entier le cas de la graine 31 après la correction de BUG-FUZZ-9 : au tour 3, un fichier créé par Drive web dans `sub/Dossier` finissait dans la corbeille, parce que le poste b avait fait `rm -r sub/Dossier` sans l'avoir vu.
+- **Cause** : un `rm -r` devient une seule opération « corbeille » sur le dossier. Le planificateur ramenait déjà le dossier quand un enfant **connu** avait été modifié sur le serveur (BUG-EDGE-4, EDGE-DL-01), mais pas quand le serveur y avait ajouté un **nouvel** enfant : invisible sous un dossier supprimé, celui-ci partait à la corbeille avec lui. Ce n'est pas qu'une course : le scénario la reproduit à coup sûr avec le service en pause (le flux apporte le fichier avant l'envoi de la suppression).
+- **Correction** (`planner.rs::keep_folders_for_unseen_items`) : sous Linux (`rmdir` exige un dossier vide) comme sous Windows (`trash_local_tree`), chaque enfant visible est marqué supprimé avant le dossier ; un enfant serveur encore vivant, non déplacé localement, sous un dossier supprimé localement est donc arrivé après, et les dossiers au-dessus reviennent comme pour BUG-EDGE-4.
+- **Tests** : `planner.rs::rm_r_of_a_folder_keeps_a_file_the_server_added_meanwhile` et EDGE-DL-11, qui échouent sans la correction ; DL, MV et TY 26/26 ; Rust 177 tests, clippy et fmt verts.
+- **Reste ouvert** : un fichier ajouté entre la lecture du flux et l'envoi de la suppression (fenêtre de quelques dixièmes de seconde) part encore à la corbeille. Fermer cette fenêtre demanderait de lister le dossier sur le serveur avant de le supprimer ; à faire si le fuzz la retrouve.
+- **EDGE-MV-11** (échec intermittent vu dans la suite complète) : 10 passages sur 10 réussis quand il tourne seul, l'échec ne se reproduit pas hors de la suite. Il reste suivi par les exécutions de nuit.
+
+## 2026-12-27 — Worktrees des chantiers créés par Paseo (ADR 038)
+
+- **Constat** : pour un même chantier, Paseo (isolation « worktree ») et `bin/stream new` créaient chacun leur worktree. Cela donnait deux copies, et une session déclarée dans un dossier qui travaillait dans l'autre : le Carnet de dev ne savait plus quelle session prévenir.
+- **Décision de Ben (ADR 038)** : Paseo crée et retire les worktrees des sessions.
+  - `paseo.json` : branches `stream/<nom>`, `bin/stream setup` à la création, `bin/stream teardown` (libère les VM) à l'archivage.
+  - Nouvelles commandes `bin/stream adopt` (fichier de décisions créé à partir de la branche) et `bin/stream prune` (branches fusionnées).
+  - `pr`, `merge` et `done` retrouvent le worktree par sa branche.
+  - `bin/stream new` reste pour qui travaille sans Paseo.
+- **Analyse du comportement de Paseo** : `~/dev/agent-workflow/docs/worktrees-paseo.md`.
+- **Vérifié** :
+  - `adopt` dans une copie jetable : crée le fichier avec l'identifiant de la session, sans effet à la seconde exécution ; refuse une branche qui n'est pas `stream/<nom>` ;
+  - recherche du worktree par sa branche, pour les worktrees de Paseo comme pour ceux de `twake-desktop-wt` ;
+  - `prune --dry-run` : ne garderait à supprimer que `stream/stream-merge-fix`, déjà fusionnée.
+- **Non vérifié** : la création d'un vrai espace de travail Paseo avec ce `paseo.json` (setup, nom de branche) ; à voir au prochain chantier.
+
+## 2026-12-27 — Documentation générale alignée sur le service Windows
+
+Après la clôture du chantier « windows » (PR #20, #44), plusieurs documents généraux décrivaient encore l'état d'avant : `core/README.md` (« Windows n'a pas encore de partages ni de drives partagés »), `app/README.md` (`drives.refused` et `ops.revert` annoncés absents sous Windows), le dossier d'architecture (crate `cloud-filter` « à valider », rien sur la lecture seule sous Cloud Files), et les renvois de `CLAUDE.md`, `app/README.md` et `specs/multi-compte.md` au chantier `windows` pour le multi-compte, qui ira dans un chantier à part. Corrigés ; la mise à jour de la documentation générale du multi-compte (architecture, paquets Linux, parcours utilisateurs, README racine) est confiée au futur chantier multi-compte Windows.
+
+## 2026-12-27 — Robustesse : première exécution de nuit, BUG-FUZZ-11 et deux faux positifs de l'oracle
+
+- **La nuit a tourné** (2 h 00 à 5 h 41, sur `ad06df9`) : `core-fuzz-long` avec 11 cas, dont 5 réussis, 5 en échec réduits automatiquement et 1 erreur de l'outil ; `core-soak` : descripteurs stables, mais mémoire passée de 128 à 225 Mo en 30 min, à examiner.
+- **BUG-FUZZ-11** (cas 1, 31 actions, 3 fois sur 3) : un fichier renommé sur le serveur puis mis à la corbeille pendant une modification locale était restauré, mais le poste gardait le nom provisoire affiché en attendant la restauration. Corrigé à la réponse de la restauration (`Store::drop_overrides_without_move`) ; tests `ops.rs::restore_takes_the_name_the_server_gave_before_trashing` et EDGE-DL-12, qui échouent sans la correction. Le cas 1 réduit passe 3 fois sur 3.
+- **Faux positifs de l'oracle** (PR séparée) : le cas 2 (10 actions) venait du `rm -r` du modèle, qui lisait le dossier puis le relistait pour le supprimer ; un fichier arrivé entre les deux était effacé sans être compté comme vu. L'erreur de l'outil (cas 9) était un 404 sur un fichier disparu pendant la lecture des contenus.
+- **BUG-FUZZ-12** (cas 0, 100 actions) : une création de dossier dans un dossier mis à la corbeille sur le serveur depuis la dernière lecture du flux échouait définitivement sur le 404 du serveur ; le dossier et son contenu étaient perdus, sur le serveur comme sur le poste. Elle attend désormais le planificateur, comme une création de fichier ; tests `ops.rs::folder_creation_in_a_folder_gone_on_the_server_waits_for_the_planner` et EDGE-DL-13, qui échouent sans la correction.
+- **Cas 6 et 10** : ils passent en journée, même sans les corrections (cas 6) ; leurs échecs de la nuit dépendent du timing. Le cas 6 relève du même faux positif que le cas 2 (le flux apporte une nouvelle version entre la lecture du modèle et la suppression) ; le cas 10 (nom différent entre poste et serveur) ressemble à BUG-FUZZ-11 et passe avec sa correction. Les cas 0 et 1 sont gardés dans `~/.local/state/tdesk-robustesse/cases/`.
+- **EDGE-MV-10** : sa vérification « pas de 412 dans le journal » trouvait « 412 » dans un horodatage (`…54.412638Z`) ; elle cherche maintenant un 412 dans un message.
+- **Encore à analyser** : la hausse de mémoire de `core-soak` (128 à 225 Mo en 30 min).
+
+## 2026-12-28 — Robustesse : BUG-SOAK-1, la mémoire du service grimpait avec l'index plein texte
+
+- **Constat** (`core-soak` de la nuit du 2026-12-27, Q5 de `points/robustesse.md`) : EDGE-TR-03, 30 min d'éditions en boucle, voit la mémoire du service passer de 128 à 225 Mo sans palier.
+- **Diagnostic, par élimination** :
+  - 10 min avec l'index : de 19 à 155 Mo ; sans l'index (`index_enabled` coupé) : 21 à 22 Mo. La synchro seule est saine.
+  - Mémoire allouée seule (`RssAnon`) : de 5 à 128 Mo. Ce ne sont donc pas les fichiers de l'index projetés en mémoire.
+  - Hypothèse « segments qui s'accumulent » écartée par un test isolé : 2 000 passes d'écriture, 20 segments, mémoire stable ; pas de threads perdus non plus.
+  - Avec `MALLOC_ARENA_MAX=2` : plat (38 à 40 Mo). C'est la fragmentation de l'allocateur de la glibc : chaque passe de l'indexeur ouvrait une session d'écriture tantivy neuve, avec ses threads ; l'allocateur leur donnait de nouvelles zones et gardait la mémoire libérée.
+- **Correction** (`twake-index/src/indexer.rs`) : une seule session d'écriture, gardée d'une passe à l'autre et abandonnée après une erreur (ses changements non validés partent avec, comme ceux de l'état). Plutôt que borner l'allocateur (`mallopt`), qui ne vaut que pour la glibc et cache la cause.
+- **Test** : EDGE-TR-03 mesure désormais la mémoire allouée (`RssAnon`). 10 min : de 5 à 34 Mo avec la correction, contre 5 à 128 Mo sans.
+- **Vu en route** : la nuit du 2026-12-28 est restée bloquée de 3 h 53 à 8 h 45. Le service d'un poste, tué par le plan de pannes (`kill -9`), ne pouvait pas finir de mourir : un de ses threads attendait le verrou d'une page de cache, que tenait une lecture de l'outil, laquelle attendait la réponse du service. Le montage restait ouvert et la lecture attendait indéfiniment. Débloqué en coupant la connexion FUSE (`/sys/fs/fuse/connections/<n>/abort`, qui appartient à l'utilisateur). À traiter à part : un service qui plante chez un utilisateur peut laisser le même montage coincé ; et l'outil de test doit couper la connexion après un arrêt brutal et borner sa durée totale (les réductions de cas dépassent leur budget).
+
+## 2026-12-30 — Bande blanche sous la barre de l'éditeur Office (chantier zone-blanche-editeur-oo)
+
+- **Constat (Ben)** : une bande blanche vide entre la barre de titre de la fenêtre d'édition et l'éditeur OnlyOffice.
+- **Cause** : le bandeau d'état (`#banner`) est masqué par l'attribut `hidden`, mais la règle `#banner { display: flex }` de `editor.css` l'emporte sur la règle du navigateur `[hidden] { display: none }` : le bandeau vide gardait ses marges et sa bordure (19 px).
+- **Correction** : `[hidden] { display: none !important; }` en tête de `editor.css`, valable aussi pour les fenêtres surgissantes (« À propos », mode) si on leur donne un jour un `display`.
+- **Vérifié** : en Chromium headless avec la feuille de style, 19 px avant, 0 px après. Pas revu dans l'application réelle.

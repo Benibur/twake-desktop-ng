@@ -164,7 +164,8 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter (ADR 018).
 
 - **Lanceur** (fenêtre principale) : toutes les applications installées (`GET /apps/` avec le jeton de l'appareil,
-  sauf `onboarding`), liste gardée dans `<userData>/apps.json` ; un clic ouvre l'application **dans sa fenêtre**.
+  sauf `onboarding` et celles que l'espace cache de son Accueil web, `GET /settings/flags`), liste gardée dans
+  `<userData>/apps.json` ; un clic ouvre l'application **dans sa fenêtre**.
 - **Fenêtres** (`windows.ts`) : une `BaseWindow` par application, page dans une `WebContentsView` de la partition
   `persist:twake-apps` (bac à sable, aucun pont, aucune IPC), bandeau d'information de Twake Desktop NG au-dessus
   (vue séparée), titre « Application — domaine », menu Navigation / Fenêtre. Liens : même application → même
@@ -324,7 +325,7 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
   l'emplacement historique, `<userData>/run/<id>/` pour les autres ; journal `<userData>/logs/twake-sync.log` ou
   `twake-sync-<id>.log`), et le relance au démarrage de l'application. `TDESK_SERVICE_MODE=spawn|systemd` force le mode.
 - Le coffre : un élément par compte (`twake-sync --instance <espace> account save|show|delete`, ADR 034).
-- Windows n'a encore qu'un compte dans l'application (« Ajouter un compte » y est refusé) : chantier `windows`.
+- Windows n'a encore qu'un compte dans l'application (« Ajouter un compte » y est refusé) : la partie Windows de l'ADR 034 reste à faire, dans un chantier à part (« multi-compte Windows »).
 - Le service n'est géré que si aucun autre n'a été choisi (`--service=`, `TDESK_SERVICE`, `TDESK_SERVICES` absents).
 - **Windows** (`src/main/service-windows.ts`, ADR 024) : `twake-vfs.exe` pris dans `resources\bin\` ; compte écrit par
   `twake-vfs account save` (Gestionnaire d'identifiants) ; démarrage à l'ouverture de session par la **clé Run** de
@@ -373,10 +374,10 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
 | `activity` | `{limit?, after_id?}` | `[{id, at, kind, data}]`, les plus récentes d'abord | onglet « Activité récente », sous-menu |
 | `ops.list` | `{all?}` | `[{id, kind, state, attempts, last_error, not_before, item_path, …}]` | onglet « En attente » |
 | `ops.retry` | `{id?}` | `{retried}` | « Modifications refusées » : « Réessayer » (une, toutes) |
-| `drives.refused` | — | `[{sharing_id, name, read_only, ops, items, next_retry}]` (`-32601` sous Windows : rien n'est affiché) | « Modifications refusées » : un groupe par drive (P48) |
+| `drives.refused` | — | `[{sharing_id, name, read_only, ops, items, next_retry}]` (Linux et Windows) | « Modifications refusées » : un groupe par drive (P48) |
 | `drives.refused.send` / `drives.refused.cancel` | `{sharing_id}` | `{retried}` / `{cancelled, recovered}` | « Envoyer maintenant » / « Annuler » (nos versions dans « Récupérés/<drive> ») |
 | `sharings.list` / `sharings.get` | `{filter?}` / `{id}` | partages gardés par le service (P6 b) | fenêtre Drive hors ligne (« Partagés avec moi / par moi ») |
-| `ops.revert` | `{id}` | `{reverted, kind, recovered_path}` ; `-32000` si non annulable, `-32601` sous Windows (`twake-vfs`) | « Annuler la modification » (affiché si `ops.list {all}` donne `revertible: true`) |
+| `ops.revert` | `{id}` | `{reverted, kind, recovered_path}` ; `-32000` si non annulable (Linux et Windows) | « Annuler la modification » (affiché si `ops.list {all}` donne `revertible: true`) |
 | `conflicts.list` | `{all?}` | `[{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution}]` | onglet « Conflits », dialogue |
 | `conflicts.resolve` | `{id, choice: keep_both \| mine \| server}` | `{resolved}` | dialogue de conflit |
 | `pin` / `unpin` | `{path}` ou `{id}` | `{id, path, pinned}` | assistant (étape 4), Préférences › Hors ligne |

@@ -643,11 +643,24 @@ class Run:
                 os.rename(full(path), full(dst))
                 return self.model.ev(rnd, actor, i, k, f"{path} -> {dst}", "ok")
             if k == "rmdir":
+                # Like rm -r, but each file is read right before it is unlinked: what the
+                # deletion removes counts as seen, even a file that a pull brought into the
+                # folder while it was being emptied (a first walk then rmtree did not see it).
                 saw = set()
-                for d, _, fs in os.walk(full(path)):
-                    for n in fs:
-                        saw |= tokens_of(self.local_read(os.path.join(d, n)))
-                shutil.rmtree(full(path))
+                top = full(path)
+                for attempt in range(5):
+                    try:
+                        for d, subdirs, fs in os.walk(top, topdown=False):
+                            for n in fs:
+                                saw |= tokens_of(self.local_read(os.path.join(d, n)))
+                                os.unlink(os.path.join(d, n))
+                            for sd in subdirs:
+                                os.rmdir(os.path.join(d, sd))
+                        os.rmdir(top)
+                        break
+                    except OSError as e:
+                        if e.errno != errno.ENOTEMPTY or attempt == 4:
+                            raise
                 return self.model.ev(rnd, actor, i, k, path, "ok", saw=saw)
             raise ValueError(k)
         except OSError as e:
@@ -894,18 +907,21 @@ class Run:
                      + json.dumps([o for o in s.ops() if o.get("state") != "done"][:5], ensure_ascii=False)[:600])
             for p in s.panics():
                 fail("health", f"{n}: {p}")
-        # Contents: the case folder, « Récupérés », and (to explain losses) the trash.
-        where = {}
-        for p, (typ, fid, _) in srv.items():
-            if typ == "file":
-                for tk in tokens_of(self.api.content(fid)):
-                    where.setdefault(tk, []).append(p)
-        rec = self.api.meta("/" + RECOVERED)
-        if rec:
-            for p, (typ, fid, _) in self.api.tree(rec["id"], "/" + RECOVERED).items():
-                if typ == "file":
-                    for tk in tokens_of(self.api.content(fid)):
-                        where.setdefault(tk, []).append("@" + p)
+        # Contents: the case folder, « Récupérés », and (to explain losses) the trash. A file
+        # that vanishes while it is read (404: a service still moving things, after a failed
+        # stabilisation) means the tree changed under the check: read it again from scratch.
+        where = None
+        for attempt in range(3):
+            try:
+                where = self.contents(srv if attempt == 0 else self.snapshot())
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                time.sleep(2)
+        if where is None:
+            fail("liveness", "the server tree kept changing while the contents were read (404 three times)")
+            return res
         with self.model.lock:
             alive = {tk: w for tk, w in self.model.written.items() if tk not in self.model.superseded}
         lost = [tk for tk in alive if tk not in where]
@@ -936,6 +952,21 @@ class Run:
         res["counts"] = {"server_entries": len(srv), "tokens_alive": len(alive), "tokens_written": len(self.model.written),
                          "conflict_copies": sum(is_conflict_name(p) for p in srv)}
         return res
+
+    def contents(self, srv):
+        """{token: [paths]} of the files of the case folder (`srv`) and of « Récupérés » (@path)."""
+        where = {}
+        for p, (typ, fid, _) in srv.items():
+            if typ == "file":
+                for tk in tokens_of(self.api.content(fid)):
+                    where.setdefault(tk, []).append(p)
+        rec = self.api.meta("/" + RECOVERED)
+        if rec:
+            for p, (typ, fid, _) in self.api.tree(rec["id"], "/" + RECOVERED).items():
+                if typ == "file":
+                    for tk in tokens_of(self.api.content(fid)):
+                        where.setdefault(tk, []).append("@" + p)
+        return where
 
     def trash_tokens(self):
         out = {}

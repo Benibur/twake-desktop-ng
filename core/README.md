@@ -225,13 +225,21 @@ dans `~/.local/share/twake-desktop/twake.db` et le cache dans `~/.cache/twake-de
 
 Nom public : `GET /settings/instance` (une fois, gardé dans `meta`). Un 412 à l'exécution remet l'opération au
 planificateur (au `pull` suivant) ; après trois 412 de suite, elle est mise de côté (`conflict`). **Rien n'est
-perdu** : les versions écartées restent dans la corbeille Twake ou l'historique des versions ; une suppression
-locale d'un fichier modifié envoie d'abord la modification puis met à la corbeille.
+perdu** : les versions écartées restent dans la corbeille Twake ; une suppression locale d'un fichier modifié
+envoie d'abord la modification puis met à la corbeille.
 
 Résolution (API `conflicts.resolve`, CLI `conflicts --resolve`) : `keep_both` enlève la marque ; `mine` envoie le
-contenu de la copie comme nouvelle version du fichier d'origine (la version du serveur reste dans l'historique),
-puis met la copie à la corbeille ; `server` met la copie à la corbeille (restaurable). Une copie pas encore
-envoyée (hors ligne) est envoyée puis mise à la corbeille : jamais supprimée sans trace.
+contenu de la copie comme nouvelle version du fichier d'origine, puis met la copie à la corbeille ; `server` met la
+copie à la corbeille (restaurable). Une copie pas encore envoyée (hors ligne) est envoyée puis mise à la corbeille :
+jamais supprimée sans trace.
+
+La version du serveur que `mine` remplace est mise à la corbeille elle aussi (2026-12-26) : l'historique des versions
+ne la garderait pas toujours (par défaut, cozy-stack ne garde pas une version remplacée moins de 15 minutes après la
+dernière gardée). L'opération d'envoi porte une marque (`ops.remote_id` = nom de la copie, « Nom (version écartée
+AAAA-MM-JJ).ext ») ; à l'exécution, elle devient trois requêtes : `POST /files/:id/copy`, `DELETE` de la copie, puis
+l'envoi avec son `If-Match`. Coupure ou 5xx : réessayé, sans refaire une copie déjà faite. 403, 413 ou autre refus de
+la copie : l'envoi ne part pas, il a le sort qu'il aurait eu avec la même réponse. 404 (fichier à la corbeille ou
+supprimé entre-temps) : l'envoi part et le constate.
 
 ### Dossier « en attente d'envoi » (`<data-dir>/pending/`)
 
@@ -364,13 +372,7 @@ Un miroir = `MirrorSpec { doctype, source, selector }` :
   `sharings::tests`, `realtime::tests::refused_subscription_is_recognized`, `recovery::tests::read_only_drive_holds_its_pending_changes`
   ; contre la stack : EDGE-SD-09 (droits vus par le temps réel), EDGE-SD-10 (jeton sans `io.cozy.sharings`).
 
-**Windows (`twake-vfs`)** : n'a pas encore de partages ni de drives partagés (pas de découverte) ; il compile avec ces
-changements (`run` garde l'abonnement aux seuls fichiers). Pour s'en servir : appeler
-`twake_core::mirror::MirrorSpec::sharings().refresh(client, store)` dans son cycle (au démarrage, toutes les minutes,
-sur `Signal::Doc`), passer à `realtime::run_with(&instance, &[mirror::SHARINGS], …)`, et exposer `sharings.list`,
-`sharings.get`, `mirror.status` (lecture de la base : `twake_core::sharings::list`, `get`, `mirror::states`) ; sans
-elles (`-32601`), la fenêtre Drive garde la dernière liste vue en ligne. L'état `warning` (P49) et
-`drive_changes_dropped` (P51) viendront avec les drives partagés.
+**Windows (`twake-vfs`)** (depuis le 2026-12-24, PR #20) : mêmes partages et drives partagés que Linux. Découverte par `twake_core::discover` (au démarrage, toutes les minutes, au retour du réseau, sur `Signal::Doc`), temps réel par `realtime::run_with(&instance, &[mirror::SHARINGS], …)`, un flux par drive, état `warning` (P49) et `drive_changes_dropped` (P51) ; il expose `sharings.list`, `sharings.get`, `mirror.status`, `drives.refused[.send|.cancel]` et `drives.links`. Différences propres à Cloud Files (lecture seule par l'attribut du fichier, écritures forcées rangées dans « Récupérés », raccourcis `.lnk` pour les drives imbriqués) : `crates/twake-vfs-windows/README.md`.
 
 ## API locale du service (JSON-RPC 2.0)
 

@@ -174,6 +174,13 @@ PouchDB, ce qui rend les déplacements et les renommages délicats (voir § 4.1)
 racine, les fichiers fantômes, l'hydratation, l'épinglage et les notifications. Elle se dit elle-même
 **expérimentale** et signale deux bugs Windows reproduits. Plan : partir d'elle et la corriger, ou
 écrire une couche fine au-dessus de `windows-rs` si elle bloque. **À valider dans le prototype Windows.**
+_Mise à jour : le prototype a retenu la couche directe sur `windows-rs` (ADR 014, `core/crates/twake-vfs-windows`)._
+
+**Ce que Cloud Files ne sait pas faire, et comment on s'en passe** (réalisé le 2026-12-24, PR #20 ; détail dans `core/crates/twake-vfs-windows/README.md`) :
+- **Lecture seule** (drive partagé ou dossier en lecture seule) : Cloud Files peut refuser une suppression ou un renommage (rappels `NOTIFY_DELETE`, `NOTIFY_RENAME`), pas une création ni une écriture. Le service pose l'attribut « lecture seule » sur les fichiers (les éditeurs ouvrent en lecture seule) ; ce qui passe quand même est rangé dans « Récupérés/<drive> » du Drive de l'utilisateur et le fichier revient à la version du serveur (décision de Ben, `points/windows.md` Q1). Sous Linux, FUSE refuse sur le moment (`EACCES`).
+- **Liens** : pas de liens symboliques pour un utilisateur sans privilège ; les drives montrés dans un autre drive ont un raccourci `.lnk` dans « Drives partagés » (ADR 027).
+- **Cache** : le contenu est dans les fichiers fantômes hydratés ; l'éviction automatique (mêmes réglages que Linux) les déshydrate, du moins récemment utilisé au plus récent.
+- **Fichier changé sur le serveur avant d'être lu** : l'hydratation repart avec la nouvelle taille (`CF_OPERATION_TYPE_RESTART_HYDRATION`).
 
 **Écartés**
 - **ProjFS** (Projected File System, conçu pour les gros dépôts git) : pas d'états dans l'Explorateur,
@@ -365,8 +372,10 @@ sur macOS, il est placé dans le conteneur du groupe d'applications, où seul le
   déplacements vers ou depuis un **drive partagé** passent par `POST /sharings/drives/move` (422 sinon).
 - **Suppressions** : toujours vers la **corbeille** du Drive (`DELETE /files/:id`), jamais de
   suppression définitive par le client.
-- **Versions** : la plateforme conserve les anciennes versions (`old_versions`, restauration par
-  `POST /files/revert/:id/:version-id`). Les résolutions de conflit s'appuient dessus pour ne rien perdre.
+- **Versions** : la plateforme conserve d'anciennes versions (`old_versions`, restauration par
+  `POST /files/revert/:id/:version-id`), mais pas toutes : par défaut, 20 au plus par fichier, et pas une version
+  remplacée moins de 15 minutes après la dernière gardée. Les résolutions de conflit ne s'appuient donc pas dessus :
+  la version écartée va à la corbeille (§ 4.5).
 
 ---
 
@@ -384,7 +393,7 @@ sur macOS, il est placé dans le conteneur du groupe d'applications, où seul le
    journal `ops`. Un exécuteur les applique une à une. Chaque opération est **idempotente** et
    enregistrée avant d'être exécutée : après un plantage ou une coupure, on reprend là où on en était.
 4. **Ne jamais perdre de données.** Pas de suppression définitive. Toute version écartée reste
-   récupérable (corbeille ou historique des versions de Twake Drive). Un fichier modifié localement et
+   récupérable (corbeille de Twake Drive). Un fichier modifié localement et
    pas encore envoyé n'est jamais écrasé ni libéré.
 
 ### 4.2 Changements distants
@@ -447,9 +456,14 @@ Dès qu'un conflit de contenu est détecté :
 
 La résolution (maquette, écran 5) ne fait que **ranger** :
 - **Conserver les deux** : on enlève simplement le marquage « conflit ».
-- **Garder ma version** : la copie de conflit est envoyée comme nouvelle version du fichier d'origine
-  (l'ancienne reste dans l'historique), puis la copie est mise à la corbeille.
+- **Garder ma version** : la copie de conflit est envoyée comme nouvelle version du fichier d'origine, puis
+  mise à la corbeille. _Précisé le 2026-12-26_ : avant cet envoi, la version du serveur qu'il remplace est
+  **mise de côté** : copiée par le serveur lui-même (`POST /files/:id/copy`, rien n'est téléchargé) sous le nom
+  `Nom (version écartée AAAA-MM-JJ).ext`, et cette copie va aussitôt à la corbeille. L'historique ne la garderait
+  pas toujours (§ 3.6). Tant que ce n'est pas fait (réseau, droits, quota), l'envoi ne part pas.
 - **Garder la version du serveur** : la copie de conflit va à la corbeille (restaurable 30 jours).
+
+Dans un drive partagé, c'est la corbeille du compte à qui appartient le drive.
 
 Le serveur confirme lui-même les conflits : un `If-Match` périmé renvoie 412. L'exécuteur remet alors
 l'opération au planificateur, qui la traite comme un conflit potentiel.
@@ -596,7 +610,7 @@ pour un gain faible ; le comportement d'Electron suffit.
 
 | Risque | Impact | Comment le lever |
 |---|---|---|
-| Liaison Rust Cloud Files **expérimentale** | Retard sous Windows | Prototype Windows dès le lot 2 ; plan B : couche directe sur `windows-rs` |
+| Liaison Rust Cloud Files **expérimentale** | Retard sous Windows | Prototype Windows dès le lot 2 ; plan B : couche directe sur `windows-rs` (_levé : plan B retenu, ADR 014_) |
 | Fonctions Windows qui exigent une **identité de paquet** (propriétés personnalisées, entrée de premier niveau dans le menu contextuel de Windows 11) | Pas d'icônes « en attente » ou « conflit », menu moins visible | Paquet MSIX « clairsemé » signé ; à vérifier au prototype (lien avec la signature, étape 3) |
 | **Surveillance du dossier** sous Windows (déplacements, enregistrements atomiques d'Office) | Mauvaise détection, donc fausses suppressions ou pertes d'historique | Scénarios de test automatisés dans la VM Windows (Word, Excel, Explorateur) |
 | **Service macOS absent** (arrière-plan interdit par l'utilisateur, plantage) | Un fichier non téléchargé ne s'ouvre plus | L'application lance les services tant qu'elle est ouverte ; le superviseur les relance (ADR 037) |

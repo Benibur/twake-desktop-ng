@@ -97,7 +97,7 @@ _Version 0.3 — 2026-12-24 — Statut : **validée par Ben (Q1 à Q17, maquette
 
 - L'application reste une (un canal, un flux de mise à jour). Après une mise à jour, **chaque** service est relancé (nouveau binaire). Le paquet livre `twake-sync@.service` (et `twake-sync.service` une version de plus).
 
-## 8. Windows (décrit dans l'ADR 034 ; réalisé par le chantier `windows`)
+## 8. Windows (décrit dans l'ADR 034 ; à réaliser dans un chantier à part, le chantier `windows` ayant été clos sans cette partie le 2026-12-26)
 
 - Une instance de `twake-vfs.exe` par compte, une **racine de synchronisation Cloud Files par compte** (identifiant `TwakeDesktopNG!<SID>!<id>`, nom affiché « Twake Drive - <libellé> » dans le volet de navigation de l'Explorateur), un tube nommé et son fichier de nom par compte (`%LOCALAPPDATA%\TwakeDesktop\accounts\<id>\twake-sync.pipe`), une valeur `Run` par compte (`TwakeDesktopNG.Sync.<id>`), un mutex par compte, un identifiant du Gestionnaire d'identifiants par compte. Détail : ADR 034, § Windows.
 

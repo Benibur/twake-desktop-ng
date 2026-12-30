@@ -32,7 +32,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -83,8 +83,9 @@ CREATE TABLE IF NOT EXISTS ops (
   attempts   INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
   created_at INTEGER NOT NULL,
-  remote_id  TEXT,                          -- 'trash' of an item no longer in nodes
-  not_before REAL NOT NULL DEFAULT 0        -- held until (Unix seconds): rm -r collapsing
+  remote_id  TEXT,                          -- 'trash' of an item no longer in nodes; 'upload': see Op
+  not_before REAL NOT NULL DEFAULT 0,       -- held until (Unix seconds): rm -r collapsing
+  sent_at    REAL NOT NULL DEFAULT 0        -- creation sent at (Unix seconds): may exist on the server
 );
 CREATE INDEX IF NOT EXISTS ops_state ON ops (state, id);
 CREATE INDEX IF NOT EXISTS ops_ino ON ops (ino, state);
@@ -392,9 +393,14 @@ pub struct Op {
     pub state: String,
     pub attempts: i64,
     pub last_error: Option<String>,
-    /// Server id to trash when the item is gone from `nodes` (replaced by a rename-over).
+    /// `trash`: server id to trash when the item is gone from `nodes` (replaced by a
+    /// rename-over). `upload`: the server version it replaces is first copied to the Twake trash
+    /// under this name (conflict resolved with our version).
     pub remote_id: Option<String>,
     pub not_before: f64,
+    /// When a creation was last sent (0: never): the server may hold it although no answer
+    /// came back (cut, lost, service killed), checked before sending again (BUG-FUZZ-9).
+    pub sent_at: f64,
 }
 
 /// An open or resolved conflict.
@@ -529,7 +535,7 @@ pub(crate) const NODE_COLS: &str = "ino, id, coalesce(l_parent_id, parent_id) AS
     trashed, b_rev, b_parent_id, b_name, b_md5, l_md5, l_parent_id, l_name, l_trashed, pinned, feed";
 
 const OP_COLS: &str = "id, kind, ino, base_rev, path, md5, size, state, attempts, last_error, \
-                       remote_id, not_before";
+                       remote_id, not_before, sent_at";
 
 fn op_from_row(r: &Row<'_>) -> rusqlite::Result<Op> {
     Ok(Op {
@@ -545,6 +551,7 @@ fn op_from_row(r: &Row<'_>) -> rusqlite::Result<Op> {
         last_error: r.get(9)?,
         remote_id: r.get(10)?,
         not_before: r.get(11)?,
+        sent_at: r.get(12)?,
     })
 }
 
@@ -611,6 +618,10 @@ impl Store {
                 conn.execute_batch(
                     "ALTER TABLE ops ADD COLUMN not_before REAL NOT NULL DEFAULT 0",
                 )?;
+            }
+            // v9 -> v10: ops.sent_at (a creation whose answer was lost, BUG-FUZZ-9).
+            if !column_exists(&conn, "ops", "sent_at")? {
+                conn.execute_batch("ALTER TABLE ops ADD COLUMN sent_at REAL NOT NULL DEFAULT 0")?;
             }
         }
         if table_exists(&conn, "conflicts")? && !column_exists(&conn, "conflicts", "modified_by")? {
@@ -1838,6 +1849,9 @@ impl Store {
                     .filter(|p| !p.is_empty()),
             );
             drop(st);
+            if is_dir {
+                leave_folder(&tx, ino, &id)?;
+            }
             tx.execute("DELETE FROM nodes WHERE ino = ?1", params![ino as i64])?;
         } else if id.starts_with(TMP_ID_PREFIX) {
             // Keep the creation; trash right after it (ops run in queue order).
@@ -1905,6 +1919,12 @@ impl Store {
             .ok_or_else(|| crate::Error::NotFound(format!("ino {dst_ino}")))?;
         let tx = self.conn.transaction()?;
         let mut obsolete = Vec::new();
+        // The server version that an upload of the target had to set aside: still to do.
+        let aside: Option<String> = tx.query_row(
+            "SELECT max(remote_id) FROM ops WHERE ino = ?1 AND kind = 'upload'",
+            params![dst_ino as i64],
+            |r| r.get(0),
+        )?;
         // Target: pending uploads are superseded; its other pending ops (move/trash) now
         // apply to the source row, which carries its identity.
         {
@@ -2019,16 +2039,16 @@ impl Store {
         let base = if dst_tmp { None } else { Some(b_rev) };
         // The source content becomes a new version of the target.
         let updated = tx.execute(
-            "UPDATE ops SET base_rev = ?2 WHERE ino = ?1 AND state = 'pending' AND kind = 'upload'",
-            params![src_ino as i64, base],
+            "UPDATE ops SET base_rev = ?2, remote_id = ?3 WHERE ino = ?1 AND state = 'pending' AND kind = 'upload'",
+            params![src_ino as i64, base, aside],
         )?;
         if updated == 0 {
             let (path, md5, size) =
                 content.ok_or_else(|| crate::Error::Other("rename-over: no content".into()))?;
             tx.execute(
-                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at) \
-                 VALUES ('upload', ?1, ?2, ?3, ?4, ?5, ?6)",
-                params![src_ino as i64, base, path, md5, size as i64, now()],
+                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at, remote_id) \
+                 VALUES ('upload', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![src_ino as i64, base, path, md5, size as i64, now(), aside],
             )?;
         }
         tx.commit()?;
@@ -2063,6 +2083,28 @@ impl Store {
             .conn
             .prepare_cached("SELECT count(*) FROM ops WHERE ino = ?1 AND state = 'pending'")?
             .query_row(params![ino as i64], |r| r.get::<_, i64>(0).map(|n| n > 0))?)
+    }
+
+    /// True while `ino`, or an item below it, has a content or a creation to send.
+    pub fn unsent_below(&self, ino: u64) -> Result<bool> {
+        let any: bool = self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM ops WHERE kind IN ('upload', 'mkdir') AND state = 'pending')",
+            )?
+            .query_row([], |r| r.get(0))?;
+        if !any {
+            return Ok(false);
+        }
+        Ok(self
+            .conn
+            .prepare_cached(
+                "WITH RECURSIVE d(id, ino) AS (SELECT id, ino FROM nodes WHERE ino = ?1 \
+                   UNION SELECT n.id, n.ino FROM d CROSS JOIN nodes n ON n.vis_parent = d.id) \
+                 SELECT EXISTS (SELECT 1 FROM d CROSS JOIN ops o ON o.ino = d.ino \
+                   WHERE o.kind IN ('upload', 'mkdir') AND o.state = 'pending')",
+            )?
+            .query_row(params![ino as i64], |r| r.get(0))?)
     }
 
     /// True when some op still references this content file (never delete it then).
@@ -2181,6 +2223,20 @@ impl Store {
                 params![ino as i64, size as i64, md5, now(), seq],
             )?;
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Clears the local name and folder of `ino` unless a local rename or move still has to
+    /// be sent (its `move` op): the item shows the server's name and place.
+    pub fn drop_overrides_without_move(&mut self, ino: u64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE nodes SET l_name = NULL, l_parent_id = NULL WHERE ino = ?1 \
+             AND NOT EXISTS (SELECT 1 FROM ops o WHERE o.ino = ?1 AND o.kind = 'move')",
+            params![ino as i64],
+        )?;
+        clean_if_synced(&tx, ino)?;
         tx.commit()?;
         Ok(())
     }
@@ -2448,10 +2504,54 @@ impl Store {
     }
 
     /// Delays a pending op (retry later).
+    /// A creation is about to be sent (recorded first: the answer may never come back).
+    pub fn op_mark_sent(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ops SET sent_at = ?2 WHERE id = ?1",
+            params![id, now_f()],
+        )?;
+        Ok(())
+    }
+
+    /// Server ids of the items this device knows in server folder `dir_id`, except the files
+    /// with content `md5`/`size` that only came from the feed (no local state, no op): such a
+    /// row may be our own lost creation, brought by the feed before it is sent again.
+    pub fn known_ids_in(&self, dir_id: &str, md5: &str, size: u64) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT id FROM nodes n WHERE parent_id = ?1 AND NOT (kind = 'file' AND md5 = ?2 \
+               AND size = ?3 AND b_rev IS NULL AND l_name IS NULL AND l_parent_id IS NULL \
+               AND l_md5 IS NULL AND l_trashed IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM ops o WHERE o.ino = n.ino))",
+        )?;
+        let rows = st.query_map(params![dir_id, md5, size as i64], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn op_hold(&self, id: i64, until: f64) -> Result<()> {
         self.conn.execute(
             "UPDATE ops SET not_before = ?2 WHERE id = ?1",
             params![id, until],
+        )?;
+        Ok(())
+    }
+
+    /// Marks the queued upload of `ino`: the server version it replaces is first copied to the
+    /// Twake trash under `name`. The mark stays through the errors and the later saves.
+    pub fn mark_set_aside(&self, ino: u64, name: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ops SET remote_id = ?2 \
+             WHERE ino = ?1 AND kind = 'upload' AND state IN ('pending', 'failed', 'refused')",
+            params![ino as i64, name],
+        )?;
+        Ok(())
+    }
+
+    /// The version replaced by the upload `id` is in the Twake trash: only the upload is left,
+    /// not tried yet.
+    pub fn set_aside_done(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ops SET remote_id = NULL, attempts = 0, last_error = NULL WHERE id = ?1",
+            params![id],
         )?;
         Ok(())
     }
@@ -2819,16 +2919,17 @@ pub(crate) fn clean_if_synced(tx: &rusqlite::Transaction<'_>, ino: u64) -> Resul
 
 /// `rm -r`: when directory `dir_id` is deleted locally, the held trash ops of its locally
 /// deleted descendants are dropped (the directory's trash covers them). Their rows stay
-/// `l_trashed` until the directory's trash is acknowledged.
+/// `l_trashed` until the directory's trash is acknowledged. Not those moved into it here: the
+/// server has them somewhere else.
 fn collapse_children(tx: &rusqlite::Transaction<'_>, dir_id: &str) -> Result<usize> {
     let n = tx.execute(
         "WITH RECURSIVE d(id) AS ( \
            SELECT ?1 \
            UNION SELECT n.id FROM d CROSS JOIN nodes n ON n.vis_parent = d.id \
-             WHERE n.kind = 'directory' AND n.l_trashed = 1) \
+             WHERE n.kind = 'directory' AND n.l_trashed = 1 AND n.l_parent_id IS NULL) \
          DELETE FROM ops WHERE kind = 'trash' AND state = 'pending' AND remote_id IS NULL \
            AND ino IN (SELECT n.ino FROM d CROSS JOIN nodes n ON n.vis_parent = d.id \
-                       WHERE n.l_trashed = 1)",
+                       WHERE n.l_trashed = 1 AND n.l_parent_id IS NULL)",
         params![dir_id],
     )?;
     if n > 0 {
@@ -2839,6 +2940,24 @@ fn collapse_children(tx: &rusqlite::Transaction<'_>, dir_id: &str) -> Result<usi
         );
     }
     Ok(n)
+}
+
+/// The folder `ino`, never sent, goes away. The items deleted from it whose content or deletion
+/// is still to send would wait for it for ever: a server item goes back to its place on the
+/// server, a new one to the folder above.
+fn leave_folder(tx: &rusqlite::Transaction<'_>, ino: u64, id: &str) -> Result<()> {
+    let seq = bump_seq(tx)?;
+    tx.execute(
+        "UPDATE nodes SET l_parent_id = NULL, l_name = NULL, local_seq = ?2 \
+         WHERE l_parent_id = ?1 AND l_trashed = 1",
+        params![id, seq],
+    )?;
+    tx.execute(
+        "UPDATE nodes SET parent_id = (SELECT parent_id FROM nodes WHERE ino = ?2), local_seq = ?3 \
+         WHERE parent_id = ?1 AND trashed = 1",
+        params![id, ino as i64, seq],
+    )?;
+    Ok(())
 }
 
 /// True when the file `id` exists and has no local change (no base snapshot, no local
@@ -3851,6 +3970,41 @@ pub(crate) mod tests {
         assert_eq!(s.tree_stats().unwrap().visible_files, 0);
     }
 
+    /// `mv a.txt F; rm -r F` before anything is sent: the deletion of F does not take a.txt along
+    /// at Twake, which still has it in Docs.
+    #[test]
+    fn rm_r_deletes_what_was_moved_in_just_before() {
+        for sent in [true, false] {
+            let mut s = Store::open_in_memory().unwrap();
+            initial(&mut s);
+            let folder = if sent {
+                let d = dir("d2", "1-d", ROOT_DIR_ID, "F", "/F", "6-a");
+                let p = page(&format!(r#"{{"last_seq":"6-a","results":[{d}]}}"#));
+                s.apply_page("personal", &p).unwrap();
+                s.node_by_id("d2").unwrap().unwrap()
+            } else {
+                s.create_local_dir(ROOT_DIR_ID, "F").unwrap()
+            };
+            let f1 = s.node_by_id("f1").unwrap().unwrap().ino;
+            s.local_move(f1, &folder.id, "b.txt").unwrap();
+            s.local_trash(f1, 1.5, false).unwrap();
+            s.local_trash(folder.ino, 1.5, false).unwrap();
+            let ops = s.ops(true).unwrap();
+            let mut ops: Vec<(u64, &str)> = ops.iter().map(|o| (o.ino, &*o.kind)).collect();
+            ops.sort();
+            let mut expected = vec![(f1, "trash")];
+            if sent {
+                expected.push((folder.ino, "trash"));
+            }
+            assert_eq!(ops, expected, "folder sent: {sent}");
+            // The server refuses the deletion: the file is back where it was.
+            s.untrash_local(f1).unwrap();
+            if !sent {
+                assert_eq!(s.resolve("/Docs/a.txt").unwrap().unwrap().ino, f1);
+            }
+        }
+    }
+
     #[test]
     fn rename_over_is_a_new_version_of_the_target() {
         let mut s = Store::open_in_memory().unwrap();
@@ -3900,6 +4054,37 @@ pub(crate) mod tests {
             ("upload", src.ino, Some("1-f"))
         );
         assert_eq!(s.resolve("/Docs/a.txt").unwrap().unwrap().id, "f1");
+    }
+
+    /// An editor saves by renaming a new file over the one whose server version is still to set
+    /// aside (conflict resolved with our version): it still is.
+    #[test]
+    fn rename_over_keeps_the_version_to_set_aside() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let target = s.node_by_id("f1").unwrap().unwrap();
+        s.enqueue_upload(target.ino, Some("1-f"), "/w/1", "m1", 3)
+            .unwrap();
+        s.mark_set_aside(target.ino, "aside").unwrap();
+        let queued = |s: &Store, ino: u64| {
+            let op = s.pending_upload(ino).unwrap().unwrap();
+            (op.path, op.remote_id)
+        };
+        // The new file is still to send…
+        let tmp = s.create_local_file("d1", "a.txt.tmp").unwrap();
+        s.enqueue_upload(tmp.ino, None, "/w/2", "m2", 3).unwrap();
+        s.replace_target(tmp.ino, target.ino, None).unwrap();
+        assert_eq!(queued(&s, tmp.ino), ("/w/2".into(), Some("aside".into())));
+        // … or was on the server already.
+        let p = page(&format!(
+            r#"{{"last_seq":"6-a","results":[{}]}}"#,
+            file("f2", "1-g", "d1", "b.txt", "6-a")
+        ));
+        s.apply_page("personal", &p).unwrap();
+        let src = s.node_by_id("f2").unwrap().unwrap();
+        s.replace_target(src.ino, tmp.ino, Some(("/w/3", "x", 3)))
+            .unwrap();
+        assert_eq!(queued(&s, src.ino), ("/w/3".into(), Some("aside".into())));
     }
 
     #[test]

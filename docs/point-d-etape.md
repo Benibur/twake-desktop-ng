@@ -6,12 +6,13 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 
 - `points/apps-hors-ligne.md` — applications Twake hors ligne (spécification `specs/applications-hors-ligne.md`) : étape 1 (inventaire) faite, 9 questions ouvertes (Q1-Q9).
 - `points/vm-tableau-de-bord.md` — réservations des VM appliquées par les scripts et tableau de bord https://vms.tdesk.dev.sonadresse.com ; ouvert le 2026-12-24 ; 2 questions (Q1-Q2).
-- `points/windows.md` — service Windows à la parité avec Linux (drives partagés, éviction du cache, conflits, cas limites) ; ouvert le 2026-12-24 ; fait (PR #20) ; 1 question ouverte (Q1).
 - `points/multi-compte.md` — plusieurs comptes Twake sur un même poste (`specs/multi-compte.md`, ADR 034) ; ouvert le 2026-12-24 ; Q1-Q17 répondues, maquette validée ; implémenté sous Linux et dans l'application (PR #18), Windows au chantier `windows`.
 - `points/robustesse.md` — robustesse de la synchro : manques du catalogue des tests, tests aléatoires dirigés par un modèle, exécutions courte et nocturne ; ouvert le 2026-12-24.
 - `points/macos.md` — version macOS (lot 10, `guides/portage-macos.md`) ; ouvert le 2026-12-24 ; conception acceptée le 2026-12-30 (ADR 037), première version essayée sur un Mac, pas encore fusionnée ; Q1-Q6 répondues le 2026-12-30.
+- `points/zone-blanche-editeur-oo.md` — bande blanche vide sous la barre de titre de l'éditeur Office (bandeau masqué qui gardait sa hauteur) ; ouvert le 2026-12-30.
 
 ## Historique
 
+- `points/windows.md` — service Windows à la parité avec Linux (drives partagés, éviction du cache, conflits, cas limites) ; ouvert le 2026-12-24, fait (PR #20), Q1 décidée et chantier clos le 2026-12-26.
 - `points/index-plein-texte.md` — index local plein texte (`specs/index-plein-texte.md`, ADR 028, 032, 035, 036) ; ouvert le 2026-12-23, clos le 2026-12-26 (PR #9, #11) ; Q1-Q12 appliquées. Suites (partage de l'index entre appareils, améliorations) : `todo.md`.
 - `points/session-principale-2026-12.md` — session principale de décembre 2026 (P1 à P62, toutes répondues).
