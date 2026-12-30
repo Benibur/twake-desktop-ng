@@ -3,6 +3,8 @@
   --brand: #297ef2; --brand-dark: #1a5fc4; --brand-soft: #e8f1fe; --ok: #2c9e5a; --ok-soft: #e3f5ea;
   --warn-soft: #fdf1dd; --err: #d6403a; --err-soft: #fce6e6; --muted: #6b7380; --line: #e2e5ea;
 }
+/* Author display rules (#banner is flex) would otherwise beat the UA [hidden] rule and leave an empty strip. */
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; font-family: Lato, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: #1d222b; overflow: hidden; }
 body { display: flex; flex-direction: column; }
 #bar { height: 38px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: #fff; border-bottom: 1px solid var(--line); font-size: 13px; }

@@ -1730,3 +1730,10 @@ Après la clôture du chantier « windows » (PR #20, #44), plusieurs documents 
 - **Correction** (`twake-index/src/indexer.rs`) : une seule session d'écriture, gardée d'une passe à l'autre et abandonnée après une erreur (ses changements non validés partent avec, comme ceux de l'état). Plutôt que borner l'allocateur (`mallopt`), qui ne vaut que pour la glibc et cache la cause.
 - **Test** : EDGE-TR-03 mesure désormais la mémoire allouée (`RssAnon`). 10 min : de 5 à 34 Mo avec la correction, contre 5 à 128 Mo sans.
 - **Vu en route** : la nuit du 2026-12-28 est restée bloquée de 3 h 53 à 8 h 45. Le service d'un poste, tué par le plan de pannes (`kill -9`), ne pouvait pas finir de mourir : un de ses threads attendait le verrou d'une page de cache, que tenait une lecture de l'outil, laquelle attendait la réponse du service. Le montage restait ouvert et la lecture attendait indéfiniment. Débloqué en coupant la connexion FUSE (`/sys/fs/fuse/connections/<n>/abort`, qui appartient à l'utilisateur). À traiter à part : un service qui plante chez un utilisateur peut laisser le même montage coincé ; et l'outil de test doit couper la connexion après un arrêt brutal et borner sa durée totale (les réductions de cas dépassent leur budget).
+
+## 2026-12-30 — Bande blanche sous la barre de l'éditeur Office (chantier zone-blanche-editeur-oo)
+
+- **Constat (Ben)** : une bande blanche vide entre la barre de titre de la fenêtre d'édition et l'éditeur OnlyOffice.
+- **Cause** : le bandeau d'état (`#banner`) est masqué par l'attribut `hidden`, mais la règle `#banner { display: flex }` de `editor.css` l'emporte sur la règle du navigateur `[hidden] { display: none }` : le bandeau vide gardait ses marges et sa bordure (19 px).
+- **Correction** : `[hidden] { display: none !important; }` en tête de `editor.css`, valable aussi pour les fenêtres surgissantes (« À propos », mode) si on leur donne un jour un `display`.
+- **Vérifié** : en Chromium headless avec la feuille de style, 19 px avant, 0 px après. Pas revu dans l'application réelle.
