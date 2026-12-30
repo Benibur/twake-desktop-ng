@@ -70,3 +70,12 @@ en parle.
 - [ ] **Avertissements shellcheck restants** dans `tests/core/*-in-container.sh` (bigfile, cache, conflicts, drives,
   names, nm, recovery, revoke, sharing), `tests/demo/vm-flow.sh`, `tests/nautilus/run.sh`, `tests/perf/windows.sh`,
   `tests/windows/net.sh`, `app/packaging/linux/*.tpl` : à corriger puis ajouter à `bin/test lint` (2026-12-23).
+- [ ] **Avant la diffusion publique (toutes plateformes) : qui peut demander les jetons au service.** Le service
+  vérifie que le programme qui l'appelle est signé par la même équipe (macOS) ; le paquet ferme les « fuses »
+  d'Electron qui permettent d'exécuter un script sous notre signature (`ELECTRON_RUN_AS_NODE`, `--inspect`), les deux
+  ensemble ; les fuses valent aussi pour Linux et Windows → `points/contrib-mmaudet.md` Q5, ADR 037 (2026-12-30).
+- [ ] **Windows, signalés par Michel-Marie Maudet dans la PR #52** : l'entrée de démarrage reste après la
+  désinstallation ; le dossier « Twake Drive » reste dans l'Explorateur après « Déconnecter » (2026-12-30).
+- [ ] **Drive partagé refusé (403/404) ≠ drive en panne** : un refus d'accès ne doit plus bloquer les suppressions
+  dans les autres drives du même propriétaire (règle H4) ; suite de la PR #42 → `points/contrib-mmaudet.md` Q11
+  (2026-12-30).

@@ -1734,3 +1734,10 @@ Après la clôture du chantier « windows » (PR #20, #44), plusieurs documents 
 - **Cause** : le bandeau d'état (`#banner`) est masqué par l'attribut `hidden`, mais la règle `#banner { display: flex }` de `editor.css` l'emporte sur la règle du navigateur `[hidden] { display: none }` : le bandeau vide gardait ses marges et sa bordure (19 px).
 - **Correction** : `[hidden] { display: none !important; }` en tête de `editor.css`, valable aussi pour les fenêtres surgissantes (« À propos », mode) si on leur donne un jour un `display`.
 - **Vérifié** : en Chromium headless avec la feuille de style, 19 px avant, 0 px après. Pas revu dans l'application réelle.
+## 2026-12-30 — Chantier « contrib-mmaudet » : contributions macOS de Michel-Marie Maudet
+
+- Sept PR ouvertes par Michel-Marie Maudet (contributeur extérieur, portage macOS) : #34 (ADR 037), #33, #35, #36, #42, #43, #52. Aucune CI n'avait tourné (premier contributeur, approbation du propriétaire requise) : vérifiée sans risque (`pull_request`, lecture seule, aucun secret) puis autorisée (Q7).
+- Relecture du code des six PR de correction : rien de bloquant, aucune perte de données trouvée ; remarques dans `points/contrib-mmaudet.md` (« État »). #52 touche au coffre des jetons : relecture de Ben.
+- Ben accepte l'ADR 037 (Q1-Q6 de `points/macos.md`) : service permanent par compte sur macOS, macOS 15 minimum sur Apple Silicon, bibliothèque commune Linux/macOS, équipe Apple LINAGORA, dossier Applications obligatoire, durcissement des jetons avant diffusion publique (`todo.md`). Reporté dans la PR #34 par un commit sur sa branche.
+- « Garder ma version » (#36) : la version écartée va dans la corbeille, pas dans l'historique : l'historique de cozy-stack n'est pas plus sûr (versions étiquetées effacées par « libérer de l'espace » ou un contexte à zéro version), et toute version écartée va déjà à la corbeille (Q10).
+- Nouvel espace de test `mac` (`bin/stack reset mac`) pour essayer le Mac contre un espace hébergé (Q1).

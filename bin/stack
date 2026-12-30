@@ -31,6 +31,9 @@
 #   reset apps              only (re)create the dedicated instance "apps" (offline Twake apps stream,
 #                           docs/specs/applications-hors-ligne.md) with Notes, Contacts, Photos, Pass… installed
 #                           and the "small" tree loaded; other instances are left untouched
+#   reset mac               only (re)create the dedicated instance "mac" (macOS port by an outside contributor:
+#                           the Mac app against a hosted space) with Notes and Store installed and the "small" tree
+#                           loaded; its password goes to the contributor privately
 #   instances               list instances
 #   passwords               print the instances' URLs and passwords
 #   token <instance> [scope]  create an OAuth client + access token for automated tests (JSON)
@@ -41,7 +44,7 @@
 # Instances: alice, bob, claire -> https://<name>.<suffix> (outside the SSO), suffix = $TDESK_STACK_DOMAIN, else
 # TDESK_STACK_DOMAIN in ~/.config/tdesk/stack.env, else cozy.tdesk.dev.sonadresse.com (the maintainer's server).
 # Extra instances: large (performance tests, dataset "large"), win (Windows VM, dataset "small"),
-# ui (UI e2e tests, dataset "small"), apps (offline Twake apps, dataset "small" + apps), perso and pro (multi-account, dataset "small"), search (server-side file search on, dataset "small"), winui (Windows app in the VM, dataset "small"), edge and edge2 (sync edge
+# ui (UI e2e tests, dataset "small"), apps (offline Twake apps, dataset "small" + apps), perso and pro (multi-account, dataset "small"), search (server-side file search on, dataset "small"), winui (Windows app in the VM, dataset "small"), mac (macOS app, dataset "small" + Notes), edge and edge2 (sync edge
 # cases, empty), robust and robust2 (robustness stream, empty), created by `reset <name>` only.
 # Compose files: infra/stack/compose.yml, plus compose.dev-hub.yml when the Docker network dev-hub_default exists
 # (maintainer's server: public names through dev-hub's Caddy; TDESK_STACK_DEVHUB=0|1 forces it), plus the files of
@@ -65,7 +68,7 @@ esac
 IFS=: read -r -a _extra <<<"${TDESK_STACK_COMPOSE:-}"
 for f in "${_extra[@]}"; do [ -z "$f" ] || COMPOSE+=(-f "$f"); done
 INSTANCES=(alice bob claire)
-EXTRA_INSTANCES=(large win ui winui edge edge2 winedge winedge2 robust robust2 apps search perso pro)  # created on demand by `reset <name>`, never by a plain `reset`
+EXTRA_INSTANCES=(large win ui winui mac edge edge2 winedge winedge2 robust robust2 apps search perso pro)  # created on demand by `reset <name>`, never by a plain `reset`
 dc() { docker compose "${COMPOSE[@]}" --env-file "$ENV_FILE" "$@"; }
 rand() { python3 -c "import secrets,sys; print(secrets.token_urlsafe(int(sys.argv[1])))" "$1"; }
 need_env() { [ -f "$ENV_FILE" ] || { echo "Run 'bin/stack init' first." >&2; exit 1; }; }
@@ -116,7 +119,7 @@ case "$cmd" in
   reset)
     need_env
     dataset="${1:-small}"
-    case "$dataset" in win|ui|winui|edge|edge2|winedge|winedge2|robust|robust2|apps|search|multi|perso|pro) dedicated=1;; *) dedicated=0;; esac
+    case "$dataset" in win|ui|winui|mac|edge|edge2|winedge|winedge2|robust|robust2|apps|search|multi|perso|pro) dedicated=1;; *) dedicated=0;; esac
     if [ "$dedicated" = 1 ]; then
       # Dedicated instance for the Windows VM (lot 4) or the UI tests (lot 6): only this one is
       # destroyed and recreated (edge: edge and edge2, the owner of the drives shared with edge).
@@ -129,6 +132,7 @@ case "$cmd" in
         cli instances destroy --force "$d" >/dev/null 2>&1 || true
         apps=drive,settings,home
         [ "$n" != apps ] || apps=drive,settings,home,store,notes,contacts,photos,passwords
+        [ "$n" != mac ] || apps=drive,settings,home,store,notes
         cli instances add "$d" --apps "$apps" --locale fr \
           --email "$n@example.invalid" --public-name "$name" --passphrase "$(envval "PASSWORD_$n")" >/dev/null
         cli features flags --domain "$d" '{"drive.office.enabled": true, "drive.office.write": true}' >/dev/null
