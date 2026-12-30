@@ -173,3 +173,18 @@ export function iconPng(size: number, kind: ViewKind = 'ok'): Buffer {
   if (!png) { png = encodePng(drawIcon(size, kind), size, size); cache.set(key, png); }
   return png;
 }
+
+/** Windows .ico made of PNG-compressed entries (supported since Vista), one per size (at most 256 px). */
+export function encodeIco(entries: { size: number; png: Buffer }[]): Buffer {
+  const header = Buffer.alloc(6 + 16 * entries.length);
+  header.writeUInt16LE(0, 0); header.writeUInt16LE(1, 2); header.writeUInt16LE(entries.length, 4);
+  let offset = header.length;
+  entries.forEach(({ size, png }, i) => {
+    const e = 6 + 16 * i, s = size >= 256 ? 0 : size;
+    header.writeUInt8(s, e); header.writeUInt8(s, e + 1); header.writeUInt8(0, e + 2); header.writeUInt8(0, e + 3);
+    header.writeUInt16LE(1, e + 4); header.writeUInt16LE(32, e + 6);
+    header.writeUInt32LE(png.length, e + 8); header.writeUInt32LE(offset, e + 12);
+    offset += png.length;
+  });
+  return Buffer.concat([header, ...entries.map(x => x.png)]);
+}

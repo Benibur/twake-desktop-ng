@@ -36,6 +36,8 @@ import { APP_PACKAGE_MAX_BYTES, appFilesOf, contentTypeOf } from './prefetch';
 import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, slugOfUrl, spaceHosts } from './hosts';
 import { loginRedirectTarget, stripSessionCode } from '../main/oauth';
 import type { SpaceHosts } from './hosts';
+import type { AppIconFiles } from '../main/app-icons';
+import { appWindowId } from '../shared/app-ids';
 
 export const APPS_PARTITION = 'persist:twake-apps';
 const BAND_H = 40;
@@ -98,6 +100,12 @@ export interface AppWindowsDeps {
   /** « Autre compte » of the band: the same application in another account. */
   switchAccount?: (slug: string, accountId: string) => void;
   icon?: Electron.NativeImage;
+  /** Icon of the application (src/main/app-icons.ts), shown instead of `icon` once ready; null: none on the space. */
+  appIcon?: (slug: string) => Promise<AppIconFiles | null>;
+  /** Windows: command line opening the application (relaunch command of a window pinned to the taskbar). */
+  relaunchArgs?: (slug: string) => string[];
+  /** Linux: the window's own class and desktop entry (src/main/window-class.ts), once its icon is ready. */
+  windowClass?: (slug: string, win: BaseWindow, id: string, icon: AppIconFiles) => void;
   log: (event: string, data?: Record<string, unknown>) => void;
   test: boolean;
 }
@@ -170,6 +178,8 @@ class AppWindow {
   wroteOffline = false;
   /** Last time a lost web session was restored with a session code (at most once a minute: no loop). */
   lastRescue = 0;
+  /** Icon shown: the application's own, or Twake Desktop NG's (none on the space, not drawn yet). */
+  iconKind: 'app' | 'twake' = 'twake';
   private bandTimer: NodeJS.Timeout | null = null;
   /** The window is closing, or loading its page again: the page may need a moment for that. */
   leaving: Promise<boolean> | null = null;
@@ -177,7 +187,9 @@ class AppWindow {
   constructor(readonly slug: string, readonly home: string, private owner: AppWindows, private d: AppWindowsDeps) {
     const title = d.appName(slug);
     this.base = new BaseWindow({ width: 1280, height: 820, minWidth: 480, minHeight: 360, title, icon: d.icon, show: false, backgroundColor: '#ffffff' });
-    if (process.platform === 'win32') this.base.setAppDetails({ appId: `app.twake.desktop.ng.${d.appIdSuffix ? `${d.appIdSuffix}.` : ''}${slug}` });
+    const appId = appWindowId(slug, d.appIdSuffix);
+    if (process.platform === 'win32') this.base.setAppDetails({ appId });
+    void d.appIcon?.(slug).then(icon => { if (icon && !this.base.isDestroyed()) this.setAppIcon(icon, appId); });
     this.band = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true } });
     this.view = new WebContentsView({ webPreferences: {
       partition: d.partition ?? APPS_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false,
@@ -228,6 +240,25 @@ class AppWindow {
   }
 
   get wc() { return this.view.webContents; }
+
+  /** The application's icon on the window: title bar, taskbar, Alt+Tab. Windows: from the .ico (every size), and as
+   *  the relaunch icon of the window's taskbar group (AppUserModelID per application), so that a pinned application
+   *  keeps its icon and opens its window again. */
+  private setAppIcon(icon: AppIconFiles, appId: string) {
+    if (process.platform === 'win32') {
+      this.base.setIcon(icon.ico);
+      const args = this.d.relaunchArgs?.(this.slug);
+      if (args) {
+        const quote = (a: string) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+        this.base.setAppDetails({ appId, appIconPath: icon.ico, appIconIndex: 0, relaunchCommand: args.map(quote).join(' '), relaunchDisplayName: this.d.appName(this.slug) });
+      } else this.base.setAppDetails({ appId, appIconPath: icon.ico, appIconIndex: 0 });
+    } else {
+      this.base.setIcon(icon.image);
+      if (process.platform === 'linux') this.d.windowClass?.(this.slug, this.base, appId, icon);
+    }
+    this.iconKind = 'app';
+    this.d.log('app-window-icon', { slug: this.slug });
+  }
 
   layout() {
     const { width, height } = this.base.getContentBounds();
@@ -1129,7 +1160,7 @@ export class AppWindows {
       open: (slug: string, url?: string) => { this.open(slug, url); return true; },
       state: () => ({
         offline: this.offline, svcOffline: this.svcOffline, netDown: this.netDown, stats: { ...this.stats, drive: this.drive?.stats },
-        windows: [...this.wins.values()].map(w => ({ slug: w.slug, id: w.base.id, url: w.wc.getURL(), title: w.base.getTitle(), band: w.bandState, account: w.accState,
+        windows: [...this.wins.values()].map(w => ({ slug: w.slug, id: w.base.id, url: w.wc.getURL(), title: w.base.getTitle(), icon: w.iconKind, band: w.bandState, account: w.accState,
           servedOffline: w.servedOffline, wroteOffline: w.wroteOffline, needsNetwork: w.showsNeedsNetwork, bounds: w.base.getBounds() })),
         cache: this.drive ? this.drive.cache.usage() : null, docs: this.drive ? this.drive.docs.size : 0,
         kept: Object.fromEntries([...this.keptApps].map(([slug, k]) => [slug, { ...k.app.cache.usage(), shell: k.app.hasShell(), stats: { ...k.app.stats } }])),
