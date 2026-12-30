@@ -17,20 +17,25 @@ Specification phase over: lots 1-9 implemented on Linux and Windows (sync engine
 editor, Twake apps/PWA, packages and updates), macOS postponed (ADR 011). 27 ADRs in `docs/decisions/`; tests
 catalogue `docs/tests/catalogue.md`; `bin/test fast|core|e2e|all`; CI on GitHub (7 jobs). Several Twake accounts per
 computer (ADR 034, `docs/specs/multi-compte.md`): Linux and app done 2026-12-24 (one `twake-sync@<id>.service` per
-account; the "historical slot" keeps pre-ADR paths), Windows service part left to the windows stream. Next streams: local
-full-text index (`docs/specs/index-plein-texte.md`), personal E2E vault (`docs/specs/chiffrement-e2e-perso.md`).
+account; the "historical slot" keeps pre-ADR paths), Windows part (ADR 034 § Windows) still to do in its own stream; Windows service at parity with Linux otherwise (shared drives, cache eviction, conflicts, edge cases: PR #20, 2026-12-24). Local full-text index done
+2026-12-26 (`docs/specs/index-plein-texte.md`, follow-ups in `docs/todo.md`); next: personal E2E vault (`docs/specs/chiffrement-e2e-perso.md`).
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
 See `docs/journal.md` (history) and `README.md` / `CONTRIBUTING.md`.
 
 ## How we work (MUST read `docs/organisation.md` before starting)
-- **One stream = one session = one branch `stream/<name>` = one worktree** `~/dev/twake-desktop-wt/<name>/`, created
-  with `bin/stream new <name>`. Never work in the main checkout `~/dev/twake-desktop`: it stays clean on `main`
+- **One stream = one session = one branch `stream/<name>` = one worktree, created and removed by Paseo** (workspace
+  isolation "worktree", ADR 038): work only in the folder Paseo gave you, run `bin/stream adopt` at the start (decision
+  file from the branch name), never create a second worktree for yourself (no `bin/stream new` in a Paseo session;
+  it is for work without Paseo). Never work in the main checkout `~/dev/twake-desktop`: it stays clean on `main`
   (the docs site and mockup are served from it); only `git pull --ff-only` there.
 - **`main` is protected**: pull request + green CI, squash merge. Decision A (Ben, 2026-12-23): the stream session
   merges its own PR when CI is green and its domain tests pass on the server (`bin/stream merge <name>`), then tells
-  Ben; **security / encryption / tokens / keys PRs wait for Ben's review**. Then `bin/stream done <name>`.
+  Ben; **security / encryption / tokens / keys PRs wait for Ben's review**. Then `bin/stream done <name>`, and the
+  Paseo workspace is archived (removes the folder; `bin/stream prune` deletes merged local branches).
 - **Ben's decisions**: each stream has `docs/points/<name>.md` (from `docs/points/_modele.md`), indexed in
-  `docs/point-d-etape.md`. Format: bullet lists, no tables, no hard line breaks inside paragraphs/bullets.
+  `docs/point-d-etape.md`. The file is organised by theme and kept up to date (reorganising is fine, ids are never
+  renumbered). Format, statuses and Paseo session header: Ben's skill `points` (`~/.claude/skills/points`);
+  check with `node ~/dev/agent-workflow/carnet/bin/points-check.mjs <file>` before committing.
 - **Shared resources**: heavy tests under `flock /tmp/tdesk-e2e.lock` (bin/test does it); VMs reserved with
   `bin/stream vm reserve|release <vm> <name>` (one stream at a time; never `bin/vm start`, use `resume`). The VM
   scripts refuse (exit 3) a VM held by another stream; caller = `TDESK_STREAM` or the worktree's `stream/<name>`;

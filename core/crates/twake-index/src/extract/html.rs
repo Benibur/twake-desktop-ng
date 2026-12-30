@@ -62,7 +62,7 @@ pub fn extract(src: &str, out: &mut TextOut, html: bool) {
             text_start = i;
             continue;
         }
-        let end = src[i..].find('>').map_or(b.len(), |e| i + e);
+        let end = tag_end(b, i);
         let tag = &src[i + 1..end];
         let closing = tag.starts_with('/');
         let name: String = tag
@@ -100,6 +100,30 @@ pub fn extract(src: &str, out: &mut TextOut, html: bool) {
     }
 }
 
+/// Index of the `>` closing the tag that starts at `i` (or the end): a `>` inside a quoted
+/// attribute value (`data-mw='{"a":"<b>"}'` in Wikipedia's pages) does not end it. An
+/// unbalanced quote falls back on the first `>`.
+fn tag_end(b: &[u8], i: usize) -> usize {
+    let mut quote: Option<u8> = None;
+    let mut after_eq = false;
+    for (j, &c) in b.iter().enumerate().skip(i + 1) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == b'>' => return j,
+            None if (c == b'"' || c == b'\'') && after_eq => quote = Some(c),
+            None => {}
+        }
+        if quote.is_none() && !c.is_ascii_whitespace() {
+            after_eq = c == b'=';
+        }
+    }
+    b[i..]
+        .iter()
+        .position(|&c| c == b'>')
+        .map_or(b.len(), |e| i + e)
+}
+
 fn emit(raw: &str, out: &mut TextOut) {
     let t = decode_entities(raw);
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -127,7 +151,11 @@ pub fn decode_entities(s: &str) -> String {
     while let Some(p) = rest.find('&') {
         out.push_str(&rest[..p]);
         rest = &rest[p..];
-        let Some(semi) = rest[..rest.len().min(12)].find(';') else {
+        // Bytes: 12 bytes further may fall inside a multibyte character (`&é` ...).
+        let Some(semi) = rest.as_bytes()[..rest.len().min(12)]
+            .iter()
+            .position(|&c| c == b';')
+        else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -227,5 +255,14 @@ mod tests {
     fn malformed_markup_does_not_fail() {
         assert_eq!(run("texte <non fermé", true), "texte");
         assert_eq!(decode_entities("a & b &zz; &#xZZ;"), "a & b &zz; &#xZZ;");
+        // A multibyte character within 12 bytes after `&` (it used to panic the child).
+        assert_eq!(decode_entities("R&ééééééé; &eacute;"), "R&ééééééé; é");
+        assert_eq!(run("<p>Tom & Jérôme</p>", true), "Tom & Jérôme");
+    }
+
+    #[test]
+    fn a_gt_inside_a_quoted_attribute_does_not_end_the_tag() {
+        let h = r#"<p data-mw='{"parts":[{"wt":"<b>x</b>"}]}' class="a>b">Texte visible</p><a title=l'été>lien</a>"#;
+        assert_eq!(run(h, true), "Texte visible\nlien");
     }
 }

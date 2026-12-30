@@ -10,7 +10,9 @@ repository.workspace = true
 encoding_rs = "0.8.44"
 libc = "0.2"
 mailparse = "0.19.0"
-pdf-extract = "0.12.1"
+# PDF text (ADR 036): MuPDF, C, built from source by mupdf-sys (bindgen: needs clang); only the PDF reader and
+# the 14 standard fonts (text of PDFs whose fonts are not embedded).
+mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts"] }
 quick-xml = "0.43.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -21,3 +23,15 @@ tracing = "0.1.44"
 twake-core = { path = "../twake-core" }
 unicode-normalization = "0.1"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+# Confinement of the extraction child (sandbox/windows.rs): AppContainer and job object.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Isolation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }

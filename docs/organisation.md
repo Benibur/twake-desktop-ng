@@ -4,24 +4,29 @@ _Décidé par Ben le 2026-12-23. S'applique aux sessions Claude Code comme aux c
 
 ## 1. Principes
 
-- **Un chantier = une session (ou une personne) = une branche `stream/<nom>` = un worktree** dans `~/dev/twake-desktop-wt/<nom>/`.
+- **Un chantier = une session (ou une personne) = une branche `stream/<nom>` = un worktree.** Pour une session Paseo, c'est **Paseo qui crée et retire le worktree** (espace de travail en isolation « worktree », dossier `~/.paseo/worktrees/…`, ADR 038) ; sans Paseo, `bin/stream new` le crée dans `~/dev/twake-desktop-wt/<nom>/`. Jamais deux worktrees pour un même chantier.
 - **La copie principale `~/dev/twake-desktop` reste sur `main`, propre** : on n'y travaille pas, on ne fait que la mettre à jour (`git pull --ff-only`). Le site de documentation et la maquette sont servis depuis cette copie : ils montrent l'état de `main`.
 - **`main` est protégée** : on n'y pousse jamais directement ; tout passe par une **pull request** dont la CI doit être verte (tâches `lint`, `rust`, `app`, `e2e-app`, `linux-packages`, `windows-packages`), historique linéaire (fusion par « squash »).
 - **Fusion (décision A)** : la session du chantier fusionne elle-même sa PR quand la CI est verte **et** que les tests de son domaine passent sur le serveur (voir § 4), puis le signale à Ben. **Exception** : sécurité, chiffrement, gestion des jetons ou des clés → la PR attend la relecture de Ben.
-- **Décisions de Ben** : chaque chantier a son propre fichier `docs/points/<nom>.md` ; `docs/point-d-etape.md` n'est plus que l'index de ces fichiers.
+- **Décisions de Ben** : chaque chantier a son propre fichier `docs/points/<nom>.md` ; `docs/point-d-etape.md` n'est plus que l'index de ces fichiers. Ce fichier est rangé par thème et tenu à jour par la session (elle peut déplacer, scinder, reformuler les questions, sans jamais les renuméroter) ; l'historique est dans git. Format, statuts des questions et en-tête « Session Paseo » : skill `points` de Ben (`~/.claude/skills/points`), vérifiable avec `node ~/dev/agent-workflow/carnet/bin/points-check.mjs <fichier>`. Ben répond avec le Carnet de dev (https://carnet.dev.sonadresse.com) et soumet ses réponses : la session du chantier est prévenue par Paseo.
 
 **Réglages GitHub appliqués le 2026-12-23** (Ben, oui) : `main` protégée (PR obligatoire sans relecture imposée, tâches de CI requises ci-dessus, administrateurs compris, historique linéaire, conversations résolues, ni force-push ni suppression) ; seule la fusion « squash » est permise ; branche supprimée après fusion ; signalement privé de vulnérabilités ; alertes et correctifs de sécurité Dependabot ; étiquettes `bogue` et `demande`.
 
 ## 2. Démarrer un chantier (nouvelle session)
 
-1. Depuis la copie principale : `cd ~/dev/twake-desktop && git pull --ff-only && bin/stream new <nom>` (nom court en minuscules, ex. `index-plein-texte`). Cela crée le worktree, la branche `stream/<nom>` et le fichier `docs/points/<nom>.md` (copie de `docs/points/_modele.md`).
-2. Travailler **uniquement** dans `~/dev/twake-desktop-wt/<nom>/` : `pnpm install --frozen-lockfile` (le magasin pnpm partagé est déjà configuré) ; Rust dans le conteneur `tdesk-rust:22.04` (chaque worktree a son propre `core/target`, compter quelques Go).
-3. Premier commit : ajouter le chantier à l'index `docs/point-d-etape.md` et à `docs/index.html` (rubrique « Chantiers »), remplir la section 1 de `docs/points/<nom>.md`.
-4. Ouvrir tôt la PR en brouillon : `bin/stream pr <nom>` (la CI tourne à chaque poussée).
+**Avec Paseo (cas normal)** :
 
-**Phrase à coller au début d'une nouvelle discussion** (exemple) :
+1. Ben crée un espace de travail du projet en isolation **« worktree »**. Paseo crée le worktree à partir de `origin/main` et lance `bin/stream setup` (installation des dépendances), d'après `paseo.json`.
+2. Au premier message, Paseo renomme la branche ; `paseo.json` lui impose `stream/<nom>`. Pour choisir le nom, il suffit de le donner dans le message (« démarre le chantier index-plein-texte »).
+3. La session lance **`bin/stream adopt`** depuis son dossier. La commande crée `docs/points/<nom>.md` (copie de `docs/points/_modele.md`, avec l'identifiant de la session) ; si la branche n'est pas `stream/<nom>`, elle le dit, et la session la renomme (`git branch -m stream/<nom>`). La session travaille **uniquement dans le dossier que Paseo lui a donné** et ne lance jamais `bin/stream new`. Rust : dans le conteneur `tdesk-rust:22.04` (chaque worktree a son propre `core/target`, compter quelques Go).
+4. Premier commit : ajouter le chantier à l'index `docs/point-d-etape.md` et à `docs/index.html` (rubrique « Chantiers »), et remplir la section « Objet du chantier » de `docs/points/<nom>.md`.
+5. Ouvrir tôt la PR en brouillon : `bin/stream pr <nom>` (la CI tourne à chaque poussée).
 
-> Tu travailles sur Twake Desktop NG. Lis `CLAUDE.md` et `docs/organisation.md`, puis démarre le chantier « index-plein-texte » (`bin/stream new index-plein-texte`) et travaille dans son worktree. Spécification : `docs/specs/index-plein-texte.md`. Mes décisions passent par `docs/points/index-plein-texte.md`.
+**Sans Paseo** (une personne) : `cd ~/dev/twake-desktop && git pull --ff-only && bin/stream new <nom>`, puis travailler dans `~/dev/twake-desktop-wt/<nom>/` (`pnpm install --frozen-lockfile`), et suivre les étapes 4 et 5.
+
+**Phrase à coller au début d'une nouvelle discussion** (espace de travail Paseo en isolation « worktree ») :
+
+> Tu travailles sur Twake Desktop NG. Lis `CLAUDE.md` et `docs/organisation.md`, puis démarre le chantier « index-plein-texte » (`bin/stream adopt` dans ton dossier). Spécification : `docs/specs/index-plein-texte.md`. Mes décisions passent par `docs/points/index-plein-texte.md`.
 
 ## 3. Ressources partagées du serveur
 
@@ -40,7 +45,8 @@ _Décidé par Ben le 2026-12-23. S'applique aux sessions Claude Code comme aux c
 - Tests ajoutés pour toute nouveauté, et un test de non-régression pour tout bogue corrigé (`docs/tests/conventions.md`) ; catalogue mis à jour.
 - Documentation en français à jour ; entrée datée dans `docs/journal.md` ; nouvel ADR si une décision structurante (numéro : prendre le suivant après `main` **et** les PR ouvertes — `gh pr list`, `git ls-tree` — ; en cas de collision, renuméroter à la fusion).
 - Se mettre à jour sur `main` avant la fusion (`git fetch && git rebase origin/main`, ou fusion de `main` dans la branche) ; résoudre les conflits dans le worktree, relancer les tests concernés.
-- Puis `bin/stream merge <nom>` (attend la CI, fusionne en « squash », supprime la branche distante, met à jour la copie principale) et `bin/stream done <nom>` (retire le worktree, libère les VM du chantier).
+- Puis `bin/stream merge <nom>` (attend la CI, fusionne en « squash », supprime la branche distante, met à jour la copie principale) et `bin/stream done <nom>` (libère les VM du chantier ; pour un worktree créé sans Paseo, retire aussi le worktree et sa branche locale).
+- **Fin d'un chantier Paseo** : Ben (ou la session, à sa demande) **archive l'espace de travail** dans Paseo (application, ou `paseo workspace archive <id>`). Paseo refuse s'il reste des fichiers non commités, lance `bin/stream teardown` (VM libérées), retire le dossier et archive la session. Il garde la branche locale : `bin/stream prune` supprime de temps en temps les branches `stream/*` dont la PR est fusionnée et qu'aucun worktree n'utilise. Un worktree créé sans Paseo n'est jamais touché par l'archivage : `bin/stream done` le retire.
 
 ## 5. Fichiers partagés entre chantiers
 

@@ -32,7 +32,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -84,7 +84,8 @@ CREATE TABLE IF NOT EXISTS ops (
   last_error TEXT,
   created_at INTEGER NOT NULL,
   remote_id  TEXT,                          -- 'trash' of an item no longer in nodes
-  not_before REAL NOT NULL DEFAULT 0        -- held until (Unix seconds): rm -r collapsing
+  not_before REAL NOT NULL DEFAULT 0,       -- held until (Unix seconds): rm -r collapsing
+  sent_at    REAL NOT NULL DEFAULT 0        -- creation sent at (Unix seconds): may exist on the server
 );
 CREATE INDEX IF NOT EXISTS ops_state ON ops (state, id);
 CREATE INDEX IF NOT EXISTS ops_ino ON ops (ino, state);
@@ -395,6 +396,9 @@ pub struct Op {
     /// Server id to trash when the item is gone from `nodes` (replaced by a rename-over).
     pub remote_id: Option<String>,
     pub not_before: f64,
+    /// When a creation was last sent (0: never): the server may hold it although no answer
+    /// came back (cut, lost, service killed), checked before sending again (BUG-FUZZ-9).
+    pub sent_at: f64,
 }
 
 /// An open or resolved conflict.
@@ -529,7 +533,7 @@ pub(crate) const NODE_COLS: &str = "ino, id, coalesce(l_parent_id, parent_id) AS
     trashed, b_rev, b_parent_id, b_name, b_md5, l_md5, l_parent_id, l_name, l_trashed, pinned, feed";
 
 const OP_COLS: &str = "id, kind, ino, base_rev, path, md5, size, state, attempts, last_error, \
-                       remote_id, not_before";
+                       remote_id, not_before, sent_at";
 
 fn op_from_row(r: &Row<'_>) -> rusqlite::Result<Op> {
     Ok(Op {
@@ -545,6 +549,7 @@ fn op_from_row(r: &Row<'_>) -> rusqlite::Result<Op> {
         last_error: r.get(9)?,
         remote_id: r.get(10)?,
         not_before: r.get(11)?,
+        sent_at: r.get(12)?,
     })
 }
 
@@ -611,6 +616,10 @@ impl Store {
                 conn.execute_batch(
                     "ALTER TABLE ops ADD COLUMN not_before REAL NOT NULL DEFAULT 0",
                 )?;
+            }
+            // v9 -> v10: ops.sent_at (a creation whose answer was lost, BUG-FUZZ-9).
+            if !column_exists(&conn, "ops", "sent_at")? {
+                conn.execute_batch("ALTER TABLE ops ADD COLUMN sent_at REAL NOT NULL DEFAULT 0")?;
             }
         }
         if table_exists(&conn, "conflicts")? && !column_exists(&conn, "conflicts", "modified_by")? {
@@ -2185,6 +2194,20 @@ impl Store {
         Ok(())
     }
 
+    /// Clears the local name and folder of `ino` unless a local rename or move still has to
+    /// be sent (its `move` op): the item shows the server's name and place.
+    pub fn drop_overrides_without_move(&mut self, ino: u64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE nodes SET l_name = NULL, l_parent_id = NULL WHERE ino = ?1 \
+             AND NOT EXISTS (SELECT 1 FROM ops o WHERE o.ino = ?1 AND o.kind = 'move')",
+            params![ino as i64],
+        )?;
+        clean_if_synced(&tx, ino)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// After a successful request: node `ino` takes the server state (id, rev, name, md5…).
     /// A temporary id becomes the server id; the inode is kept. Local overrides equal to
     /// the new remote state are cleared; others (changed meanwhile) stay, rebased.
@@ -2448,6 +2471,29 @@ impl Store {
     }
 
     /// Delays a pending op (retry later).
+    /// A creation is about to be sent (recorded first: the answer may never come back).
+    pub fn op_mark_sent(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ops SET sent_at = ?2 WHERE id = ?1",
+            params![id, now_f()],
+        )?;
+        Ok(())
+    }
+
+    /// Server ids of the items this device knows in server folder `dir_id`, except the files
+    /// with content `md5`/`size` that only came from the feed (no local state, no op): such a
+    /// row may be our own lost creation, brought by the feed before it is sent again.
+    pub fn known_ids_in(&self, dir_id: &str, md5: &str, size: u64) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT id FROM nodes n WHERE parent_id = ?1 AND NOT (kind = 'file' AND md5 = ?2 \
+               AND size = ?3 AND b_rev IS NULL AND l_name IS NULL AND l_parent_id IS NULL \
+               AND l_md5 IS NULL AND l_trashed IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM ops o WHERE o.ino = n.ino))",
+        )?;
+        let rows = st.query_map(params![dir_id, md5, size as i64], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn op_hold(&self, id: i64, until: f64) -> Result<()> {
         self.conn.execute(
             "UPDATE ops SET not_before = ?2 WHERE id = ?1",

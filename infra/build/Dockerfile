@@ -9,7 +9,7 @@ ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 \
 # Rust core (FUSE headers for the fuser crate) and packaging tools: rpm (rpmbuild, for electron-builder's
 # rpm target), fakeroot and dpkg for deb. fpm and the AppImage tools are downloaded by electron-builder.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential pkg-config libfuse3-dev fuse3 ca-certificates curl git xz-utils \
+      build-essential pkg-config libfuse3-dev fuse3 ca-certificates curl git xz-utils clang libclang-dev \
       rpm fakeroot dpkg-dev file \
     && rm -rf /var/lib/apt/lists/*
 ARG RUST_TOOLCHAIN=stable

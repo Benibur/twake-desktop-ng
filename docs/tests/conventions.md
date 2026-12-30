@@ -65,7 +65,7 @@ restaure un fichier seul).
 - Scénarios de cas particuliers : **`EDGE-<DOMAINE>-<NN>`**, stable (cité dans le catalogue, les bogues, les
   commits). Domaines : `MV` déplacements et renommages, `DL` perte de données, `TY` changement de type, `NM` noms,
   `CR` plantages et redémarrages, `OF` hors ligne, `DK` disque, `MT` métadonnées et horloge, `TR` gros arbres et
-  performances, `AU` authentification, `ER` erreurs du serveur, `SD` drives partagés (2026-12-22). Nouveau domaine : l'ajouter ici et au catalogue.
+  performances, `AU` authentification, `ER` erreurs du serveur, `SD` drives partagés (2026-12-22), `SE` sécurité (2026-12-24). Nouveau domaine : l'ajouter ici et au catalogue.
 - Tests unitaires Rust : nom en phrase anglaise qui dit la règle (`local_delete_vs_remote_modify_redownloads`).
 - Tests Vitest et e2e : intitulé en clair (`it('…')`, `check('…')`), en français pour les e2e (ce que Ben lit dans les
   rapports).
@@ -76,7 +76,7 @@ restaure un fichier seul).
 
 Chaque scénario `edge` déclare :
 - `risk` : le domaine de risque de la matrice du catalogue (`moves`, `data-loss`, `types`, `names`, `crash`,
-  `offline`, `disk`, `meta`, `perf`, `auth`, `errors`, `drives`) ;
+  `offline`, `disk`, `meta`, `perf`, `auth`, `errors`, `drives`, `security`) ;
 - `tags` : vitesse et effets (`slow` > 10 s, `net` coupe ou ralentit le réseau, `restart` arrête ou tue le service) ;
 - l'OS : implicite pour `tests/core` (Linux, FUSE) ; pour une règle partagée par tous les OS, ajouter aussi un test
   unitaire dans `twake-core`.

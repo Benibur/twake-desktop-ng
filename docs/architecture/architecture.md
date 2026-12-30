@@ -171,6 +171,13 @@ PouchDB, ce qui rend les déplacements et les renommages délicats (voir § 4.1)
 racine, les fichiers fantômes, l'hydratation, l'épinglage et les notifications. Elle se dit elle-même
 **expérimentale** et signale deux bugs Windows reproduits. Plan : partir d'elle et la corriger, ou
 écrire une couche fine au-dessus de `windows-rs` si elle bloque. **À valider dans le prototype Windows.**
+_Mise à jour : le prototype a retenu la couche directe sur `windows-rs` (ADR 014, `core/crates/twake-vfs-windows`)._
+
+**Ce que Cloud Files ne sait pas faire, et comment on s'en passe** (réalisé le 2026-12-24, PR #20 ; détail dans `core/crates/twake-vfs-windows/README.md`) :
+- **Lecture seule** (drive partagé ou dossier en lecture seule) : Cloud Files peut refuser une suppression ou un renommage (rappels `NOTIFY_DELETE`, `NOTIFY_RENAME`), pas une création ni une écriture. Le service pose l'attribut « lecture seule » sur les fichiers (les éditeurs ouvrent en lecture seule) ; ce qui passe quand même est rangé dans « Récupérés/<drive> » du Drive de l'utilisateur et le fichier revient à la version du serveur (décision de Ben, `points/windows.md` Q1). Sous Linux, FUSE refuse sur le moment (`EACCES`).
+- **Liens** : pas de liens symboliques pour un utilisateur sans privilège ; les drives montrés dans un autre drive ont un raccourci `.lnk` dans « Drives partagés » (ADR 027).
+- **Cache** : le contenu est dans les fichiers fantômes hydratés ; l'éviction automatique (mêmes réglages que Linux) les déshydrate, du moins récemment utilisé au plus récent.
+- **Fichier changé sur le serveur avant d'être lu** : l'hydratation repart avec la nouvelle taille (`CF_OPERATION_TYPE_RESTART_HYDRATION`).
 
 **Écartés**
 - **ProjFS** (Projected File System, conçu pour les gros dépôts git) : pas d'états dans l'Explorateur,
@@ -593,7 +600,7 @@ pour un gain faible ; le comportement d'Electron suffit.
 
 | Risque | Impact | Comment le lever |
 |---|---|---|
-| Liaison Rust Cloud Files **expérimentale** | Retard sous Windows | Prototype Windows dès le lot 2 ; plan B : couche directe sur `windows-rs` |
+| Liaison Rust Cloud Files **expérimentale** | Retard sous Windows | Prototype Windows dès le lot 2 ; plan B : couche directe sur `windows-rs` (_levé : plan B retenu, ADR 014_) |
 | Fonctions Windows qui exigent une **identité de paquet** (propriétés personnalisées, entrée de premier niveau dans le menu contextuel de Windows 11) | Pas d'icônes « en attente » ou « conflit », menu moins visible | Paquet MSIX « clairsemé » signé ; à vérifier au prototype (lien avec la signature, étape 3) |
 | **Surveillance du dossier** sous Windows (déplacements, enregistrements atomiques d'Office) | Mauvaise détection, donc fausses suppressions ou pertes d'historique | Scénarios de test automatisés dans la VM Windows (Word, Excel, Explorateur) |
 | **Communication Electron ↔ extension macOS** (XPC depuis Node) | Interface macOS sans données | Prototype dédié ; plan B : socket Unix dans le conteneur du groupe d'applications |

@@ -147,6 +147,8 @@ export interface ServiceSettings {
   /** Local full-text index (twake-sync since 2026-12-23): on, and its size limit (default 2 GB). */
   index_enabled?: boolean;
   index_limit_bytes?: number;
+  /** Folders (server ids) whose files are not indexed (Preferences › Recherche). */
+  index_exclude?: string[];
 }
 
 /** `tree.list {path, files?}`: folder children with their offline state, for the pinning tree. */
@@ -288,6 +290,8 @@ export interface SearchIndexStatus {
   size_bytes?: number; limit_bytes?: number; last_round_at?: number | null; last_error?: string | null;
   counts?: { indexed: number; empty: number; too_big: number; failed: number; text_bytes: number };
   failures?: { id: string; error: string }[];
+  /** What confines the extraction child (ADR 032): network and files cut, and by what. */
+  sandbox?: { network: boolean; filesystem: boolean; mechanisms: string[] };
 }
 
 /** Entry of `files.query`. */

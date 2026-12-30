@@ -3,8 +3,11 @@
 # worktree and branch, merged into main through a pull request. Shared resources of the maintainer's server (VMs)
 # are reserved per stream. Procedure: docs/organisation.md.
 # Usage: bin/stream <command> [args]
-#   new <name> [base]        create the worktree ~/dev/twake-desktop-wt/<name> on branch stream/<name> (from
-#                            origin/main or <base>) and its decision file docs/points/<name>.md (from the template)
+#   adopt                    in a worktree created by Paseo (workspace "worktree", branch stream/<name> named by
+#                            paseo.json): create the decision file docs/points/<name>.md if missing. Run by the
+#                            session at the start of its stream (the branch gets its final name on the first prompt)
+#   new <name> [base]        without Paseo: create the worktree ~/dev/twake-desktop-wt/<name> on branch stream/<name>
+#                            (from origin/main or <base>) and its decision file docs/points/<name>.md
 #   list                     worktrees, their branch, pull request and the VM reservations
 #   vm reserve <vm> <name>   reserve a VM (ubuntu, fedora, windows) for a stream (or "ben"); refuses (exit 3) if
 #                            another stream holds it, unless its reservation is stale (not renewed for 2 h): then taken
@@ -16,7 +19,11 @@
 #   pr <name>                push the branch and open (or show) its pull request
 #   merge <name>             squash-merge its pull request once the CI is green (decision A, Ben 2026-12-23)
 #   done <name> [--force]    after the merge: remove the worktree and the local branch (--force: abandon a stream
-#                            with uncommitted work)
+#                            with uncommitted work); for a worktree created by Paseo, only release the VMs: archiving
+#                            the Paseo workspace removes the folder
+#   prune [--dry-run]        delete the local stream/* branches whose pull request is merged and that no worktree uses
+#   setup | teardown         run by Paseo (paseo.json) when it creates / archives a worktree: install the dependencies /
+#                            release the VMs held by the stream
 set -euo pipefail
 # The main checkout (the one holding the shared .git), also when this script runs from a stream's worktree.
 ROOT="$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")"
@@ -29,6 +36,24 @@ VMS="$TDESK_VMS"
 die() { echo "$*" >&2; exit 1; }
 valid_name() { res_valid_name "$1" || die "invalid stream name '$1' (a-z, 0-9, -)"; }
 valid_vm() { res_valid_vm "$1" || die "unknown vm '$1' ($VMS)"; }
+# Worktree of a stream: the one on branch stream/<name> (Paseo's ~/.paseo/worktrees/... or ours), else the default path.
+wt_of() {
+  local found
+  found="$(git -C "$ROOT" worktree list --porcelain | awk -v b="refs/heads/stream/$1" '/^worktree /{w=substr($0,10)} $0=="branch "b{print w; exit}')"
+  if [ -n "$found" ]; then echo "$found"; else echo "$WT_BASE/$1"; fi
+}
+# Created by Paseo? (Paseo keeps its metadata in the worktree's git dir; archiving the workspace removes the folder)
+paseo_owned() { [ -f "$(git -C "$1" rev-parse --path-format=absolute --git-dir 2>/dev/null)/paseo/worktree.json" ]; }
+make_points() { # <worktree> <name>
+  local points="$1/docs/points/$2.md"
+  [ ! -f "$points" ] || { echo "decisions: docs/points/$2.md (already there)"; return 0; }
+  sed -e "s/{{STREAM}}/$2/g" -e "s/{{DATE}}/$(date +%F)/g" \
+    -e "s/{{SESSION}}/${PASEO_AGENT_ID:-à compléter par la session}/g" "$1/docs/points/_modele.md" > "$points"
+  echo "decisions: docs/points/$2.md (add it to docs/point-d-etape.md and docs/index.html in your first commit)"
+}
+release_all() { # <name>
+  for vm in $VMS; do if res_read "$vm" && [ "$RES_OWNER" = "$1" ]; then rm -f "$(res_file "$vm")"; echo "$vm released"; fi; done
+}
 
 case "${1:-help}" in
   new)
@@ -38,13 +63,36 @@ case "${1:-help}" in
     git -C "$ROOT" fetch -q origin
     mkdir -p "$WT_BASE"
     git -C "$ROOT" worktree add -q -b "$branch" "$wt" "$base"
-    points="$wt/docs/points/$name.md"
-    if [ ! -f "$points" ]; then
-      sed -e "s/{{STREAM}}/$name/g" -e "s/{{DATE}}/$(date +%F)/g" "$wt/docs/points/_modele.md" > "$points"
-    fi
     echo "worktree : $wt (branch $branch, from $base)"
-    echo "decisions: docs/points/$name.md (add it to docs/point-d-etape.md and docs/index.html in your first commit)"
+    make_points "$wt" "$name"
     echo "next     : cd $wt && pnpm install --frozen-lockfile"
+    ;;
+  adopt)
+    wt="$(git rev-parse --show-toplevel)"; branch="$(git -C "$wt" branch --show-current)"
+    [ "$wt" != "$ROOT" ] || die "this is the main checkout: work in the worktree Paseo created for the session"
+    [[ "$branch" == stream/* ]] || die "branch '$branch' is not stream/<name>: rename it (git branch -m stream/<name>) first"
+    name="${branch#stream/}"; valid_name "$name"
+    echo "stream   : $name (worktree $wt)"
+    make_points "$wt" "$name"
+    [ -d "$wt/node_modules" ] || echo "next     : pnpm install --frozen-lockfile"
+    ;;
+  setup)
+    command -v pnpm >/dev/null || { [ -f /etc/profile.d/devtools.sh ] && . /etc/profile.d/devtools.sh; }
+    pnpm install --frozen-lockfile
+    ;;
+  teardown)
+    branch="${PASEO_BRANCH_NAME:-$(git branch --show-current 2>/dev/null || true)}"
+    if [[ "$branch" == stream/* ]] && res_valid_name "${branch#stream/}"; then release_all "${branch#stream/}"; fi
+    ;;
+  prune)
+    git -C "$ROOT" worktree prune
+    used="$(git -C "$ROOT" worktree list --porcelain | sed -n 's#^branch refs/heads/##p')"
+    for branch in $(git -C "$ROOT" for-each-ref --format='%(refname:short)' 'refs/heads/stream/*'); do
+      ! grep -qxF "$branch" <<<"$used" || continue
+      merged="$(cd "$ROOT" && gh pr list --head "$branch" --state merged --json number -q length 2>/dev/null || echo 0)"
+      [ "$merged" != 0 ] || continue
+      if [ "${2:-}" = --dry-run ]; then echo "would delete $branch (pull request merged)"; else git -C "$ROOT" branch -D "$branch" >/dev/null && echo "deleted $branch (pull request merged)"; fi
+    done
     ;;
   list)
     git -C "$ROOT" worktree list
@@ -104,12 +152,12 @@ case "${1:-help}" in
       *) die "vm reserve|renew|release|check|status" ;;
     esac ;;
   pr)
-    name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
+    name="${2:?name}"; valid_name "$name"; wt="$(wt_of "$name")"
     git -C "$wt" push -q -u origin "stream/$name"
     (cd "$wt" && (gh pr view --json url -q .url 2>/dev/null || gh pr create --fill --base main))
     ;;
   merge)
-    name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
+    name="${2:?name}"; valid_name "$name"; wt="$(wt_of "$name")"
     # No --delete-branch: gh would try to switch this worktree to main, which the main checkout holds; GitHub deletes
     # the remote branch itself (delete_branch_on_merge), `done` removes the local one.
     # The CI may not have registered its checks yet right after a push: wait for them (10 min at most).
@@ -118,13 +166,21 @@ case "${1:-help}" in
     git -C "$ROOT" pull -q --ff-only origin main || echo "note: $ROOT not fast-forwarded (local changes?)"
     ;;
   done)
-    name="${2:?name}"; valid_name "$name"; wt="$WT_BASE/$name"
+    name="${2:?name}"; valid_name "$name"; wt="$(wt_of "$name")"
     git -C "$ROOT" fetch -q origin
     state="$(cd "$wt" && gh pr view --json state -q .state 2>/dev/null || echo NONE)"
     if [ "$state" != "MERGED" ] && [ "${3:-}" != "--force" ]; then die "pull request of $name is $state, not merged: merge it first (bin/stream merge $name), or abandon with --force"; fi
+    if paseo_owned "$wt"; then
+      release_all "$name"
+      echo "stream $name closed: archive its Paseo workspace (removes $wt); bin/stream prune deletes the branch afterwards"
+      exit 0
+    fi
+    # The worktree may carry another branch than stream/<name> (e.g. stream/<name>-something for a later PR).
+    branch="$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null || echo "stream/$name")"
     if [ "${3:-}" = "--force" ]; then git -C "$ROOT" worktree remove --force "$wt"; else git -C "$ROOT" worktree remove "$wt" || die "uncommitted work in $wt: commit it, or abandon with --force"; fi
-    git -C "$ROOT" branch -D "stream/$name" 2>/dev/null || true
-    for vm in $VMS; do if res_read "$vm" && [ "$RES_OWNER" = "$name" ]; then rm -f "$(res_file "$vm")"; echo "$vm released"; fi; done
+    git -C "$ROOT" branch -D "$branch" 2>/dev/null || true
+    [ "$branch" = "stream/$name" ] || git -C "$ROOT" branch -D "stream/$name" 2>/dev/null || true
+    release_all "$name"
     echo "stream $name closed"
     ;;
   *) sed -n '2,/^set -e/p' "$0" | grep '^#' ;;
