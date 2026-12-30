@@ -70,3 +70,22 @@ en parle.
 - [ ] **Avertissements shellcheck restants** dans `tests/core/*-in-container.sh` (bigfile, cache, conflicts, drives,
   names, nm, recovery, revoke, sharing), `tests/demo/vm-flow.sh`, `tests/nautilus/run.sh`, `tests/perf/windows.sh`,
   `tests/windows/net.sh`, `app/packaging/linux/*.tpl` : à corriger puis ajouter à `bin/test lint` (2026-12-23).
+- [ ] **Avant la diffusion publique (toutes plateformes) : qui peut demander les jetons au service.** Le service
+  vérifie que le programme qui l'appelle est signé par la même équipe (macOS) ; le paquet ferme les « fuses »
+  d'Electron qui permettent d'exécuter un script sous notre signature (`ELECTRON_RUN_AS_NODE`, `--inspect`), les deux
+  ensemble ; les fuses valent aussi pour Linux et Windows → `points/contrib-mmaudet.md` Q5, ADR 037 (2026-12-30).
+- [ ] **Windows, signalés par Michel-Marie Maudet dans la PR #52** : l'entrée de démarrage reste après la
+  désinstallation ; le dossier « Twake Drive » reste dans l'Explorateur après « Déconnecter » (2026-12-30).
+- [x] **Drive partagé refusé (403/404) ≠ drive en panne** (fait le 2026-12-30, EDGE-SD-15) : un refus d'accès ne doit plus bloquer les suppressions
+  dans les autres drives du même propriétaire (règle H4) ; suite de la PR #42 → `points/contrib-mmaudet.md` Q11
+  (2026-12-30).
+- [ ] **Course trouvée par les tests aléatoires (cas `17152-4`, aussi sur `main`, 2 fois sur 12)** : une mise à la
+  corbeille locale envoyée juste après une modification du même fichier par le serveur reçoit un 409 « Document update
+  conflict » (et non 412) ; l'op passe en échec, et le fichier reste listé sur le serveur (`/d/Été/A.txt`) sans contenu
+  lisible (404 au téléchargement) : état incohérent côté cozy-stack à confirmer, puis traiter le 409 de `trash` comme
+  le 412 (le serveur gagne, rien n'est perdu). Cas rejouable : `FUZZ_REPLAY=<case.json> ONLY=fuzz tests/core/run.sh`
+  (chantier « contrib-mmaudet », 2026-12-30).
+- [ ] **`tests/windows/edge_win.py` ne démarre plus** (2026-12-30) : `twake-vfs.exe` construit et déployé, mais il plante
+  dès le démarrage dans la VM (`unregister` : code de sortie -1073741819, soit 0xC0000005, violation d'accès), journal
+  vide. Même chose sur `main` avant la #33 (`6868916`) : ni les PR de Michel-Marie Maudet ni la correction Q11 n'y sont
+  pour rien. À examiner dans la VM Windows (chantier « contrib-mmaudet » ; la CI `windows-packages`, elle, passe).

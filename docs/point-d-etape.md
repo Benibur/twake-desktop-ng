@@ -7,6 +7,7 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 - `points/apps-hors-ligne.md` — applications Twake hors ligne (spécification `specs/applications-hors-ligne.md`) : étape 1 (inventaire) faite, 9 questions ouvertes (Q1-Q9).
 - `points/vm-tableau-de-bord.md` — réservations des VM appliquées par les scripts et tableau de bord https://vms.tdesk.dev.sonadresse.com ; ouvert le 2026-12-24 ; 2 questions (Q1-Q2).
 - `points/multi-compte.md` — plusieurs comptes Twake sur un même poste (`specs/multi-compte.md`, ADR 034) ; ouvert le 2026-12-24 ; Q1-Q17 répondues, maquette validée ; implémenté sous Linux et dans l'application (PR #18), Windows au chantier `windows`.
+- `points/contrib-mmaudet.md` — contributions de Michel-Marie Maudet (portage macOS, PR #33 à #36, #42, #43, #52) : relecture, CI, fusion, réponses à ses questions ; ouvert le 2026-12-30 ; Q1-Q13 appliquées ; #33, #34, #36, #42, #43 fusionnées, #35 (clic) et #52 (relecture) attendent Ben.
 - `points/robustesse.md` — robustesse de la synchro : manques du catalogue des tests, tests aléatoires dirigés par un modèle, exécutions courte et nocturne ; ouvert le 2026-12-24.
 - `points/macos.md` — version macOS (lot 10, `guides/portage-macos.md`) ; ouvert le 2026-12-24 ; conception acceptée le 2026-12-30 (ADR 037), première version essayée sur un Mac, pas encore fusionnée ; Q1-Q6 répondues le 2026-12-30.
 - `points/zone-blanche-editeur-oo.md` — bande blanche vide sous la barre de titre de l'éditeur Office (bandeau masqué qui gardait sa hauteur) ; ouvert le 2026-12-30.
