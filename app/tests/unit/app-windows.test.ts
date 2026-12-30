@@ -36,7 +36,7 @@ const electron = await vi.hoisted(async () => {
         end: () => {
           const e = refused(url);
           if (e) cr.emit('error', e);
-          else cr.emit('response', Object.assign(Readable.from(['<h1>page</h1>']), { statusCode: 200, statusMessage: 'OK', headers: { 'content-type': 'text/html', ...url.endsWith('.pdf') ? { 'content-disposition': 'inline; filename="l’été.pdf"' } : {} } }));
+          else cr.emit('response', Object.assign(Readable.from([Buffer.from('<h1>page</h1>')]), { statusCode: 200, statusMessage: 'OK', headers: { 'content-type': 'text/html', ...url.endsWith('.pdf') ? { 'content-disposition': 'inline; filename="l’été.pdf"' } : {} } }));
         },
       });
       return cr;
@@ -121,18 +121,18 @@ it('« Ouvrir Twake Drive » on the page « a besoin du réseau » opens another
 });
 
 /** The window of an application never opened before, while only `hosts` answer. */
-async function withWindow(slug: string, name: string, hosts: string[], check: (h: { windows: AppWindows; page: () => string; band: () => string; later: (ms: number) => Promise<unknown> }) => Promise<void>) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-app-'));
+async function withWindow(slug: string, name: string, hosts: string[], check: (h: { windows: AppWindows; page: () => string; band: () => string; later: (ms: number) => Promise<unknown>; ask: (url: string) => Promise<Response> }) => Promise<void>) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tdesk-app-')), partition = `persist:${path.basename(dir)}`;
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   try {
     for (const h of hosts) electron.online.add(h);
     const windows = new AppWindows({
-      partition: `persist:${path.basename(dir)}`, accountUrl: () => 'https://alice.example.org', userData: dir, distMain: dir, mountPoint: () => null, serviceConnected: () => false, log: () => {}, test: true,
+      partition, accountUrl: () => 'https://alice.example.org', userData: dir, distMain: dir, mountPoint: () => null, serviceConnected: () => false, log: () => {}, test: true,
       appName: () => name,
     } as unknown as AppWindowsDeps);
     windows.open(slug);
     const w = windows.get(slug)!;
-    await check({ windows, page: () => decodeURIComponent(w.wc.getURL()), band: () => w.bandState.text, later: ms => vi.advanceTimersByTimeAsync(ms) });
+    await check({ windows, page: () => decodeURIComponent(w.wc.getURL()), band: () => w.bandState.text, later: ms => vi.advanceTimersByTimeAsync(ms), ask: electron.session.fromPartition(partition).ask });
   } finally { vi.useRealTimers(); electron.online.clear(); fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -161,6 +161,15 @@ apps('no answer from the space either: the window waits for the network, and loa
   await later(5000 + 1500);
   expect(page()).toBe(`https://alice-${slug}.example.org/`);
   expect(windows.offline).toBe(false);
+}));
+
+it('a file that does not come, the first time an application is opened, does not take its page away', () => withWindow('home', 'Accueil', ['alice.example.org', 'alice-home.example.org'], async ({ page, band, ask }) => {
+  await (await ask('https://alice-home.example.org/')).text();
+  electron.online.delete('alice-home.example.org');
+  expect((await ask('https://alice-home.example.org/app.js')).ok).toBe(false);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(page()).toBe('https://alice-home.example.org/');
+  expect(band()).toContain('Accueil affiche les dernières informations vues en ligne');
 }));
 
 it('an address opened in a window that waits for the network is still there once the network is back', () => withWindow('settings', 'Paramètres', [], async ({ windows, page, later }) => {
@@ -219,15 +228,6 @@ it('« Recharger » asks too, then loads the page again', () => unsentNotes(asyn
   expect(asked).toHaveLength(2);
 }));
 
-it('an application opened while its window closes gets a new window', () => unsentNotes(async ({ windows, later }) => {
-  const first = windows.get('notes')!;
-  first.base.close();
-  windows.open('notes');
-  electron.unsent.clear();
-  await later(500);
-  expect(first.base.isDestroyed()).toBe(true);
-  expect(windows.get('notes')?.base.isDestroyed()).toBe(false);
-}));
 it('the window of a document waits until OnlyOffice says that everything is sent, and stops listening to it after that', () => withWindow('drive', 'Twake Drive', ['alice.example.org', 'alice-drive.example.org'], async ({ windows, page, later }) => {
   const w = windows.get('drive')!, messages = new EventTarget();
   let heard = 0;
@@ -252,6 +252,15 @@ it('the window of a document waits until OnlyOffice says that everything is sent
   } finally { electron.unsent.clear(); }
 }));
 
+it('an application opened while its window closes gets a new window', () => unsentNotes(async ({ windows, later }) => {
+  const first = windows.get('notes')!;
+  first.base.close();
+  windows.open('notes');
+  electron.unsent.clear();
+  await later(500);
+  expect(first.base.isDestroyed()).toBe(true);
+  expect(windows.get('notes')?.base.isDestroyed()).toBe(false);
+}));
 
 it('a window closed while its band shows a message for a few seconds', () => withWindow('notes', 'Notes', ['alice.example.org', 'alice-notes.example.org'], async ({ windows, later }) => {
   const w = windows.get('notes')!;

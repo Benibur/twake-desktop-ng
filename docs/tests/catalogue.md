@@ -312,7 +312,8 @@ priorité).
 - Manques : changement de version de Drive (forme des requêtes) — à détecter par un test de contrat sur les réponses
   enregistrées ; autres applications que Drive hors ligne ; session web expirée pendant le hors ligne ; fermer une
   fenêtre dont la page a quelque chose à envoyer : Playwright répond lui-même à la question de la page, `e2e-apps` ne
-  peut pas le vérifier (essayé à la main avec Notes et OnlyOffice, 2026-12-26).
+  peut pas le vérifier (essayé à la main avec Notes et OnlyOffice, 2026-12-26) ; fermeture de la session Windows
+  pendant les 4 s laissées à cette page (Windows peut arrêter l'application avant : non essayé).
 
 ### Sécurité : jetons, secrets, sockets
 - Couvert : socket de l'API en mode 600 (`conflicts-in-container.sh`, `service.test.ts`, `e2e-app-real`), jetons dans
