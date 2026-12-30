@@ -57,10 +57,12 @@ const LEAVE = {
   close: { button: 'Fermer quand même', now: 'fermez la fenêtre' },
   reload: { button: 'Recharger quand même', now: 'rechargez la page' },
 };
+/** How long OnlyOffice is listened to before its page is asked again. */
+const DOCUMENT_WAIT_MS = LEAVE_WAIT_MS / 2;
 /** In the page of a document: ends once OnlyOffice says that everything is sent. */
 const DOCUMENT_SENT = `new Promise(sent => addEventListener('message', e => {
   try { const m = JSON.parse(e.data); if (m.event === 'onDocumentStateChange' && m.data === false) sent(); } catch { /* not a message of the editor */ }
-}))`;
+}, { signal: AbortSignal.timeout(${DOCUMENT_WAIT_MS}) }))`;
 /** Applications kept read-only for offline use (P37: the Home application, « Accueil » of Twake Desktop NG): last
  *  answers seen online, served again offline, writes refused (app-offline.ts). */
 export const KEPT_APPS = ['home'];
@@ -320,7 +322,7 @@ class AppWindow {
         // OnlyOffice stops sending for a while each time it is asked, but says when it is done.
         const document = !wc.isDestroyed() && fileRouteOf(wc.getURL())?.kind === 'onlyoffice';
         await Promise.race([
-          new Promise(r => setTimeout(r, document ? LEAVE_WAIT_MS / 2 : 300)),
+          new Promise(r => setTimeout(r, document ? DOCUMENT_WAIT_MS : 300)),
           ...document ? [wc.executeJavaScriptInIsolatedWorld(1004, [{ code: DOCUMENT_SENT }]).catch(() => {})] : [],
         ]);
         continue;

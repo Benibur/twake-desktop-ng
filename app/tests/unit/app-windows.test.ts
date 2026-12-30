@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 
 type Handler = (req: Request) => Promise<Response>;
@@ -43,6 +44,8 @@ const electron = await vi.hoisted(async () => {
   };
   /** The hosts whose page has something to send: it refuses to go. */
   const unsent = new Set<string>();
+  /** Runs our code in the page. */
+  const inPage = { run: (_code: string): Promise<unknown> => new Promise(() => {}) };
   const dialog = {
     answer: '', asked: [] as string[],
     showMessageBox: async (_w: unknown, o: { buttons: string[]; detail: string }) => { dialog.asked.push(o.detail); return { response: o.buttons.indexOf(dialog.answer) }; },
@@ -59,6 +62,7 @@ const electron = await vi.hoisted(async () => {
       };
       const wc = Object.assign(new EventEmitter(), {
         getURL: () => url, isDestroyed: () => destroyed, setWindowOpenHandler: () => {}, executeJavaScript: async () => {},
+        executeJavaScriptInIsolatedWorld: (_world: number, [{ code }]: { code: string }[]) => inPage.run(code),
         close: (c?: { waitForBeforeUnload: boolean }) => {
           const gone = () => { destroyed = true; wc.emit('destroyed'); };
           if (c?.waitForBeforeUnload) asked(gone); else gone();
@@ -88,7 +92,7 @@ const electron = await vi.hoisted(async () => {
     close() { let kept = false; this.emit('close', { preventDefault: () => { kept = true; } }); if (!kept) this.destroy(); }
     destroy() { if (!this.destroyed) { this.destroyed = true; this.emit('closed'); } }
   }
-  return { online, unsent, dialog, session: { fromPartition }, net, WebContentsView, BaseWindow, Menu: { buildFromTemplate: () => ({}) } };
+  return { online, unsent, inPage, dialog, session: { fromPartition }, net, WebContentsView, BaseWindow, Menu: { buildFromTemplate: () => ({}) } };
 });
 vi.mock('electron', () => electron);
 
@@ -224,6 +228,30 @@ it('an application opened while its window closes gets a new window', () => unse
   expect(first.base.isDestroyed()).toBe(true);
   expect(windows.get('notes')?.base.isDestroyed()).toBe(false);
 }));
+it('the window of a document waits until OnlyOffice says that everything is sent, and stops listening to it after that', () => withWindow('drive', 'Twake Drive', ['alice.example.org', 'alice-drive.example.org'], async ({ windows, page, later }) => {
+  const w = windows.get('drive')!, messages = new EventTarget();
+  let heard = 0;
+  const allSent = () => messages.dispatchEvent(Object.defineProperty(new Event('message'), 'data', { get: () => { heard++; return '{"event":"onDocumentStateChange","data":false}'; } }));
+  const timeout = (ms: number) => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };
+  electron.inPage.run = code => runInNewContext(code, { addEventListener: messages.addEventListener.bind(messages), AbortSignal: { timeout } }) as Promise<unknown>;
+  await vi.waitFor(() => expect(page()).toBe('https://alice-drive.example.org/'));
+  await w.load('https://alice-drive.example.org/#/onlyoffice/0123');
+  electron.unsent.add('alice-drive.example.org');
+  try {
+    electron.dialog.answer = 'Annuler';
+    w.base.close();
+    await later(4500); // asked several times, then the user stays
+    allSent();
+    expect(heard).toBe(0);
+    w.base.close();
+    await later(500);
+    electron.unsent.clear();
+    allSent();
+    await later(100);
+    expect([heard, w.base.isDestroyed()]).toEqual([1, true]);
+  } finally { electron.unsent.clear(); }
+}));
+
 
 it('a window closed while its band shows a message for a few seconds', () => withWindow('notes', 'Notes', ['alice.example.org', 'alice-notes.example.org'], async ({ windows, later }) => {
   const w = windows.get('notes')!;
