@@ -1737,3 +1737,10 @@ Après la clôture du chantier « windows » (PR #20, #44), plusieurs documents 
 - **Cause** : le bandeau d'état (`#banner`) est masqué par l'attribut `hidden`, mais la règle `#banner { display: flex }` de `editor.css` l'emporte sur la règle du navigateur `[hidden] { display: none }` : le bandeau vide gardait ses marges et sa bordure (19 px).
 - **Correction** : `[hidden] { display: none !important; }` en tête de `editor.css`, valable aussi pour les fenêtres surgissantes (« À propos », mode) si on leur donne un jour un `display`.
 - **Vérifié** : en Chromium headless avec la feuille de style, 19 px avant, 0 px après. Pas revu dans l'application réelle.
+
+## 2026-12-30 — Service commun : remis à jour sur `main`, avant sa PR
+
+- **Décision de Ben** (Q4 de `points/macos.md`) : ok pour la bibliothèque `twake-service`, dans sa propre PR, avant celle du portage macOS.
+- **Repris de `main`** : ce qui a changé depuis le 2026-12-24 dans `engine.rs`, `rpc.rs` et `search_rpc.rs` de `twake-sync` est maintenant dans `twake-service`. Comparés à ceux de `main`, ces trois fichiers ne diffèrent que par les appels au cache du noyau, qui passent par `Vfs`, et par des commentaires.
+- **Vérifié** (Linux, dans Docker sur un Mac) : `cargo test --locked`, 181 réussis et 4 ignorés ; clippy et fmt verts.
+- **Pas relancé** : les suites de bout en bout (`tests/core`), l'application et les paquets.
