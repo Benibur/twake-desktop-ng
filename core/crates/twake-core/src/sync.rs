@@ -171,6 +171,7 @@ fn list_entered_folders(
         }
     }
     let mut seen = std::collections::HashSet::new();
+    let mut gone = std::collections::HashSet::new();
     let mut extra = Vec::new();
     while let Some(id) = todo.pop() {
         if !seen.insert(id.clone()) {
@@ -178,10 +179,14 @@ fn list_entered_folders(
         }
         let children = match client.list_dir(Some(drive), &id) {
             // Deleted, or moved out of the drive, since the feed was read: the feed will say so.
-            // Unless the whole drive is refused.
+            // Unless the whole drive is refused. Left out of the page, the folder stays unknown:
+            // it is listed if the feed brings it again.
             Err(Error::NotFound(e)) => {
                 check_opens(client, store, drive)?;
                 tracing::warn!(drive, folder = id, "folder not listed: {e}");
+                if store.node_by_id(&id)?.is_none() {
+                    gone.insert(id);
+                }
                 continue;
             }
             r => r?,
@@ -199,6 +204,9 @@ fn list_entered_folders(
             });
         }
     }
+    let there = |c: &crate::model::Change| c.is_deleted() || !gone.contains(&c.id);
+    page.results.retain(there);
+    extra.retain(there);
     if !extra.is_empty() {
         tracing::info!(
             drive,
@@ -560,6 +568,39 @@ mod tests {
         let st = pull_feed(&client(&base), &mut s, "drive:S1", 100).unwrap();
         assert_eq!((st.listed, st.last_seq.as_str()), (1, "3-d"));
         assert!(s.resolve("/Drives partagés/E/D1/a.txt").unwrap().is_some());
+    }
+
+    /// A folder (D2, or DS found in D1) that leaves the drive before it is listed, then comes back: it is listed when the
+    /// feed brings it again, so it must not be known in between.
+    #[test]
+    fn a_folder_that_comes_back_is_listed() {
+        const DS_IN_D1: &str = r#"{"data":{"id":"D1"},"included":[{"type":"io.cozy.files","id":"DS","meta":{"rev":"1-r"},
+            "attributes":{"type":"directory","name":"DS","dir_id":"D1","path":"/E/D1/DS"}}]}"#;
+        let back = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is_back = back.clone();
+        let handler: Arc<testserver::Handler> = Arc::new(move |req| {
+            let back = is_back.load(std::sync::atomic::Ordering::Relaxed);
+            match req.target.as_str() {
+                t if t.contains("since=1-d&") => (200, drive_page("3-d", 0, &["D1", "D2"])),
+                t if t.contains("since=3-d&") => (200, drive_page("5-d", 0, &["D2", "DS"])),
+                t if t.contains("/D1?") => (200, DS_IN_D1.as_bytes().to_vec()),
+                t if t.contains("/D2?") && back => (200, drive_folder("2")),
+                t if t.contains("/DS?") && back => (200, drive_folder("S")),
+                t if t.ends_with("/droot") => drive_root(),
+                _ => refused(),
+            }
+        });
+        let (base, _) = testserver::start(handler);
+        let c = client(&base);
+        let mut s = drive_store(Some("1-d"));
+        pull_feed(&c, &mut s, "drive:S1", 100).unwrap();
+        back.store(true, std::sync::atomic::Ordering::Relaxed);
+        pull_feed(&c, &mut s, "drive:S1", 100).unwrap();
+        let missing: Vec<_> = ["D1", "D2", "DS", "f2", "fS"]
+            .into_iter()
+            .filter(|id| s.node_by_id(id).unwrap().is_none())
+            .collect();
+        assert_eq!(missing, Vec::<&str>::new());
     }
 
     /// The server gives the feed of a drive but refuses all it holds (a member it does not see as ready): the drive is
