@@ -5,7 +5,6 @@
 // See app/README-office.md (French) for the design: engine interface, assets from the platform, switch, journal,
 // cooperation with the sync service. Engine-agnostic: the editor product is reached only through OfficeEngine
 // (engine.ts), chosen from the registry (registry.ts, engines/index.ts; ADR 026).
-import type { AppIconFiles } from '../main/app-icons';
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol as electronProtocol, session as electronSession } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,8 +46,8 @@ export interface OfficeDeps {
   userName: () => string;
   log: (e: string, d?: Record<string, unknown>) => void;
   icon?: Buffer;
-  /** Icon of a document's type, by its name (session.ts). */
-  docIcon?: (name: string) => Promise<AppIconFiles | null>;
+  /** Icon and OS identity of a document's type, by its name (session.ts). */
+  docIcon?: (name: string, win: Electron.BrowserWindow) => Promise<boolean>;
   test: boolean;
 }
 

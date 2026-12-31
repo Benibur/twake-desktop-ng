@@ -26,7 +26,7 @@ import { setSyncService } from '../office/mount';
 import { iconPng } from './icons';
 import { AppIcons } from './app-icons';
 import { isX11, WindowClasses } from './window-class';
-import { isAccountWindowId } from '../shared/app-ids';
+import { appWindowId, isAccountWindowId } from '../shared/app-ids';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
 import { diskInfo, filesToOpen, hasTrayHost, launchRaised, netCheck, OFFICE_EXT, setLaunchAtLogin, systemChecks } from './system';
@@ -772,17 +772,30 @@ function setAsideOrphanedSlot(a: AccountConfig) {
 /** Linux: per-application window class and desktop entry (src/main/window-class.ts). */
 const windowClasses = new WindowClasses({ x11: isX11(argv), log: (event, data) => log(event, { component: 'apps', ...data }) });
 /** Office editor windows: the icon of the document's type (Drive's file-type icons, rendered to SVG at build time in
- *  dist/main/office-icons.json, scripts/build-main.mjs), drawn like the applications' icons. */
+ *  dist/main/office-icons.json, scripts/build-main.mjs), drawn like the applications' icons, and one taskbar / dock
+ *  group per type (Windows AppUserModelID, Linux class and hidden desktop entry `app.twake.desktop.ng.office-<ext>`):
+ *  grouped with Twake Desktop NG, the documents showed its icon in GNOME's dock and Alt+Tab (Q4). */
 let officeIcons: AppIcons | null = null;
 let officeIconSources: Record<string, string> | null = null;
-async function officeDocIcon(name: string) {
+const OFFICE_TYPE_NAMES: Record<string, string> = { docx: 'Documents texte', xlsx: 'Tableurs', pptx: 'Présentations' };
+async function officeDocIcon(name: string, win: BrowserWindow): Promise<boolean> {
   const ext = /\.(docx|xlsx|pptx)$/i.exec(name)?.[1].toLowerCase();
-  if (!ext) return null;
+  if (!ext) return false;
   officeIconSources ??= (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'office-icons.json'), 'utf8')); } catch { return {}; } })();
   const svg = officeIconSources![ext];
-  if (!svg) return null;
+  if (!svg) return false;
   officeIcons ??= new AppIcons(path.join(USER_DATA, 'icons'), (event, data) => log(event, { component: 'office', ...data }));
-  return officeIcons.get(`office-${ext}`, `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+  const icon = await officeIcons.get(`office-${ext}`, `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+  if (!icon || win.isDestroyed()) return false;
+  const id = appWindowId(`office-${ext}`);
+  if (process.platform === 'win32') {
+    win.setIcon(icon.ico);
+    win.setAppDetails({ appId: id, appIconPath: icon.ico, appIconIndex: 0 });
+  } else {
+    win.setIcon(icon.image);
+    if (process.platform === 'linux') void windowClasses.apply(win, { id, name: `${OFFICE_TYPE_NAMES[ext]} — Twake`, icon: icon.png, command: launchCommand() });
+  }
+  return true;
 }
 
 /** Command line opening an application of an account (`--app`, `--account`). */

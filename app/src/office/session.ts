@@ -10,7 +10,6 @@
 // engine's converter (x2t in a utilityProcess for OnlyOffice; log keys keep the "x2t" name) and reopened locally in
 // the same window. Local edits are snapshotted into the crash-safety journal; where saves go is the store's
 // business (stores.ts). Engine-agnostic: everything editor-specific goes through OfficeEngine (engine.ts, ADR 026).
-import type { AppIconFiles } from '../main/app-icons';
 import { BrowserWindow, nativeImage } from 'electron';
 import type { WebContents, WebFrameMain } from 'electron';
 import type { EditorBuild, EditorWatch, OfficeEngine } from './engine';
@@ -35,8 +34,9 @@ export interface SessionHost {
   preloadPath: string;
   session: Electron.Session;
   icon?: Buffer;
-  /** Icon of the document's type (text, sheet, slides: Drive's file-type icons), shown instead of `icon` once ready. */
-  docIcon?(name: string): Promise<AppIconFiles | null>;
+  /** Gives the window the icon and OS identity of the document's type (text, sheet, slides: Drive's file-type icons,
+   *  one taskbar / dock group per type, Q1 and Q4 of icones-fenetres-apps); false: the window keeps the Twake icon. */
+  docIcon?(name: string, win: BrowserWindow): Promise<boolean>;
   userName(): string;
   onBuildSeen(serverUrl: string): void;
   /** Raw answer of GET /office/:id/open, before the engine parses it (engine detection). */
@@ -100,11 +100,7 @@ export class EditorSession {
       webPreferences: { preload: h.preloadPath, session: h.session, contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
     this.win.setMenu(null);
-    void h.docIcon?.(store.name).then(i => {
-      if (!i || this.win.isDestroyed()) return;
-      this.win.setIcon(process.platform === 'win32' ? i.ico : i.image);
-      this.iconKind = 'type';
-    }).catch(() => { /* keeps the Twake icon */ });
+    void h.docIcon?.(store.name, this.win).then(ok => { if (ok) this.iconKind = 'type'; }).catch(() => { /* keeps the Twake icon */ });
     // The editor asks "leave the page?" when it has unsent changes: we handle saving ourselves (close(), switch).
     this.win.webContents.on('will-prevent-unload', e => e.preventDefault());
     this.win.on('page-title-updated', e => e.preventDefault()); // the title shows the file and the mode (setUi)
