@@ -7,7 +7,9 @@
 //  - a hidden desktop entry `~/.local/share/applications/<class>.desktop` (NoDisplay: not in the applications grid)
 //    with the application's name and icon (PNG kept by app-icons.ts), whose command opens that application.
 // X11 only (Twake Desktop NG runs under XWayland by default, ADR 023); natively under Wayland the application id is
-// the process's, nothing is done. GNOME rereads the entries by itself (a few seconds for a new one).
+// the process's, nothing is done. GNOME rereads the entries by itself (a few seconds for a new one), but does not
+// always look again at the windows already open (VM Ubuntu, 2026-12-31: a document window stayed in the Drive group):
+// after writing a new or changed entry, the class is changed again later (a temporary class, then the right one).
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -44,24 +46,36 @@ export function xidOf(handle: Buffer): number {
 }
 
 export class WindowClasses {
-  constructor(private readonly d: { x11: boolean; log: (event: string, data?: Record<string, unknown>) => void; dir?: string }) {}
+  constructor(private readonly d: { x11: boolean; log: (event: string, data?: Record<string, unknown>) => void; dir?: string;
+    /** When the class is set again after writing a new or changed entry (ms). */
+    refreshDelays?: number[] }) {}
 
   /** Writes the application's entry (when it changed), then gives the window its class. */
   apply(win: Electron.BaseWindow, e: { id: string; name: string; icon: string; command: string[] }): Promise<boolean> {
     if (!this.d.x11 || !/^[\w.-]+$/.test(e.id)) return Promise.resolve(false);
+    let fresh = false;
     try {
       const dir = this.d.dir ?? applicationsDir();
       const file = path.join(dir, `${e.id}.desktop`);
       const text = appDesktopEntry(e);
       let old = '';
       try { old = fs.readFileSync(file, 'utf8'); } catch { /* new */ }
-      if (old !== text) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, text, { mode: 0o644 }); }
+      if (old !== text) { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(file, text, { mode: 0o644 }); fresh = true; }
     } catch (err) { this.d.log('window-class-entry-failed', { id: e.id, error: String(err) }); }
     if (win.isDestroyed()) return Promise.resolve(false);
-    const xid = xidOf(win.getNativeWindowHandle());
+    const xid = String(xidOf(win.getNativeWindowHandle()));
+    if (fresh) {
+      for (const ms of this.d.refreshDelays ?? [4000, 12_000]) {
+        setTimeout(() => { if (!win.isDestroyed()) void this.run([xid, `${e.id}.refresh`, xid, e.id], e.id, 'refresh'); }, ms).unref?.();
+      }
+    }
+    return this.run([xid, e.id], e.id, 'set');
+  }
+
+  private run(args: string[], id: string, step: string): Promise<boolean> {
     return new Promise(resolve => {
-      execFile('python3', ['-I', '-c', CLASS_PY, String(xid), e.id], { timeout: 5000 }, err => {
-        this.d.log('window-class', { id: e.id, ok: !err, ...(err ? { error: String(err.message).slice(0, 200) } : {}) });
+      execFile('python3', ['-I', '-c', CLASS_PY, ...args], { timeout: 5000 }, err => {
+        this.d.log('window-class', { id, step, ok: !err, ...(err ? { error: String(err.message).slice(0, 200) } : {}) });
         resolve(!err);
       });
     });
