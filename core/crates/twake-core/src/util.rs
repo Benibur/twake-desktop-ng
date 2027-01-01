@@ -19,6 +19,30 @@ pub fn md5_base64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(h.finalize())
 }
 
+/// Sends one request per item, all at the same time; the answers in the order of the items.
+pub fn in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    send: impl Fn(&T) -> crate::Result<R> + Sync,
+) -> Vec<crate::Result<R>> {
+    if let [item] = items {
+        return vec![send(item)];
+    }
+    let send = &send;
+    std::thread::scope(|s| {
+        let threads: Vec<_> = items
+            .iter()
+            .map(|item| s.spawn(move || send(item)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|t| {
+                t.join()
+                    .unwrap_or_else(|_| Err(crate::Error::Other("request thread panicked".into())))
+            })
+            .collect()
+    })
+}
+
 /// Writer adapter that computes the md5 of everything written through it.
 pub struct Md5Writer<W: Write> {
     inner: W,

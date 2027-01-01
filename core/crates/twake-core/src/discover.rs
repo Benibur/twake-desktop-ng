@@ -51,12 +51,17 @@ pub fn discover_shares(client: &Client, store: &mut Store) -> crate::Result<usiz
             continue;
         };
         seen.insert(sid.clone());
-        // The recipient's copy of the shared folder references the sharing.
-        let Some(root_id) = shared_root_of(client, &sid)? else {
-            continue;
+        let was = share_of(store, &sid)?;
+        // The recipient's copy of the shared folder references the sharing. Asked once: the
+        // server gives this copy the same id for the whole life of the sharing.
+        let root_id = match &was {
+            Some(b) if b.kind == "folder" => b.root_id.clone(),
+            _ => match shared_root_of(client, &sid)? {
+                Some(id) => id,
+                None => continue,
+            },
         };
         let name = a["description"].as_str().unwrap_or("").to_owned();
-        let was = share_of(store, &sid)?;
         if let Some(b) = &was
             && b.read_only != read_only
         {
@@ -239,4 +244,49 @@ fn shared_root_of(client: &Client, sid: &str) -> crate::Result<Option<String>> {
     Ok(v["data"]
         .as_array()
         .and_then(|a| a.iter().find_map(|d| d["id"].as_str().map(str::to_owned))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Credentials;
+    use crate::sync::testserver;
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// The sharings are read every minute: the folder of a sharing is only asked the first time. Our rights are still followed.
+    #[test]
+    fn the_folder_of_a_known_sharing_is_not_asked_again() {
+        let read_only = Arc::new(AtomicBool::new(false));
+        let now = read_only.clone();
+        let (base, log) = testserver::start(Arc::new(move |req: &testserver::Request| {
+            let ro = now.load(Ordering::Relaxed);
+            let me = format!("http://{}", req.header("host").unwrap());
+            let body = if req.target.ends_with("/s1/relationships/references") {
+                json!({"data": [{"type": "io.cozy.files", "id": "our-copy"}]})
+            } else {
+                json!({"data": [{"type": "io.cozy.sharings", "id": "s1", "meta": {"rev": if ro { "2-b" } else { "1-a" }},
+                    "attributes": {"description": "Projet", "active": true,
+                        "members": [{"status": "owner", "instance": "https://alice.example"}, {"status": "ready", "instance": me, "read_only": ro}],
+                        "rules": [{"doctype": "io.cozy.files", "values": ["our-copy"], "update": "sync"}]}}]})
+            };
+            (200, body.to_string().into_bytes())
+        }));
+        let client = Client::new(&Credentials {
+            instance: base,
+            access_token: "t".into(),
+        })
+        .unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        for ro in [false, true] {
+            read_only.store(ro, Ordering::Relaxed);
+            assert_eq!(discover_shares(&client, &mut store).unwrap(), 1);
+            let share = share_of(&store, "s1").unwrap().unwrap();
+            assert_eq!((share.root_id.as_str(), share.read_only), ("our-copy", ro));
+        }
+        let log = log.lock().unwrap();
+        let folder = log.iter().filter(|t| t.contains("/references")).count();
+        assert_eq!((folder, log.len()), (1, 3), "{log:?}");
+    }
 }

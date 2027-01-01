@@ -327,21 +327,21 @@ fn main() -> Result<()> {
             if *all_feeds {
                 engine::discover_shares(&c, &mut store)?;
             }
-            let mut stats = Vec::new();
-            for feed in store.feeds_to_pull()? {
-                if feed != PERSONAL_FEED && !*all_feeds {
-                    continue;
+            let st = sync::pull(&c, &mut store, *page_size)?;
+            let mut drives = Vec::new();
+            if *all_feeds {
+                let mut to_pull = sync::Drives::to_pull(&store)?;
+                while let Some((_, pulled)) = to_pull.pull_next(&c, &mut store, *page_size) {
+                    drives.push(pulled?);
                 }
-                stats.push(sync::pull_feed(&c, &mut store, &feed, *page_size)?);
             }
             // Deletions reported by the drives' feeds, once every feed was read.
             store.apply_deferred_deletes(&Default::default())?;
             engine::refresh_links(&mut store)?;
             let tree = store.tree_stats()?;
-            let st = stats.remove(0);
             println!(
                 "{}",
-                serde_json::json!({ "pull": st, "drives": stats, "tree": tree })
+                serde_json::json!({ "pull": st, "drives": drives, "tree": tree })
             );
         }
         Cmd::Ls { path, recursive } => {
