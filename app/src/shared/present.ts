@@ -301,6 +301,13 @@ export function driveMoveNotice(e: ActivityEntry): { title: string; body: string
   };
 }
 
+/** Where the version of a conflict that is not kept goes, to follow « dans ». A shared drive of someone else has no
+ *  trash of its own: the server uses the one of its owner, which a member does not find in their own Drive. */
+export function conflictTrash(c: Conflict): string {
+  if (!c.shared_drive) return 'la corbeille de Twake Drive';
+  return `la corbeille du propriétaire du drive partagé${c.shared_drive.owner ? `, ${c.shared_drive.owner}` : ''}`;
+}
+
 /** A change refused for good by the server (`ops.list {all}`, state `failed`), for the « Modifications refusées »
  *  list of the main window (P26): what the change was, and why it was refused, in French. */
 export interface RefusedChange { id: number; name: string; path: string; where: string; action: string; reason: string; detail: string; kind: FileKind; revertible: boolean }

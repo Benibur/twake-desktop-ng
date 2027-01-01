@@ -384,7 +384,7 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
 | `drives.refused.send` / `drives.refused.cancel` | `{sharing_id}` | `{retried}` / `{cancelled, recovered}` | « Envoyer maintenant » / « Annuler » (nos versions dans « Récupérés/<drive> ») |
 | `sharings.list` / `sharings.get` | `{filter?}` / `{id}` | partages gardés par le service (P6 b) | fenêtre Drive hors ligne (« Partagés avec moi / par moi ») |
 | `ops.revert` | `{id}` | `{reverted, kind, recovered_path}` ; `-32000` si non annulable (Linux et Windows) | « Annuler la modification » (affiché si `ops.list {all}` donne `revertible: true`) |
-| `conflicts.list` | `{all?}` | `[{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution}]` | onglet « Conflits », dialogue |
+| `conflicts.list` | `{all?}` | `[{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution, shared_drive}]` | onglet « Conflits », dialogue (`shared_drive {owner}` : nomme la corbeille du propriétaire du drive) |
 | `conflicts.resolve` | `{id, choice: keep_both \| mine \| server}` | `{resolved}` | dialogue de conflit |
 | `pin` / `unpin` | `{path}` ou `{id}` | `{id, path, pinned}` | assistant (étape 4), Préférences › Hors ligne |
 | `pause` / `resume` | — | `{paused}` | menu, panneau, bandeau « Reprendre » |

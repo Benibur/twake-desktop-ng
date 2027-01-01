@@ -1559,6 +1559,15 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The shared drive of another account that holds `node`: what is deleted there goes to the
+    /// trash of its owner, not to ours.
+    pub fn shared_drive_of(&self, node: &Node) -> Result<Option<Share>> {
+        let Some(sid) = crate::drive_of(&node.feed) else {
+            return Ok(None);
+        };
+        Ok(self.shares()?.into_iter().find(|s| s.sharing_id == sid))
+    }
+
     /// The local "Drives partagés" folder (only once the account is member of a drive).
     pub fn ensure_shared_drives_dir(&self) -> Result<()> {
         let seq = self.bump_local_seq()?;

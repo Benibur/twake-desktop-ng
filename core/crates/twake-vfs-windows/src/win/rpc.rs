@@ -879,6 +879,11 @@ fn dispatch(
                 o["orig_path"] = json!(orig.as_ref().map(|n| store.path_of(n)).transpose()?);
                 o["copy_path"] = json!(copy.as_ref().map(|n| store.path_of(n)).transpose()?);
                 o["copy_uploaded"] = json!(copy.as_ref().map(|n| !n.is_tmp()));
+                let drive = orig
+                    .as_ref()
+                    .map(|n| store.shared_drive_of(n))
+                    .transpose()?;
+                o["shared_drive"] = json!(drive.flatten().map(|d| json!({"owner": d.owner})));
                 v.push(o);
             }
             json!(v)

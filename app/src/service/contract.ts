@@ -136,6 +136,8 @@ export interface Conflict {
   // ---- Details for the dialog (twake-sync: local = conflict copy, remote = server version; modified_by: not yet) ----
   local?: { modified_at?: number; size?: number };
   remote?: { modified_at?: number; size?: number; modified_by?: string; trashed?: boolean };
+  /** The file is in a shared drive of someone else: the version not kept goes to the trash of that owner. */
+  shared_drive?: { owner?: string | null } | null;
 }
 
 export interface ServiceSettings {
