@@ -15,7 +15,7 @@ Cas d'usage :
 
 ## 2. Ce qui existe déjà (à réutiliser)
 
-- **Ouverture par fichier** : `twake-desktop-ng.exe "<chemin>"` ou `--open-file=<chemin>` ; une seule instance de l'application (`app.requestSingleInstanceLock`, événement `second-instance` dans `app/src/main/main.ts`, analyse dans `app/src/main/system.ts` `filesToOpen`) ; associations docx/xlsx/pptx par l'installateur (`app/electron-builder.config.cjs`, `app/packaging/windows/installer.nsh`).
+- **Ouverture par fichier** : `twake-desktop-ng.exe "<chemin>"` ou `--open-file=<chemin>` ; une seule instance de l'application (Windows : `app.requestSingleInstanceLock` ; Linux : notre socket, `app/src/main/instance.ts`, ADR 039 ; dans les deux cas `onSecondInstance` dans `app/src/main/main.ts`, analyse dans `app/src/main/system.ts` `filesToOpen`) ; associations docx/xlsx/pptx par l'installateur (`app/electron-builder.config.cjs`, `app/packaging/windows/installer.nsh`).
 - **Éditeur** : `app/src/office/` (`index.ts` = `OfficeManager`, `session.ts` = une fenêtre d'édition, règles « un seul envoyeur » ADR 016, verrou d'édition, journal anti-plantage) ; moteur interchangeable derrière l'interface `OfficeEngine` (`engine.ts`, `registry.ts`, ADR 026). Documentation : `app/README-office.md`.
 - **Résolution d'un fichier du Drive** : `item.info` du service (`core/README.md`, JSON-RPC sur tube nommé `\\.\pipe\twake-vfs-<user>` sous Windows, socket Unix sous Linux).
 

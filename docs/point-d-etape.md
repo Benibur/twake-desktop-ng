@@ -11,7 +11,7 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 - `points/robustesse.md` — robustesse de la synchro : manques du catalogue des tests, tests aléatoires dirigés par un modèle, exécutions courte et nocturne ; ouvert le 2026-12-24.
 - `points/macos.md` — version macOS (lot 10, `guides/portage-macos.md`) ; ouvert le 2026-12-24 ; conception acceptée le 2026-12-30 (ADR 037), première version essayée sur un Mac, pas encore fusionnée ; Q1-Q6 répondues le 2026-12-30.
 - `points/zone-blanche-editeur-oo.md` — bande blanche vide sous la barre de titre de l'éditeur Office (bandeau masqué qui gardait sa hauteur) ; ouvert le 2026-12-30.
-- `points/single-instance.md` — une seule instance du client desktop sous Linux (deux exemplaires vus sur la VM Ubuntu) : verrou d'Electron remplacé par le nôtre ; ouvert le 2026-12-30 ; Q1 ouverte.
+- `points/single-instance.md` — une seule instance du client desktop sous Linux (deux exemplaires vus sur la VM Ubuntu) : verrou d'Electron remplacé par le nôtre (ADR 039) ; ouvert le 2026-12-30 ; Q1 appliquée, PR #57.
 
 ## Historique
 
