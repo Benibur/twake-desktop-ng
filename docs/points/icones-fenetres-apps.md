@@ -25,12 +25,14 @@ _Fichier de décisions entre Ben et la session du chantier « icones-fenetres-ap
 
 ## Fenêtres concernées
 
-- **Q4** `🟠 à répondre` — **Un groupe par type de document.** Après ton retour du 2026-12-31 : groupés avec Twake Desktop NG (Q1), les documents gardaient l'icône Twake dans le dock et Alt+Tab de GNOME (et dans le groupe de la barre des tâches sous Windows). J'ai donc donné à chaque type (texte, tableur, présentation) son propre groupe, avec son icône : tous les documents texte ensemble, tous les tableurs ensemble, etc. Déjà dans la branche.
+- **Q4** `🟢 appliquée` — **Un groupe par type de document.** Après ton retour du 2026-12-31 : groupés avec Twake Desktop NG (Q1), les documents gardaient l'icône Twake dans le dock et Alt+Tab de GNOME (et dans le groupe de la barre des tâches sous Windows). J'ai donc donné à chaque type (texte, tableur, présentation) son propre groupe, avec son icône : tous les documents texte ensemble, tous les tableurs ensemble, etc. Déjà dans la branche.
   - *Recommandation* : garder ainsi (un groupe par type, pas un par document).
-  - <u>**Réponse**</u> :
-- **Q5** `🟠 à répondre` — **Icône d'Accueil identique à celle de Twake Desktop NG.** L'application Accueil (`home`) de l'espace a pour icône la marque Twake, la même que Twake Desktop NG : dans le dock, Accueil et la fenêtre principale de Twake Desktop NG (état de la synchro, préférences) se ressemblent. Options : a) garder l'icône de l'espace ; b) pour la seule fenêtre Accueil, une icône propre (marque Twake avec une petite maison, dessinée par nous).
+  - <u>**Réponse**</u> : ok
+  - _Appliquée : un groupe par type, déjà dans la branche._
+- **Q5** `🟢 appliquée` — **Icône d'Accueil identique à celle de Twake Desktop NG.** L'application Accueil (`home`) de l'espace a pour icône la marque Twake, la même que Twake Desktop NG : dans le dock, Accueil et la fenêtre principale de Twake Desktop NG (état de la synchro, préférences) se ressemblent. Options : a) garder l'icône de l'espace ; b) pour la seule fenêtre Accueil, une icône propre (marque Twake avec une petite maison, dessinée par nous).
   - *Recommandation* : a) : Accueil est « Twake » pour l'utilisateur (P37), et la fenêtre principale de Twake Desktop NG est rarement ouverte ; b) si la confusion te gêne à l'usage.
-  - <u>**Réponse**</u> :
+  - <u>**Réponse**</u> : ok pour a)
+  - _Appliquée : Accueil garde l'icône publiée par l'espace (rien à changer)._
 - **Q1** `🟢 appliquée` — **Fenêtres de l'éditeur Office.** Les documents ouverts dans l'éditeur intégré (docx, xlsx, pptx) ont aussi leur fenêtre, qui montre aujourd'hui l'icône Twake. Options : a) garder l'icône Twake ; b) l'icône de Twake Drive (l'éditeur est celui de Drive) ; c) une icône par type de document (texte bleu, tableur vert, présentation orange, comme les icônes de fichiers de Drive), et sous Windows / Linux un groupe par type dans la barre des tâches.
   - *Recommandation* : c) icône par type, sans groupe séparé (les documents restent groupés ensemble) : on reconnaît d'un coup d'œil le tableur du texte ; à faire dans ce chantier si tu es d'accord.
   - <u>**Réponse**</u> : ok
