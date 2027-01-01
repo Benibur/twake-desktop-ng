@@ -19,6 +19,7 @@
 //! full-text index, ADR 028: `search_rpc.rs`).
 
 use crate::engine::{Shared, Wake};
+use crate::vfs::item_state;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -237,11 +238,7 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
             "prefetch_suspended".into(),
             json!(shared.prefetch_suspended.load(Ordering::Relaxed)),
         );
-        o.insert(
-            "kernel_cache".into(),
-            json!({"known_inodes": shared.kernel.known(),
-                "notifications": shared.kernel.sent.load(Ordering::Relaxed)}),
-        );
+        o.extend(shared.vfs.figures());
         if paused {
             o.insert("state".into(), json!("paused"));
             if let Some(u) = shared.figures.lock().unwrap().get("paused_until") {
@@ -517,7 +514,7 @@ fn item_info(store: &Store, shared: &Shared, params: &Value) -> Result<Value, Rp
         }
         p
     });
-    let state = crate::fs::item_state(store, shared, &n)?;
+    let state = item_state(store, shared, &n)?;
     let lock = shared.edit_lock(&n.id);
     // Lot 8 (Drive window offline): same fields as a `tree.list` entry, plus `available`.
     let pinned = store.is_pinned(&n)?;
@@ -588,7 +585,7 @@ pub(crate) fn item_json(store: &Store, shared: &Shared, n: &Node) -> Result<Valu
     });
     let mut v = json!({"id": n.id, "path": path, "local_path": local_path, "name": n.name,
         "type": if n.is_dir() { "directory" } else { "file" }, "size": n.size, "mime": n.mime,
-        "mtime": n.mtime, "dir_id": n.parent_id, "state": crate::fs::item_state(store, shared, n)?,
+        "mtime": n.mtime, "dir_id": n.parent_id, "state": item_state(store, shared, n)?,
         "pinned": store.is_pinned(n)?, "available": !n.is_dir() && store.is_available(n)?});
     add_meta(store, n, &mut v)?;
     Ok(v)
@@ -650,7 +647,7 @@ fn dispatch(
                 .ok_or_else(|| err(-32602, "expected \"id\""))?;
             let r = twake_core::revert::revert_op(store, id)?;
             if !r.gone.is_empty() {
-                shared.kernel.invalidate(store, &r.gone);
+                shared.vfs.changed(store, &r.gone);
             }
             shared.wake(Wake::Api);
             json!({"reverted": r.id, "recovered_path": r.recovered_path, "kind": r.kind})

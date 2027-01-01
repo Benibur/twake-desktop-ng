@@ -22,7 +22,7 @@
 //!   has a symbolic link in "Drives partagés" (relative target, inode = target's inode with
 //!   [`LINK_INO_FLAG`]): synthesized from `drive_links`, never a row, never sent, not removable.
 
-use crate::engine::Shared;
+use crate::kcache::KernelCache;
 use fuser::{
     Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner,
     OpenFlags, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyXattr,
@@ -32,7 +32,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -42,6 +42,8 @@ use twake_core::nested::LINK_INO_FLAG;
 use twake_core::store::{Node, Store};
 use twake_core::util::Md5Writer;
 use twake_core::{Error, ROOT_DIR_ID, SHARED_DRIVES_DIR_ID};
+use twake_service::engine::{Shared, Wake};
+use twake_service::vfs::item_state;
 
 /// Default validity of entries and attributes in the kernel cache. Changes made outside
 /// the kernel are pushed by notifications ([`crate::kcache`]); without them (`--no-kernel-inval`)
@@ -86,6 +88,7 @@ pub struct TwakeFs {
     dir_listings: Mutex<HashMap<u64, Arc<Vec<DirEntry>>>>,
     next_fh: AtomicU64,
     shared: Arc<Shared>,
+    kernel: Arc<KernelCache>,
     /// Entry/attribute validity given to the kernel.
     pub ttl: Duration,
 }
@@ -109,6 +112,7 @@ impl TwakeFs {
         cache: Arc<ContentCache>,
         pending_dir: PathBuf,
         shared: Arc<Shared>,
+        kernel: Arc<KernelCache>,
     ) -> Self {
         // SAFETY: getuid/getgid cannot fail.
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
@@ -124,6 +128,7 @@ impl TwakeFs {
             dir_listings: Mutex::new(HashMap::new()),
             next_fh: AtomicU64::new(1),
             shared,
+            kernel,
             ttl: TTL,
         }
     }
@@ -438,7 +443,7 @@ impl TwakeFs {
                         })?;
                         // The kernel may still hold the old size: this read stops there, the
                         // next one asks for the attributes again and gets the rest.
-                        self.shared.kernel.invalidate_attrs(node.ino);
+                        self.kernel.invalidate_attrs(node.ino);
                         e
                     }
                     None => return Err(Error::Integrity { expected, actual }),
@@ -470,7 +475,7 @@ impl TwakeFs {
     /// Wakes the engine up (pull) and waits, 10 s at most, for the server metadata of `node` to
     /// change; returns the refreshed node (a file whose content is to be downloaded), or None.
     fn refreshed(&self, node: &Node) -> Option<Node> {
-        self.shared.wake(crate::engine::Wake::Api);
+        self.shared.wake(Wake::Api);
         let t0 = std::time::Instant::now();
         while t0.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(100));
@@ -647,7 +652,7 @@ impl TwakeFs {
                 .local_move(src.ino, &np.id, newname)
                 .map_err(|e| Self::store_err("rename", e))?;
             tracing::info!(from = name, to = newname, id = %src.id, crossing, "renamed/moved locally");
-            self.shared.kernel.renamed(src.ino, np.ino, kname);
+            self.kernel.renamed(src.ino, np.ino, kname);
             let moved = self.store.lock().unwrap().node_by_ino(src.ino);
             if let Ok(Some(n)) = moved {
                 self.name_warnings(&n);
@@ -658,7 +663,7 @@ impl TwakeFs {
         if dst.ino == src.ino {
             if newname != src.name {
                 // Same item under an equivalent name (NFC/NFD): kept as is.
-                self.shared.kernel.renamed(src.ino, np.ino, kname);
+                self.kernel.renamed(src.ino, np.ino, kname);
             }
             return Ok(());
         }
@@ -787,34 +792,6 @@ impl TwakeFs {
     }
 }
 
-/// Sync state of a node, by priority: conflict > syncing > pending > pinned > cached > online
-/// (`user.twake.state` of the mount, `state` of the `item.info` RPC).
-pub fn item_state(store: &Store, shared: &Shared, node: &Node) -> Result<&'static str, Error> {
-    if store.in_open_conflict(node.ino)? {
-        return Ok("conflict");
-    }
-    if shared.inflight.lock().unwrap().contains(&node.ino) {
-        return Ok("syncing");
-    }
-    if node.is_tmp() || node.local_content || node.local_moved || store.has_pending_ops(node.ino)? {
-        return Ok("pending");
-    }
-    let pinned = store.is_pinned(node)?;
-    if node.is_dir() {
-        return Ok(if pinned { "pinned" } else { "online" });
-    }
-    // An empty file has no content to download: always available.
-    let present = node.size == 0
-        || store
-            .cache_valid_for(node)?
-            .is_some_and(|e| Path::new(&e.path).exists());
-    Ok(match (present, pinned) {
-        (true, true) => "pinned",
-        (true, false) => "cached",
-        (false, _) => "online",
-    })
-}
-
 /// Name accepted by the server (no '/', NUL, CR, LF; not "." or "..").
 fn valid_name(name: &OsStr) -> Option<&str> {
     let s = name.to_str()?;
@@ -862,12 +839,12 @@ impl Filesystem for TwakeFs {
         let found = self.store.lock().unwrap().lookup_child(&p.id, name);
         match found {
             Ok(Some(n)) => {
-                self.shared.kernel.remember(n.ino, p.ino, name);
+                self.kernel.remember(n.ino, p.ino, name);
                 reply.entry(&self.ttl, &self.attr(&n), Generation(0))
             }
             Ok(None) => match self.link_by_name(&p.id, name) {
                 Some((ino, _, target)) => {
-                    self.shared.kernel.remember(ino, p.ino, name);
+                    self.kernel.remember(ino, p.ino, name);
                     reply.entry(&self.ttl, &self.link_attr(ino, &target), Generation(0))
                 }
                 None => reply.error(Errno::ENOENT),
@@ -880,7 +857,7 @@ impl Filesystem for TwakeFs {
     }
 
     fn forget(&self, _req: &Request, ino: INodeNo, nlookup: u64) {
-        self.shared.kernel.forget(u64::from(ino), nlookup);
+        self.kernel.forget(u64::from(ino), nlookup);
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
@@ -1060,7 +1037,7 @@ impl Filesystem for TwakeFs {
                 };
                 self.handles.lock().unwrap().insert(fh, Arc::new(h));
                 tracing::info!(name, parent = %p.name, "created locally");
-                self.shared.kernel.remember(node.ino, p.ino, kname);
+                self.kernel.remember(node.ino, p.ino, kname);
                 self.name_warnings(&node);
                 reply.created(
                     &self.ttl,
@@ -1141,7 +1118,7 @@ impl Filesystem for TwakeFs {
         match created {
             Ok(n) => {
                 tracing::info!(name, parent = %p.name, "directory created locally");
-                self.shared.kernel.remember(n.ino, p.ino, kname);
+                self.kernel.remember(n.ino, p.ino, kname);
                 self.name_warnings(&n);
                 self.shared.wake_local();
                 reply.entry(&self.ttl, &self.attr(&n), Generation(0))

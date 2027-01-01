@@ -34,6 +34,9 @@ export interface SessionHost {
   preloadPath: string;
   session: Electron.Session;
   icon?: Buffer;
+  /** Gives the window the icon and OS identity of the document's type (text, sheet, slides: Drive's file-type icons,
+   *  one taskbar / dock group per type, Q1 and Q4 of icones-fenetres-apps); false: the window keeps the Twake icon. */
+  docIcon?(name: string, win: BrowserWindow): Promise<boolean>;
   userName(): string;
   onBuildSeen(serverUrl: string): void;
   /** Raw answer of GET /office/:id/open, before the engine parses it (engine detection). */
@@ -87,6 +90,8 @@ export class EditorSession {
   /** Server version of the original, after we went on in our conflict copy (« ouvrir sa version »). */
   theirs: { id: string; path?: string; author: string | null } | null = null;
   private watchingUpload = false;
+  /** Icon shown: the document type's, or Twake Desktop NG's. */
+  iconKind: 'type' | 'twake' = 'twake';
 
   constructor(private readonly h: SessionHost, public store: DocumentStore, opts: { x?: number; label?: string } = {}) {
     this.win = new BrowserWindow({
@@ -95,6 +100,7 @@ export class EditorSession {
       webPreferences: { preload: h.preloadPath, session: h.session, contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
     this.win.setMenu(null);
+    void h.docIcon?.(store.name, this.win).then(ok => { if (ok) this.iconKind = 'type'; }).catch(() => { /* keeps the Twake icon */ });
     // The editor asks "leave the page?" when it has unsent changes: we handle saving ourselves (close(), switch).
     this.win.webContents.on('will-prevent-unload', e => e.preventDefault());
     this.win.on('page-title-updated', e => e.preventDefault()); // the title shows the file and the mode (setUi)
@@ -119,7 +125,7 @@ export class EditorSession {
   state() {
     return { mode: this.mode, origin: this.origin, fileId: this.store.id, name: this.store.name, store: this.store.kind, mountPath: this.store.mountPath,
       R0: this.R0, ooKeys: this.ooKeys, participants: this.participants, cut: this.cut, conflict: this.conflict, lastError: this.lastError,
-      timings: this.timings, ui: this.ui, winId: this.win.isDestroyed() ? null : this.win.id, build: this.build?.id ?? null, serverUrl: this.serverUrl };
+      timings: this.timings, ui: this.ui, icon: this.iconKind, winId: this.win.isDestroyed() ? null : this.win.id, build: this.build?.id ?? null, serverUrl: this.serverUrl };
   }
 
   private waitReady(timeoutMs = 90000): Promise<void> {

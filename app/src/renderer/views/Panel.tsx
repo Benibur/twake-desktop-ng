@@ -132,7 +132,7 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
           {quota && (
             <div className="p-quota">
               {status?.quota?.total_bytes ? <LinearProgress variant="determinate" value={Math.min(100, (status.quota.used_bytes / status.quota.total_bytes) * 100)} className="u-mb-half" /> : null}
-              {quota}{status ? ` · ${formatBytes((status.pinned_bytes ?? 0) + status.cache_bytes)} conservés sur cet appareil` : ''}
+              {quota}{status ? ` · ${formatBytes(status.cache_bytes)} conservés sur cet appareil` : ''}
             </div>
           )}
           {/* « Accueil » and « Rechercher… » at the bottom of the panel too (P54, Ben 2026-12-22), first as in the
