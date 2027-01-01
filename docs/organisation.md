@@ -52,5 +52,5 @@ _Décidé par Ben le 2026-12-23. S'applique aux sessions Claude Code comme aux c
 
 - `docs/journal.md` : ajouter ses entrées **à la fin** ; en cas de conflit, garder les deux.
 - `docs/index.html`, `docs/point-d-etape.md` : une ligne par chantier ; conflits triviaux.
-- `app/src/main/main.ts`, `core/crates/twake-sync/src/rpc.rs` : points de rencontre fréquents ; préférer de nouveaux fichiers et des modifications courtes.
+- `app/src/main/main.ts`, `core/crates/twake-service/src/rpc.rs` : points de rencontre fréquents ; préférer de nouveaux fichiers et des modifications courtes.
 - `CLAUDE.md` : statut du projet et règles ; un chantier ne le modifie que pour ce qui le concerne.

@@ -535,7 +535,7 @@ la fenêtre Drive (voir `docs/questions-en-attente.md`).
 Code : `app/src/apps/` (`hosts.ts` adresses et règles de navigation, `mango.ts` sous-ensemble de Mango,
 `cache.ts` copies des réponses, `drive-offline.ts` réponses hors ligne, `windows.ts` fenêtres et interception,
 `preload.ts`), branché dans `app/src/main/main.ts`. Service : `tree.list` donne aussi `dir_id, rev, md5, mime,
-mtime`, et `twake-sync` répond à `item.info {id | path}` (`core/crates/twake-sync/src/rpc.rs`). Vérification :
+mtime`, et `twake-sync` répond à `item.info {id | path}` (`core/crates/twake-service/src/rpc.rs`). Vérification :
 `bin/e2e apps` (instance `alice`, vrai `twake-sync`, vraie coupure du réseau), `pnpm --filter twake-desktop-ng-app
 test` (tests `tests/unit/apps.test.ts`), suite `wizard` de `bin/e2e app`. Captures : `app/screenshots/12-apps-*`.
 
