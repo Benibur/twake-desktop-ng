@@ -10,6 +10,7 @@ _Fichier de décisions entre Ben et la session du chantier « icones-fenetres-ap
 
 ## État
 
+- 2027-01-01 : essayé et validé par Ben (VM Ubuntu et Windows), fusionné dans `main` (PR #56), chantier clos.
 - Commun : l'icône de l'application (SVG le plus souvent, qu'Electron ne sait pas lire) est dessinée une fois dans une fenêtre cachée, gardée en PNG et en .ico sous `<dossier du compte>/icons/` (nommée d'après une empreinte de la source : une nouvelle icône remplace l'ancienne ; disponible hors ligne), puis posée sur la fenêtre (`app/src/main/app-icons.ts`).
 - Windows : chaque application avait déjà son propre groupe dans la barre des tâches (AppUserModelID par application) ; il prend maintenant l'icône de l'application, et la commande de relance `twake-desktop-ng --app=<slug> [--account=<id>]` (nouvelle option) : une application épinglée garde son icône et rouvre sa fenêtre. Essayé le 2026-12-31 sur la VM Windows (installateur de la CI, 26.1231.1720) : fenêtre Twake Drive avec son icône dans la barre de titre et la barre des tâches, document texte sous son icône « W ». L'épinglage n'est pas essayé.
   - ![Windows 11 : Twake Drive et un document texte, chacun avec son icône dans la barre des tâches](images/icones-fenetres-apps-20261231-185100.png)
@@ -20,7 +21,6 @@ _Fichier de décisions entre Ben et la session du chantier « icones-fenetres-ap
 - Éditeur Office (Q1, Q4) : chaque fenêtre de document prend l'icône de son type, celles de Twake Drive (`@linagora/twake-icons` : texte bleu, tableur vert, présentation orange), rendues en SVG à la construction (`dist/main/office-icons.json`) puis dessinées comme celles des applications, avec un groupe par type dans le dock et la barre des tâches (classe X11 / AppUserModelID `app.twake.desktop.ng.office-docx|xlsx|pptx`). Vérifié par `bin/e2e office` (scénarios `assets,offline` : docx, xlsx, pptx, icône et classe).
 - 2026-12-31, ton retour « sur Ubuntu Drive, un document et Accueil ont la même icône » : la VM tournait alors une version de `main` (26.1230.916, installée après mon essai), sans ce chantier. Avec la branche, deux défauts trouvés et corrigés : le document restait groupé avec Twake Desktop NG (Q4), et GNOME ne regarde pas toujours de nouveau une fenêtre déjà ouverte quand son entrée de bureau apparaît (le document restait dans le groupe Drive) : l'application repose la classe quelques secondes après avoir écrit une entrée neuve. Accueil a bien l'icône que l'espace publie pour lui, qui est la marque Twake (Q5).
   - ![Dock d'Ubuntu le 2026-12-31 : Twake Drive, Accueil et un document texte, chacun avec son icône](images/icones-fenetres-apps-20261231-183300.png)
-- VM Ubuntu : paquet de la branche installé (26.1231.1727), à garder pour ton essai ; un « déployer la dernière version » du tableau de bord le remplace par `main`.
 - Tests : unitaires (`tests/unit/app-icons.test.ts`) ; e2e `bin/e2e apps` (scénario `online` : icône de l'application posée, fichiers gardés, classe X11 et entrée de bureau vérifiées par `xprop`).
 
 ## Fenêtres concernées
