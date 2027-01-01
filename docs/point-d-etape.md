@@ -15,6 +15,7 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 
 ## Historique
 
+- `points/icones-fenetres-apps.md` — chaque fenêtre d'application Twake avec l'icône de son application, documents Office avec l'icône de leur type (Windows, Linux ; macOS noté dans `todo.md`) ; ouvert le 2026-12-30, Q1-Q5 appliquées, essayé par Ben sur les VM Ubuntu et Windows, fusionné (PR #56) et clos le 2027-01-01.
 - `points/windows.md` — service Windows à la parité avec Linux (drives partagés, éviction du cache, conflits, cas limites) ; ouvert le 2026-12-24, fait (PR #20), Q1 décidée et chantier clos le 2026-12-26.
 - `points/index-plein-texte.md` — index local plein texte (`specs/index-plein-texte.md`, ADR 028, 032, 035, 036) ; ouvert le 2026-12-23, clos le 2026-12-26 (PR #9, #11) ; Q1-Q12 appliquées. Suites (partage de l'index entre appareils, améliorations) : `todo.md`.
 - `points/session-principale-2026-12.md` — session principale de décembre 2026 (P1 à P62, toutes répondues).

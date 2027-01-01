@@ -15,6 +15,7 @@ en parle.
 - [x] **Partie PWA du dossier d'architecture** : rédigée le 2026-12-15 (`architecture/applications-pwa.md`, ADR 018 proposé).
 - [ ] **Règles Twake dans ce dépôt** (Ben, 2026-12-24, Q10 de `points/index-plein-texte.md`), en fin de projet, dans un chantier à part : messages de commit en « Conventional Commits » ; décisions renommées `docs/decisions/AAAA-MM-JJ-titre.md` (références mises à jour partout, table ancien numéro → nouveau nom) ; `organisation.md`, `CONTRIBUTING.md`, `CLAUDE.md` adaptés.
 - [ ] **macOS** : Mac (location ou achat) et compte Apple Developer. → ADR 011.
+    - [ ] macOS : icône propre par application Twake dans le Dock (un petit bundle `.app` par application, comme Chrome) ; rien fait sous macOS au chantier « icones-fenetres-apps » (Q3, 2026-12-30).
 - [ ] **Signature** Windows et macOS pour les versions diffusées. → ADR 012.
 - [ ] **OnlyOffice, bascule** : démontrer au prototype la récupération du document dans la mémoire de
   l'éditeur en ligne (texte, tableur, présentation). Si elle échoue : envisager l'enregistrement forcé

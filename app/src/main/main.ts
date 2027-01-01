@@ -24,6 +24,9 @@ import { AccountRuntime } from './account-runtime';
 import { accountIdOf, accountOfPath, accountOfUrl, accountPaths, defaultLabel, defaultMountPoint, folderConflict, newAccount, sameSpace } from './accounts';
 import { setSyncService } from '../office/mount';
 import { iconPng } from './icons';
+import { AppIcons } from './app-icons';
+import { isX11, WindowClasses } from './window-class';
+import { appWindowId, isAccountWindowId } from '../shared/app-ids';
 import { authorizeUrl, checkAddress, exchangeCode, makePkce, parseCallback, REDIRECT_URI, registerClient, revokeClient } from './oauth';
 import type { OAuthClient } from './oauth';
 import { diskInfo, filesToOpen, hasTrayHost, launchRaised, netCheck, OFFICE_EXT, setLaunchAtLogin, systemChecks } from './system';
@@ -46,6 +49,9 @@ const SERVICE = flag('service') ?? process.env.TDESK_SERVICE;
 const SERVICES: Record<string, string> = (() => { try { return JSON.parse(process.env.TDESK_SERVICES || '{}'); } catch { return {}; } })();
 const TRAY_MODE: 'menu' | 'panel' = (flag('tray-mode') ?? process.env.TDESK_TRAY_MODE ?? (process.platform === 'linux' ? 'menu' : 'panel')) === 'panel' ? 'panel' : 'menu';
 const OPEN = flag('open') ?? process.env.TDESK_OPEN;
+// `--app=<slug>` [`--account=<id>`]: opens a Twake application's window (relaunch command of a window pinned to the
+// Windows taskbar, src/main/app-icons.ts).
+const OPEN_APP = appArg(argv);
 // `--launcher`: show the launcher (GNOME custom shortcut under Wayland, src/main/launcher.ts). Single instance: also
 // in tests when TDESK_SINGLE_INSTANCE=1 (second launch with --launcher).
 const LAUNCHER_ARG = argv.includes('--launcher');
@@ -627,6 +633,21 @@ const testExternal: string[] = [];
 
 /** Opens a Twake application of an account in its window. An install made before ADR 025 (token without the full
  *  scope) is offered, once, the authorization that lets the applications open without signing in again. */
+/** `--app=<slug>` and `--account=<id>` of a command line; null without `--app` or with an invalid slug. */
+function appArg(args: string[]): { slug: string; account?: string } | null {
+  const v = (n: string) => args.find(a => a.startsWith(`--${n}=`))?.slice(n.length + 3);
+  const slug = v('app');
+  return slug && /^[a-z0-9-]{1,64}$/.test(slug) ? { slug, account: v('account') } : null;
+}
+
+/** Opens the application of `--app` in its account (the primary account when unknown). */
+function openAppArg(a: { slug: string; account?: string }) {
+  const r = (a.account && runtimes.get(a.account)) || primary();
+  if (!r) return void openView('wizard');
+  log('open-app-arg', { slug: a.slug, account: r.id });
+  openApp(r, a.slug);
+}
+
 function openApp(r: AccountRuntime, slug: string, url?: string) {
   r.appWindows?.open(slug, url);
   if (r.autoLogin.state() !== 'needs-reauth' || r.config.autoLoginOffered) return;
@@ -690,6 +711,7 @@ async function removeAccount(r: AccountRuntime, when: 'now' | 'sent') {
   runtimes.delete(r.id);
   if (!runtimes.size) lastAppWindows = r.appWindows;
   config.removeAccount(r.id);
+  windowClasses.forget(id => isAccountWindowId(id, acc.legacy ? undefined : r.id));
   // Its database, cache and empty folder (ADR 034, Q5); the historical slot's directories hold other things too
   // (the accounts/ of the others): only its own files there.
   const local = MANAGED && process.platform === 'linux';
@@ -747,8 +769,41 @@ function setAsideOrphanedSlot(a: AccountConfig) {
 }
 
 // ---------------------------------------------------------------- application windows (lot 8, one set per account)
+/** Linux: per-application window class and desktop entry (src/main/window-class.ts). */
+const windowClasses = new WindowClasses({ x11: isX11(argv), log: (event, data) => log(event, { component: 'apps', ...data }) });
+/** Office editor windows: the icon of the document's type (Drive's file-type icons, rendered to SVG at build time in
+ *  dist/main/office-icons.json, scripts/build-main.mjs), drawn like the applications' icons, and one taskbar / dock
+ *  group per type (Windows AppUserModelID, Linux class and hidden desktop entry `app.twake.desktop.ng.office-<ext>`):
+ *  grouped with Twake Desktop NG, the documents showed its icon in GNOME's dock and Alt+Tab (Q4). */
+let officeIcons: AppIcons | null = null;
+let officeIconSources: Record<string, string> | null = null;
+const OFFICE_TYPE_NAMES: Record<string, string> = { docx: 'Documents texte', xlsx: 'Tableurs', pptx: 'Présentations' };
+async function officeDocIcon(name: string, win: BrowserWindow): Promise<boolean> {
+  const ext = /\.(docx|xlsx|pptx)$/i.exec(name)?.[1].toLowerCase();
+  if (!ext) return false;
+  officeIconSources ??= (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'office-icons.json'), 'utf8')); } catch { return {}; } })();
+  const svg = officeIconSources![ext];
+  if (!svg) return false;
+  officeIcons ??= new AppIcons(path.join(USER_DATA, 'icons'), (event, data) => log(event, { component: 'office', ...data }));
+  const icon = await officeIcons.get(`office-${ext}`, `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+  if (!icon || win.isDestroyed()) return false;
+  const id = appWindowId(`office-${ext}`);
+  if (process.platform === 'win32') {
+    win.setIcon(icon.ico);
+    win.setAppDetails({ appId: id, appIconPath: icon.ico, appIconIndex: 0 });
+  } else {
+    win.setIcon(icon.image);
+    if (process.platform === 'linux') void windowClasses.apply(win, { id, name: `${OFFICE_TYPE_NAMES[ext]} — Twake`, icon: icon.png, command: launchCommand() });
+  }
+  return true;
+}
+
+/** Command line opening an application of an account (`--app`, `--account`). */
+const appCommand = (r: AccountRuntime, slug: string) => [...launchCommand(), `--app=${slug}`, ...(r.config.legacy ? [] : [`--account=${r.id}`])];
+
 function attachAppWindows(r: AccountRuntime) {
   if (r.appWindows) return;
+  const icons = new AppIcons(path.join(r.paths.appsDir, 'icons'), (event, data) => log(event, { component: 'apps', account: r.id, ...data }));
   r.appWindows = new AppWindows({
     accountUrl: () => (runtimes.has(r.id) || removing.has(r.id) ? r.config.url : null), userData: r.paths.appsDir, distMain: __dirname,
     partition: r.paths.partition, appIdSuffix: r.config.legacy ? undefined : r.id,
@@ -763,6 +818,13 @@ function attachAppWindows(r: AccountRuntime) {
     switchAccount: (slug, id) => { const x = runtimes.get(id); if (x) openApp(x, slug); },
     sessionUrl: u => r.autoLogin.signedUrl(u),
     icon: nativeImage.createFromBuffer(iconPng(64)), log: (event, data) => log(event, { component: 'apps', account: r.id, ...data }), test: TEST,
+    appIcon: async slug => {
+      // The list kept on disk first (offline start), the space otherwise.
+      const source = r.appsCache?.list.find(a => a.slug === slug)?.icon ?? (await r.listApps()).apps.find(a => a.slug === slug)?.icon;
+      return icons.get(slug, source);
+    },
+    relaunchArgs: slug => appCommand(r, slug),
+    windowClass: (slug, win, id, icon) => void windowClasses.apply(win, { id, name: withLabel(r.appName(slug), r), icon: icon.png, command: appCommand(r, slug) }),
   });
   // The interception is in place before any page of the partition loads (wizard login page included).
   r.appWindows.install();
@@ -1127,6 +1189,8 @@ function onSecondInstance(args: string[]) {
   const files = filesToOpen(args.slice(1));
   if (files.length) { files.forEach(openOffice); return; }
   if (args.includes('--hidden')) return; // autostart entry while already running
+  const a = appArg(args);
+  if (a) { log('second-instance', { app: a.slug }); return void openAppArg(a); }
   // `--open=<view>` (e.g. panel) is forwarded like at first start; it used to open the main window.
   const open = args.find(a => a.startsWith('--open='))?.slice('--open='.length);
   log('second-instance', open ? { open } : {});
@@ -1161,7 +1225,7 @@ app.whenReady().then(async () => {
   office = new OfficeManager({
     userData: USER_DATA, appRoot: path.join(__dirname, '..', '..'), distMain: __dirname, account: officeAccount,
     mountPoint: () => process.env.TDESK_MOUNT_POINT || (officeRt ?? primary())?.config.mountPoint || '', collaborative: () => config.get().officeCollaborative !== false,
-    userName: () => (officeRt ?? primary())?.config.name || os.userInfo().username, icon: iconPng(64),
+    userName: () => (officeRt ?? primary())?.config.name || os.userInfo().username, icon: iconPng(64), docIcon: officeDocIcon,
     log: (event, data) => log(event, { component: 'office', ...data }), test: TEST,
   });
   await office.start().catch(e => log('office-start-failed', { error: String(e) }));
@@ -1184,6 +1248,7 @@ app.whenReady().then(async () => {
   if (p && config.get().launchAtLogin) applyLaunchAtLogin(true); // keeps the autostart command current
   if (OPEN) openView(OPEN as ViewName, OPEN === 'preferences' && flag('tab') ? { tab: flag('tab') as PrefsTab } : {});
   else if (!p) openView('wizard');
+  else if (OPEN_APP) openAppArg(OPEN_APP);
   else if (openedFiles.length) { /* "Ouvrir avec Twake Desktop NG": only the editor */ }
   else if (LAUNCHER_ARG) launcher!.show('cli');
   else if (!argv.includes('--hidden') && !TEST) openHome(); // started by the user (not the session autostart): « Accueil »

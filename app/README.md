@@ -105,6 +105,7 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 | — | `TDESK_TEST_ACCOUNTS` | tests (avec `TDESK_TEST=1`) : comptes donnés sans assistant, `[{url, name, deviceName, label?, mountPoint?}]` ; `TDESK_TEST_TOKEN_FILES` : `{"<id>": fichier de jeton}` |
 | `--tray-mode=panel\|menu` | `TDESK_TRAY_MODE` | force le panneau ancré (Windows/macOS) ou le menu natif (Linux) ; sert à tester le panneau sous Linux |
 | `--open=main\|wizard\|activity\|preferences\|conflict\|panel` | `TDESK_OPEN` | ouvre une fenêtre au démarrage |
+| `--app=<slug>` [`--account=<id>`] | | ouvre la fenêtre d'une application Twake (aussi à une instance déjà lancée) ; commande des applications épinglées (Windows) et des entrées de bureau des fenêtres d'applications (Linux) |
 | `--hidden` | — | démarrage de session : aucune fenêtre (sinon la fenêtre principale s'ouvre) |
 | — | `TDESK_OZONE=wayland` | garde Wayland natif (par défaut : XWayland dans une session Wayland, voir plus haut) |
 | — | `TDESK_USER_DATA` | dossier des données (réglages, secrets, journaux) ; forcé en 700 |

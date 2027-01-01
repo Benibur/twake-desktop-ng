@@ -286,6 +286,11 @@ async function scOffline() {
     const s = await waitMode(id, 'local', 60000);
     metrics[`openOffline_${ext}`] = Date.now() - t0;
     const page = await pageOf(s.winId);
+    const typed = await waitFor(async () => (await office('state', String(s.winId)))?.icon === 'type', 10000);
+    const typeId = `app.twake.desktop.ng.office-${ext}`;
+    const classed = await waitFor(() => appLog().some(e => e.event === 'window-class' && e.id === typeId && e.ok), 10000);
+    check(`${name} : fenêtre de l'éditeur avec l'icône du type de document et son propre groupe (classe X11 ${typeId}, hors ligne aussi)`, !!typed && !!classed,
+      `${(await office('state', String(s.winId)))?.icon}, classe ${classed ? 'posée' : 'absente'}`);
     check(`${name} ouvert hors ligne dans l'éditeur local (« Local · hors ligne »)`, s.origin === 'cold' && (await page.locator('#mode-text').textContent()) === 'Local · hors ligne', `${metrics[`openOffline_${ext}`]} ms, build ${s.build}`);
     await sleep(2000);
     const m = M(ext);
