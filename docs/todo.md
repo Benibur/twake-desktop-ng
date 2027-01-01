@@ -89,3 +89,4 @@ en parle.
   dès le démarrage dans la VM (`unregister` : code de sortie -1073741819, soit 0xC0000005, violation d'accès), journal
   vide. Même chose sur `main` avant la #33 (`6868916`) : ni les PR de Michel-Marie Maudet ni la correction Q11 n'y sont
   pour rien. À examiner dans la VM Windows (chantier « contrib-mmaudet » ; la CI `windows-packages`, elle, passe).
+- [ ] **E2E du lanceur, partie « mock » : deux échecs aussi sur `main`** (vu le 2026-12-30, chantier single-instance) : « Hors ligne : en ligne seulement grisé avec la raison » (le fichier en ligne seulement n'est pas grisé), puis « exécution (mock) — locator.textContent: Timeout 30000ms ». `ONLY=mock bin/e2e launcher`.
