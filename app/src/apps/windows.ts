@@ -13,7 +13,10 @@
 //  - An information band of Twake Desktop NG (separate view above the page, never injected in it) says when the
 //    window is offline, when an action waits for the network, and when the network is back (Drive reloads itself,
 //    after the service has sent the changes made offline).
-//  - Drive window: one style rule hides Drive's own « Installez Twake Drive pour ordinateur » banner (G.5).
+//  - Closing a window, loading its page again or quitting asks the page first, as a browser does (`leave`): it has a
+//    few seconds to send what was typed last, then the user decides.
+//  - Drive window: style rules hide what Drive says of its own desktop client (« Installez Twake Drive pour
+//    ordinateur », « Gagnez du temps ! », G.5).
 //  - Office documents opened from Drive (`#/onlyoffice/<id>`) open in Twake Desktop NG's editor (src/office).
 //  - Automatic sign-in (ADR 025): without a web session in the partition, the window opens the application with a
 //    fresh single-use session code (`sessionUrl`, minted by the main process with the device token); a session lost
@@ -21,7 +24,7 @@
 //    replaced, once a minute at most, by the application address with a new code. The code is never logged nor kept.
 //  - Signing out (P47): the web session is ended on the server from a Twake page (its application token), then the
 //    partition and the copies are emptied.
-import { BaseWindow, BrowserWindow, clipboard, Menu, nativeImage, net, session, WebContentsView } from 'electron';
+import { BaseWindow, BrowserWindow, clipboard, dialog, Menu, nativeImage, net, session, WebContentsView } from 'electron';
 import { Readable } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,6 +36,8 @@ import { APP_PACKAGE_MAX_BYTES, appFilesOf, contentTypeOf } from './prefetch';
 import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, slugOfUrl, spaceHosts } from './hosts';
 import { loginRedirectTarget, stripSessionCode } from '../main/oauth';
 import type { SpaceHosts } from './hosts';
+import type { AppIconFiles } from '../main/app-icons';
+import { appWindowId } from '../shared/app-ids';
 
 export const APPS_PARTITION = 'persist:twake-apps';
 const BAND_H = 40;
@@ -41,11 +46,25 @@ const ACC_H = 30;
 const OFFICE_EXT = /\.(docx|xlsx|pptx)$/i;
 /** Drive's banner promoting its desktop client (« Installez Twake Drive pour ordinateur… », link to the download
  *  page), hidden in our Drive window, online and offline (Ben, G.5). The banners container (CSS module class
- *  `banners-…`) is hidden too when it holds nothing else. */
+ *  `banners-…`) is hidden too when it holds nothing else. Same for « Gagnez du temps ! Installez l'outil de
+ *  synchronisation… », under a file that Drive cannot show. */
 export const DRIVE_CSS = `div[class*="banners-"] > div:has([role="alert"] a[href*="download"]) { display: none !important; }
-div[class*="banners-"]:not(:has(> div:not(:has([role="alert"] a[href*="download"])))) { display: none !important; }`;
+div[class*="banners-"]:not(:has(> div:not(:has([role="alert"] a[href*="download"])))) { display: none !important; }
+[data-testid="no-viewer"] > div:has(> ul a[href*="download"]) { display: none !important; }`;
 /** How long the Drive window waits, at network return, for the service to send the changes made offline. */
 const SEND_WAIT_MS = 60_000;
+/** How long a page has to send what was typed last, when its window closes or loads it again. */
+const LEAVE_WAIT_MS = 4000;
+const LEAVE = {
+  close: { button: 'Fermer quand même', now: 'fermez la fenêtre' },
+  reload: { button: 'Recharger quand même', now: 'rechargez la page' },
+};
+/** How long OnlyOffice is listened to before its page is asked again. */
+const DOCUMENT_WAIT_MS = LEAVE_WAIT_MS / 2;
+/** In the page of a document: ends once OnlyOffice says that everything is sent. */
+const DOCUMENT_SENT = `new Promise(sent => addEventListener('message', e => {
+  try { const m = JSON.parse(e.data); if (m.event === 'onDocumentStateChange' && m.data === false) sent(); } catch { /* not a message of the editor */ }
+}, { signal: AbortSignal.timeout(${DOCUMENT_WAIT_MS}) }))`;
 /** Applications kept read-only for offline use (P37: the Home application, « Accueil » of Twake Desktop NG): last
  *  answers seen online, served again offline, writes refused (app-offline.ts). */
 export const KEPT_APPS = ['home'];
@@ -81,6 +100,12 @@ export interface AppWindowsDeps {
   /** « Autre compte » of the band: the same application in another account. */
   switchAccount?: (slug: string, accountId: string) => void;
   icon?: Electron.NativeImage;
+  /** Icon of the application (src/main/app-icons.ts), shown instead of `icon` once ready; null: none on the space. */
+  appIcon?: (slug: string) => Promise<AppIconFiles | null>;
+  /** Windows: command line opening the application (relaunch command of a window pinned to the taskbar). */
+  relaunchArgs?: (slug: string) => string[];
+  /** Linux: the window's own class and desktop entry (src/main/window-class.ts), once its icon is ready. */
+  windowClass?: (slug: string, win: BaseWindow, id: string, icon: AppIconFiles) => void;
   log: (event: string, data?: Record<string, unknown>) => void;
   test: boolean;
 }
@@ -123,14 +148,17 @@ i{flex:none;width:10px;height:10px;border-radius:50%;background:currentColor;opa
 <body><div id="b" data-k="hidden"><i></i><span id="t"></span></div>
 <script>window.render=function(s){document.getElementById('b').dataset.k=s.kind;document.getElementById('t').textContent=s.text;}</script></body></html>`;
 
-function needsNetworkPage(name: string, url: string, driveUrl: string | null, neverOnline: boolean) {
+/** `online`: the space answers, this application alone does not. `neverOpened`: no copy of its page to show offline. */
+function needsNetworkPage(name: string, url: string, driveUrl: string | null, o: { online: boolean; neverOpened: boolean }) {
   const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+  const why = o.online ? 'Votre espace Twake est joignable, mais pas cette application. La fenêtre se rechargera seule quand elle répondra.'
+    : `${o.neverOpened ? 'Cette application n\'a pas encore été ouverte en ligne sur cet ordinateur.' : 'Vous êtes hors ligne.'} La fenêtre se rechargera seule au retour du réseau.`;
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${esc(name)}</title>
 <style>body{font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1d1d1f;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f6f7f9}
 main{max-width:460px;text-align:center;padding:24px}h1{font-size:20px;margin:0 0 8px}p{color:#555}a{display:inline-block;margin:6px;padding:8px 16px;border-radius:8px;text-decoration:none;background:#297ef2;color:#fff}a.s{background:#e8edf5;color:#1d1d1f}</style></head>
-<body><main data-testid="needs-network"><h1>${esc(name)} a besoin du réseau</h1>
-<p>${neverOnline ? 'Cette application n\'a pas encore été ouverte en ligne sur cet ordinateur.' : 'Vous êtes hors ligne.'} La fenêtre se rechargera seule au retour du réseau.</p>
-<a href="${esc(url)}">Réessayer</a>${driveUrl ? `<a class="s" href="${esc(driveUrl)}">Ouvrir Twake Drive (disponible hors ligne)</a>` : ''}</main></body></html>`;
+<body><main data-testid="needs-network"><h1>${esc(name)} ${o.online ? 'ne répond pas' : 'a besoin du réseau'}</h1>
+<p>${why}</p>
+<a href="${esc(url)}">Réessayer</a>${driveUrl ? `<a class="s" href="${esc(driveUrl)}">Ouvrir Twake Drive${o.online ? '' : ' (disponible hors ligne)'}</a>` : ''}</main></body></html>`;
 }
 
 class AppWindow {
@@ -144,16 +172,24 @@ class AppWindow {
   /** The page shows answers built offline (Drive) or the "needs the network" page: reload when the network is back. */
   servedOffline = false;
   showsNeedsNetwork = false;
+  /** Next question to an application that does not answer (`askAgain`). */
+  asking: NodeJS.Timeout | null = null;
   /** Changes were made offline in this window (Drive): at network return, reload once the service has sent them. */
   wroteOffline = false;
   /** Last time a lost web session was restored with a session code (at most once a minute: no loop). */
   lastRescue = 0;
+  /** Icon shown: the application's own, or Twake Desktop NG's (none on the space, not drawn yet). */
+  iconKind: 'app' | 'twake' = 'twake';
   private bandTimer: NodeJS.Timeout | null = null;
+  /** The window is closing, or loading its page again: the page may need a moment for that. */
+  leaving: Promise<boolean> | null = null;
 
   constructor(readonly slug: string, readonly home: string, private owner: AppWindows, private d: AppWindowsDeps) {
     const title = d.appName(slug);
     this.base = new BaseWindow({ width: 1280, height: 820, minWidth: 480, minHeight: 360, title, icon: d.icon, show: false, backgroundColor: '#ffffff' });
-    if (process.platform === 'win32') this.base.setAppDetails({ appId: `app.twake.desktop.ng.${d.appIdSuffix ? `${d.appIdSuffix}.` : ''}${slug}` });
+    const appId = appWindowId(slug, d.appIdSuffix);
+    if (process.platform === 'win32') this.base.setAppDetails({ appId });
+    void d.appIcon?.(slug).then(icon => { if (icon && !this.base.isDestroyed()) this.setAppIcon(icon, appId); });
     this.band = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true } });
     this.view = new WebContentsView({ webPreferences: {
       partition: d.partition ?? APPS_PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false,
@@ -192,15 +228,37 @@ class AppWindow {
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
       if (!isMainFrame || code === -3) return; // -3: aborted (replaced by another navigation)
       d.log('app-load-failed', { slug, code, desc, host: safeHost(url) });
-      // Offline, or a connection error (net error codes -100 to -199: refused, reset, name not resolved…).
-      if (this.owner.offline || (code <= -100 && code > -200)) this.showNeedsNetwork(false);
+      // Offline, or a connection error: net error codes -100 to -199 (refused, reset, name not resolved…), which
+      // Electron turns into -9 (ERR_UNEXPECTED) for a request that went through our interception.
+      if (this.owner.offline || code === -9 || (code <= -100 && code > -200)) void this.owner.noPage(this);
     });
     wc.on('did-finish-load', () => { if (!this.showsNeedsNetwork) this.owner.afterLoad(this); });
     if (slug === 'drive') wc.on('dom-ready', () => { if (/^https:/.test(wc.getURL())) void wc.insertCSS(DRIVE_CSS).catch(() => {}); });
-    this.base.on('closed', () => { this.owner.forget(this); if (!wc.isDestroyed()) wc.close(); if (!this.band.webContents.isDestroyed()) this.band.webContents.close(); if (!this.accBand.webContents.isDestroyed()) this.accBand.webContents.close(); });
+    this.base.on('close', e => { e.preventDefault(); void this.leave('close'); });
+    wc.once('destroyed', () => { if (!this.base.isDestroyed()) this.base.destroy(); });
+    this.base.on('closed', () => { this.owner.forget(this); if (this.bandTimer) clearTimeout(this.bandTimer); if (!wc.isDestroyed()) wc.close(); if (!this.band.webContents.isDestroyed()) this.band.webContents.close(); if (!this.accBand.webContents.isDestroyed()) this.accBand.webContents.close(); });
   }
 
   get wc() { return this.view.webContents; }
+
+  /** The application's icon on the window: title bar, taskbar, Alt+Tab. Windows: from the .ico (every size), and as
+   *  the relaunch icon of the window's taskbar group (AppUserModelID per application), so that a pinned application
+   *  keeps its icon and opens its window again. */
+  private setAppIcon(icon: AppIconFiles, appId: string) {
+    if (process.platform === 'win32') {
+      this.base.setIcon(icon.ico);
+      const args = this.d.relaunchArgs?.(this.slug);
+      if (args) {
+        const quote = (a: string) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+        this.base.setAppDetails({ appId, appIconPath: icon.ico, appIconIndex: 0, relaunchCommand: args.map(quote).join(' '), relaunchDisplayName: this.d.appName(this.slug) });
+      } else this.base.setAppDetails({ appId, appIconPath: icon.ico, appIconIndex: 0 });
+    } else {
+      this.base.setIcon(icon.image);
+      if (process.platform === 'linux') this.d.windowClass?.(this.slug, this.base, appId, icon);
+    }
+    this.iconKind = 'app';
+    this.d.log('app-window-icon', { slug: this.slug });
+  }
 
   layout() {
     const { width, height } = this.base.getContentBounds();
@@ -241,12 +299,14 @@ class AppWindow {
     this.base.setTitle(host ? `${t} — ${host}` : t);
   }
 
-  showNeedsNetwork(neverOnline: boolean) {
+  /** Offline, or online with an application that does not answer: `AppWindows.noPage` tells which. */
+  showNeedsNetwork() {
     this.showsNeedsNetwork = true;
     const s = this.owner.space();
     const drive = s && this.slug !== 'drive' ? appUrl(s, 'drive') : null;
-    void this.wc.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(needsNetworkPage(this.d.appName(this.slug), this.home, drive, neverOnline))}`);
-    this.setBand({ kind: 'needs-network', text: `Hors ligne : ${this.d.appName(this.slug)} a besoin du réseau. La fenêtre se rechargera seule au retour du réseau.` });
+    const page = needsNetworkPage(this.d.appName(this.slug), this.home, drive, { online: !this.owner.offline, neverOpened: this.owner.neverOpened(this.slug) });
+    void this.wc.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`);
+    this.setBand(this.owner.restingBand(this));
   }
 
   private menu() {
@@ -255,8 +315,8 @@ class AppWindow {
       { label: 'Navigation', submenu: [
         { label: 'Précédent', accelerator: 'Alt+Left', click: () => { if (wc().navigationHistory.canGoBack()) wc().navigationHistory.goBack(); } },
         { label: 'Suivant', accelerator: 'Alt+Right', click: () => { if (wc().navigationHistory.canGoForward()) wc().navigationHistory.goForward(); } },
-        { label: 'Recharger', accelerator: 'CmdOrCtrl+R', click: () => this.reload() },
-        { label: 'Accueil de l\'application', click: () => void wc().loadURL(this.home) },
+        { label: 'Recharger', accelerator: 'CmdOrCtrl+R', click: () => void this.leave('reload') },
+        { label: 'Accueil de l\'application', click: () => void this.load(this.home) },
       ] },
       { label: 'Fenêtre', submenu: [
         { label: 'Ouvrir dans le navigateur', click: () => { const u = wc().getURL(); if (/^https:/.test(u)) this.d.openExternal(u); } },
@@ -268,9 +328,70 @@ class AppWindow {
     ]);
   }
 
-  reload() {
-    if (this.showsNeedsNetwork) { this.showsNeedsNetwork = false; void this.wc.loadURL(this.home); }
-    else this.wc.reload();
+  /** Loads an address: the window leaves the "needs the network" page. */
+  load(url: string) { this.showsNeedsNetwork = false; return this.wc.loadURL(url); }
+
+  reload() { if (this.showsNeedsNetwork) void this.load(this.home); else this.wc.reload(); }
+
+  front() {
+    if (this.base.isMinimized()) this.base.restore();
+    this.base.show(); this.base.focus();
+  }
+
+  /** Closes the window, or loads its page again, as a browser does: the page may refuse while it has something to send
+   *  (what was typed last in OnlyOffice, what was written offline in Notes). It has a few seconds for that, then the user
+   *  decides. False: they stay on the page. */
+  leave(action: keyof typeof LEAVE): Promise<boolean> {
+    return this.leaving ??= this.leaveOnceSent(action).finally(() => { this.leaving = null; });
+  }
+
+  private async leaveOnceSent(action: keyof typeof LEAVE): Promise<boolean> {
+    const { wc } = this;
+    const until = Date.now() + (this.owner.offline ? 0 : LEAVE_WAIT_MS);
+    while (!await this.unload(action)) {
+      if (Date.now() < until) {
+        // OnlyOffice stops sending for a while each time it is asked, but says when it is done.
+        const document = !wc.isDestroyed() && fileRouteOf(wc.getURL())?.kind === 'onlyoffice';
+        await Promise.race([
+          new Promise(r => setTimeout(r, document ? DOCUMENT_WAIT_MS : 300)),
+          ...document ? [wc.executeJavaScriptInIsolatedWorld(1004, [{ code: DOCUMENT_SENT }]).catch(() => {})] : [],
+        ]);
+        continue;
+      }
+      const lost = await this.askToLose(action);
+      this.d.log('app-changes-not-sent', { slug: this.slug, action, lost });
+      return lost && this.unload(action, true);
+    }
+    return true;
+  }
+
+  private async askToLose(action: keyof typeof LEAVE): Promise<boolean> {
+    const { button, now } = LEAVE[action];
+    this.front();
+    const { response } = await dialog.showMessageBox(this.base, { type: 'warning', buttons: ['Annuler', button], defaultId: 0, cancelId: 0,
+      message: 'Les dernières modifications ne sont pas enregistrées',
+      detail: `Elles n'ont pas pu être envoyées à Twake. Si vous ${now} maintenant, elles seront perdues.` });
+    return response === 1;
+  }
+
+  /** Asks the page once. False: it refused, or did not answer. */
+  private unload(action: keyof typeof LEAVE, force = false): Promise<boolean> {
+    const { wc } = this;
+    return new Promise(done => {
+      if (wc.isDestroyed()) { done(true); return; }
+      const end = (left: boolean) => {
+        clearTimeout(silent);
+        wc.off('destroyed', gone); wc.off('did-start-navigation', started); wc.off('will-prevent-unload', refused);
+        done(left);
+      };
+      const silent = setTimeout(end, LEAVE_WAIT_MS, false);
+      const gone = () => end(true);
+      const started = (e: { isMainFrame: boolean; isSameDocument: boolean }) => { if (action === 'reload' && e.isMainFrame && !e.isSameDocument) end(true); };
+      // (its refusal takes a few ms: a new request made meanwhile would be refused with this one)
+      const refused = (e: Electron.Event) => { if (force) e.preventDefault(); else setTimeout(end, 100, false); };
+      wc.on('destroyed', gone); wc.on('did-start-navigation', started); wc.on('will-prevent-unload', refused);
+      if (action === 'close') wc.close({ waitForBeforeUnload: !force }); else this.reload();
+    });
   }
 }
 
@@ -305,10 +426,12 @@ export class AppWindows {
     return u ? spaceHosts(u) : null;
   }
 
-  /** Installs the https interception of the partition (after 'ready', once). */
+  /** Installs the https interception of the partition (after 'ready', once). An account removed, then connected again
+   *  while the app runs, finds its partition with the interception of its former windows: replaced. */
   install() {
     if (this.installed) return;
     this.installed = true;
+    if (this.ses.protocol.isProtocolHandled('https')) this.ses.protocol.unhandle('https');
     this.ses.protocol.handle('https', req => this.handle(req));
   }
 
@@ -440,6 +563,14 @@ export class AppWindows {
       }
       return res;
     } catch (e) {
+      // The page of the application itself, and no copy to show: that says nothing yet of the network.
+      if (slug && req.method === 'GET' && this.neverOpened(slug)) {
+        this.d.log('apps-network-error', { host: u.host, path: u.pathname, error: String(e) });
+        const w = this.wins.get(slug);
+        if (!w) throw e; // hidden visit (`visitApp`)
+        setImmediate(() => void this.noPage(w));
+        return new Response('', { status: 503 });
+      }
       if (kept) {
         // Offline before the service noticed it: same as Drive, answered from the copies (writes refused).
         this.d.log('apps-network-error', { host: u.host, path: u.pathname, error: String(e) });
@@ -478,8 +609,9 @@ export class AppWindows {
         resolve(new Response(null, { status, headers: { location } }));
       });
       cr.on('response', res => {
+        // Header values are bytes, and Electron gives text: `Headers` throws on « l’été.pdf » (Content-Disposition).
         const headers = new Headers();
-        for (const [k, v] of Object.entries(res.headers)) for (const one of ([] as string[]).concat(v)) headers.append(k, one);
+        for (const [k, v] of Object.entries(res.headers)) for (const one of ([] as string[]).concat(v)) headers.append(k, Buffer.from(one, 'utf8').toString('latin1'));
         const nullBody = req.method === 'HEAD' || [101, 204, 205, 304].includes(res.statusCode);
         resolve(new Response(nullBody ? null : (Readable.toWeb(res as unknown as Readable) as unknown as ReadableStream), { status: res.statusCode, statusText: res.statusMessage, headers }));
       });
@@ -652,7 +784,7 @@ export class AppWindows {
     // Drive never opened online on this computer: no application shell to show.
     if (u.origin === appUrl(s, 'drive').replace(/\/$/, '') && req.method === 'GET' && !drive.hasShell()) {
       const w = this.wins.get('drive');
-      if (w) setImmediate(() => w.showNeedsNetwork(true));
+      if (w) setImmediate(() => void this.noPage(w));
       return new Response('', { status: 503 });
     }
     const r: PlainResponse = await drive.respond(plain);
@@ -675,7 +807,7 @@ export class AppWindows {
     const w = this.wins.get(slug);
     // Never opened online on this computer: no page to show.
     if (u.origin === kept.origin && req.method === 'GET' && !kept.hasShell()) {
-      if (w) setImmediate(() => w.showNeedsNetwork(true));
+      if (w) setImmediate(() => void this.noPage(w));
       return new Response('', { status: 503 });
     }
     const headers: Record<string, string> = {};
@@ -705,8 +837,11 @@ export class AppWindows {
   }
 
   restingBand(w: AppWindow): Band {
-    if (!this.offline) return { kind: 'hidden', text: '' };
-    if (w.slug === 'drive') {
+    if (!this.offline) {
+      return w.showsNeedsNetwork ? { kind: 'needs-network', text: `${this.d.appName(w.slug)} ne répond pas. La fenêtre se rechargera seule quand l'application répondra.` }
+        : { kind: 'hidden', text: '' };
+    }
+    if (w.slug === 'drive' && !w.showsNeedsNetwork) {
       return { kind: 'offline', text: 'Hors ligne : Twake Drive affiche les fichiers de cet ordinateur. Vos modifications seront envoyées au retour du réseau.' };
     }
     if (KEPT_APPS.includes(w.slug) && !w.showsNeedsNetwork) {
@@ -737,7 +872,7 @@ export class AppWindows {
     if (was === now) return;
     this.d.log('apps-network', { offline: now, service: this.svcOffline, netDown: this.netDown });
     if (now) {
-      for (const w of this.wins.values()) w.setBand(this.restingBand(w));
+      for (const w of this.wins.values()) if (w.showsNeedsNetwork) w.showNeedsNetwork(); else w.setBand(this.restingBand(w));
       this.startProbe();
     } else {
       this.stopProbe();
@@ -762,6 +897,39 @@ export class AppWindows {
 
   private stopProbe() { if (this.probeTimer) clearInterval(this.probeTimer); this.probeTimer = null; }
 
+  private answers(url: string, ms: number): Promise<boolean> {
+    return this.ses.fetch(url, { bypassCustomProtocolHandlers: true, signal: AbortSignal.timeout(ms) } as RequestInit).then(r => r.status < 500, () => false);
+  }
+
+  /** An application usable offline whose page was never loaded on this computer: no copy of it to show. */
+  neverOpened(slug: string): boolean {
+    const s = this.space();
+    return !!s && (slug === 'drive' ? !this.driveOffline(s).hasShell() : KEPT_APPS.includes(slug) && !this.keptApp(s, slug).hasShell());
+  }
+
+  /** The page of a window could not be loaded, and there is no copy to show: the network is down, or this application
+   *  alone does not answer (its address, its certificate…). Its space tells which. */
+  async noPage(w: AppWindow) {
+    const s = this.space();
+    if (!s) return;
+    w.showsNeedsNetwork = true;
+    if (!this.offline && !await this.answers(`${s.origin}/version`, 2000)) { this.setNetDown(true); return; } // `changed` tells every window
+    if (w.base.isDestroyed() || !w.showsNeedsNetwork) return; // closed, or loaded again meanwhile
+    w.showNeedsNetwork();
+    if (!this.offline) this.askAgain(w);
+  }
+
+  /** The application is asked again, less and less often, and its window loaded once it answers. */
+  private askAgain(w: AppWindow, ms = 5000) {
+    if (w.asking) clearTimeout(w.asking);
+    w.asking = setTimeout(() => {
+      const left = () => w.base.isDestroyed() || !w.showsNeedsNetwork || this.offline;
+      if (left()) return;
+      void this.answers(w.home, 4000).then(yes => { if (left()) return; if (yes) w.reload(); else this.askAgain(w, Math.min(2 * ms, 60_000)); });
+    }, ms);
+    w.asking.unref?.();
+  }
+
   /** Network back: information, then reload of the windows that showed offline content (fresh application token,
    *  realtime, server state). */
   private networkBack(w: AppWindow) {
@@ -785,7 +953,7 @@ export class AppWindows {
       w.wroteOffline = false;
       w.reload();
       this.stats.reloadsAfterReturn++;
-      w.wc.once('did-finish-load', () => { if (!this.offline) w.setBand({ kind: 'updated', text: `Connexion rétablie : ${name} est à jour.` }, 5000); });
+      w.wc.once('did-finish-load', () => { if (!this.offline && !w.showsNeedsNetwork) w.setBand({ kind: 'updated', text: `Connexion rétablie : ${name} est à jour.` }, 5000); });
     })();
   }
 
@@ -813,10 +981,10 @@ export class AppWindows {
     const home = appUrl(s, slug);
     const target = url && slugOfHost(s, safeHost(url)) === slug ? url : home;
     const existing = this.wins.get(slug);
+    if (existing?.leaving) { existing.front(); void existing.leaving.then(() => this.open(slug, url)); return null; }
     if (existing && !existing.base.isDestroyed()) {
-      if (url) void this.entryUrl(s, target).then(u => existing.wc.loadURL(u)).catch(() => { /* did-fail-load handles it */ });
-      if (existing.base.isMinimized()) existing.base.restore();
-      existing.base.show(); existing.base.focus();
+      if (url) void this.entryUrl(s, target).then(u => existing.load(u)).catch(() => { /* did-fail-load handles it */ });
+      existing.front();
       return existing.base;
     }
     const w = new AppWindow(slug, home, this, this.d);
@@ -824,7 +992,7 @@ export class AppWindows {
     w.base.show();
     w.setBand(this.restingBand(w));
     this.d.log('app-window-open', { slug });
-    if (this.offline && slug !== 'drive' && !(KEPT_APPS.includes(slug) && this.keptApp(s, slug).hasShell())) w.showNeedsNetwork(false);
+    if (this.offline && slug !== 'drive' && !(KEPT_APPS.includes(slug) && this.keptApp(s, slug).hasShell())) w.showNeedsNetwork();
     else void this.entryUrl(s, target).then(u => w.wc.loadURL(u)).catch(() => { /* did-fail-load handles it */ });
     return w.base;
   }
@@ -867,18 +1035,27 @@ export class AppWindows {
 
   get(slug: string) { return this.wins.get(slug); }
 
+  /** Before the application quits: null when no window is open, false when the user keeps one. */
+  closeAll(): Promise<boolean> | null {
+    const open = [...this.wins.values()];
+    return open.length ? Promise.all(open.map(w => w.leave('close'))).then(closed => closed.every(Boolean)) : null;
+  }
+
   guardNavigation(w: AppWindow, e: Electron.Event<Electron.WebContentsWillNavigateEventParams>) {
     const s = this.space();
     if (!s) { e.preventDefault(); return; }
-    // Leaving the "needs the network" page (Réessayer / Ouvrir Twake Drive).
-    if (w.showsNeedsNetwork) w.showsNeedsNetwork = false;
     // The page itself sends the user to the login page (401 of its own token): same as a redirect (ADR 025).
     if (this.restoreSession(w, e)) return;
     // A foreign login page reached by a redirect of the space (OIDC): its own navigations stay in the window.
     const current = w.wc.getURL();
     if (/^https:/.test(current) && slugOfHost(s, safeHost(current)) === null && /^https:/.test(e.url)) return;
     const t = classifyNavigation(s, w.slug, e.url);
-    if (t.kind === 'same') { if (fileRouteOf(e.url)) this.checkOfficeRoute(w, e.url, e); return; }
+    if (t.kind === 'same') {
+      // « Réessayer » leaves the "needs the network" page; « Ouvrir Twake Drive » opens another window, this one stays on it.
+      w.showsNeedsNetwork = false;
+      if (fileRouteOf(e.url)) this.checkOfficeRoute(w, e.url, e);
+      return;
+    }
     e.preventDefault();
     if (t.kind === 'app') this.open(t.slug, e.url);
     else this.external(e.url);
@@ -932,7 +1109,7 @@ export class AppWindows {
     const s = this.space();
     const ended = s && !this.offline ? await this.endWebSession(s).catch(e => `error: ${String(e)}`) : 'skipped';
     this.d.log('apps-signout', { webSession: ended });
-    for (const w of [...this.wins.values()]) w.base.close();
+    for (const w of [...this.wins.values()]) w.base.destroy(); // at once: its session is over
     await this.ses.clearStorageData().catch(() => {});
     await this.ses.clearCache().catch(() => {});
     this.drive?.docs.clear();
@@ -983,7 +1160,7 @@ export class AppWindows {
       open: (slug: string, url?: string) => { this.open(slug, url); return true; },
       state: () => ({
         offline: this.offline, svcOffline: this.svcOffline, netDown: this.netDown, stats: { ...this.stats, drive: this.drive?.stats },
-        windows: [...this.wins.values()].map(w => ({ slug: w.slug, id: w.base.id, url: w.wc.getURL(), title: w.base.getTitle(), band: w.bandState, account: w.accState,
+        windows: [...this.wins.values()].map(w => ({ slug: w.slug, id: w.base.id, url: w.wc.getURL(), title: w.base.getTitle(), icon: w.iconKind, band: w.bandState, account: w.accState,
           servedOffline: w.servedOffline, wroteOffline: w.wroteOffline, needsNetwork: w.showsNeedsNetwork, bounds: w.base.getBounds() })),
         cache: this.drive ? this.drive.cache.usage() : null, docs: this.drive ? this.drive.docs.size : 0,
         kept: Object.fromEntries([...this.keptApps].map(([slug, k]) => [slug, { ...k.app.cache.usage(), shell: k.app.hasShell(), stats: { ...k.app.stats } }])),

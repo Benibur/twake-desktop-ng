@@ -105,6 +105,7 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 | — | `TDESK_TEST_ACCOUNTS` | tests (avec `TDESK_TEST=1`) : comptes donnés sans assistant, `[{url, name, deviceName, label?, mountPoint?}]` ; `TDESK_TEST_TOKEN_FILES` : `{"<id>": fichier de jeton}` |
 | `--tray-mode=panel\|menu` | `TDESK_TRAY_MODE` | force le panneau ancré (Windows/macOS) ou le menu natif (Linux) ; sert à tester le panneau sous Linux |
 | `--open=main\|wizard\|activity\|preferences\|conflict\|panel` | `TDESK_OPEN` | ouvre une fenêtre au démarrage |
+| `--app=<slug>` [`--account=<id>`] | | ouvre la fenêtre d'une application Twake (aussi à une instance déjà lancée) ; commande des applications épinglées (Windows) et des entrées de bureau des fenêtres d'applications (Linux) |
 | `--hidden` | — | démarrage de session : aucune fenêtre (sinon la fenêtre principale s'ouvre) |
 | — | `TDESK_OZONE=wayland` | garde Wayland natif (par défaut : XWayland dans une session Wayland, voir plus haut) |
 | — | `TDESK_USER_DATA` | dossier des données (réglages, secrets, journaux) ; forcé en 700 |
@@ -170,7 +171,9 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   `persist:twake-apps` (bac à sable, aucun pont, aucune IPC), bandeau d'information de Twake Desktop NG au-dessus
   (vue séparée), titre « Application — domaine », menu Navigation / Fenêtre. Liens : même application → même
   fenêtre, autre application de l'espace → sa fenêtre, pages de connexion de l'espace → même fenêtre, le reste →
-  navigateur par défaut.
+  navigateur par défaut. Fermer la fenêtre, recharger la page ou quitter demande d'abord à la page, comme dans un
+  navigateur (`leave`) : elle a quatre secondes pour envoyer ce qui vient d'être tapé (OnlyOffice, Notes). Sinon, et
+  tout de suite hors ligne, une question propose « Annuler » ou « Fermer quand même ».
 - **Interception** : `protocol.handle('https')` sur la partition. Requêtes vers `errors.cozycloud.cc` → 204 (jamais
   envoyées). En ligne, passage au réseau par `net.request` (cookies de la partition, redirections rendues à
   Chromium) ; la fenêtre Drive garde des copies utiles (`cache.ts`, `<userData>/apps-cache/drive/`, jeton de la page
@@ -218,8 +221,11 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
 - **Retour du réseau** : bandeau « Connexion rétablie : Twake Drive se met à jour… » (ou « envoi des modifications
   faites hors ligne… » : la page attend alors que la file du service soit vide, au plus 60 s), rechargement
   automatique, puis « … est à jour ». Autres applications hors ligne : page « a besoin du réseau », rechargée au retour.
+- **Application qui ne répond pas** alors que l'espace répond (`GET /version`) : page « … ne répond pas », sans passer
+  hors ligne ; l'application est redemandée après 5 s, puis de moins en moins souvent (60 s au plus).
 - La bannière de Drive « Installez Twake Drive pour ordinateur » est masquée dans la fenêtre Drive (règle de style
-  `DRIVE_CSS`, `insertCSS`, G.5).
+  `DRIVE_CSS`, `insertCSS`, G.5), comme le bloc « Gagnez du temps ! Installez l'outil de synchronisation… » que Drive
+  affiche sous un fichier sans aperçu.
 - **Documents Office** ouverts depuis Drive (route `#/onlyoffice/<id>` ou visionneuse `#/…/file/<id>` d'un docx,
   xlsx, pptx) : éditeur de Twake Desktop NG (`src/office`), par le montage quand le service connaît le fichier.
 - Crochets de test (`TDESK_TEST=1`) : `__tdesk.openApp(slug)`, `__tdesk.listApps()`, `__tdesk.apps.*` (état,
@@ -324,7 +330,7 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
   `twake-sync mount` en processus détaché, un par compte (pid dans `<userData>/run/twake-sync.pid` pour le compte de
   l'emplacement historique, `<userData>/run/<id>/` pour les autres ; journal `<userData>/logs/twake-sync.log` ou
   `twake-sync-<id>.log`), et le relance au démarrage de l'application. `TDESK_SERVICE_MODE=spawn|systemd` force le mode.
-- Le coffre : un élément par compte (`twake-sync --instance <espace> account save|show|delete`, ADR 034).
+- Le coffre : un élément par compte (`twake-sync --instance <espace> account save|show|delete`, ADR 034). Sous Windows, qui n'a qu'un compte, l'option n'est pas passée : `twake-vfs.exe` la refuse.
 - Windows n'a encore qu'un compte dans l'application (« Ajouter un compte » y est refusé) : la partie Windows de l'ADR 034 reste à faire, dans un chantier à part (« multi-compte Windows »).
 - Le service n'est géré que si aucun autre n'a été choisi (`--service=`, `TDESK_SERVICE`, `TDESK_SERVICES` absents).
 - **Windows** (`src/main/service-windows.ts`, ADR 024) : `twake-vfs.exe` pris dans `resources\bin\` ; compte écrit par

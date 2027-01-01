@@ -46,6 +46,8 @@ export interface OfficeDeps {
   userName: () => string;
   log: (e: string, d?: Record<string, unknown>) => void;
   icon?: Buffer;
+  /** Icon and OS identity of a document's type, by its name (session.ts). */
+  docIcon?: (name: string, win: Electron.BrowserWindow) => Promise<boolean>;
   test: boolean;
 }
 
@@ -167,7 +169,7 @@ export class OfficeManager {
   private host(): SessionHost {
     return {
       engine: this.engine, api: this.api, journal: this.journal, online: () => this.isOnline, log: this.d.log,
-      preloadPath: path.join(this.d.distMain, 'office-preload.cjs'), session: this.ses, icon: this.d.icon,
+      preloadPath: path.join(this.d.distMain, 'office-preload.cjs'), session: this.ses, icon: this.d.icon, docIcon: this.d.docIcon,
       userName: this.d.userName, onBuildSeen: u => this.onBuildSeen(u), onOpenAnswer: a => this.onOpenAnswer(a), test: this.d.test,
       retarget: async (s, t, reason = 'stay-copy') => {
         const store = await this.resolve(t);

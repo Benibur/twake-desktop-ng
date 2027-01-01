@@ -12,9 +12,11 @@ _Chaque chantier a son propre fichier de décisions dans `docs/points/` (procéd
 - `points/service-commun.md` — moteur et API locale du service Linux dans une bibliothèque, pour servir aussi au service macOS ; ouvert le 2026-12-24 ; Q1 répondue le 2026-12-30.
 - `points/macos.md` — version macOS (lot 10, `guides/portage-macos.md`) ; ouvert le 2026-12-24 ; conception acceptée le 2026-12-30 (ADR 037), première version essayée sur un Mac, pas encore fusionnée ; Q1-Q6 répondues le 2026-12-30.
 - `points/zone-blanche-editeur-oo.md` — bande blanche vide sous la barre de titre de l'éditeur Office (bandeau masqué qui gardait sa hauteur) ; ouvert le 2026-12-30.
+- `points/single-instance.md` — une seule instance du client desktop sous Linux (deux exemplaires vus sur la VM Ubuntu) : verrou d'Electron remplacé par le nôtre (ADR 039) ; ouvert le 2026-12-30 ; Q1 appliquée, PR #57.
 
 ## Historique
 
+- `points/icones-fenetres-apps.md` — chaque fenêtre d'application Twake avec l'icône de son application, documents Office avec l'icône de leur type (Windows, Linux ; macOS noté dans `todo.md`) ; ouvert le 2026-12-30, Q1-Q5 appliquées, essayé par Ben sur les VM Ubuntu et Windows, fusionné (PR #56) et clos le 2027-01-01.
 - `points/windows.md` — service Windows à la parité avec Linux (drives partagés, éviction du cache, conflits, cas limites) ; ouvert le 2026-12-24, fait (PR #20), Q1 décidée et chantier clos le 2026-12-26.
 - `points/index-plein-texte.md` — index local plein texte (`specs/index-plein-texte.md`, ADR 028, 032, 035, 036) ; ouvert le 2026-12-23, clos le 2026-12-26 (PR #9, #11) ; Q1-Q12 appliquées. Suites (partage de l'index entre appareils, améliorations) : `todo.md`.
 - `points/session-principale-2026-12.md` — session principale de décembre 2026 (P1 à P62, toutes répondues).

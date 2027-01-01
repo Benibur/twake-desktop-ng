@@ -15,6 +15,7 @@ en parle.
 - [x] **Partie PWA du dossier d'architecture** : rédigée le 2026-12-15 (`architecture/applications-pwa.md`, ADR 018 proposé).
 - [ ] **Règles Twake dans ce dépôt** (Ben, 2026-12-24, Q10 de `points/index-plein-texte.md`), en fin de projet, dans un chantier à part : messages de commit en « Conventional Commits » ; décisions renommées `docs/decisions/AAAA-MM-JJ-titre.md` (références mises à jour partout, table ancien numéro → nouveau nom) ; `organisation.md`, `CONTRIBUTING.md`, `CLAUDE.md` adaptés.
 - [ ] **macOS** : Mac (location ou achat) et compte Apple Developer. → ADR 011.
+    - [ ] macOS : icône propre par application Twake dans le Dock (un petit bundle `.app` par application, comme Chrome) ; rien fait sous macOS au chantier « icones-fenetres-apps » (Q3, 2026-12-30).
 - [ ] **Signature** Windows et macOS pour les versions diffusées. → ADR 012.
 - [ ] **OnlyOffice, bascule** : démontrer au prototype la récupération du document dans la mémoire de
   l'éditeur en ligne (texte, tableur, présentation). Si elle échoue : envisager l'enregistrement forcé
@@ -89,3 +90,4 @@ en parle.
   dès le démarrage dans la VM (`unregister` : code de sortie -1073741819, soit 0xC0000005, violation d'accès), journal
   vide. Même chose sur `main` avant la #33 (`6868916`) : ni les PR de Michel-Marie Maudet ni la correction Q11 n'y sont
   pour rien. À examiner dans la VM Windows (chantier « contrib-mmaudet » ; la CI `windows-packages`, elle, passe).
+- [ ] **E2E du lanceur, partie « mock » : deux échecs aussi sur `main`** (vu le 2026-12-30, chantier single-instance) : « Hors ligne : en ligne seulement grisé avec la raison » (le fichier en ligne seulement n'est pas grisé), puis « exécution (mock) — locator.textContent: Timeout 30000ms ». `ONLY=mock bin/e2e launcher`.

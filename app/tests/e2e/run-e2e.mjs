@@ -5,6 +5,7 @@
 import { _electron as electron } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 
 const OUT = process.env.OUT || '/out';
@@ -293,6 +294,51 @@ async function testWizard() {
   } finally { await close(app); }
 }
 
+/** The sign-in step of the wizard shows whole, with its buttons. No test server needed: a space simulated here serves
+ *  pages as tall as those of cozy-stack in this frame, their button at the same height (the lowest ones, measured on
+ *  Windows on 2026-12-28), in a window of the usual height, then in the one a 1210 × 679 screen leaves. */
+async function testSignInSize() {
+  console.log('\n# Assistant : les pages de connexion tiennent dans la fenêtre (espace simulé)');
+  const answers = {
+    '/public/prelogin': { name: 'Essai' },
+    '/auth/register': { client_id: 'c', client_secret: 's', registration_access_token: 'r', client_name: 'Essai' },
+  };
+  const html = (form, height, button) => `<!doctype html><body style="margin:0;height:${height}px">${form}<button id="go" style="position:absolute;top:${button - 40}px;height:40px">OK</button></form>`;
+  const space = http.createServer((req, res) => {
+    const at = req.url.split('?')[0], json = answers[at];
+    res.writeHead(200, { 'Content-Type': json ? 'application/json' : 'text/html; charset=utf-8' });
+    res.end(json ? JSON.stringify(json) : at === '/consent' ? html('<form action="/auth/authorize">', 491, 446) : html('<form id="login-form" action="/consent">', 341, 325));
+  });
+  await new Promise(r => space.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${space.address().port}`;
+  const app = await launch('signin', { TDESK_SERVICE: 'mock:up_to_date' });
+  try {
+    const wiz = await page(app, 'wizard');
+    await wiz.getByTestId('address').fill(url);
+    await wiz.getByTestId('address-continue').click();
+    for (const [stage, name] of [['login', 'Connexion'], ['consent', 'Accord']]) {
+      await wiz.locator(`[data-testid="auth-step"][data-stage="${stage}"]`).waitFor({ timeout: 15000 });
+      const inner = app.context().pages().find(p => p.url().startsWith(url));
+      for (const [size, tall] of [['fenêtre basse', 594], ['taille habituelle', 700]]) {
+        await app.evaluate(({ BrowserWindow }, h) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=wizard')).setContentSize(800, h), tall);
+        await sleep(500);
+        const [go, frame] = await inner.evaluate(() => [document.getElementById('go').getBoundingClientRect().bottom, innerHeight]);
+        const [hidden, back, height] = await wiz.evaluate(() => {
+          const m = document.querySelector('.wiz-main');
+          return [m.scrollHeight - m.clientHeight, Math.round(m.querySelector('.wiz-foot button').getBoundingClientRect().bottom), innerHeight];
+        });
+        check(`${name}, ${size} : le bouton de la page et « Retour » visibles sans défiler`, height === tall && go <= frame && hidden <= 0 && back <= height,
+          `bouton à ${go} sur ${frame}, « Retour » à ${back} sur ${height}, ${hidden} à défiler`);
+        await shot(app, 'wizard', `01-assistant-7-${stage === 'login' ? 'connexion' : 'accord'}-${tall}.png`);
+      }
+      if (stage === 'login') await inner.locator('#go').click();
+    }
+  } catch (e) {
+    check('Pages de connexion : déroulé complet', false, String(e.message || e).split('\n')[0]);
+    await shot(app, '*', '01-assistant-7-erreur.png');
+  } finally { await close(app); space.close(); }
+}
+
 // ------------------------------------------------------------------------------------------------
 const ACCOUNT = JSON.stringify({ url: `https://${INSTANCE}`, name: 'Ui', deviceName: 'Twake Desktop NG (e2e)' });
 
@@ -388,6 +434,12 @@ async function testTrayMenu() {
     await main.getByTestId('main-actions').getByRole('button', { name: 'Préférences' }).click();
     await page(app, 'preferences');
     check('Fenêtre principale → « Préférences »', true);
+    // End of the session: the signal goes through « Quitter » (the log says so), not through Electron's own handling.
+    const proc = app.process(), ended = new Promise(r => proc.once('exit', (code, signal) => r(signal ?? code)));
+    proc.kill('SIGTERM');
+    const how = await Promise.race([ended, sleep(8000).then(() => 'toujours là')]);
+    const events = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8').match(/"event":"(signal|quit)"/g);
+    check('Fin de session (SIGTERM) : l\'application quitte comme avec « Quitter »', how === 0 && events?.length === 2, `${how} ${events}`);
   } catch (e) {
     check('Menu de la barre système : déroulé complet', false, String(e.message || e).split('\n')[0]);
     await shot(app, '*', '99-erreur-tray.png');
@@ -869,10 +921,26 @@ async function testMulti() {
     while (Date.now() - t0 < 10000 && (await hook(app, 'accounts')).length !== 1) await sleep(300);
     const left = await hook(app, 'accounts');
     check('Modifications envoyées : compte retiré tout seul, l\'autre continue', left.length === 1 && left[0].id === PERSO_ID && left[0].primary, left.map(a => a.label).join(', '));
+    await sleep(800); // The account leaves the list before its removal ends and is logged.
     const log = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
     check('Journal : retrait après envoi', log.includes('"account-removed-after-send"'));
-    await sleep(800);
     check('Un seul compte : menu d\'avant', labels(await dbusmenu('layout'))[0].replace(/ /g, ' ') === '✓ Votre Drive est à jour');
+    // The last account goes too. The page of the launcher stays loaded: it follows, and forgets the names of the files.
+    const launcherShows = async () => {
+      await app.evaluate(() => globalThis.__tdesk.launcher.show());
+      await sleep(800);
+      const recent = (await lp.getByTestId('launcher-list').textContent()).includes('Modifiés récemment');
+      const stopped = await lp.getByTestId('launcher-noservice').isVisible();
+      await app.evaluate(() => globalThis.__tdesk.launcher.hide());
+      return { recent, stopped };
+    };
+    const before = await launcherShows();
+    await prefs.getByTestId('logout').click();
+    await prefs.getByTestId('logout-confirm').click();
+    await page(app, 'wizard');
+    const after = await launcherShows();
+    check('Dernier compte retiré : le lanceur, déjà chargé, sait qu\'aucun service ne répond', !before.stopped && after.stopped, JSON.stringify({ before, after }));
+    check('Dernier compte retiré : le lanceur ne montre plus ses fichiers récents', before.recent && !after.recent, JSON.stringify({ before, after }));
   } catch (e) {
     check('Plusieurs comptes (simulés) : déroulé', false, String(e.message || e).split('\n')[0]);
     await shot(app, '*', '14-comptes-erreur.png');
@@ -977,7 +1045,7 @@ async function testMultiFlow() {
   }
 }
 
-const suites = { wizard: testWizard, tray: testTrayMenu, panel: testPanel, prefs: testPreferences, conflicts: testConflicts, refused: testRefused, reauth: testReauth, flow: testFlow, multi: testMulti, multiflow: testMultiFlow };
+const suites = { wizard: testWizard, signin: testSignInSize, tray: testTrayMenu, panel: testPanel, prefs: testPreferences, conflicts: testConflicts, refused: testRefused, reauth: testReauth, flow: testFlow, multi: testMulti, multiflow: testMultiFlow };
 for (const [name, fn] of Object.entries(suites)) if (!ONLY || ONLY.split(',').includes(name)) await fn();
 
 const ok = results.every(r => r.ok);
