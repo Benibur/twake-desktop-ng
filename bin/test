@@ -25,7 +25,7 @@ LOCK=/tmp/tdesk-e2e.lock
 # name | group | heavy (needs the lock) | description
 SUITES="
 lint|fast|0|shellcheck of the scripts, Python syntax of the test helpers, JSON and YAML validity
-rust-unit|fast|0|cargo test (twake-core, twake-sync) in tdesk-rust:22.04
+rust-unit|fast|0|cargo test (twake-core, twake-service, twake-sync) in tdesk-rust:22.04
 rust-clippy|fast|0|cargo clippy -D warnings (Linux) in tdesk-rust:22.04
 rust-fmt|fast|0|cargo fmt --check (rustfmt) in tdesk-rust:22.04
 app-unit|fast|0|app: tsc typecheck + Vitest unit tests
@@ -90,7 +90,8 @@ run_suite() {
       ;;
     tools) tests/tools/reservations.sh && python3 -I -m unittest discover -s infra/vm-dashboard/tests ;;
     rust-unit) rust cargo test --locked ;;
-    rust-clippy) rust cargo clippy --release --locked -p twake-core -p twake-index -p twake-sync --tests -- -D warnings ;;
+    rust-clippy)
+      rust cargo clippy --release --locked -p twake-core -p twake-index -p twake-service -p twake-sync --tests -- -D warnings ;;
     rust-fmt) rust cargo fmt --all -- --check ;;
     app-unit) deps && pnpm --filter twake-desktop-ng-app typecheck && pnpm --filter twake-desktop-ng-app test ;;
     core) core core ;;

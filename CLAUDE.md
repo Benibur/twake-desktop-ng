@@ -18,7 +18,7 @@ editor, Twake apps/PWA, packages and updates), macOS postponed (ADR 011). 27 ADR
 catalogue `docs/tests/catalogue.md`; `bin/test fast|core|e2e|all`; CI on GitHub (7 jobs). Several Twake accounts per
 computer (ADR 034, `docs/specs/multi-compte.md`): Linux and app done 2026-12-24 (one `twake-sync@<id>.service` per
 account; the "historical slot" keeps pre-ADR paths), Windows part (ADR 034 § Windows) still to do in its own stream; Windows service at parity with Linux otherwise (shared drives, cache eviction, conflicts, edge cases: PR #20, 2026-12-24). Local full-text index done
-2026-12-26 (`docs/specs/index-plein-texte.md`, follow-ups in `docs/todo.md`); next: personal E2E vault (`docs/specs/chiffrement-e2e-perso.md`).
+2026-12-26 (`docs/specs/index-plein-texte.md`, follow-ups in `docs/todo.md`); next: personal E2E vault (`docs/specs/chiffrement-e2e-perso.md`). Each Twake app window shows its app's icon (Office documents: their type's), Windows and Linux (X11 class + hidden desktop entry per app), 2027-01-01.
 Docs published at https://docs.tdesk.dev.sonadresse.com (viewer `docs/index.html`; add new docs to its DOCS list).
 See `docs/journal.md` (history) and `README.md` / `CONTRIBUTING.md`.
 

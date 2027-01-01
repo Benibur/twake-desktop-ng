@@ -27,7 +27,7 @@ ou les noms de la première colonne). « Verrou » : la suite prend `flock /tmp/
 | `rust-unit` | `cargo test` : 88 tests de `twake-core` au 2026-12-22 (planificateur et règles de conflit `planner.rs` 16, base SQLite `store.rs` 17, file d'opérations `ops.rs` 14, noms `names.rs` 3, drives `drives.rs` 7, rattrapage `recovery.rs` 4, flux `sync.rs` 3, jetons `api.rs` 3 et `secrets.rs` 2, cache, réseau, verrou d'édition…) et des tests Windows (`twake-vfs-windows`, exécutés dans la VM) | `docker run … tdesk-rust:22.04 cargo test` (`core/README.md`) | serveur ; VM Windows pour la partie Windows | 30 s (+1 min de compilation) | aucune (bases temporaires, serveur simulé) |
 | `rust-unit` (index plein texte) | `twake-index` : 24 tests (moteur : racinisation, accents, expression exacte, préfixe, extraits, remplacement et suppression, changement de format ; extraction : encodages, binaire, HTML/XML, docx, pptx dans l'ordre, xlsx, odt, bombe zip, zip abîmé, RTF, courriel sans pièces jointes, PDF abîmé ; indexeur : plan des passages) ; `twake-sync/tests/fulltext.rs` : 2 tests de bout en bout avec le vrai processus fils (indexation à l'arrivée, renommage sans réextraction, modification, corbeille, suppression, éviction gardée, PDF piégé mis de côté, redémarrage sans réextraction ; fils borné en texte et tué au délai) ; mesure `bench_large_tree` (ignorée par défaut, `core/README.md`) | `cargo test -p twake-index -p twake-sync` | serveur, CI (`rust`) | 15 s | bases et fichiers temporaires |
 | `rust-clippy` | lints Rust, avertissements = erreurs (Linux) | `cargo clippy --release -p twake-core -p twake-sync -- -D warnings` | serveur ; CI (Windows, MSVC) | 10 s | — |
-| `app-unit` | typecheck + 179 tests Vitest de l'appli : `apps.test.ts` (19 : hôtes, Mango, réponses hors ligne de Drive, écritures hors ligne), `apps-list.test.ts` (7 : applications de l'espace dans le lanceur, sans celles qu'il cache de son Accueil, dans l'ordre qu'il lui donne, `apps.sort`), `oauth.test.ts` (16 : PKCE, état du retour, coffre, cycle de vie du service), `office.test.ts` (19 : éditeurs, heuristique D2 bis, journal anti-plantage, verrou d'édition, F.1/F.3), `present.test.ts` (9 : textes du panneau et du menu), `service.test.ts` (9 : client JSON-RPC, socket 600, reconnexion), `windows.test.ts` (11 : tube nommé, clé Run, mises à jour NSIS, associations), `updater.test.ts` (3 : mise à jour AppImage coupée ou de somme fausse, rien d'installé) | `pnpm --filter twake-desktop-ng-app test` | serveur, CI (`app`) | 10 s | service simulé |
+| `app-unit` | typecheck + 179 tests Vitest de l'appli : `apps.test.ts` (19 : hôtes, Mango, réponses hors ligne de Drive, écritures hors ligne), `apps-list.test.ts` (7 : applications de l'espace dans le lanceur, sans celles qu'il cache de son Accueil, dans l'ordre qu'il lui donne, `apps.sort`), `oauth.test.ts` (16 : PKCE, état du retour, coffre, cycle de vie du service), `office.test.ts` (19 : éditeurs, heuristique D2 bis, journal anti-plantage, verrou d'édition, F.1/F.3), `present.test.ts` (9 : textes du panneau et du menu), `service.test.ts` (9 : client JSON-RPC, socket 600, reconnexion), `windows.test.ts` (11 : tube nommé, clé Run, mises à jour NSIS, associations), `updater.test.ts` (3 : mise à jour AppImage coupée ou de somme fausse, rien d'installé) ; `app-icons.test.ts` (9 : icônes des fenêtres d'applications, .ico, identifiants par compte, entrée de bureau Linux) | `pnpm --filter twake-desktop-ng-app test` | serveur, CI (`app`) | 10 s | service simulé |
 
 ### 1.2 Moteur de synchro contre la vraie stack (`bin/test core`, verrou)
 
@@ -57,10 +57,10 @@ construit par `tests/core/run.sh` ; chacune travaille dans un dossier créé pou
 
 | Suite | Ce qu'elle couvre | Lancer | Durée | Données |
 |---|---|---|---|---|
-| `e2e-app` | assistant (OAuth réel), menu de la barre système (D-Bus), panneau, préférences, conflits, premier lancement avec le vrai service ; plusieurs comptes (ADR 034) : deux services simulés (menu, vues fusionnées, pastilles, lanceur, bande des fenêtres, préférences « Comptes », retrait après envoi) et l'assistant deux fois avec deux vrais `twake-sync` (coffre, montages, retrait d'un compte sans toucher l'autre) (≈ 170 vérifications, captures) ; CI : la partie service simulé | `bin/e2e app` (`ONLY=wizard,tray,panel,prefs,conflicts,refused,reauth,flow,multi,multiflow`) | 6-9 min | `ui`, `perso`, `pro` |
+| `e2e-app` | assistant (OAuth réel), pages de connexion entières dans la fenêtre de l'assistant, même basse (espace simulé), menu de la barre système (D-Bus), fin de session (SIGTERM), panneau, préférences, conflits, premier lancement avec le vrai service ; plusieurs comptes (ADR 034) : deux services simulés (menu, vues fusionnées, pastilles, lanceur, bande des fenêtres, préférences « Comptes », retrait après envoi, dernier compte retiré vu par le lanceur) et l'assistant deux fois avec deux vrais `twake-sync` (coffre, montages, retrait d'un compte sans toucher l'autre) (≈ 170 vérifications, captures) ; CI : la partie service simulé | `bin/e2e app` (`ONLY=wizard,signin,tray,panel,prefs,conflicts,refused,reauth,flow,multi,multiflow`) | 6-9 min | `ui`, `perso`, `pro` |
 | `e2e-app-real` | client TypeScript et interface sur le vrai `twake-sync` : API, pause, épinglage, arbre, cache ; puis deux comptes (perso, pro) sur deux vrais services dans une même application : menu, pause d'un seul compte, activité fusionnée | `bin/e2e app-real` | 3-4 min | `ui`, `perso`, `pro` |
 | `e2e-office` | éditeur intégré : éditeurs et polices du serveur, coédition, hors ligne, bascule en ligne → local, divergence → copie de conflit, verrou, journal anti-plantage (45) | `bin/e2e office` (`ONLY=assets,online,offline,switch,div,lock,crash`) | 5-8 min | `claire` |
-| `e2e-apps` | applications Twake en fenêtres, session web partagée, Drive hors ligne par interception, écritures hors ligne depuis Drive, retour du réseau (68) | `bin/e2e apps` (`ONLY=launcher,online,offline,writes,back`) | 5-8 min | `alice` |
+| `e2e-apps` | applications Twake en fenêtres (avec l'icône de leur application, classe X11 et entrée de bureau propres), session web partagée, Drive hors ligne par interception, écritures hors ligne depuis Drive, retour du réseau (68) | `bin/e2e apps` (`ONLY=launcher,online,offline,writes,back`) | 5-8 min | `alice` |
 | `e2e-temoin` (hors `all`) | auto-test du banc (Xvfb, barre système, FUSE, coupure) | `bin/e2e temoin` | 1 min | — (CI aussi) |
 
 ### 1.4 VM, paquets, Windows (hors `bin/test`)
@@ -312,9 +312,13 @@ priorité).
   fenêtres locales sur le même document ; macOS (pas de VFS encore).
 
 ### Applications Twake (interception PWA)
-- Couvert : `apps.test.ts` (19), `e2e-apps` (68), Windows (`vm-windows.mjs` apps).
+- Couvert : `apps.test.ts` (19), `e2e-apps` (68), Windows (`vm-windows.mjs` apps) ; fermer, recharger ou quitter sans
+  perdre ce qui vient d'être tapé (`app-windows.test.ts`), OnlyOffice à rouvrir après une coupure (`apps-preload.test.ts`).
 - Manques : changement de version de Drive (forme des requêtes) — à détecter par un test de contrat sur les réponses
-  enregistrées ; autres applications que Drive hors ligne ; session web expirée pendant le hors ligne.
+  enregistrées ; autres applications que Drive hors ligne ; session web expirée pendant le hors ligne ; fermer une
+  fenêtre dont la page a quelque chose à envoyer : Playwright répond lui-même à la question de la page, `e2e-apps` ne
+  peut pas le vérifier (essayé à la main avec Notes et OnlyOffice, 2026-12-26) ; fermeture de la session Windows
+  pendant les 4 s laissées à cette page (Windows peut arrêter l'application avant : non essayé).
 
 ### Sécurité : jetons, secrets, sockets
 - Couvert : socket de l'API en mode 600 (`conflicts-in-container.sh`, `service.test.ts`, `e2e-app-real`), jetons dans
@@ -344,6 +348,7 @@ priorité).
 - Couvert : `run_tests.py` (9 scénarios Cloud Files), `vm-windows.mjs` (48), `windows.test.ts` (11),
   `engine.rs::names`, `rpc.rs::drive_paths`, clippy MSVC en CI.
 - Couvert aussi (2026-12-24) : cas particuliers de la § 2 rejoués sous Windows (`edge_win.py`, § 2 bis), dont chemins longs (EDGE-TR-01), renommage de casse (EDGE-NM-01), drives partagés (EDGE-SD-*).
+- Couvert aussi (2026-12-28) : l'application ne passe pas `--instance` à `twake-vfs.exe`, qui refuse cette option (`oauth.test.ts`). Avant, plus aucun compte ne pouvait être connecté sous Windows depuis l'ADR 034 : trouvé en installant le paquet dans une VM.
 - Manques : collisions de casse (deux noms qui ne diffèrent que par la casse sur le serveur) ; fichiers verrouillés par une autre
   application (Word, antivirus) ; déplacement dans l'Explorateur d'un fichier en cours d'hydratation ; veille.
 

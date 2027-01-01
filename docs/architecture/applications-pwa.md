@@ -151,11 +151,17 @@ flux : `_id,_rev,_deleted,type,name,dir_id,size,md5sum,mime,trashed,executable,u
   au-dessus de la vue web), jamais une injection dans la page.
 - Préférences web : `sandbox: true`, `contextIsolation: true`, pas de `nodeIntegration`, **aucun pont IPC**.
   Le seul script préchargé est celui de l'option C (§ 5.4), sans accès à Electron depuis la page.
-- Identité dans l'OS : Windows, `AppUserModelID` distinct par application (`app.twake.desktop.ng.drive`)
-  pour un groupe et une icône propres dans la barre des tâches ; Linux, la classe de fenêtre est celle du
-  processus : une icône par application dans la vue d'ensemble de GNOME **[à vérifier]** (sinon, toutes les
-  fenêtres sont regroupées sous Twake Desktop NG) ; macOS, une seule icône dans le Dock (celle de
-  l'application), les applications dans le menu « Fenêtre ».
+- Identité dans l'OS (chantier « icones-fenetres-apps », 2026-12-30) : chaque fenêtre montre **l'icône de son
+  application** (icône publiée par l'espace, dessinée en PNG et .ico par `app/src/main/app-icons.ts`, gardée pour le
+  hors ligne). Windows : `AppUserModelID` distinct par application (`app.twake.desktop.ng[.<compte>].drive`), groupe
+  et icône propres dans la barre des tâches, commande de relance `twake-desktop-ng --app=drive [--account=<id>]`
+  (application épinglée). Linux (X11, donc aussi XWayland, ADR 023) : GNOME et KDE regroupent par classe X11 et
+  prennent l'icône de l'entrée de bureau correspondante ; chaque fenêtre reçoit sa propre classe (même identifiant,
+  posée par `window-class.py`, libX11 par ctypes, Electron n'ayant pas de classe par fenêtre) et une entrée cachée
+  `~/.local/share/applications/<classe>.desktop` (nom, icône, commande `--app`), retirée avec le compte. Wayland natif :
+  rien (identifiant d'application du processus). Fenêtres de l'éditeur Office : icône du type de document (icônes de
+  fichiers de Twake Drive), groupées avec Twake Desktop NG. macOS : une seule icône dans le Dock (celle de l'application), les
+  applications dans le menu « Fenêtre ».
 
 ### 3.2 Partition
 
@@ -235,6 +241,8 @@ Règles appliquées par `will-navigate` et `setWindowOpenHandler` de chaque fen�
 Quand le chargement principal échoue faute de réseau (`did-fail-load`, ou service signalant `offline`), la
 fenêtre affiche une page locale de Twake Desktop NG : « <Application> a besoin du réseau », Réessayer, « Ouvrir
 Drive (disponible hors ligne) », et se **recharge seule** au retour du réseau (événement `status` du service).
+Si l'espace répond, mais pas cette application (son adresse, son certificat…), la page dit « <Application> ne répond
+pas » : les autres fenêtres restent en ligne, et celle-ci se recharge seule quand l'application répond.
 Une application déjà chargée qui perd le réseau garde sa page ; ses requêtes échouent comme dans un navigateur.
 
 ---
@@ -527,7 +535,7 @@ la fenêtre Drive (voir `docs/questions-en-attente.md`).
 Code : `app/src/apps/` (`hosts.ts` adresses et règles de navigation, `mango.ts` sous-ensemble de Mango,
 `cache.ts` copies des réponses, `drive-offline.ts` réponses hors ligne, `windows.ts` fenêtres et interception,
 `preload.ts`), branché dans `app/src/main/main.ts`. Service : `tree.list` donne aussi `dir_id, rev, md5, mime,
-mtime`, et `twake-sync` répond à `item.info {id | path}` (`core/crates/twake-sync/src/rpc.rs`). Vérification :
+mtime`, et `twake-sync` répond à `item.info {id | path}` (`core/crates/twake-service/src/rpc.rs`). Vérification :
 `bin/e2e apps` (instance `alice`, vrai `twake-sync`, vraie coupure du réseau), `pnpm --filter twake-desktop-ng-app
 test` (tests `tests/unit/apps.test.ts`), suite `wizard` de `bin/e2e app`. Captures : `app/screenshots/12-apps-*`.
 
@@ -535,7 +543,7 @@ test` (tests `tests/unit/apps.test.ts`), suite `wizard` de `bin/e2e app`. Captur
 |---|---|
 | Session web partagée (1.1) | La page de connexion de l'assistant est chargée dans `persist:twake-apps`, la partition des fenêtres d'applications : le cookie `sess-…` (persistant, domaine parent, `HttpOnly`) ouvre Drive, Paramètres… sans seconde connexion, aussi après redémarrage. Le jeton OAuth de l'appareil reste dans le coffre (ADR 015), jamais dans une page. Session expirée ou absente : la page de connexion de l'espace s'affiche dans la fenêtre de l'application, et la connexion faite là sert à toutes. « Déconnecter cet appareil » : `DELETE /auth/login`, partition vidée (`clearStorageData`), copies effacées. |
 | Lanceur | Toutes les applications installées (`GET /apps/`, sauf `onboarding`, application technique de premier lancement, et celles que l'espace cache de son Accueil web : réglages `apps.hidden` et `apps.hidden-in-home` de `GET /settings/flags`, lus à chaque nouvelle liste ; illisibles, on garde ce qu'ils cachaient la dernière fois), dans l'ordre que l'espace donne à son Accueil web (réglage `apps.sort` : ses applications d'abord, dans cet ordre, comme cozy-bar), puis Drive en premier, « Accueil » (application `home`) en dernier, les autres par nom (Ben, 2026-12-30 : même ordre qu'Accueil) ; liste gardée dans `<userData>/apps.json` pour l'affichage hors ligne et pour le nom des fenêtres, applications cachées comprises (un lien peut les ouvrir). |
-| Fenêtres | Une `BaseWindow` par application, page web dans une `WebContentsView` (bac à sable, isolation, aucun pont, aucune IPC) ; titre « Twake Drive — alice-drive.… » (domaine toujours visible) ; menu natif Navigation (Précédent, Suivant, Recharger, Accueil) et Fenêtre (Ouvrir dans le navigateur, Copier l'adresse, Twake Desktop NG). Windows : `AppUserModelID` par application (non essayé). |
+| Fenêtres | Une `BaseWindow` par application, page web dans une `WebContentsView` (bac à sable, isolation, aucun pont, aucune IPC) ; titre « Twake Drive — alice-drive.… » (domaine toujours visible) ; menu natif Navigation (Précédent, Suivant, Recharger, Accueil) et Fenêtre (Ouvrir dans le navigateur, Copier l'adresse, Twake Desktop NG). Icône de l'application sur sa fenêtre ; Windows : `AppUserModelID` par application ; Linux : classe X11 et entrée de bureau cachée par application (§ 3.1). |
 | Liens | Même application → même fenêtre ; autre application de l'espace (navigation ou `window.open`) → sa fenêtre, ouverte ou mise au premier plan ; pages de l'espace (connexion, consentement) → même fenêtre ; page étrangère atteinte par une redirection de l'espace (OIDC) → ses propres navigations restent dans la fenêtre ; tout le reste (`http`, `https`, `mailto:`, `tel:`) → `shell.openExternal`. |
 | Interception | `protocol.handle('https')` sur la partition, dans le processus principal, sans port ni certificat. En ligne, chaque requête part au réseau par la pile de la partition (`net.request`, cookies de la session) ; **`ses.fetch` ne convient pas** : il suit lui-même les redirections (la page garde la première adresse : la page de connexion s'affichait sous l'adresse de Drive) et, avec `redirect: 'manual'`, échoue (« Redirect was cancelled », Electron 45). Les redirections sont rendues à Chromium (statut 3xx + `Location`). Réponses locales et copies : seulement pour la fenêtre Drive (hôte de Drive, ou requêtes vers l'espace dont `initiatorOrigin` est Drive). WebSocket `/realtime/` non interceptée. |
 | Copies gardées en ligne | Coquille de Drive (page sans le jeton de l'application, remplacé par `offline`), scripts et styles (et, en arrière-plan, les fichiers que ces scripts nomment : lecteur PDF), `/settings`, `/apps`, `/sharings`, `/permissions`, `/data`, vignettes, réponses de `_find` ; documents `io.cozy.files` vus (`docs.json`). Dans `<userData>/apps-cache/drive/` (700, fichiers 600), une seule instance à la fois. |

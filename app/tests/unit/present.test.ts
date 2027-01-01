@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeActivity, describeOp, driveMoveNotice, formatBytes, formatDuration, formatRelative, statusView } from '../../src/shared/present';
+import { describeActivity, describeOp, driveMoveNotice, formatBytes, formatDuration, formatRelative, spaceKept, statusView } from '../../src/shared/present';
 import { buildLinuxMenu, buildPanelContextMenu } from '../../src/shared/trayMenu';
 import { buildScenario, SCENARIOS } from '../../src/service/mock/scenarios';
 
@@ -21,6 +21,12 @@ describe('formatting', () => {
     expect(formatRelative(NOW - 24 * 3600, NOW)).toBe('hier');
     expect(nb(formatDuration(112 * 60))).toBe('1 h 52');
     expect(nb(formatDuration(20))).toBe('20 s');
+  });
+  it('counts once what is pinned and on this computer', () => {
+    const space = (cache_bytes: number, pinned_bytes?: number) => spaceKept({ ...buildScenario('up_to_date', NOW).status, cache_bytes, pinned_bytes });
+    expect(space(500, 300)).toEqual({ pinned: 300, auto: 200 });
+    expect(space(500)).toEqual({ pinned: 0, auto: 500 }); // Windows does not tell them apart
+    expect(spaceKept(null)).toEqual({ pinned: 0, auto: 0 });
   });
 });
 
