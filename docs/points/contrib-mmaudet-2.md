@@ -1,0 +1,30 @@
+# Point d'étape — chantier « contrib-mmaudet-2 »
+
+_Fichier de décisions entre Ben et la session du chantier « contrib-mmaudet-2 » (créé le 2027-01-01). Ben répond directement dans ce fichier, sur les lignes « Réponse » (« ok » valide la recommandation). Format : skill `points` de Ben (questions rangées par thème et tenues à jour, identifiants jamais renumérotés, statuts, listes à puces, pas de tableaux, aucun retour à la ligne dans une puce). Session Paseo : `0648ed82-0545-4c5a-9e10-8191776df0ed`_
+
+## Objet du chantier
+
+- Suite du chantier « contrib-mmaudet » (clos le 2027-01-01, `points/contrib-mmaudet.md`) : relire les nouvelles PR de Michel-Marie Maudet (contributeur extérieur du portage macOS, GitHub `mmaudet`), lancer les tests du domaine sur le serveur, les fusionner et lui répondre, selon les règles déjà décidées (Q8 et Q9 de `contrib-mmaudet.md`, ADR 037).
+- PR à traiter : #58 (bibliothèque commune `twake-service`, Q4 : relecture du code de Ben déléguée), #59 (suites des relectures des #33, #36, #42), #60 (un tour de synchro n'attend plus chaque drive partagé l'un après l'autre).
+- La PR du portage macOS lui-même n'est pas encore ouverte (vérifié avec `gh pr list --author mmaudet` le 2027-01-01).
+
+## État
+
+- **2027-01-01** : trois PR ouvertes par Michel-Marie (#58, #59, #60), pas d'autre ; la CI avait déjà tourné sur les trois (plus d'approbation nécessaire depuis ses premières fusions), toutes vertes. Aucune ne touche aux jetons, à la sécurité ni au chiffrement, aucune ne modifie `.github/workflows/` (la différence de `ci.yml` de la #58 venait seulement de `main`).
+- **Relecture** : rien de bloquant. #58 : déplacement fidèle (trois fichiers renommés à 98 %, seul changement le trait `Vfs`, que `KernelCache` fournit avec les mêmes appels et les mêmes champs de `status`). #59 : répond aux remarques des #33, #36 et #42 postées le 2026-12-30, ne refait ni la Q11 ni la Q12 (#54). #60 : H2 et H4 gardées (seul un drive injoignable retient les suppressions de son propriétaire, un drive refusé non), réponses demandées d'avance jetées si la position du flux a changé.
+- **Tests sur le serveur** : `bin/test all` sur `main` + les trois PR fusionnées localement : 18 suites sur 19 ; `bin/test core` sur `main` + #58 seule : 9 sur 9 (72 scénarios EDGE) ; `EDGE_ONLY=EDGE-SD` six fois sur la combinaison (quatre fois vert, EDGE-SD-05 et EDGE-SD-15 compris) et trois fois sur `main` (vert) ; `core-drives` vert deux fois ; captures de `app/screenshots/` remises dans leur état d'origine.
+- **Seul échec : EDGE-SD-08, une course du banc de test** (deux fois sur la combinaison, jamais sur `main` en trois passages, cinq fois vert joué seul). Le journal du service montre que le test relance le moteur pendant un tour dont la lecture est déjà faite ; ce tour finit juste après et `settle` le prend pour un tour postérieur, parce que le champ `at` du statut est écrit en fin de tour (`engine.rs`, `write_status`). À 90 ms près sur `main` comme avec les PR ; aucun code des PR dans cette séquence. Voir Q2.
+- **Fusionnée** : #58 (2027-01-01, après sa CI sur `main` à jour). **En cours** : #59 et #60, branches remises à jour sur `main` (fusion automatique, fichiers déplacés par la #58), CI en cours ; je les fusionne dans cet ordre quand elle est verte. Commentaires de relecture en français sur les trois PR.
+- **Pas vérifié** : le dialogue de conflit de la #59 à l'écran ; le service Windows (compilé par la CI, `edge_win.py` ne démarre toujours plus dans la VM, `todo.md`).
+
+## Suites des PR
+
+- **Q1** `🟠 à répondre` — **Dossier d'un drive partagé sauté sur un 404 passager (#59).** La #59 laisse hors de la base un dossier que le serveur refuse (404) au moment où on le liste : il est relu dès que le flux du drive le redonne. Mais la position du flux avance quand même : après un 404 vraiment passager, sans aucun changement ensuite dans ce dossier, ses fichiers manquent jusqu'à son prochain changement ou une resynchronisation complète. Michel-Marie propose de retenir les dossiers à relister et de les relire d'eux-mêmes, s'il le faut. On le fait ?
+  - *Recommandation* : pas maintenant. Aucun cas réel connu : quand un dossier est supprimé ou sort du drive, le flux l'annonce, et le 404 « passager » supposerait un serveur incohérent un instant. Je l'inscris dans `docs/todo.md`, à reprendre si un utilisateur signale un dossier vide dans un drive partagé.
+  - <u>**Réponse**</u> :
+- **Q2** `🟠 à répondre` — **Course de `settle` dans les tests du moteur (EDGE-SD-08).** L'attente des tests (`settle` dans `tests/core/edge.py`) accepte un statut « à jour » écrit après son début, même par un tour commencé avant : un test peut donc vérifier trop tôt. Elle fait échouer EDGE-SD-08 de temps en temps, et peut en cacher d'autres. Michel-Marie a une version plus stricte dans sa branche du portage. Qui la corrige ?
+  - *Recommandation* : lui demander de la proposer dans une petite PR à part, sans attendre le portage (c'est dans mon commentaire sur la #60) ; s'il ne l'a pas fait d'ici une semaine, je la corrige dans un chantier à moi (le statut dirait quand le tour a commencé, `settle` attendrait un tour commencé après lui). Entrée dans `docs/todo.md` en attendant.
+  - <u>**Réponse**</u> :
+- **Q3** `🟠 à répondre` — **Quatre demandes à la fois au serveur par ordinateur (#60).** Avec la #60, chaque ordinateur demande les flux de quatre drives partagés à la fois au lieu d'un (réglable dans `DRIVES_AT_ONCE`) ; mesuré par Michel-Marie sur un espace de production : un tour sans changement passe de 12-16 s à 3-4 s, et de 1,6 Mo à 0,05 Mo reçus. Le nombre total de demandes ne change pas, seule leur simultanéité. On garde 4 ?
+  - *Recommandation* : oui, 4 : c'est déjà le parallélisme des envois (`Ctx::parallel`, 4 par défaut), la charge totale baisse même (le second commit supprime les relectures inutiles des drives refusés), et le gain est ce que les utilisateurs avec beaucoup de partages attendent. À signaler à l'équipe cozy-stack si un jour elle observe des pointes.
+  - <u>**Réponse**</u> :
