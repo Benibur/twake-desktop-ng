@@ -9,7 +9,8 @@
 #                                 (narrow token of ui), then "flow": first run with the REAL twake-sync started by the app
 #                                 then several accounts (ADR 034): mock services ("multi") and the wizard twice on the
 #                                 instances perso and pro with two real twake-sync ("multiflow")
-#                                 (ONLY=wizard,tray,panel,prefs,conflicts,refused,reauth,flow,multi,multiflow); screenshots copied to
+#                                 (ONLY=wizard,signin,tray,panel,prefs,conflicts,refused,reauth,flow,multi,multiflow; signin: the
+#                                 sign-in step shows whole, simulated space); screenshots copied to
 #                                 app/screenshots/ (default out: /tmp/tdesk-e2e-app)
 #        bin/e2e app-real [outdir] Electron UI and its service client against the REAL twake-sync (core/, built
 #                                 in tdesk-rust:22.04), mounting the Drive of instance ui, then two accounts (perso, pro)

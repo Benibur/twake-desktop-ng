@@ -63,7 +63,8 @@ beforeEach(async () => {
   const file = 'TwakeDesktopNG-9.9.9.AppImage';
   server = http.createServer((req, res) => {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) { unauthorized++; res.writeHead(401).end(); return; }
-    if (req.url === '/test/test-linux.yml') {
+    // test-linux.yml on x64, test-linux-arm64.yml on ARM.
+    if (/^\/test\/test-linux(-\w+)?\.yml$/.test(req.url ?? '')) {
       res.end(`version: 9.9.9\nfiles:\n  - url: ${file}\n    sha512: ${sha512(NEW)}\n    size: ${NEW.length}\npath: ${file}\nsha512: ${sha512(NEW)}\nreleaseDate: '2026-12-26T00:00:00.000Z'\n`);
       return;
     }
@@ -112,7 +113,8 @@ async function checkAndDownload(u: AppImageUpdater): Promise<string> {
 
 function quitApp(): void { for (const h of quitHandlers) h(0); }
 
-describe('interrupted update (AppImage)', () => {
+// Linux only, like the AppImage itself: elsewhere electron-updater refuses to download the whole file.
+describe.skipIf(process.platform !== 'linux')('interrupted update (AppImage)', () => {
   it('download cut in the middle: nothing installed, the installed version stays, even at quit', async () => {
     mode = 'cut';
     const u = makeUpdater();

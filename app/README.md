@@ -170,7 +170,9 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
   `persist:twake-apps` (bac à sable, aucun pont, aucune IPC), bandeau d'information de Twake Desktop NG au-dessus
   (vue séparée), titre « Application — domaine », menu Navigation / Fenêtre. Liens : même application → même
   fenêtre, autre application de l'espace → sa fenêtre, pages de connexion de l'espace → même fenêtre, le reste →
-  navigateur par défaut.
+  navigateur par défaut. Fermer la fenêtre, recharger la page ou quitter demande d'abord à la page, comme dans un
+  navigateur (`leave`) : elle a quatre secondes pour envoyer ce qui vient d'être tapé (OnlyOffice, Notes). Sinon, et
+  tout de suite hors ligne, une question propose « Annuler » ou « Fermer quand même ».
 - **Interception** : `protocol.handle('https')` sur la partition. Requêtes vers `errors.cozycloud.cc` → 204 (jamais
   envoyées). En ligne, passage au réseau par `net.request` (cookies de la partition, redirections rendues à
   Chromium) ; la fenêtre Drive garde des copies utiles (`cache.ts`, `<userData>/apps-cache/drive/`, jeton de la page
@@ -218,8 +220,11 @@ Détail et limites mesurées : `docs/architecture/applications-pwa.md` § 9 ter 
 - **Retour du réseau** : bandeau « Connexion rétablie : Twake Drive se met à jour… » (ou « envoi des modifications
   faites hors ligne… » : la page attend alors que la file du service soit vide, au plus 60 s), rechargement
   automatique, puis « … est à jour ». Autres applications hors ligne : page « a besoin du réseau », rechargée au retour.
+- **Application qui ne répond pas** alors que l'espace répond (`GET /version`) : page « … ne répond pas », sans passer
+  hors ligne ; l'application est redemandée après 5 s, puis de moins en moins souvent (60 s au plus).
 - La bannière de Drive « Installez Twake Drive pour ordinateur » est masquée dans la fenêtre Drive (règle de style
-  `DRIVE_CSS`, `insertCSS`, G.5).
+  `DRIVE_CSS`, `insertCSS`, G.5), comme le bloc « Gagnez du temps ! Installez l'outil de synchronisation… » que Drive
+  affiche sous un fichier sans aperçu.
 - **Documents Office** ouverts depuis Drive (route `#/onlyoffice/<id>` ou visionneuse `#/…/file/<id>` d'un docx,
   xlsx, pptx) : éditeur de Twake Desktop NG (`src/office`), par le montage quand le service connaît le fichier.
 - Crochets de test (`TDESK_TEST=1`) : `__tdesk.openApp(slug)`, `__tdesk.listApps()`, `__tdesk.apps.*` (état,

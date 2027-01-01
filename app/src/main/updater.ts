@@ -10,12 +10,13 @@
 // Linux: the AppImage replaces itself (downloaded in the background, installed when the app quits, or
 // right away on a click on the notification). deb/rpm: electron-updater downloads the package and installs
 // it with pkexec when the user clicks the notification (administrator password asked by the system).
-import { app, Notification, nativeImage } from 'electron';
+import { app, nativeImage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import type { AppUpdater } from 'electron-updater';
 import { iconPng } from './icons';
+import { notify } from './notify';
 
 export interface UpdateSettings { feed: string; token: string | null; channel: string }
 
@@ -65,8 +66,14 @@ export function configureUpdater(u: AppUpdater, settings: UpdateSettings, kind: 
   u.autoInstallOnAppQuit = kind === 'AppImage' || kind === 'nsis';
 }
 
-export function startUpdater(opts: { userData: string; channel: string; log: Log; enabled: boolean }): void {
+export function startUpdater(opts: { userData: string; channel: string; log: Log; enabled: boolean; closeWindows: () => Promise<boolean> | null }): void {
   const { log } = opts;
+  // The windows close first: the AppImage starts its new version at once, which gives up if this one still runs.
+  const install = async (version: string, trigger: string, silent: boolean) => {
+    if (await opts.closeWindows() === false) return;
+    log('update-install', { version, trigger });
+    autoUpdater.quitAndInstall(silent, true);
+  };
   if (!opts.enabled || !app.isPackaged) { log('update-disabled', { reason: app.isPackaged ? 'test mode' : 'not packaged' }); return; }
   if (process.platform !== 'linux' && process.platform !== 'win32') { log('update-disabled', { reason: 'linux and windows only for now' }); return; }
   const settings = updateSettings(opts.userData, opts.channel);
@@ -84,16 +91,13 @@ export function startUpdater(opts: { userData: string; channel: string; log: Log
   autoUpdater.on('update-downloaded', info => {
     log('update-downloaded', { version: info.version, kind });
     // Test hook (bin/deploy-vms): install and relaunch at once.
-    if (process.env.TDESK_UPDATE_RESTART === '1') { log('update-install', { version: info.version, trigger: 'env' }); autoUpdater.quitAndInstall(true, true); return; }
-    if (!Notification.isSupported()) return;
-    const n = new Notification({
+    if (process.env.TDESK_UPDATE_RESTART === '1') { void install(info.version, 'env', true); return; }
+    notify({
       title: `Twake Desktop NG ${info.version} est prête`,
       body: kind === 'AppImage' || kind === 'nsis' ? 'Elle sera installée à la fermeture. Cliquez pour redémarrer maintenant.'
         : 'Cliquez pour l’installer (mot de passe administrateur demandé).',
       icon: nativeImage.createFromBuffer(iconPng(64)),
-    });
-    n.on('click', () => { log('update-install', { version: info.version, trigger: 'notification' }); autoUpdater.quitAndInstall(false, true); });
-    n.show();
+    }, { click: () => void install(info.version, 'notification', false) });
   });
 
   const check = () => { autoUpdater.checkForUpdates().catch(e => log('update-error', { error: String(e?.message ?? e) })); };
