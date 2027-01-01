@@ -866,8 +866,8 @@ async function finishAuth(res: { code: string } | { error: string }) {
   if (flow.mode === 'reauth') return finishReauth(flow, res.code);
   try {
     const tokens = await exchangeCode(flow.url, flow.client, res.code, flow.verifier);
-    // The account's own item of the secret store (`--instance`): the other accounts' items are left alone.
-    const store = new AccountStore((args, stdin) => runner(['--instance', flow.url, ...args], stdin));
+    // The account's own item of the secret store: the other accounts' items are left alone.
+    const store = new AccountStore(runner, flow.url);
     await store.save({
       instance: flow.url,
       client_id: flow.client.client_id, client_secret: flow.client.client_secret,
@@ -1207,7 +1207,7 @@ app.whenReady().then(async () => {
       // Public view of the stored account (no secret) and where it is stored.
       storedAccount: (account?: string) => byId(account)?.secrets.describe() ?? null,
       // The item of a space in the OS secret store, whether or not an account uses it (removal checks).
-      storedAccountAt: (url: string) => new AccountStore((args, stdin) => runner(['--instance', url, ...args], stdin)).describe().catch(e => ({ error: String(e) })),
+      storedAccountAt: (url: string) => new AccountStore(runner, url).describe().catch(e => ({ error: String(e) })),
       serviceState: (account?: string) => byId(account)?.service?.state() ?? 'no binary',
       stopMock: (account?: string) => byId(account)?.stopMock(),
       // Proves the stored token works: lists the Drive root with it (status code only).

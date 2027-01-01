@@ -34,7 +34,13 @@ export function binaryRunner(bin: string, env: NodeJS.ProcessEnv = process.env):
 
 export class AccountStore {
   private store = 'unknown';
-  constructor(private readonly run: Runner) {}
+  private readonly run: Runner;
+
+  /** `url`: only the item of this space (`--instance`, ADR 034). On Windows the service holds a single account so far:
+   *  its program refuses the option, and reads the item saved without it. */
+  constructor(run: Runner, url?: string, platform: NodeJS.Platform = process.platform) {
+    this.run = url && platform !== 'win32' ? (args, stdin) => run(['--instance', url, ...args], stdin) : run;
+  }
 
   /** Secret store used (`secret-service`, `credential-manager`), known after the first call. */
   backend(): string { return this.store; }
