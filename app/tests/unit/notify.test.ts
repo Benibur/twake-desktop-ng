@@ -8,11 +8,13 @@ const electron = vi.hoisted(() => {
   const seen = { supported: true, shown: [] as WeakRef<Notification>[] };
   class Notification {
     static isSupported = () => seen.supported;
-    private readonly then: Record<string, () => void> = {};
+    private readonly then: Record<string, (e: { reason?: string }) => void> = {};
     constructor(readonly options: { title: string }) {}
-    on(event: string, then: () => void) { this.then[event] = then; }
-    show() { seen.shown.push(new WeakRef(this)); this.then.show?.(); }
-    click() { this.then.click?.(); }
+    on(event: string, then: (e: { reason?: string }) => void) { this.then[event] = then; }
+    show() { seen.shown.push(new WeakRef(this)); this.then.show?.({}); }
+    click() { this.then.click?.({}); }
+    /** Windows gives a reason. */
+    close(reason?: string) { this.then.close?.({ reason }); }
   }
   return { seen, Notification };
 });
@@ -38,6 +40,22 @@ describe('notifications', () => {
     expect(opened).toBe(1);
     await collect();
     expect(last()).toBeUndefined();
+  });
+
+  it('dismissed by the user, nothing holds it; gone from the screen of Windows by itself, its click still opens what it says', async () => {
+    let opened = 0;
+    const notified = () => notify({ title: 'Conflit sur « Notes.md »' }, { click: () => { opened++; } });
+    for (const reason of [undefined, 'userCanceled']) {
+      notified();
+      last()!.close(reason);
+      await collect();
+      expect(last()).toBeUndefined();
+    }
+    notified();
+    last()!.close('timedOut');
+    await collect();
+    last()?.click();
+    expect(opened).toBe(1);
   });
 
   it('says when it is shown, and when the system has none', () => {

@@ -9,8 +9,10 @@ contextBridge.executeInMainWorld({
 });
 
 // After a network cut, OnlyOffice may have to open its document again: « Version a été modifiée. La page sera
-// rechargée. ». It asks the page around it, but Drive does not listen, and the editor stayed greyed.
+// rechargée. ». It asks the page around it, but Drive does not listen, and the editor stayed greyed. Only its own frame
+// may ask, from its own server: as in the api.js of OnlyOffice, which makes this frame.
 window.addEventListener('message', e => {
-  if (e.source === window || !location.hash.startsWith('#/onlyoffice/')) return;
-  if (typeof e.data === 'string' && e.data.includes('"onOutdatedVersion"')) location.reload();
+  if (!location.hash.startsWith('#/onlyoffice/') || typeof e.data !== 'string' || !e.data.includes('"onOutdatedVersion"')) return;
+  const editor = document.querySelector<HTMLIFrameElement>('iframe[name="frameEditor"]');
+  if (editor && e.source === editor.contentWindow && e.origin === new URL(editor.src).origin) location.reload();
 });

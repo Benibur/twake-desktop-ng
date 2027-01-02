@@ -37,7 +37,7 @@ Point relevé en cours de route : sur Debian et Fedora, `kernel.yama.ptrace_scop
 - Test « sonde » (`core/crates/twake-index/tests/sandbox.rs`) : le binaire de test se relance lui-même dans le bac à sable et essaie tout ; le service vérifie d'abord qu'il atteint lui-même Internet (témoin), puis que le fils ne le peut pas. Linux (serveur, Debian 13, Landlock ABI 6) : TCP vers la boucle locale et vers Internet, UDP, socket Unix, lecture d'un fichier, `/proc/<service>/mem`, `ptrace`, `io_uring`, lancement d'un processus : tous refusés ; contenu bien lu sur l'entrée standard. Windows 11 (VM) : TCP local et Internet, requête DNS (UDP) et lecture d'un fichier refusés ; entrée standard lue. Délai (fils tué à 2 s) et mémoire (4 Gio demandés : fils arrêté) vérifiés sur les deux.
 - macOS (Mac M4 Pro, macOS 27.2, 2026-12-26), même sonde : TCP vers la boucle locale et vers Internet, UDP (requête DNS et écoute), socket Unix, lecture d'un fichier, service système de téléchargement (`com.apple.nsurlsessiond`), informations sur le service, signal au service, lancement d'un processus : tous refusés, alors que le processus de test y arrive ; aucun descripteur hérité ; délai et mémoire vérifiés.
 - Vrais formats dans le confinement, par le vrai binaire `twake-sync` : PDF et docx extraits (`fulltext.rs`), et toutes les suites du cœur.
-- CI : la sonde tourne sur Linux (`rust`) et sur le runner Windows (`windows-packages`). macOS : à la main, tant que la CI n'a pas de tâche macOS (elle vient avec le portage, issue #15).
+- CI : la sonde tourne sur Linux (`rust`), sur le runner Windows (`windows-packages`) et, depuis le portage, sur macOS 15 et 26 (`macos`, suite `macos-rust`).
 
 ## Conséquences
 

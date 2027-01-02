@@ -593,6 +593,8 @@ impl<'a> Sending<'a> {
 }
 
 impl Drop for Sending<'_> {
+    /// Plain removal, no count: right as long as two batches never run at the same time (one engine
+    /// thread, which runs them one after the other).
     fn drop(&mut self) {
         if let Ok(mut marks) = self.marks.lock() {
             marks.retain(|ino| !self.inos.contains(ino));
@@ -654,7 +656,8 @@ fn run_batch(
                 let o = retry_later(store, &op, &e)?;
                 count(stats, o, &op, retry);
             }
-            // The failure is about what is no longer queued (sent at the next cycle).
+            // The failure is about what is no longer queued: the newer change leaves at the next
+            // cycle.
             Err(e) if replaced_meanwhile(store, &op, &req)? => {
                 tracing::debug!(op = op.id, kind = %op.kind, "op replaced meanwhile: {e}");
                 stats.done += 1;
@@ -671,14 +674,33 @@ fn run_batch(
     Ok(())
 }
 
-/// Whether `op` no longer is the change sent as `req`: dropped (its item was deleted on this
-/// device), given a newer content (saved again), or now about another item (renamed over it).
+/// Whether what was sent for `op` is no longer what is queued: dropped while it was being sent (its
+/// item was deleted on this device), given a newer content (saved again) or a newer place (renamed
+/// or moved again), or now about another item (renamed over it).
 fn replaced_meanwhile(store: &Store, op: &Op, req: &Req) -> Result<bool> {
     let Some(now) = store.op(op.id)? else {
         return Ok(true);
     };
-    let row = store.node_by_ino(now.ino)?;
-    Ok(now.path != op.path || now.md5 != op.md5 || row.is_some_and(|n| n.id != req.item()))
+    if now.path != op.path || now.md5 != op.md5 {
+        return Ok(true);
+    }
+    let Some(n) = store.node_by_ino(now.ino)? else {
+        return Ok(false);
+    };
+    if n.id != req.item() {
+        return Ok(true);
+    }
+    // The op of a move does not say where to: a newer move joins it as it is, the item tells.
+    Ok(match req {
+        Req::Move {
+            interim: false,
+            name,
+            parent,
+            ..
+        } => n.name != *name || n.parent_id.as_ref() != Some(parent),
+        Req::DriveMove { dest_dir, .. } => n.parent_id.as_ref() != Some(dest_dir),
+        _ => false,
+    })
 }
 
 fn count(stats: &mut RunStats, o: Outcome, op: &Op, retry: &mut Vec<Op>) {
@@ -752,7 +774,10 @@ fn set_aside(client: &Client, store: &Store, op: &Op, name: &str) -> Result<()> 
             // Trashed or deleted on the server since the last pull: the upload finds it out (the
             // mark stays, for a file that comes back from the trash). Or a server without this
             // route: the upload leaves as it did before.
-            Err(Error::NotFound(_)) => return Ok(()),
+            Err(Error::NotFound(_)) => {
+                tracing::warn!(id = %node.id, "404 on its copy: replaced version not set aside");
+                return Ok(());
+            }
             Err(e) => return Err(e),
         },
     };
@@ -1986,6 +2011,19 @@ mod tests {
         s.apply_page("drive:S1", &p).unwrap();
     }
 
+    /// What is deleted in a shared drive goes to the trash of its owner: `conflicts.list` says whose.
+    #[test]
+    fn an_item_of_a_shared_drive_tells_its_owner() {
+        let mut s = Store::open_in_memory().unwrap();
+        with_member_drive(&mut s, false);
+        let owner = |id: &str| {
+            let n = s.node_by_id(id).unwrap().unwrap();
+            s.shared_drive_of(&n).unwrap().map(|d| d.owner)
+        };
+        assert_eq!(owner("dfile"), Some(Some("Alice".into())));
+        assert_eq!(owner("f1"), None, "in our own Drive");
+    }
+
     /// P35 (EDGE-SD-08): writes refused by a shared drive (403) are kept, `refused`, tried
     /// again later, with one `write_refused` alert per drive (not per change); elsewhere a
     /// 403 stays a `failed` op.
@@ -2896,6 +2934,58 @@ mod tests {
         let n = s.node_by_ino(ino).unwrap().unwrap();
         assert_eq!((n.id.as_str(), n.md5.as_deref()), ("srv1", Some(&*again)));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// An item renamed or moved again while its previous move is being sent, and refused: the refusal
+    /// is about a place the user has left. The new name got a conflict suffix (409), or the op was
+    /// parked `failed` and the new place never sent.
+    #[test]
+    fn the_refusal_of_a_move_does_not_touch_the_one_made_meanwhile() {
+        const ROOT: &str = crate::ROOT_DIR_ID;
+        // The answer to the first move, its destination, and the one asked for meanwhile.
+        let cases = [
+            (409, ("d1", "b.txt"), ("d1", "c.txt")),
+            (404, ("d1", "b.txt"), (ROOT, "b.txt")),
+            (422, ("dsub", "a.txt"), ("droot", "a.txt")), // into a shared drive
+        ];
+        for (status, sent, meanwhile) in cases {
+            let dir = std::env::temp_dir()
+                .join(format!("twake-ops-left-{}-{status}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = dir.join("twake.db");
+            let mut s = Store::open(&db).unwrap();
+            with_member_drive(&mut s, false);
+            let ino = s.node_by_id("f1").unwrap().unwrap().ino;
+            s.local_move(ino, sent.0, sent.1).unwrap();
+            let first = Mutex::new(true);
+            let (base, _log) = testserver::start(Arc::new(move |req| {
+                if std::mem::take(&mut *first.lock().unwrap()) {
+                    // The file system, on its own connection.
+                    let mut fs = Store::open(&db).unwrap();
+                    fs.local_move(ino, meanwhile.0, meanwhile.1).unwrap();
+                    return (status, b"{}".to_vec());
+                }
+                // Moved where this request says.
+                let v: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                let (a, dest) = (&v["data"]["attributes"], &v["dest"]["dir_id"]);
+                let doc = serde_json::json!({"data": {"type": "io.cozy.files", "id": "f1",
+                    "meta": {"rev": "2-f"}, "attributes": {"type": "file", "size": "1",
+                    "md5sum": "x", "name": a["name"].as_str().unwrap_or("a.txt"),
+                    "dir_id": a["dir_id"].as_str().or(dest.as_str()).unwrap_or("d1")}}});
+                (200, doc.to_string().into_bytes())
+            }));
+            let c = client(base);
+            for _ in 0..2 {
+                let st = run_pending(&c, &mut s, &Ctx::default()).unwrap();
+                assert_eq!((st.done, st.failed), (1, 0), "{status}");
+            }
+            let n = s.node_by_ino(ino).unwrap().unwrap();
+            let here = (n.parent_id.as_deref().unwrap(), &*n.name);
+            let there = (n.remote.parent_id.as_deref().unwrap(), &*n.remote.name);
+            assert_eq!((here, there), (meanwhile, meanwhile), "{status}");
+            assert!(s.ops(false).unwrap().is_empty(), "{status}");
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     /// An item changed again on this device while its previous change is being sent (a slow network,

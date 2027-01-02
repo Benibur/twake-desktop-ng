@@ -22,8 +22,8 @@
 use crate::names::{fold_key, local_name, numbered, same_nfc};
 use crate::store::{
     NODE_COLS, Node, Store, TMP_ID_PREFIX, bump_seq, create_local_dir, create_local_file,
-    enqueue_restore, enqueue_upload, hidden_sql, live_id, local_move, node, now_f, replace_target,
-    set_local_content, snapshot_base, untrash_local,
+    enqueue_restore, enqueue_upload, hidden_sql, live_id, local_move, local_trash, node, now_f,
+    replace_target, set_local_content, snapshot_base, untrash_local,
 };
 use crate::{Error, ROOT_DIR_ID, Result, SHARED_WITH_ME_DIR_ID, SHORTCUT_MIME, TRASH_DIR_ID};
 use rusqlite::{OptionalExtension, params};
@@ -462,19 +462,36 @@ impl Store {
     /// The user removed `ino` from the system's trash (or deleted it without going through it): no longer shown here,
     /// still in the Twake trash. A folder goes with what it holds, and the system is told so for each item.
     pub fn replica_erase(&mut self, ino: u64) -> Result<()> {
+        self.transaction(|tx| erase(tx, ino))
+    }
+
+    /// The system deletes `ino` without going through its trash. The deletion waits `hold_s` seconds before it is sent, with
+    /// the others ([`Store::local_trash`]), and at least `own_s` for this one alone. `base`: version of the content the system
+    /// knows, when it says so. The server may have sent another one since then: the planner sees it, and that one stays.
+    /// `known`: the server has the item, or is about to; nothing is left of it otherwise. Returns the contents not to send any
+    /// more.
+    pub fn replica_delete(
+        &mut self,
+        ino: u64,
+        base: Option<&str>,
+        known: bool,
+        hold_s: f64,
+        own_s: f64,
+    ) -> Result<Vec<String>> {
         self.transaction(|tx| {
-            tx.execute(
-                "INSERT INTO replica_items (ino, erased) VALUES (?1, 1) \
-                 ON CONFLICT (ino) DO UPDATE SET erased = 1",
-                params![ino as i64],
-            )?;
-            tx.execute(
-                "WITH RECURSIVE d(id, ino) AS (SELECT id, ino FROM nodes WHERE ino = ?1 \
-                   UNION SELECT n.id, n.ino FROM d CROSS JOIN nodes n ON n.vis_parent = d.id) \
-                 INSERT OR REPLACE INTO replica_log (ino, gone) SELECT ino, NULL FROM d",
-                params![ino as i64],
-            )?;
-            Ok(())
+            if let Some(base) = base {
+                made_on(tx, &node(tx, ino)?, base)?;
+            }
+            let obsolete = local_trash(tx, ino, hold_s, known)?;
+            if known {
+                tx.execute(
+                    "UPDATE ops SET not_before = max(not_before, ?2) \
+                     WHERE ino = ?1 AND kind = 'trash' AND state = 'pending'",
+                    params![ino as i64, now_f() + own_s],
+                )?;
+                erase(tx, ino)?;
+            }
+            Ok(obsolete)
         })
     }
 
@@ -534,12 +551,6 @@ impl Store {
         content: Option<&NewContent>,
     ) -> Result<Option<Vec<String>>> {
         self.transaction(|tx| replace(tx, ino, &live_id(tx, parent_id)?, name, content))
-    }
-
-    /// The deletion the system asks for was made on the content of the file `ino` it knows as `base`. The server may have sent
-    /// another version since then: the planner sees it, and that one stays.
-    pub fn replica_deletion_made_on(&mut self, ino: u64, base: &str) -> Result<()> {
-        self.transaction(|tx| made_on(tx, &node(tx, ino)?, base))
     }
 
     /// Creates `name` in `parent_id` for `template` (see [`Store::replica_created_for`]; empty: none): a file with its
@@ -841,6 +852,22 @@ fn made_on(tx: &rusqlite::Transaction<'_>, n: &Node, base: &str) -> Result<()> {
             params![n.ino as i64, UNKNOWN_REV, base],
         )?;
     }
+    Ok(())
+}
+
+/// See [`Store::replica_erase`].
+fn erase(tx: &rusqlite::Transaction<'_>, ino: u64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO replica_items (ino, erased) VALUES (?1, 1) \
+         ON CONFLICT (ino) DO UPDATE SET erased = 1",
+        params![ino as i64],
+    )?;
+    tx.execute(
+        "WITH RECURSIVE d(id, ino) AS (SELECT id, ino FROM nodes WHERE ino = ?1 \
+           UNION SELECT n.id, n.ino FROM d CROSS JOIN nodes n ON n.vis_parent = d.id) \
+         INSERT OR REPLACE INTO replica_log (ino, gone) SELECT ino, NULL FROM d",
+        params![ino as i64],
+    )?;
     Ok(())
 }
 

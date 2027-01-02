@@ -330,8 +330,10 @@ class Svc:
             return {}
 
     def settled(self, t0):
+        """Up to date with an empty queue, at the end of a cycle begun after t0: the one already running
+        may have read the server before the last changes."""
         s = self.status()
-        return s.get("state") == "up_to_date" and s.get("pending_ops") == 0 and s.get("at", 0) > t0
+        return s.get("state") == "up_to_date" and s.get("pending_ops") == 0 and s["at"] - s["last_cycle_s"] > t0
 
     def kick(self):
         p = os.path.join(self.mnt, f".kick-{time.time_ns()}")
@@ -885,7 +887,8 @@ class Run:
         return False
 
     def check(self, rnd, settled_ok, settle_s):
-        res = {"round": rnd, "settle_s": round(settle_s, 1), "failures": []}
+        res = {"round": rnd, "settle_s": round(settle_s, 1), "failures": [],
+               "counts": {"server_entries": 0, "conflict_copies": 0}}  # filled below, kept on an early return
 
         def fail(kind, what):
             res["failures"].append({"kind": kind, "what": what})
@@ -910,7 +913,7 @@ class Run:
         # Contents: the case folder, « Récupérés », and (to explain losses) the trash. A file
         # that vanishes while it is read (404: a service still moving things, after a failed
         # stabilisation) means the tree changed under the check: read it again from scratch.
-        where = None
+        where, missing = None, []
         for attempt in range(3):
             try:
                 where = self.contents(srv if attempt == 0 else self.snapshot())
@@ -918,9 +921,11 @@ class Run:
             except urllib.error.HTTPError as e:
                 if e.code != 404:
                     raise
+                missing.append(getattr(e, "tdesk_path", "?"))
                 time.sleep(2)
         if where is None:
-            fail("liveness", "the server tree kept changing while the contents were read (404 three times)")
+            fail("liveness", "the server tree kept changing while the contents were read (404 three times: "
+                 + ", ".join(missing) + ")")
             return res
         with self.model.lock:
             alive = {tk: w for tk, w in self.model.written.items() if tk not in self.model.superseded}
@@ -956,15 +961,22 @@ class Run:
     def contents(self, srv):
         """{token: [paths]} of the files of the case folder (`srv`) and of « Récupérés » (@path)."""
         where = {}
+
+        def read(fid, p):
+            try:
+                return self.api.content(fid)
+            except urllib.error.HTTPError as e:
+                e.tdesk_path = p  # named in the liveness finding
+                raise
         for p, (typ, fid, _) in srv.items():
             if typ == "file":
-                for tk in tokens_of(self.api.content(fid)):
+                for tk in tokens_of(read(fid, p)):
                     where.setdefault(tk, []).append(p)
         rec = self.api.meta("/" + RECOVERED)
         if rec:
             for p, (typ, fid, _) in self.api.tree(rec["id"], "/" + RECOVERED).items():
                 if typ == "file":
-                    for tk in tokens_of(self.api.content(fid)):
+                    for tk in tokens_of(read(fid, "@" + p)):
                         where.setdefault(tk, []).append("@" + p)
         return where
 

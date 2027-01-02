@@ -1268,8 +1268,9 @@ def cr01(t):
                     "latency", "400ms"], check=True)
     try:
         wf(t.p("gros.bin"), data)
-        t.check(wait_for(lambda: xattr(t.p("gros.bin"), "state") == "syncing", 10), "upload under way when killed")
-        time.sleep(3)  # about 12 s at 4 Mbit/s
+        time.sleep(4)  # upload under way (about 12 s at 4 Mbit/s)
+        # Counted now: status.json dates from the start of the cycle, maybe before the file was written.
+        t.check(SVC.rpc("status").get("pending_ops", 0) >= 1, "upload under way when killed")
         SVC.kill9()
     finally:
         subprocess.run(["tc", "qdisc", "del", "dev", "eth0", "root"], capture_output=True)
@@ -1669,8 +1670,10 @@ def proc_fds(pid):
 
 
 def proc_rss_kb(pid):
+    # Memory the service allocated (RssAnon), not the files it maps (tantivy index files count
+    # in VmRSS and the system takes them back when needed).
     for line in open(f"/proc/{pid}/status"):
-        if line.startswith("VmRSS:"):
+        if line.startswith("RssAnon:"):
             return int(line.split()[1])
     return 0
 
@@ -1965,6 +1968,35 @@ def sd05(t):
         t.check(os.path.exists(q) and not os.path.exists(os.path.join(bloc, "q.txt")), "local: q.txt now in A")
         t.check(os.path.exists(q) and os.stat(q).st_ino == ino, "same inode (moved, not dropped then recreated)")
         t.check("drive_available" in activity_kinds(), "activity drive_available")
+        same_drive_tree(t, aid, aloc, "A folder: local == server")
+        same_drive_tree(t, bid, bloc, "B folder: local == server")
+
+
+@scenario("EDGE-SD-15", "drives", "one drive refused (403) while still listed: the deletions of the same owner's other drives do not wait for it (H4, Q11)", tags=("slow",))
+@needs_drives
+def sd15(t):
+    with proxied() as proxy:
+        aid, aloc = drive_folder(t, "A")
+        bid, bloc = drive_folder(t, "B")
+        OWNER.create(bid, "q.txt", "q")
+        SVC.kick(); SVC.settle()
+        t.check(wait_for(lambda: os.path.exists(os.path.join(bloc, "q.txt")), 20), "B: q.txt seen")
+        proxy.fail("GET", f"/sharings/drives/{DRIVES['A']['sharing_id']}/_changes", 403, times=10000)
+        # The owner moves q.txt from B to A (B's feed reports it deleted; A is refused to us).
+        body = {"source": {"instance": OWNER.base, "sharing_id": DRIVES["B"]["sharing_id"],
+                           "file_id": xattr(os.path.join(bloc, "q.txt"), "id")},
+                "dest": {"instance": OWNER.base, "sharing_id": DRIVES["A"]["sharing_id"], "dir_id": aid}}
+        OWNER.call("POST", "/sharings/drives/move", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        OWNER.create(bid, "nouveau-b.txt", "b")
+        SVC.kick()
+        t.check(wait_for(lambda: os.path.exists(os.path.join(bloc, "nouveau-b.txt")), 30), "B: its new file arrived")
+        t.check(wait_for(lambda: not os.path.exists(os.path.join(bloc, "q.txt")), 30),
+                "B: q.txt gone (its deletion does not wait for the refused drive A)")
+        proxy.clear()
+        SVC.kick()
+        t.check(wait_for(lambda: SVC.status().get("state") == "up_to_date" and SVC.status().get("pending_ops") == 0, 60),
+                "drive A readable again: up to date")
+        t.check(wait_for(lambda: os.path.exists(os.path.join(aloc, "q.txt")), 30), "local: q.txt now in A")
         same_drive_tree(t, aid, aloc, "A folder: local == server")
         same_drive_tree(t, bid, bloc, "B folder: local == server")
 

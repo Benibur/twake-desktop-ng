@@ -268,7 +268,7 @@ impl Engine {
             for p in obsolete {
                 let _ = std::fs::remove_file(p);
             }
-            // Owners (instances) with a drive that could not be read: the deletions reported
+            // Owners (instances) with a drive unavailable (not refused): the deletions reported
             // by their other drives wait (the item may have moved into the unreadable one).
             let mut blocked: HashSet<String> = HashSet::new();
             st.pulled += sync::pull(self.client(), store, sync::PAGE_SIZE)?.changes;
@@ -294,7 +294,10 @@ impl Engine {
                         tracing::warn!(drive, "shared drive refused ({e}): checking the sharings");
                         discover_shares(self.client(), store)?;
                         if let Some(share) = share_of(store, &drive)? {
-                            blocked.insert(Store::owner_key(&share));
+                            // Refused is not a breakdown: the deletions reported by the owner's
+                            // other drives do not wait for it (an item moved into a drive we may
+                            // not read is gone for us; the server keeps it). Only an unavailable
+                            // drive holds them (H4, Ben 2026-12-30: points/contrib-mmaudet.md Q11).
                             self.drive_down(store, &share, &e, &mut st);
                         }
                     }

@@ -105,6 +105,7 @@ connecte au socket du vrai service, `~/.local/share/twake-desktop/twake-sync.soc
 | — | `TDESK_TEST_ACCOUNTS` | tests (avec `TDESK_TEST=1`) : comptes donnés sans assistant, `[{url, name, deviceName, label?, mountPoint?}]` ; `TDESK_TEST_TOKEN_FILES` : `{"<id>": fichier de jeton}` |
 | `--tray-mode=panel\|menu` | `TDESK_TRAY_MODE` | force le panneau ancré (Windows/macOS) ou le menu natif (Linux) ; sert à tester le panneau sous Linux |
 | `--open=main\|wizard\|activity\|preferences\|conflict\|panel` | `TDESK_OPEN` | ouvre une fenêtre au démarrage |
+| `--app=<slug>` [`--account=<id>`] | | ouvre la fenêtre d'une application Twake (aussi à une instance déjà lancée) ; commande des applications épinglées (Windows) et des entrées de bureau des fenêtres d'applications (Linux) |
 | `--hidden` | — | démarrage de session : aucune fenêtre (sinon la fenêtre principale s'ouvre) |
 | — | `TDESK_OZONE=wayland` | garde Wayland natif (par défaut : XWayland dans une session Wayland, voir plus haut) |
 | — | `TDESK_USER_DATA` | dossier des données (réglages, secrets, journaux) ; forcé en 700 |
@@ -396,7 +397,7 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
   sous Windows, un **tube nommé** réservé à l'utilisateur, dont `twake-vfs` écrit le nom dans
   `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe` : point d'accès `pipefile:<ce fichier>`, relu à chaque connexion
   (`resolveEndpoint`, `src/service/transport.ts`) ; `net.connect` de Node gère les deux. macOS : le même
-  socket Unix, placé dans le conteneur du groupe d'applications (ADR 037, proposé). Le service y ajoute à `status` le champ
+  socket Unix, placé dans le conteneur du groupe d'applications (ADR 037). Le service y ajoute à `status` le champ
   `folder {path, enabled, error}` et la méthode `fp.show {path | local_path, reveal?}`.
 - JSON-RPC 2.0, **un objet JSON par ligne** dans chaque sens, plusieurs requêtes par connexion.
 - Le client ouvre **deux connexions** : une pour les requêtes, une dédiée à `subscribe` (après `subscribe`, le
@@ -417,7 +418,7 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
 | `drives.refused.send` / `drives.refused.cancel` | `{sharing_id}` | `{retried}` / `{cancelled, recovered}` | « Envoyer maintenant » / « Annuler » (nos versions dans « Récupérés/<drive> ») |
 | `sharings.list` / `sharings.get` | `{filter?}` / `{id}` | partages gardés par le service (P6 b) | fenêtre Drive hors ligne (« Partagés avec moi / par moi ») |
 | `ops.revert` | `{id}` | `{reverted, kind, recovered_path}` ; `-32000` si non annulable (Linux et Windows) | « Annuler la modification » (affiché si `ops.list {all}` donne `revertible: true`) |
-| `conflicts.list` | `{all?}` | `[{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution}]` | onglet « Conflits », dialogue |
+| `conflicts.list` | `{all?}` | `[{id, kind, orig_name, copy_name, orig_path, copy_path, copy_uploaded, created_at, state, resolution, shared_drive}]` | onglet « Conflits », dialogue (`shared_drive {owner}` : nomme la corbeille du propriétaire du drive) |
 | `conflicts.resolve` | `{id, choice: keep_both \| mine \| server}` | `{resolved}` | dialogue de conflit |
 | `pin` / `unpin` | `{path}` ou `{id}` | `{id, path, pinned}` | assistant (étape 4), Préférences › Hors ligne |
 | `pause` / `resume` | — | `{paused}` | menu, panneau, bandeau « Reprendre » |

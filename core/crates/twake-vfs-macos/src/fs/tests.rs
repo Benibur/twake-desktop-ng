@@ -450,6 +450,7 @@ fn a_change_is_recorded_whole_or_not_at_all() {
             assert_eq!(m.code("fp.modify", back.clone()), -32000);
             assert_eq!(m.names(json!("trash")), ["t.txt"]);
         }
+        assert_eq!(m.code("fp.delete", json!({"id": f1, "base": one})), -32000);
         assert_eq!(m.names(json!(d1)), ["a.txt"], "{table}");
         let n = m.store.node_by_ino(f1).unwrap().unwrap();
         assert_eq!((n.md5, n.local_content), (Some(one.clone()), false));
@@ -463,6 +464,8 @@ fn a_change_is_recorded_whole_or_not_at_all() {
         m.ok("fp.modify", back);
         assert_eq!(m.names(json!(d1)), ["Sub", "a.txt", "n.txt", "t.txt"]);
         assert_eq!(m.fetched(f1), "two");
+        m.gives_way(f1, "two");
+        assert_eq!(m.names(json!(d1)), ["Sub", "n.txt", "t.txt"]);
     }
 }
 
@@ -1274,6 +1277,34 @@ fn a_new_file_under_the_name_of_a_deleted_one() {
     assert_eq!(
         (m.ino("f1"), m.queue()),
         (f1, vec!["trash".into(), "mkdir".into()])
+    );
+}
+
+/// macOS names the other file once the deletion is answered, which takes seconds on a busy Mac. That file already has the place
+/// on the disk: the deletion waits for it, and no other deletion does.
+#[test]
+fn a_deletion_waits_for_the_file_that_has_the_place() {
+    let mut m = Mac::new();
+    m.server(&[
+        file_doc("f2", "1-a", "d1", "b.txt", "two", false),
+        file_doc("f3", "1-a", "d1", "c.txt", "three", false),
+    ]);
+    let (f1, f2, f3) = (m.ino("f1"), m.ino("f2"), m.ino("f3"));
+    let docs = m.dir.join("TwakeDrive-Pro/Docs");
+    std::fs::create_dir_all(docs.join("c.txt")).unwrap(); // a folder is no version of a file
+    std::fs::write(docs.join("a.txt"), "new").unwrap();
+    let p = json!({"path": docs.parent(), "enabled": true});
+    m.ok("fp.folder", p);
+    m.gives_way(f2, "two"); // before, and after
+    m.gives_way(f1, "one");
+    m.gives_way(f3, "three");
+    let waits = [f1, f2, f3].map(|ino| {
+        let ops = m.store.ops_of(ino).unwrap();
+        ops.iter().find(|o| o.kind == "trash").unwrap().not_before - now_s()
+    });
+    assert!(
+        waits[0] > 60.0 && waits[1] < 10.0 && waits[2] < 10.0,
+        "{waits:?}"
     );
 }
 

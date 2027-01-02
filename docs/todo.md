@@ -15,6 +15,7 @@ en parle.
 - [x] **Partie PWA du dossier d'architecture** : rédigée le 2026-12-15 (`architecture/applications-pwa.md`, ADR 018 proposé).
 - [ ] **Règles Twake dans ce dépôt** (Ben, 2026-12-24, Q10 de `points/index-plein-texte.md`), en fin de projet, dans un chantier à part : messages de commit en « Conventional Commits » ; décisions renommées `docs/decisions/AAAA-MM-JJ-titre.md` (références mises à jour partout, table ancien numéro → nouveau nom) ; `organisation.md`, `CONTRIBUTING.md`, `CLAUDE.md` adaptés.
 - [ ] **macOS** : Mac (location ou achat) et compte Apple Developer. → ADR 011.
+    - [ ] macOS : icône propre par application Twake dans le Dock (un petit bundle `.app` par application, comme Chrome) ; rien fait sous macOS au chantier « icones-fenetres-apps » (Q3, 2026-12-30).
 - [ ] **Signature** Windows et macOS pour les versions diffusées. → ADR 012.
 - [ ] **OnlyOffice, bascule** : démontrer au prototype la récupération du document dans la mémoire de
   l'éditeur en ligne (texte, tableur, présentation). Si elle échoue : envisager l'enregistrement forcé
@@ -46,8 +47,8 @@ en parle.
     - [ ] Option « Indexer les fichiers du coffre » (ADR 035), avec le chantier coffre-chiffre.
     - [ ] OCR des images et des PDF scannés (P18), en option téléchargeable : MuPDF sait le faire avec Tesseract
       (fonction `tesseract` de `mupdf-sys`, données de langue téléchargées à la demande).
-    - [x] macOS : isolement du processus d'extraction (`sandbox_init`, ADR 032, 2026-12-26) ; le branchement de
-      l'index vient avec le portage macOS (issue #15).
+    - [x] macOS : isolement du processus d'extraction (`sandbox_init`, ADR 032, 2026-12-26), et index branché dans le
+      service du Mac (issue #15).
     - [ ] Recherche du système (fournisseur de recherche GNOME, Windows Search), écartée de la v1 (P16).
   - Améliorations repérées (mesures sur 4 170 vrais documents, `journal.md` 2026-12-24 et 2026-12-26) :
     - [ ] Préfixe court (« co ») : étendre aux mots les plus fréquents, pas aux 64 premiers par ordre alphabétique
@@ -57,7 +58,7 @@ en parle.
     - [ ] Mesurer sur un portable lent (VM bridée) : délai de 10 s par fichier, temps des extraits.
     - [ ] Coût du lancement du processus d'extraction (~5 ms par fichier) : réutiliser un processus pour plusieurs
       fichiers, à peser contre l'isolement (un fichier piégé verrait les suivants) ; décision de Ben.
-    - [ ] Mémoire de l'indexeur sur plusieurs jours.
+    - [ ] Mémoire de l'indexeur sur plusieurs jours. Croissance trouvée par le test d'endurance et corrigée le 2026-12-28 (BUG-SOAK-1, une session d'écriture gardée) ; reste à observer sur plusieurs jours.
     - [ ] Banc de vrais documents automatique : partie redistribuable du corpus (Gutenberg, Wikipédia, conversions
       LibreOffice) rejouée en CI contre les régressions de lecture.
     - [ ] Alerte de mises à jour de sécurité de MuPDF (code C exposé à des fichiers d'autres personnes) : Dependabot
@@ -71,3 +72,23 @@ en parle.
 - [ ] **Avertissements shellcheck restants** dans `tests/core/*-in-container.sh` (bigfile, cache, conflicts, drives,
   names, nm, recovery, revoke, sharing), `tests/demo/vm-flow.sh`, `tests/nautilus/run.sh`, `tests/perf/windows.sh`,
   `tests/windows/net.sh`, `app/packaging/linux/*.tpl` : à corriger puis ajouter à `bin/test lint` (2026-12-23).
+- [ ] **Avant la diffusion publique (toutes plateformes) : qui peut demander les jetons au service.** Le service
+  vérifie que le programme qui l'appelle est signé par la même équipe (macOS) ; le paquet ferme les « fuses »
+  d'Electron qui permettent d'exécuter un script sous notre signature (`ELECTRON_RUN_AS_NODE`, `--inspect`), les deux
+  ensemble ; les fuses valent aussi pour Linux et Windows → `points/contrib-mmaudet.md` Q5, ADR 037 (2026-12-30).
+- [ ] **Windows, signalés par Michel-Marie Maudet dans la PR #52** : l'entrée de démarrage reste après la
+  désinstallation ; le dossier « Twake Drive » reste dans l'Explorateur après « Déconnecter » (2026-12-30).
+- [x] **Drive partagé refusé (403/404) ≠ drive en panne** (fait le 2026-12-30, EDGE-SD-15) : un refus d'accès ne doit plus bloquer les suppressions
+  dans les autres drives du même propriétaire (règle H4) ; suite de la PR #42 → `points/contrib-mmaudet.md` Q11
+  (2026-12-30).
+- [ ] **Course trouvée par les tests aléatoires (cas `17152-4`, aussi sur `main`, 2 fois sur 12)** : une mise à la
+  corbeille locale envoyée juste après une modification du même fichier par le serveur reçoit un 409 « Document update
+  conflict » (et non 412) ; l'op passe en échec, et le fichier reste listé sur le serveur (`/d/Été/A.txt`) sans contenu
+  lisible (404 au téléchargement) : état incohérent côté cozy-stack à confirmer, puis traiter le 409 de `trash` comme
+  le 412 (le serveur gagne, rien n'est perdu). Cas rejouable : `FUZZ_REPLAY=<case.json> ONLY=fuzz tests/core/run.sh`
+  (chantier « contrib-mmaudet », 2026-12-30).
+- [ ] **`tests/windows/edge_win.py` ne démarre plus** (2026-12-30) : `twake-vfs.exe` construit et déployé, mais il plante
+  dès le démarrage dans la VM (`unregister` : code de sortie -1073741819, soit 0xC0000005, violation d'accès), journal
+  vide. Même chose sur `main` avant la #33 (`6868916`) : ni les PR de Michel-Marie Maudet ni la correction Q11 n'y sont
+  pour rien. À examiner dans la VM Windows (chantier « contrib-mmaudet » ; la CI `windows-packages`, elle, passe).
+- [ ] **E2E du lanceur, partie « mock » : deux échecs aussi sur `main`** (vu le 2026-12-30, chantier single-instance) : « Hors ligne : en ligne seulement grisé avec la raison » (le fichier en ligne seulement n'est pas grisé), puis « exécution (mock) — locator.textContent: Timeout 30000ms ». `ONLY=mock bin/e2e launcher`.

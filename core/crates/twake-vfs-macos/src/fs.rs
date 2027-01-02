@@ -33,8 +33,8 @@
 //! and the system puts it back. A content is never lost that way: an edit is always taken, and the engine decides.
 //!
 //! The system does not tell that a file was renamed over another one, as many applications do to save: it asks to delete
-//! that one, then to rename the first, or to create it. A file that gets the name of one deleted a moment ago is a new
-//! version of it, as on Linux: the document keeps its history and its shares ([`MacFs::rename_over`]).
+//! that one and, once it has the answer, to rename the first, or to create it. A file that gets the name of one deleted a
+//! moment ago is a new version of it, as on Linux: the document keeps its history and its shares ([`MacFs::rename_over`]).
 //!
 //! When a program renames a file, then writes another one under the first name, the system calls the new one the document, and
 //! may forget the renamed file: the service has it looked at again ([`notice`]).
@@ -87,9 +87,11 @@ pub mod code {
 
 /// A deletion waits this long before it is sent, to send one for a whole folder (`rm -r`), as on Linux.
 const TRASH_HOLD_S: f64 = 1.5;
-/// The deletion of a file that another one may replace waits longer: the system takes up to a second to name the other one.
+/// The deletion of a file that another one may replace waits longer: the system names the other one after the answer, up to a
+/// second later.
 const DELETE_HOLD_S: f64 = 5.0;
-/// And as long as this once it is known, for its content to be read.
+/// And as long as this once the other one is there, on the disk or by its name: a busy Mac takes seconds to answer, and its
+/// content is still to be read.
 const CONTENT_HOLD_S: f64 = 120.0;
 /// Attempts of a download cut in the middle, or refused by a server in trouble, as for the content cache.
 const DOWNLOAD_ATTEMPTS: u32 = 3;
@@ -867,21 +869,36 @@ impl MacFs {
         {
             return Err(err(code::NOT_EMPTY, format!("{}: not empty", n.name)));
         }
-        if let Some(base) = p["base"].as_str().filter(|b| !b.is_empty() && !n.is_dir()) {
-            store.replica_deletion_made_on(ino, base).map_err(fault)?;
-        }
-        self.remove(store, shared, &n)?;
-        tracing::info!(ino, "deleted on this Mac (to the Twake trash)");
+        let base = p["base"].as_str().filter(|b| !b.is_empty() && !n.is_dir());
+        // Another file has its place on the disk: the system is about to name that one.
+        let replaced = !n.is_dir()
+            && shown_at(store, shared, &json!({"id": n.id})).is_ok_and(|path| {
+                std::fs::symlink_metadata(path).is_ok_and(|there| there.is_file())
+            });
+        let own_s = if replaced {
+            CONTENT_HOLD_S
+        } else {
+            DELETE_HOLD_S
+        };
+        self.remove(store, shared, &n, base, own_s)?;
+        tracing::info!(ino, replaced, "deleted on this Mac (to the Twake trash)");
         shared.wake_local();
         Ok(json!({}))
     }
 
-    /// Deletes `n` without going through the Mac's trash.
-    fn remove(&self, store: &mut Store, shared: &Shared, n: &Node) -> Result<(), RpcError> {
+    /// Deletes `n` without going through the Mac's trash: see [`Store::replica_delete`].
+    fn remove(
+        &self,
+        store: &mut Store,
+        shared: &Shared,
+        n: &Node,
+        base: Option<&str>,
+        own_s: f64,
+    ) -> Result<(), RpcError> {
         // Twake does not have this folder: no deletion there takes along what it holds.
         if n.is_dir() && n.is_tmp() {
             for child in store.children(&n.id).map_err(fault)? {
-                self.remove(store, shared, &child)?;
+                self.remove(store, shared, &child, None, DELETE_HOLD_S)?;
             }
         }
         // Never sent, and not being sent: Twake never hears of it. The engine cannot start to send
@@ -892,14 +909,10 @@ impl MacFs {
         };
         let known = !n.is_tmp() || sending.contains(&n.ino);
         for path in store
-            .local_trash(n.ino, DELETE_HOLD_S, known)
+            .replica_delete(n.ino, base, known, DELETE_HOLD_S, own_s)
             .map_err(fault)?
         {
             self.discard(store, &path);
-        }
-        drop(sending);
-        if known {
-            store.replica_erase(n.ino).map_err(fault)?;
         }
         Ok(())
     }

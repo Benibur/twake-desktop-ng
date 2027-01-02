@@ -201,7 +201,8 @@ async function checkAutoLogin(app, driveUrl) {
   for (let i = 0; i < 160 && !ok; i++) {
     const w = (await apps('state')).windows.find(x => x.slug === 'drive');
     if (w?.url.includes('/auth/login')) sawLogin = true;
-    const t = w ? await apps('exec', 'drive', 'document.body ? document.body.innerText : ""').catch(() => '') : '';
+    // (nothing comes back from the window closed just before, while it goes)
+    const t = (w && await apps('exec', 'drive', 'document.body ? document.body.innerText : ""').catch(() => '')) ?? '';
     ok = !!w && w.url.startsWith(driveUrl) && t.includes('Mon Drive');
     if (!ok) await sleep(250);
   }
@@ -742,6 +743,8 @@ async function testRefused() {
     await drive.waitFor({ timeout: 5000 });
     const dTitle = await drive.locator('.nm').textContent();
     check('Refus d\'un drive partagé : un groupe « Drive Équipe », 2 modifications', (await drive.count()) === 1 && /2 modifications refusées par « Drive Équipe »/.test(dTitle), dTitle);
+    // The header follows the state, sent to the windows 50 ms after a change; the list is read again at once.
+    await main.locator('[data-testid="status-header"][data-kind="warning"]').waitFor({ timeout: 5000 }).catch(() => {});
     const head = await main.getByTestId('status-header').getAttribute('data-kind');
     check('En-tête orange (avertissement) : seulement des refus d\'un drive', head === 'warning', head);
     await shot(app, 'main', '10-principale-refus-drive.png');
@@ -823,7 +826,7 @@ async function testReauth() {
 // ------------------------------------------------------------------------------------------------
 // Several accounts (ADR 034): the dedicated instances perso and pro (bin/stack reset multi).
 const PERSO = `perso.${STACK_DOMAIN}`, PRO = `pro.${STACK_DOMAIN}`;
-const PERSO_ID = PERSO.toLowerCase(), PRO_ID = PRO.toLowerCase();
+const [PERSO_ID, PRO_ID] = [PERSO, PRO].map(host => host.toLowerCase().replace(/:/g, '_')); // as accountIdOf (accounts.ts)
 const MULTI_PASSWORDS = { [PERSO]: process.env.TDESK_PERSO_PASSWORD || '', [PRO]: process.env.TDESK_PRO_PASSWORD || '' };
 
 /** Two accounts on mock services: tray menu, merged views with chips, preferences « Comptes », removal after upload. */
@@ -928,9 +931,10 @@ async function testMulti() {
     while (Date.now() - t0 < 10000 && (await hook(app, 'accounts')).length !== 1) await sleep(300);
     const left = await hook(app, 'accounts');
     check('Modifications envoyées : compte retiré tout seul, l\'autre continue', left.length === 1 && left[0].id === PERSO_ID && left[0].primary, left.map(a => a.label).join(', '));
-    await sleep(800); // The account leaves the list before its removal ends and is logged.
-    const log = fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8');
-    check('Journal : retrait après envoi', log.includes('"account-removed-after-send"'));
+    // The account leaves the list first; its web session then ends on the server (up to ~20 s, P47), and it is logged.
+    const logged = () => fs.readFileSync(path.join(app.userData, 'logs', 'app.jsonl'), 'utf8').includes('"account-removed-after-send"');
+    for (let i = 0; i < 100 && !logged(); i++) await sleep(250);
+    check('Journal : retrait après envoi', logged());
     check('Un seul compte : menu d\'avant', labels(await dbusmenu('layout'))[0].replace(/ /g, ' ') === '✓ Votre Drive est à jour');
     // The last account goes too. The page of the launcher stays loaded: it follows, and forgets the names of the files.
     const launcherShows = async () => {

@@ -2,6 +2,7 @@
 // and copies the office editor's host pages (src/office/web → dist/office/web, engines' web files in <engine id>/).
 import { build } from 'esbuild';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 
 // .py: the launcher's portal helper (src/main/launcher-portal.py), run by python3 -c.
 const common = { bundle: true, platform: 'node', target: 'node22', format: 'cjs', sourcemap: true, external: ['electron'], logLevel: 'info', loader: { '.py': 'text' } };
@@ -24,3 +25,19 @@ for (const id of fs.readdirSync('src/office/engines')) {
 // Blank office documents of the launcher's "Nouveau document" (src/main/templates, ONLYOFFICE's, AGPL v3).
 fs.rmSync('dist/templates', { recursive: true, force: true });
 fs.cpSync('src/main/templates', 'dist/templates', { recursive: true });
+// Window icons of the office editor (P Q1 of icones-fenetres-apps): Twake Drive's file-type icons (@linagora/twake-icons,
+// React components) rendered once to SVG here, with an explicit size (they only have a viewBox), so that the main
+// process draws them without React (src/main/app-icons.ts).
+{
+  const req = createRequire(import.meta.url);
+  const React = req('react');
+  const { renderToStaticMarkup } = req('react-dom/server');
+  const { getFileTypeIcon } = req('@linagora/twake-icons');
+  const icons = {};
+  for (const ext of ['docx', 'xlsx', 'pptx']) {
+    const svg = renderToStaticMarkup(React.createElement(getFileTypeIcon(`a.${ext}`)));
+    const [, , , w, h] = svg.match(/viewBox="([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+)"/) ?? [];
+    icons[ext] = w ? svg.replace('<svg ', `<svg width="${w * 16}" height="${h * 16}" `) : svg;
+  }
+  fs.writeFileSync('dist/main/office-icons.json', JSON.stringify(icons));
+}

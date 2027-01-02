@@ -378,10 +378,12 @@ def keep(t):
     act = lambda action, name: t.account.service("fp.act", id=int(t.do("id", name)), action=action)
     act("keep", "a.txt")
     act("keep", "D")
-    t.wait(lambda: here() == ["a.txt", "b.txt", "c.txt"], "un fichier et un dossier conservés : leurs contenus arrivent, eux seuls")
+    # macOS fetches them in the background, one activity for all the folders: after 30 minutes of it, it pauses it for five.
+    paused = PATIENCE + 300
+    t.wait(lambda: here() == ["a.txt", "b.txt", "c.txt"], "un fichier et un dossier conservés : leurs contenus arrivent, eux seuls", paused)
     t.server.upload(d, "neuf.txt", b"neuf")
     files.append(("D", "neuf.txt"))
-    t.wait(lambda: t.here("D", "neuf.txt"), "un fichier ajouté chez Twake dans ce dossier arrive aussi")
+    t.wait(lambda: t.here("D", "neuf.txt"), "un fichier ajouté chez Twake dans ce dossier arrive aussi", paused)
     act("free", "a.txt")
     act("free", "D")
     t.wait(lambda: here() == [], "libérés : plus aucun contenu sur ce Mac")

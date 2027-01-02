@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AccountRuntime } from '../../src/main/account-runtime';
+import { AccountRuntime, sortApps } from '../../src/main/account-runtime';
 import type { AccountConfig } from '../../src/shared/ipc';
 
 const INSTALLED = [['home', 'Home'], ['dataproxy', 'cozy-data-proxy'], ['chatng', 'Twake Chat'], ['chat', 'Chat'], ['notes', 'Notes'], ['drive', 'Drive'], ['onboarding', 'Onboarding']];
@@ -47,7 +47,7 @@ describe('applications of the space', () => {
   });
 
   it('those the space hides from its web home are not shown; their windows keep their name', async () => {
-    flags = { 'apps.hidden': ['dataproxy', 'ChatNG'], 'apps.hidden-in-home': ['notes'], 'apps.sort': ['notes'] };
+    flags = { 'apps.hidden': ['dataproxy', 'ChatNG'], 'apps.hidden-in-home': ['notes'] };
     const rt = runtime();
     expect(await slugs(rt)).toEqual(['drive', 'chat', 'home']);
     expect(rt.appName('dataproxy')).toBe('cozy-data-proxy');
@@ -76,5 +76,29 @@ describe('applications of the space', () => {
     const { apps, error } = await runtime().listApps();
     expect(apps.map(a => a.slug)).toEqual(['drive', 'chatng', 'chat', 'notes', 'home']);
     expect(error).toBeTruthy();
+  });
+
+  it('the order the space gives its web home (apps.sort) comes first, ours for the others', async () => {
+    flags = { 'apps.sort': ['notes', 'Home', 'unknown'] };
+    expect(await slugs(runtime())).toEqual(['notes', 'home', 'drive', 'chatng', 'chat', 'dataproxy']);
+  });
+
+  it('flags that cannot be read, or started offline: the order of the last time', async () => {
+    flags = { 'apps.sort': ['notes'] };
+    const rt = runtime();
+    await rt.listApps();
+    rt.appsCache!.at = 0;
+    flags = 500;
+    expect((await slugs(rt))[0]).toBe('notes');
+    server.closeAllConnections();
+    await new Promise(r => server.close(r));
+    expect((await slugs(runtime()))[0]).toBe('notes');
+  });
+});
+
+describe('sortApps', () => {
+  const app = (slug: string, name = slug) => ({ slug, name, url: `https://${slug}` });
+  it('no order from the space: Drive first, the home last, the others by name', () => {
+    expect(sortApps([app('home'), app('notes', 'Notes'), app('drive'), app('chat', 'Chat')], []).map(a => a.slug)).toEqual(['drive', 'chat', 'notes', 'home']);
   });
 });

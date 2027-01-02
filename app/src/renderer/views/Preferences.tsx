@@ -70,8 +70,7 @@ function OfflineTab({ state, set }: TabProps) {
   const [filter, setFilter] = useState('');
   const [version, setVersion] = useState(0);
   useEffect(() => twake().onEvent(e => { if (e.type === 'activity' && ['pin', 'unpin', 'pinned_downloaded'].includes(e.entry.kind)) setVersion(v => v + 1); }), []);
-  // The Finder does not have the command yet (macOS, ADR 037).
-  const fm = state.platform === 'win32' ? 'l\'Explorateur' : state.platform === 'darwin' ? null : 'Fichiers';
+  const fm = state.platform === 'win32' ? 'l\'Explorateur' : state.platform === 'darwin' ? 'le Finder' : 'Fichiers';
   const s = state.status;
   const [disk, setDisk] = useState<DiskInfo | null>(null);
   useEffect(() => { void twake().diskInfo().then(setDisk); }, [s?.pinned_bytes, s?.pinned_total_bytes]);
@@ -89,7 +88,7 @@ function OfflineTab({ state, set }: TabProps) {
       <FolderTree live showState filter={filter} version={version} />
       {room && <div className="notice err" data-testid="room-warning">{room}</div>}
       <div className="row small"><span className="muted grow" data-testid="pinned">Préchargé : <b>{got}</b>{all !== got ? ` sur ${all}` : ''}{disk?.total ? ` · espace libre${s?.pinned_total_bytes === undefined ? '' : ' après préchargement'} : ${formatBytes(Math.max(0, disk.free - left))}` : ''}{s?.pinned_roots !== undefined ? ` · ${s.pinned_roots} dossier${s.pinned_roots > 1 ? 's' : ''} épinglé${s.pinned_roots > 1 ? 's' : ''}` : ''}{s?.pinned_files !== undefined ? ` · ${s.pinned_files.toLocaleString('fr-FR')} fichiers` : ''}</span></div>
-      {fm && <div className="card small" style={{ background: 'var(--bg)', border: 0 }}>Astuce : vous pouvez aussi utiliser le clic droit › « Toujours conserver sur cet appareil » sur n'importe quel fichier ou dossier dans {fm}. Les éléments choisis ainsi apparaissent ici.</div>}
+      <div className="card small" style={{ background: 'var(--bg)', border: 0 }}>Astuce : vous pouvez aussi utiliser le clic droit › « Toujours conserver sur cet appareil » sur n'importe quel fichier ou dossier dans {fm}. Les éléments choisis ainsi apparaissent ici.</div>
     </>
   );
 }

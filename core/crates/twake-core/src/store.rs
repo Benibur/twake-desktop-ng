@@ -1598,6 +1598,15 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The shared drive of another account that holds `node`: what is deleted there goes to the
+    /// trash of its owner, not to ours.
+    pub fn shared_drive_of(&self, node: &Node) -> Result<Option<Share>> {
+        let Some(sid) = crate::drive_of(&node.feed) else {
+            return Ok(None);
+        };
+        Ok(self.shares()?.into_iter().find(|s| s.sharing_id == sid))
+    }
+
     /// The local "Drives partagés" folder (only once the account is member of a drive).
     pub fn ensure_shared_drives_dir(&self) -> Result<()> {
         let seq = self.bump_local_seq()?;
@@ -1798,72 +1807,7 @@ impl Store {
     ///
     /// Returns content files made obsolete (work files of dropped uploads).
     pub fn local_trash(&mut self, ino: u64, hold_s: f64, keep_upload: bool) -> Result<Vec<String>> {
-        let tx = self.conn.transaction()?;
-        let (id, is_dir): (String, bool) = tx.query_row(
-            "SELECT id, kind = 'directory' FROM nodes WHERE ino = ?1",
-            params![ino as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let mut obsolete: Vec<String> = Vec::new();
-        let not_before = now_f() + hold_s;
-        if id.starts_with(TMP_ID_PREFIX) && !keep_upload {
-            let mut st = tx.prepare(
-                "DELETE FROM ops WHERE ino = ?1 AND state IN ('pending', 'conflict', 'failed', 'refused') RETURNING path",
-            )?;
-            obsolete.extend(
-                st.query_map(params![ino as i64], |r| r.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?
-                    .into_iter()
-                    .filter(|p| !p.is_empty()),
-            );
-            drop(st);
-            if is_dir {
-                leave_folder(&tx, ino, &id)?;
-            }
-            tx.execute("DELETE FROM nodes WHERE ino = ?1", params![ino as i64])?;
-        } else if id.starts_with(TMP_ID_PREFIX) {
-            // Keep the creation; trash right after it (ops run in queue order).
-            let seq = bump_seq(&tx)?;
-            tx.execute(
-                "UPDATE nodes SET trashed = 1, local_seq = ?2 WHERE ino = ?1",
-                params![ino as i64, seq],
-            )?;
-            tx.execute(
-                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at, not_before) \
-                 VALUES ('trash', ?1, NULL, '', '', 0, ?2, ?3)",
-                params![ino as i64, now(), not_before],
-            )?;
-        } else {
-            tx.execute(
-                "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind IN ('move', 'trash')",
-                params![ino as i64],
-            )?;
-            snapshot_base(&tx, ino)?;
-            let seq = bump_seq(&tx)?;
-            tx.execute(
-                "UPDATE nodes SET l_trashed = 1, local_seq = ?2 WHERE ino = ?1",
-                params![ino as i64, seq],
-            )?;
-            if is_dir {
-                // rm -r: the children deleted just before are covered by this trash.
-                collapse_children(&tx, &id)?;
-            }
-            tx.execute(
-                "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at, not_before) \
-                 SELECT 'trash', ino, coalesce(b_rev, rev), '', '', 0, ?2, ?3 FROM nodes WHERE ino = ?1",
-                params![ino as i64, now(), not_before],
-            )?;
-        }
-        // Every held trash op waits for the end of the burst.
-        tx.execute(
-            "UPDATE ops SET not_before = ?1 WHERE kind = 'trash' AND state = 'pending' AND not_before > 0 \
-             AND not_before < ?1",
-            params![not_before],
-        )?;
-        tx.commit()?;
-        obsolete.sort();
-        obsolete.dedup();
-        Ok(obsolete)
+        self.transaction(|tx| local_trash(tx, ino, hold_s, keep_upload))
     }
 
     /// Rename-over of a file ("atomic save": write a temp file, rename it onto the target).
@@ -2683,6 +2627,78 @@ pub(crate) fn local_move(
         )?;
     }
     clean_if_synced(tx, ino)
+}
+
+pub(crate) fn local_trash(
+    tx: &rusqlite::Transaction<'_>,
+    ino: u64,
+    hold_s: f64,
+    keep_upload: bool,
+) -> Result<Vec<String>> {
+    let (id, is_dir): (String, bool) = tx.query_row(
+        "SELECT id, kind = 'directory' FROM nodes WHERE ino = ?1",
+        params![ino as i64],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut obsolete: Vec<String> = Vec::new();
+    let not_before = now_f() + hold_s;
+    if id.starts_with(TMP_ID_PREFIX) && !keep_upload {
+        let mut st = tx.prepare(
+            "DELETE FROM ops WHERE ino = ?1 AND state IN ('pending', 'conflict', 'failed', 'refused') RETURNING path",
+        )?;
+        obsolete.extend(
+            st.query_map(params![ino as i64], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|p| !p.is_empty()),
+        );
+        drop(st);
+        if is_dir {
+            leave_folder(tx, ino, &id)?;
+        }
+        tx.execute("DELETE FROM nodes WHERE ino = ?1", params![ino as i64])?;
+    } else if id.starts_with(TMP_ID_PREFIX) {
+        // Keep the creation; trash right after it (ops run in queue order).
+        let seq = bump_seq(tx)?;
+        tx.execute(
+            "UPDATE nodes SET trashed = 1, local_seq = ?2 WHERE ino = ?1",
+            params![ino as i64, seq],
+        )?;
+        tx.execute(
+            "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at, not_before) \
+             VALUES ('trash', ?1, NULL, '', '', 0, ?2, ?3)",
+            params![ino as i64, now(), not_before],
+        )?;
+    } else {
+        tx.execute(
+            "DELETE FROM ops WHERE ino = ?1 AND state = 'pending' AND kind IN ('move', 'trash')",
+            params![ino as i64],
+        )?;
+        snapshot_base(tx, ino)?;
+        let seq = bump_seq(tx)?;
+        tx.execute(
+            "UPDATE nodes SET l_trashed = 1, local_seq = ?2 WHERE ino = ?1",
+            params![ino as i64, seq],
+        )?;
+        if is_dir {
+            // rm -r: the children deleted just before are covered by this trash.
+            collapse_children(tx, &id)?;
+        }
+        tx.execute(
+            "INSERT INTO ops (kind, ino, base_rev, path, md5, size, created_at, not_before) \
+             SELECT 'trash', ino, coalesce(b_rev, rev), '', '', 0, ?2, ?3 FROM nodes WHERE ino = ?1",
+            params![ino as i64, now(), not_before],
+        )?;
+    }
+    // Every held trash op waits for the end of the burst.
+    tx.execute(
+        "UPDATE ops SET not_before = ?1 WHERE kind = 'trash' AND state = 'pending' AND not_before > 0 \
+         AND not_before < ?1",
+        params![not_before],
+    )?;
+    obsolete.sort();
+    obsolete.dedup();
+    Ok(obsolete)
 }
 
 pub(crate) fn replace_target(

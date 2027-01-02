@@ -2930,7 +2930,7 @@ impl Engine {
         // A drive inside a folder shared with us is known before its own feed would be read
         // (P50).
         refresh_links(&mut self.store)?;
-        // Owners (instances) with a drive that could not be read: the deletions reported by
+        // Owners (instances) with a drive unavailable (not refused): the deletions reported by
         // their other drives wait (the item may have moved into the unreadable one).
         let mut blocked: HashSet<String> = HashSet::new();
         let mut drives = sync::Drives::to_pull(&self.store)?;
@@ -2951,7 +2951,10 @@ impl Engine {
                     tracing::warn!(drive, "shared drive refused ({e}): checking the sharings");
                     discover_shares(client, &mut self.store)?;
                     if let Some(share) = share_of(&self.store, &drive)? {
-                        blocked.insert(Store::owner_key(&share));
+                        // Refused is not a breakdown: the deletions reported by the owner's other
+                        // drives do not wait for it (an item moved into a drive we may not read is
+                        // gone for us; the server keeps it). Only an unavailable drive holds them
+                        // (H4, Ben 2026-12-30: points/contrib-mmaudet.md Q11).
                         let d = self.drives_down.down(&self.store, &share, &e);
                         self.drive_retry = Some(self.drive_retry.map_or(d, |x| x.min(d)));
                     }
