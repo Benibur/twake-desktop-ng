@@ -1268,7 +1268,8 @@ def cr01(t):
     try:
         wf(t.p("gros.bin"), data)
         time.sleep(4)  # upload under way (about 12 s at 4 Mbit/s)
-        t.check(SVC.status().get("pending_ops", 0) >= 1, "upload under way when killed")
+        # Counted now: status.json dates from the start of the cycle, maybe before the file was written.
+        t.check(SVC.rpc("status").get("pending_ops", 0) >= 1, "upload under way when killed")
         SVC.kill9()
     finally:
         subprocess.run(["tc", "qdisc", "del", "dev", "eth0", "root"], capture_output=True)
