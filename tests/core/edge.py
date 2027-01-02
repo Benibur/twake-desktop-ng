@@ -191,6 +191,7 @@ class Service:
     def __init__(self):
         self.proc, self.n, self.token = None, 0, TOK
         self.data, self.cache = DATA, CACHE  # another pair for the proxied service (ER-02/03)
+        self.kicked = 0  # when the last `kick` not waited for yet was made
 
     @property
     def sock(self):
@@ -255,17 +256,20 @@ class Service:
             return {}
 
     def settle(self, timeout=30):
-        """Up to date with an empty queue, in a status written after now."""
-        t0 = time.time()
+        """Up to date with an empty queue, in a status written after now. After a `kick`, by a cycle
+        begun after it: the one already running may have read the server before the change."""
+        t0, kicked, self.kicked = time.time(), self.kicked, 0
         while time.time() - t0 < timeout:
             s = self.status()
-            if s.get("state") == "up_to_date" and s.get("pending_ops") == 0 and s.get("at", 0) > t0:
+            if s.get("state") == "up_to_date" and s.get("pending_ops") == 0 and s.get("at", 0) > t0 \
+                    and s["at"] - s["last_cycle_s"] > kicked:
                 return True
             time.sleep(0.25)
         return False
 
     def kick(self):
         """Wake the engine up (pull, plan, push) with a local change that cancels itself."""
+        self.kicked = time.time()
         p = os.path.join(MNT, RUN, f".kick-{time.time_ns()}")
         open(p, "w").close()
         os.unlink(p)
