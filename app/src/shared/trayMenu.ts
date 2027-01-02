@@ -25,6 +25,8 @@ export const LABELS = {
   // Quit closes the interface only: the sync service keeps running and the Twake Drive folder stays available
   // (ADR 004, Ben 2026-12-15, A.1). Stopping sync is "Mettre en pause" or signing out.
   quit: 'Quitter (la synchronisation continue)',
+  // macOS, when the user does not want the app in the background (ADR 037).
+  quitAll: 'Quitter',
   addAccount: 'Ajouter un compte Twake…',
 } as const;
 
@@ -58,6 +60,8 @@ export interface TrayInput {
   now?: number;
   /** Every account, when there are several (ADR 034): one block per account in the menu. */
   accounts?: TrayAccount[];
+  /** The synchronization stops with the app. */
+  endsWithApp?: boolean;
 }
 
 /** Order of importance of a state (the icon of several accounts shows the most important one, Q6). */
@@ -100,11 +104,12 @@ function buildMultiMenu(input: TrayInput, accounts: TrayAccount[]): TrayItem[] {
     { label: LABELS.prefs, action: 'prefs' },
     { label: LABELS.addAccount, action: 'add-account' },
     SEP,
-    { label: LABELS.quit, action: 'quit' });
+    quit(input));
   return items;
 }
 
 const SEP: TrayItem = { separator: true };
+const quit = (input: TrayInput): TrayItem => ({ label: input.endsWithApp ? LABELS.quitAll : LABELS.quit, action: 'quit' });
 
 export function stateLine(view: StatusView): string {
   return (view.kind === 'ok' ? '✓ ' : '') + view.title;
@@ -122,7 +127,7 @@ export function buildLinuxMenu(input: TrayInput): TrayItem[] {
       SEP,
       { label: 'Connecter mon compte Twake…', action: 'wizard' },
       SEP,
-      { label: LABELS.quit, action: 'quit' },
+      quit(input),
     ];
   }
   const { status, connected } = input;
@@ -154,7 +159,7 @@ export function buildLinuxMenu(input: TrayInput): TrayItem[] {
       ? { label: 'Reprendre la synchronisation', action: 'resume' }
       : { label: 'Mettre en pause la synchronisation', action: 'pause' });
   }
-  items.push({ label: LABELS.web, action: 'apps' }, SEP, { label: LABELS.quit, action: 'quit' });
+  items.push({ label: LABELS.web, action: 'apps' }, SEP, quit(input));
   return items;
 }
 
@@ -177,7 +182,7 @@ export function buildPanelContextMenu(input: TrayInput): TrayItem[] {
     { label: LABELS.web, action: 'apps' },
     ...(input.accounts && input.accounts.length > 1 ? [{ label: LABELS.addAccount, action: 'add-account' as const }] : []),
     SEP,
-    { label: LABELS.quit, action: 'quit' },
+    quit(input),
   ];
 }
 

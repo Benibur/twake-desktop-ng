@@ -16,8 +16,12 @@ Point relevé en cours de route : sur Debian et Fedora, `kernel.yama.ptrace_scop
   - **Landlock** appliqué par le fils à lui-même avant de lire quoi que ce soit, **sans aucune règle** : il ne peut plus ouvrir, lire, écrire ni exécuter aucun fichier (ce qui ferme aussi `/proc/<service>/mem`), TCP refusé aussi par le noyau (ABI 4+), signaux et sockets abstraites hors de lui refusés (ABI 6+). Landlock est pris s'il existe (Ubuntu 22.04+, Debian 12+, Fedora) ; sans lui, le filtre seccomp suffit à couper le réseau.
   - Restent : limites de ressources (1 Gio de mémoire, temps processeur, aucune écriture, 32 descripteurs, pas de core), `no_new_privs`, priorité minimale, descripteurs hérités fermés à l'`exec`, tué avec le service.
 - **Windows** : le fils est lancé dans un **AppContainer sans aucune capacité** (profil `TwakeDesktopNG.Extractor`, créé à la première utilisation) : ni Internet, ni réseau privé, ni boucle locale, ni accès aux fichiers de l'utilisateur ; il n'hérite que de trois poignées (le fichier en entrée, ses deux sorties). Le conteneur reçoit seulement le droit de lire et d'exécuter le programme lui-même. Il tourne dans un **objet job** : 1 Gio de mémoire, temps processeur, un seul processus, aucune interface, tué quand le service ferme le job (fin d'extraction, délai dépassé ou service arrêté).
-- **Autres systèmes** (macOS, reporté par l'ADR 011) : pas d'isolement réseau, donc pas d'extraction des formats compliqués (le texte brut reste indexé) ; à faire avec le portage macOS (`sandbox_init` ou équivalent).
-- `search.status` dit ce qui confine le fils (`sandbox` : `network`, `filesystem`, `mechanisms`, par exemple `["rlimits", "seccomp", "landlock-6"]`).
+- **macOS** (ajouté le 2026-12-26) : avant de lire quoi que ce soit, le fils s'applique à lui-même le **bac à sable du système** (`sandbox_init`, « Seatbelt ») avec un profil qui **refuse tout** : ouvrir, créer ou lister un fichier ; se connecter, envoyer ou écouter (TCP, UDP, socket Unix) ; lancer un processus, en signaler un autre ou en lire les informations ; demander un service du système (certains téléchargent pour les autres programmes, ou donnent le presse-papiers). Ce qui est déjà ouvert marche encore : ses trois flux. S'il ne peut pas se l'appliquer, il s'arrête sans rien lire et rien n'est marqué en échec.
+  - Juste avant, il ferme les descripteurs que le service aurait laissés ouverts et se limite : temps processeur, aucune écriture, 32 descripteurs, pas de core, priorité minimale.
+  - **Sa mémoire est surveillée par le service** (1 Gio, relevée au moins toutes les 20 ms, fils tué au-delà) : macOS refuse `RLIMIT_AS` et `RLIMIT_DATA` sous quelques centaines de Gio, chaque processus en réservant autant dès le départ.
+  - macOS n'a pas l'équivalent de « tué avec le service » : un fils dont le service disparaît finit sa lecture, ou s'arrête après 60 s de temps processeur, toujours confiné.
+- **Autres systèmes** : pas d'isolement, donc pas d'extraction des formats compliqués (le texte brut reste indexé).
+- `search.status` dit ce qui confine le fils (`sandbox` : `network`, `filesystem`, `mechanisms`, par exemple `["rlimits", "seccomp", "landlock-6"]`, ou `["rlimits", "seatbelt"]` sous macOS).
 
 ## Pourquoi pas…
 
@@ -25,12 +29,15 @@ Point relevé en cours de route : sur Debian et Fedora, `kernel.yama.ptrace_scop
 - **Une liste blanche seccomp** (n'autoriser que les appels nécessaires) : plus stricte, mais fragile (la bibliothèque C et les versions du noyau changent les appels utilisés) ; la liste noire vise ce qui permet de sortir (réseau, autres processus) et Landlock ferme le système de fichiers.
 - **Une crate** (`seccompiler`, `landlock`) : le programme seccomp fait une vingtaine d'instructions et Landlock trois appels ; écrits à la main, ils restent lisibles en relecture et sont testés (évaluateur du filtre, sondes).
 - **Windows : jeton restreint ou niveau d'intégrité bas** : ne coupent pas le réseau ; une règle de pare-feu demande les droits d'administrateur, or l'installation est par utilisateur.
+- **macOS : l'App Sandbox** (droit `com.apple.security.app-sandbox`, donné à la signature) : vaut pour un programme entier, avec un dossier à lui. Il faudrait un second programme signé dans le paquet, et il laisse ouvert plus de choses (les fichiers du système, une partie de ses services). `sandbox_init` est marqué obsolète par Apple au profit de celui-ci, mais il est toujours là et c'est ainsi que Chromium et Firefox confinent leurs processus. S'il disparaissait d'une version de macOS, le fils ne lirait plus rien : l'index perdrait les PDF et les documents Office, pas la sécurité.
+- **macOS : le profil tout fait `kSBXProfilePureComputation`** : il tue le fils dès qu'on l'applique sous macOS 27 (essayé), et Apple le marque obsolète aussi.
 
 ## Vérification
 
 - Test « sonde » (`core/crates/twake-index/tests/sandbox.rs`) : le binaire de test se relance lui-même dans le bac à sable et essaie tout ; le service vérifie d'abord qu'il atteint lui-même Internet (témoin), puis que le fils ne le peut pas. Linux (serveur, Debian 13, Landlock ABI 6) : TCP vers la boucle locale et vers Internet, UDP, socket Unix, lecture d'un fichier, `/proc/<service>/mem`, `ptrace`, `io_uring`, lancement d'un processus : tous refusés ; contenu bien lu sur l'entrée standard. Windows 11 (VM) : TCP local et Internet, requête DNS (UDP) et lecture d'un fichier refusés ; entrée standard lue. Délai (fils tué à 2 s) et mémoire (4 Gio demandés : fils arrêté) vérifiés sur les deux.
+- macOS (Mac M4 Pro, macOS 27.2, 2026-12-26), même sonde : TCP vers la boucle locale et vers Internet, UDP (requête DNS et écoute), socket Unix, lecture d'un fichier, service système de téléchargement (`com.apple.nsurlsessiond`), informations sur le service, signal au service, lancement d'un processus : tous refusés, alors que le processus de test y arrive ; aucun descripteur hérité ; délai et mémoire vérifiés.
 - Vrais formats dans le confinement, par le vrai binaire `twake-sync` : PDF et docx extraits (`fulltext.rs`), et toutes les suites du cœur.
-- CI : la sonde tourne sur Linux (`rust`) et sur le runner Windows (`windows-packages`).
+- CI : la sonde tourne sur Linux (`rust`), sur le runner Windows (`windows-packages`) et, depuis le portage, sur macOS 15 et 26 (`macos`, suite `macos-rust`).
 
 ## Conséquences
 

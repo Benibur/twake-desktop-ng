@@ -71,10 +71,17 @@ export interface SyncStatus {
   items?: number;
   /** Bytes kept because they are pinned ("toujours disponible"). */
   pinned_bytes?: number;
+  /** Size of everything pinned, downloaded or not. */
+  pinned_total_bytes?: number;
   /** Account quota, as known by the service. */
   quota?: { used_bytes: number; total_bytes?: number };
   /** Local local-database size. */
   db_bytes?: number;
+  /** macOS: where the system put the Twake Drive folder (null until it does), whether the user allows it in System
+   *  Settings, why macOS refused it. */
+  folder?: { path: string | null; enabled: boolean; error: string | null } | null;
+  /** Process of the service (Windows, macOS). */
+  pid?: number;
 }
 
 /** Activity log entry (table `activity` of the service). */
@@ -94,7 +101,8 @@ export interface ActivityEntry {
    * per drive), drive_writable, refused_cancelled ({drive, changes, recovered}), recovered, moved_out_kept,
    * drive_read_only ({drive, sharing_id, held}: seen in the sharings, pending changes held), share_read_only /
    * share_writable ({name}: a shared folder), drive_changes_dropped ({drive, folders: [path], renames: [{path, from}],
-   * recovered, recovered_in}: a removed drive took folders created and renames made on this device, P51). PROPOSED
+   * recovered, recovered_in}: a removed drive took folders created and renames made on this device, P51),
+   * trash_emptied (macOS: the user emptied the Mac's trash, nothing is erased at Twake). PROPOSED
    * (mock): prefetch_suspended.
    */
   kind: string;
@@ -244,6 +252,9 @@ export interface ServiceMethods {
   // rules, rights). filter: all (default), by_me, with_me, drives (active shared drives, as GET /sharings/drives).
   'sharings.list': [{ filter?: 'all' | 'by_me' | 'with_me' | 'drives' } | undefined, SharingsList];
   'sharings.get': [{ id: string }, { sharing: SharingDoc }];
+  // macOS only (twake-vfs-macos): opens an item as a double click does, or shows it in its folder. This app may not go
+  // into the Twake Drive folder itself (service-macos.ts, macShow).
+  'fp.show': [ItemRef & { reveal?: boolean }, Record<string, never>];
 }
 
 /** A sharing as the platform lists it (JSON:API object of io.cozy.sharings, without credentials). */

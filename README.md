@@ -1,6 +1,6 @@
 # Twake Desktop NG
 
-> **English summary.** Twake Desktop NG is a desktop client (Linux, Windows; macOS later) for the
+> **English summary.** Twake Desktop NG is a desktop client (Linux, Windows; macOS in progress) for the
 > [Twake Workplace](https://twake.app) platform (built on [Cozy](https://github.com/linagora/cozy-stack)): the whole
 > Twake Drive in the OS file explorer (virtual file system, on-demand download, offline cache, sync with conflict
 > handling), OnlyOffice editing (collaborative online, local offline), and Twake apps in their own windows. Sync
@@ -8,7 +8,7 @@
 > **Documentation and discussions are in French**; code, comments and commit messages are in English, and issues
 > or pull requests in English are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) ("Démarrage rapide").
 
-Application de bureau (Linux, Windows ; macOS plus tard) pour la plateforme **Twake** :
+Application de bureau (Linux, Windows ; macOS en cours) pour la plateforme **Twake** :
 - tout **Twake Drive** dans l'explorateur de fichiers du système, avec téléchargement à la demande,
   disponibilité hors ligne et synchronisation sans perte (VFS natif par plateforme) ;
 - édition des documents Office avec **OnlyOffice**, en collaboratif en ligne et en local hors ligne,
@@ -23,7 +23,8 @@ _Twake Desktop NG est une nouvelle application, distincte du « Twake Desktop »
 **Prototype avancé, pas de version publique.** Les lots 1 à 9 du
 [plan de réalisation](docs/plan/plan-de-realisation.md) ont une première version : moteur de synchronisation (Linux
 FUSE, Windows Cloud Files), interface Electron, éditeur Office intégré, applications en fenêtres, paquets Linux et
-installateur Windows de test. macOS, la signature et la diffusion publique sont reportés. Les documents au statut
+installateur Windows de test. Le lot 10, macOS, a une première version : Twake Drive dans le Finder, sans l'éditeur
+Office ([`macos/`](macos/README.md)). La signature et la diffusion publique sont reportées. Les documents au statut
 « proposé » ne sont pas encore validés par le responsable du projet ; le [journal](docs/journal.md) dit où on en est.
 
 ## Architecture en un schéma
@@ -35,7 +36,7 @@ flowchart LR
     office["Éditeur OnlyOffice intégré<br/>en ligne / hors ligne (x2t-wasm)"]
     apps["Applications Twake<br/>en fenêtres (Drive hors ligne)"]
     sync["Service twake-sync (Rust, core/)<br/>moteur de synchro, SQLite, cache"]
-    vfs["VFS du système<br/>FUSE 3 (Linux) · Cloud Files (Windows)<br/>File Provider (macOS, reporté)"]
+    vfs["VFS du système<br/>FUSE 3 (Linux) · Cloud Files (Windows)<br/>File Provider (macOS)"]
     explorer["Explorateur de fichiers"]
   end
   stack["Espace Twake<br/>(cozy-stack : fichiers, temps réel,<br/>OAuth, OnlyOffice)"]
@@ -56,7 +57,8 @@ Détails : [dossier d'architecture](docs/architecture/architecture.md),
 
 | Dossier | Contenu |
 |---|---|
-| [`core/`](core/README.md) | Cœur Rust : `twake-core` (client de l'API, base SQLite, planificateur, montage FUSE), `twake-sync` (service et CLI Linux), `twake-vfs-windows` (Cloud Files) |
+| [`core/`](core/README.md) | Cœur Rust : `twake-core` (client de l'API, base SQLite, planificateur, montage FUSE), `twake-service` (moteur et API locale), `twake-sync` (service et CLI Linux), `twake-vfs-windows` (Cloud Files), `twake-vfs-macos` (service macOS) |
+| [`macos/`](macos/README.md) | Extension File Provider et superviseur (Swift), application d'essai |
 | [`app/`](app/README.md) | Interface Electron 45 + React + cozy-ui, service simulé pour le développement, éditeur Office ([README-office](app/README-office.md)) |
 | [`tests/`](docs/tests/catalogue.md) | Tests d'intégration du moteur contre une stack (`tests/core`), e2e (`tests/e2e`), VM, paquets, mesures |
 | [`infra/`](infra/README.md) | Images Docker (build Rust, conteneur de test graphique, paquets, x2t, polices), stack Twake de test, jeux de données, VM |

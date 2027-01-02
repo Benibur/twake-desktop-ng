@@ -204,10 +204,11 @@ un service permanent fait la synchro (**ADR 037** : macOS 15 et suivants, Apple 
 - Les changements distants sont signalés au système (`signalEnumerator`), qui demande ensuite la liste
   des changements à l'extension.
 - **Épinglage** : propriété `contentPolicy` de chaque élément (`downloadEagerlyAndKeepDownloaded`,
-  héritée par les sous-dossiers, depuis macOS 13). Ça correspond au « Conserver le téléchargement » du Finder.
-- Les badges « en attente d'envoi » et « en conflit » passent par des **décorations** déclarées par
-  l'extension ; les actions du menu contextuel (« Partager via Twake », « Résoudre le conflit ») par
-  des actions File Provider.
+  héritée par les sous-dossiers, depuis macOS 13). Le Finder ne propose rien pour la changer : c'est une
+  entrée à nous, « Toujours conserver sur cet appareil ».
+- Les badges « en attente d'envoi », « en conflit » et « toujours conservé » passent par des **décorations**
+  déclarées par l'extension ; les entrées du menu contextuel (« Toujours conserver », « Libérer de l'espace »,
+  « Ouvrir dans Twake Drive », « Partager via Twake », « Résoudre le conflit ») par des actions File Provider.
 - L'extension ne fait que relayer : macOS l'arrête quelques secondes après son dernier travail, alors que
   la file d'envoi, le temps réel et les verrous demandent un processus qui reste en vie. C'est le rôle du
   service, que le superviseur tient en marche. L'extension et l'interface lui parlent par le même socket.
@@ -541,7 +542,7 @@ l'opération au planificateur, qui la traite comme un conflit potentiel.
 |---|---|---|---|
 | En ligne seulement | fichier fantôme non hydraté (nuage natif) | non téléchargé (nuage natif) | `user.twake.state=online` + emblème |
 | En cache | hydraté, non épinglé (coche vide native) | téléchargé | `cached` |
-| Toujours disponible | épinglé (coche pleine native) | `contentPolicy` « conserver » | `pinned` |
+| Toujours disponible | épinglé (coche pleine native) | `contentPolicy` « conserver » ; décoration sur l'élément choisi, pas sur ce qu'il contient | `pinned` |
 | En attente d'envoi | « non synchronisé » + propriété personnalisée | décoration | `pending` |
 | Synchronisation en cours | flèches natives pendant le transfert | progression native | `syncing` |
 | En conflit | propriété personnalisée (icône) | décoration | `conflict` |
@@ -555,12 +556,14 @@ l'opération au planificateur, qui la traite comme un conflit potentiel.
   défaut) ou sous le seuil d'espace libre, les fichiers les moins récemment ouverts sont libérés.
 - **Jamais libérés**, quel que soit le réglage : les fichiers en attente d'envoi ou en conflit. Leur
   contenu est gardé dans un **dossier séparé « en attente d'envoi »**, que le nettoyage du cache ne
-  touche jamais ; il rejoint le cache une fois envoyé (décision de Ben, 2026-12-14).
+  touche jamais ; il rejoint le cache une fois envoyé (décision de Ben, 2026-12-14). Sur macOS, qui tient
+  lui-même les contenus, les deux fichiers d'un conflit restent téléchargés jusqu'à sa résolution ; la
+  copie, un fichier nouveau pour lui, y arrive dans la minute, même si le conflit est réglé avant.
 - **Suppression d'un dossier** (`rm -r`, corbeille de l'explorateur) : une seule mise à la corbeille du
   dossier côté Twake, restaurable d'un bloc, et non une opération par fichier (décision de Ben).
 - **Hors ligne**, lire un fichier non téléchargé renvoie `EIO`, avec une notification explicite.
-- Les commandes de l'OS (« Toujours conserver », « Libérer de l'espace », « Conserver le
-  téléchargement ») et les préférences de l'application pilotent le **même état** dans la base.
+- Les commandes de l'OS (« Toujours conserver », « Libérer de l'espace ») et les préférences de l'application
+  pilotent le **même état** dans la base.
 
 ### 5.4 Détection du réseau
 

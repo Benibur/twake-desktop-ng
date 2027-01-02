@@ -1,10 +1,9 @@
 //! Linux confinement of the extraction child: resource limits and a seccomp filter set by the
 //! service between `fork` and `exec`, then Landlock applied by the child to itself.
 
-use super::{Ended, Run, Sandbox};
+use super::{Run, Sandbox, unix};
 use std::fs::File;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 /// Syscalls refused (`EPERM`) to the child: every way to reach the network, and every way to
 /// act on another process (the service has the network). `io_uring` can open sockets
@@ -145,54 +144,8 @@ pub fn run(sb: &Sandbox, extra: &[String], input: File, stdout_cap: u64) -> Resu
             install_filter(&filter)
         });
     }
-    let mut child = cmd.spawn().map_err(|e| format!("extractor: {e}"))?;
-    let out = super::read_capped(child.stdout.take().expect("piped"), stdout_cap);
-    let err = super::read_capped(child.stderr.take().expect("piped"), 4096);
-    let started = Instant::now();
-    // Most children end within a few milliseconds: poll often at first, then less.
-    let mut nap = Duration::from_micros(200);
-    let ended = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => {
-                use std::os::unix::process::ExitStatusExt;
-                break match (s.code(), s.signal()) {
-                    (Some(c), _) => Ended::Exited(c),
-                    (None, sig) => Ended::Killed(signal_name(sig)),
-                };
-            }
-            Ok(None) if started.elapsed() > sb.timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Ended::TimedOut;
-            }
-            Ok(None) => {
-                std::thread::sleep(nap);
-                nap = (nap * 2).min(Duration::from_millis(20));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("extractor: {e}"));
-            }
-        }
-    };
-    Ok(Run {
-        ended,
-        stdout: out.join().unwrap_or_default(),
-        stderr: err.join().unwrap_or_default(),
-    })
-}
-
-fn signal_name(sig: Option<i32>) -> String {
-    match sig {
-        Some(libc::SIGKILL) => "SIGKILL: memory or CPU limit".into(),
-        Some(libc::SIGXCPU) => "SIGXCPU: CPU limit".into(),
-        Some(libc::SIGSEGV) => "SIGSEGV".into(),
-        Some(libc::SIGSYS) => "SIGSYS: forbidden system call".into(),
-        Some(libc::SIGABRT) => "SIGABRT: out of memory or abort".into(),
-        Some(n) => format!("signal {n}"),
-        None => "unknown".into(),
-    }
+    let child = cmd.spawn().map_err(|e| format!("extractor: {e}"))?;
+    unix::wait(child, sb, stdout_cap, |_| false) // its memory: `RLIMIT_AS`
 }
 
 /// Limits applied in the child, between fork and exec.

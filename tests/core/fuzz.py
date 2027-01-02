@@ -330,8 +330,10 @@ class Svc:
             return {}
 
     def settled(self, t0):
+        """Up to date with an empty queue, at the end of a cycle begun after t0: the one already running
+        may have read the server before the last changes."""
         s = self.status()
-        return s.get("state") == "up_to_date" and s.get("pending_ops") == 0 and s.get("at", 0) > t0
+        return s.get("state") == "up_to_date" and s.get("pending_ops") == 0 and s["at"] - s["last_cycle_s"] > t0
 
     def kick(self):
         p = os.path.join(self.mnt, f".kick-{time.time_ns()}")

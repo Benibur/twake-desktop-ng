@@ -11,9 +11,9 @@ import TextField from 'cozy-ui/transpiled/react/TextField';
 import Switch from 'cozy-ui/transpiled/react/Switch';
 import LinearProgress from 'cozy-ui/transpiled/react/LinearProgress';
 import Spinner from 'cozy-ui/transpiled/react/Spinner';
-import type { Account, SystemChecks, UiState, WizardAccount, WizardStage } from '../../shared/ipc';
+import type { Account, DiskInfo, SystemChecks, UiState, WizardAccount, WizardStage } from '../../shared/ipc';
 import type { TreeNode } from '../../service/contract';
-import { formatBytes } from '../../shared/present';
+import { formatBytes, roomWarning } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
 import { Logo, Wordmark } from '../components';
 import { LABELS } from '../../shared/trayMenu';
@@ -98,6 +98,9 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
   // Selected folders, without counting a folder inside another selected one twice.
   const total = [...selected].filter(p => ![...selected].some(o => o !== p && p.startsWith(o + '/'))).reduce((s, p) => s + (sizes[p] ?? 0), 0);
   const allSize = roots.reduce((s, n) => s + (n.size ?? 0), 0);
+  const [disk, setDisk] = useState<DiskInfo | null>(null);
+  useEffect(() => { if (step === 4) void twake().diskInfo().then(setDisk); }, [step]);
+  const room = roomWarning(mode === 'keep_all' ? allSize : total, disk);
 
   // Added account: its proposed label and folder, once authorized.
   useEffect(() => {
@@ -115,6 +118,16 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
     }
     setLabel(v);
   };
+
+  const startService = async () => {
+    const r = await twake().wizard.startService(mountPoint, add ? label : undefined);
+    setServiceError(r.ok ? null : r.error ?? 'erreur inconnue');
+    return r;
+  };
+  // macOS lists the extension of the Finder in System Settings once the service has asked for the folder: it starts
+  // with the step where the user allows it.
+  useEffect(() => { if (step === 3 && !add && state.platform === 'darwin') void startService(); }, [step]);
+  const toAllow = state.status?.folder?.enabled === false; // macOS only: the folder is not in the Finder yet
 
   const finish = async () => {
     setFinishing(true);
@@ -139,7 +152,7 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
           <h2>{add ? 'Ajouter un compte Twake' : 'Connectez votre compte Twake'}</h2>
           <p className="muted">{add
             ? 'Un autre espace Twake (personnel, professionnel…) : il aura son propre dossier, sa synchronisation et ses applications. Vos autres comptes continuent pendant ce temps.'
-            : 'Retrouvez votre Twake Drive dans l\'explorateur de fichiers, même hors ligne, et vos applications Twake dans des fenêtres dédiées.'}</p>
+            : `Retrouvez votre Twake Drive dans ${state.platform === 'darwin' ? 'le Finder' : 'l\'explorateur de fichiers'}, même hors ligne, et vos applications Twake dans des fenêtres dédiées.`}</p>
           <form onSubmit={e => { e.preventDefault(); void submitAddress(); }}>
             <TextField
               label="Adresse de votre espace Twake" variant="outlined" fullWidth autoFocus value={address} error={!!addrError}
@@ -169,13 +182,12 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
 
       {step === 2 && instance && <AuthStep instance={instance} hostname={state.hostname} onBack={() => { void twake().wizard.cancelAuth(); setStep(1); }} onDone={a => { setAccount(a); setStep(3); }} />}
 
-      {step === 3 && <LocationStep platform={state.platform} mountPoint={mountPoint} setMountPoint={setMountPoint} onBack={add ? undefined : () => setStep(account ? 1 : 2)}
+      {step === 3 && <LocationStep state={state} mountPoint={mountPoint} setMountPoint={setMountPoint} onBack={add ? undefined : () => setStep(account ? 1 : 2)}
         label={add ? { value: label, onChange: changeLabel, others: setup?.others ?? [] } : undefined} error={serviceError} onNext={async () => {
           // The sync service starts now on this mount point: the next step lists its tree.
-          const r = await twake().wizard.startService(mountPoint, add ? label : undefined);
-          setServiceError(r.ok ? null : r.error ?? 'erreur inconnue');
-          // A folder already used by another account: chosen again here.
-          if (!r.ok && /^Ce dossier/.test(r.error ?? '')) return;
+          const r = await startService();
+          // A folder already used by another account, or a label on macOS: chosen again here.
+          if (!r.ok && /^Ce (dossier|libellé)/.test(r.error ?? '')) return;
           setStep(4);
         }} />}
 
@@ -189,7 +201,7 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
           </div>
           <div className={`choice${mode === 'keep_all' ? ' sel' : ''}`} onClick={() => setMode('keep_all')} data-testid="mode-keep-all">
             <input type="radio" readOnly checked={mode === 'keep_all'} />
-            <div><b>Tout garder hors ligne</b><span className="small muted">Télécharge tout le Drive{allSize ? ` (${formatBytes(allSize)})` : ''}.</span></div>
+            <div><b>Tout garder hors ligne</b><span className="small muted">Télécharge tout le Drive{allSize ? ` (${formatBytes(allSize)})` : ''}.{disk?.total ? ` Espace libre sur ce disque : ${formatBytes(disk.free)}.` : ''}</span></div>
           </div>
           {mode === 'on_demand' && (
             <div>
@@ -198,6 +210,7 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
               <div className="small muted" style={{ marginTop: 6 }}>À précharger : <b data-testid="prefetch-total">{formatBytes(total)}</b> · modifiable à tout moment dans les Préférences.</div>
             </div>
           )}
+          {room && <div className="notice err" data-testid="room-warning">{room}</div>}
           <div className="wiz-foot">
             <Button variant="secondary" label="Retour" onClick={() => setStep(3)} />
             <Button label="Terminer" onClick={() => void finish()} busy={finishing} data-testid="finish" />
@@ -208,12 +221,13 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
       {step === 5 && (
         <section className="wiz-main" style={{ alignItems: 'center', textAlign: 'center', justifyContent: 'center' }} data-testid="wizard-done">
           <span className="done-ico"><Icon icon={Check} size={34} /></span>
-          <h2>{add && label ? `Le Drive « ${label} » est prêt` : 'Votre Drive est prêt'}</h2>
+          <h2>{toAllow ? 'Votre Drive est presque prêt' : add && label ? `Le Drive « ${label} » est prêt` : 'Votre Drive est prêt'}</h2>
           <p className="muted" style={{ maxWidth: 440 }}>
             {state.status?.items ? `L'arborescence est synchronisée (${state.status.items.toLocaleString('fr-FR')} éléments). ` : 'L\'arborescence est synchronisée. '}
             {selected.size && mode === 'on_demand' ? `Le préchargement de ${[...selected].map(p => `« ${p.split('/').pop()} »`).join(' et ')} continue en arrière-plan.` : mode === 'keep_all' ? 'Le téléchargement de tout le Drive continue en arrière-plan.' : ''}
           </p>
           {state.status?.state === 'syncing' && <div style={{ width: 320 }}><LinearProgress /></div>}
+          {toAllow && <p className="row" data-testid="finder-to-allow"><span className="st-pending"><Icon icon={Warning} size={16} /></span>Pour le voir dans le Finder, activez l'extension « Twake Drive » dans les Réglages Système.</p>}
           <div className="card small" style={{ textAlign: 'left', maxWidth: 460, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
             <Logo size={28} kind="sync" />
             <span>Twake Desktop NG reste actif dans {state.platform === 'win32' ? 'la zone de notification (en bas à droite)' : state.platform === 'darwin' ? 'la barre des menus (en haut à droite)' : 'la barre supérieure (en haut à droite)'} : cliquez sur son icône puis « {LABELS.main} » pour retrouver l'activité, les applications Twake et les préférences.</span>
@@ -221,7 +235,9 @@ function FirstRun({ state, add }: { state: UiState; add: boolean }) {
           <label className="row small"><Switch checked={launch} onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setLaunch(e.target.checked); void twake().setConfig({ launchAtLogin: e.target.checked }); }} />Lancer au démarrage de la session</label>
           <div className="row u-mt-half">
             <Button variant="secondary" label={LABELS.main} onClick={() => { void twake().action({ type: 'open-main' }); void twake().action({ type: 'close' }); }} data-testid="open-main" />
-            <Button label={state.platform === 'win32' ? 'Ouvrir dans l\'Explorateur' : state.platform === 'darwin' ? 'Ouvrir dans le Finder' : 'Ouvrir dans Fichiers'} onClick={() => { void twake().action({ type: 'open-drive' }); void twake().action({ type: 'close' }); }} />
+            {toAllow
+              ? <Button label="Ouvrir les Réglages Système" onClick={() => void twake().action({ type: 'open-extension-settings' })} />
+              : <Button label={state.platform === 'win32' ? 'Ouvrir dans l\'Explorateur' : state.platform === 'darwin' ? 'Ouvrir dans le Finder' : 'Ouvrir dans Fichiers'} onClick={() => { void twake().action({ type: 'open-drive' }); void twake().action({ type: 'close' }); }} />}
           </div>
         </section>
       )}
@@ -282,12 +298,47 @@ function AuthStep({ instance, hostname, onBack, onDone, reauth = false }: { inst
   );
 }
 
-function LocationStep({ platform, mountPoint, setMountPoint, onBack, onNext, label, error }: {
-  platform: string; mountPoint: string; setMountPoint: (s: string) => void; onBack?: () => void; onNext: () => void;
+/** macOS: the folder shows in the Finder once the user has allowed the extension « Twake Drive » in System Settings. One
+ *  permission for every account. */
+function FinderPermission({ state, own }: { state: UiState; own: boolean }) {
+  const folders = [state.status?.folder, ...(state.accounts ?? []).map(a => a.status?.folder)].filter(f => !!f);
+  const enabled = folders.some(f => f.enabled);
+  const listed = folders.some(f => f.path); // in System Settings: not before macOS has taken the folder
+  const error = !listed && folders.find(f => f.error)?.error;
+  const place = own ? state.status?.folder?.path?.replace(/^\/Users\/[^/]+/, '~') : null;
+  return (
+    <>
+      {!(enabled && !own) && (
+        <>
+          <div className="sysset" data-testid="finder-extension" data-enabled={enabled}>
+            <div className="small muted">Réglages Système › Général › Ouverture et extensions › Extensions</div>
+            <div className="row">
+              <Logo size={24} /><span className="grow">Twake Drive</span>
+              {/* A picture of the one in System Settings: in its colours, out of reach. */}
+              <Switch checked={enabled} color="primary" style={{ pointerEvents: 'none' }} inputProps={{ 'aria-label': 'Extension Twake Drive', 'aria-disabled': true, tabIndex: -1 }} />
+            </div>
+          </div>
+          <div className="row">
+            <Button variant="secondary" label="Ouvrir les Réglages Système" disabled={!listed} onClick={() => void twake().action({ type: 'open-extension-settings' })} data-testid="open-extension-settings" />
+            {enabled ? <span className="pill ok"><Icon icon={Check} size={10} />Extension activée</span>
+              : listed ? <span className="pill warn">À activer</span>
+                : <span className="small muted">Préparation de votre Drive…</span>}
+          </div>
+          {error && <div className="small row" style={{ color: 'var(--err)' }} data-testid="finder-error"><Icon icon={WarningCircle} size={14} />macOS n'a pas encore accepté le dossier, nouvel essai en cours ({error})</div>}
+        </>
+      )}
+      <div className="small muted">L'emplacement{place && <> (<span className="path">{place}</span>)</>} est imposé par macOS et ne peut pas être modifié.</div>
+    </>
+  );
+}
+
+function LocationStep({ state, mountPoint, setMountPoint, onBack, onNext, label, error }: {
+  state: UiState; mountPoint: string; setMountPoint: (s: string) => void; onBack?: () => void; onNext: () => void;
   /** Added account: its label (Q3), the other accounts shown for reference. */
   label?: { value: string; onChange: (v: string) => void; others: { label: string; url: string }[] };
   error?: string | null;
 }) {
+  const platform = state.platform;
   const [checks, setChecks] = useState<SystemChecks | null>(null);
   useEffect(() => { if (!label) void twake().wizard.systemChecks().then(setChecks); }, []);
   const choose = async () => { const p = await twake().wizard.chooseFolder(mountPoint); if (p) setMountPoint(p); };
@@ -305,7 +356,10 @@ function LocationStep({ platform, mountPoint, setMountPoint, onBack, onNext, lab
         </div>
       )}
       {platform === 'darwin' ? (
-        <p>Votre Drive apparaîtra dans la barre latérale du Finder, sous <b>Emplacements</b>. L'emplacement est imposé par macOS.</p>
+        <>
+          <p>Votre Drive apparaîtra dans la barre latérale du Finder, sous <b>Emplacements</b>{label ? <>, avec le nom « Twake Drive - {label.value.trim()} »</> : '. macOS demande d\'abord d\'activer l\'extension « Twake Drive »'}.</p>
+          <FinderPermission state={state} own={!label} />
+        </>
       ) : (
         <>
           <p>{platform === 'win32' ? 'Votre Drive apparaîtra dans le volet de navigation de l\'Explorateur, comme OneDrive.' : 'Votre Drive sera monté comme un dossier et ajouté aux favoris de votre gestionnaire de fichiers.'}</p>

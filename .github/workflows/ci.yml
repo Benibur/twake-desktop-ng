@@ -21,8 +21,8 @@ jobs:
         run: tail -n 200 "$RUNNER_TEMP"/test/*.log
 
   rust:
-    # Rust core (twake-core, twake-sync) on Linux, in the documented build container (tdesk-rust:22.04, infra/rust):
-    # rustfmt, clippy -D warnings, unit tests. Same commands as `bin/test rust-fmt rust-clippy rust-unit`.
+    # Rust crates (core/) on Linux, in the documented build container (tdesk-rust:22.04, infra/rust): rustfmt, clippy
+    # -D warnings, unit tests. Same commands as `bin/test rust-fmt rust-clippy rust-unit`.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +31,40 @@ jobs:
       - name: Logs
         if: always()
         run: tail -n 100 "$RUNNER_TEMP"/test/*.log
+
+  macos:
+    # macOS side (ADR 037): sync service, File Provider extension, supervisor, then the whole application. Built and tested
+    # without a certificate (ADR 012): what macOS itself does with the extension is only tried on a Mac that has one
+    # (macos/README.md). The package is not kept: macOS would not start its extension.
+    # Does not block a pull request while the port is under way.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Service, Swift tests, build
+        run: TDESK_TEST_OUT="$RUNNER_TEMP/test" bin/test macos-rust macos-swift macos-build
+      - name: Logs
+        if: always()
+        run: tail -n 100 "$RUNNER_TEMP"/test/*.log
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - name: Electron binary (darwin-arm64)
+        working-directory: app
+        run: node node_modules/electron/install.js
+      - name: Unit tests of the app
+        run: pnpm --filter twake-desktop-ng-app test
+      - name: Package (dmg, zip), signed without a certificate
+        # CSC_FOR_PULL_REQUEST: in a pull request electron-builder signs nothing otherwise, to protect a certificate. None here.
+        run: CSC_FOR_PULL_REQUEST=true SIGN_ID=- TEAM=UNSIGNED bin/build macos --out "$RUNNER_TEMP/packages"
 
   e2e-temoin:
     # Harness self-test: graphical Linux container (Xvfb, FUSE, tray, network cut) driving the

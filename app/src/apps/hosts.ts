@@ -74,6 +74,14 @@ export function fileRouteOf(url: string): { id: string; kind: 'onlyoffice' | 'vi
   return v ? { id: decodeURIComponent(v[1]), kind: 'viewer' } : null;
 }
 
+/** Address that shows an item in Drive, under its sharing window with `share`: a folder itself, a file over its folder
+ *  `dir` (none for a shared file, received alone). `drive`: the shared drive that has the item. */
+export function itemUrl(s: SpaceHosts, item: { id: string; type: string; dir?: string; drive?: string }, share = false): string {
+  const at = item.drive ? ['shareddrive', item.drive] : ['folder'];
+  const what = item.type === 'directory' ? [item.id] : [item.dir ?? '', 'file', item.id];
+  return `${appUrl(s, 'drive')}#/${[...at, ...what, share ? 'share' : ''].filter(x => x).map(encodeURIComponent).join('/')}`;
+}
+
 /** Hosts whose requests are dropped in our windows: error reports of the Twake web apps (Sentry of Cozy Cloud,
  *  Ben's decision of 2026-12-15). */
 export const BLOCKED_HOSTS = ['errors.cozycloud.cc'];

@@ -57,6 +57,7 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
     else if (id === 'conflicts') void twake().action({ type: 'open-conflicts' });
     else if (id === 'free-space') void twake().action({ type: 'open-prefs', tab: 'cache' });
     else if (id === 'restart-service') void twake().action({ type: 'restart-service' });
+    else if (id === 'enable-extension') void twake().action({ type: 'open-extension-settings' });
     else if (id === 'reconnect') void twake().action({ type: 'logout' });
     // Changes refused by the server (P26): listed in the main window.
     else if (id === 'refused') { if (mode === 'main') document.querySelector('[data-testid="refused-changes"]')?.scrollIntoView({ behavior: 'smooth' }); else void twake().action({ type: 'open-main' }); }
@@ -113,7 +114,7 @@ export function Panel({ state, mode }: { state: UiState; mode: 'panel' | 'activi
         <button className={tab === 'conflicts' ? 'on' : ''} onClick={() => setTab('conflicts')}>Conflits <b data-testid="conflict-count">{status?.conflicts ?? 0}</b></button>
       </div>
       <div className="p-list" data-testid="list">
-        {!connected && <Empty icon={false} text="Le service de synchronisation ne répond pas." />}
+        {!connected && <Empty icon={false} text={view.kind === 'starting' ? 'Première synchronisation : lecture de la liste de vos fichiers…' : 'Le service de synchronisation ne répond pas.'} />}
         {connected && tab === 'activity' && (running.length + acts.length === 0
           ? <Empty text="Aucune activité récente" />
           : [...running.map((r, i) => <RowItem key={`r${i}`} row={r.row} onClick={() => openRow(r.row.path, r.account)} />),

@@ -11,7 +11,7 @@ import ConfirmDialog from 'cozy-ui/transpiled/react/CozyDialogs/ConfirmDialog';
 import type { DiskInfo, NetCheck, PrefsTab, UiConfig, UiState } from '../../shared/ipc';
 import { LauncherTab } from './LauncherPrefs';
 import { IndexTab } from './IndexPrefs';
-import { deviceName, formatBytes, formatRelative, spaceKept, statusView } from '../../shared/present';
+import { deviceName, formatBytes, formatRelative, roomWarning, spaceKept, statusView } from '../../shared/present';
 import { FolderTree } from '../FolderTree';
 import { FileIcon } from '../fileIcon';
 import { AccountBadge } from '../components';
@@ -72,6 +72,10 @@ function OfflineTab({ state, set }: TabProps) {
   useEffect(() => twake().onEvent(e => { if (e.type === 'activity' && ['pin', 'unpin', 'pinned_downloaded'].includes(e.entry.kind)) setVersion(v => v + 1); }), []);
   const fm = state.platform === 'win32' ? 'l\'Explorateur' : state.platform === 'darwin' ? 'le Finder' : 'Fichiers';
   const s = state.status;
+  const [disk, setDisk] = useState<DiskInfo | null>(null);
+  useEffect(() => { void twake().diskInfo().then(setDisk); }, [s?.pinned_bytes, s?.pinned_total_bytes]);
+  const left = Math.max(0, (s?.pinned_total_bytes ?? 0) - (s?.pinned_bytes ?? 0)), room = roomWarning(left, disk);
+  const got = formatBytes(s?.pinned_bytes), all = left > 0 ? formatBytes(s?.pinned_total_bytes) : got;
   return (
     <>
       <h2>Hors ligne</h2>
@@ -82,7 +86,8 @@ function OfflineTab({ state, set }: TabProps) {
       </div>
       <div className="row"><div className="sect-h grow" style={{ margin: 0 }}>Dossiers à précharger — toujours disponibles</div><input className="text-input" style={{ width: 200 }} placeholder="Filtrer…" value={filter} onChange={e => setFilter(e.target.value)} /></div>
       <FolderTree live showState filter={filter} version={version} />
-      <div className="row small"><span className="muted grow">Préchargé : <b>{formatBytes(s?.pinned_bytes)}</b>{s?.pinned_roots !== undefined ? ` · ${s.pinned_roots} dossier${s.pinned_roots > 1 ? 's' : ''} épinglé${s.pinned_roots > 1 ? 's' : ''}` : ''}{s?.pinned_files !== undefined ? ` · ${s.pinned_files.toLocaleString('fr-FR')} fichiers` : ''}</span></div>
+      {room && <div className="notice err" data-testid="room-warning">{room}</div>}
+      <div className="row small"><span className="muted grow" data-testid="pinned">Préchargé : <b>{got}</b>{all !== got ? ` sur ${all}` : ''}{disk?.total ? ` · espace libre${s?.pinned_total_bytes === undefined ? '' : ' après préchargement'} : ${formatBytes(Math.max(0, disk.free - left))}` : ''}{s?.pinned_roots !== undefined ? ` · ${s.pinned_roots} dossier${s.pinned_roots > 1 ? 's' : ''} épinglé${s.pinned_roots > 1 ? 's' : ''}` : ''}{s?.pinned_files !== undefined ? ` · ${s.pinned_files.toLocaleString('fr-FR')} fichiers` : ''}</span></div>
       <div className="card small" style={{ background: 'var(--bg)', border: 0 }}>Astuce : vous pouvez aussi utiliser le clic droit › « Toujours conserver sur cet appareil » sur n'importe quel fichier ou dossier dans {fm}. Les éléments choisis ainsi apparaissent ici.</div>
     </>
   );
@@ -191,10 +196,13 @@ function NetTab({ state, set }: TabProps) {
         <div className="srow"><div className="lbl">Sur une connexion limitée (partage 4G…)<small>Détectée par le système.</small></div><Select value={state.config.meteredPolicy} onChange={v => set({ meteredPolicy: v })} options={[['upload_only', 'Envoyer, mais ne pas précharger'], ['suspend', 'Tout suspendre'], ['normal', 'Comme d\'habitude']]} /></div>
         <div className="srow"><div className="lbl">Proxy</div><Select value={state.config.proxy} onChange={v => set({ proxy: v })} options={[['system', 'Réglages du système'], ['none', 'Aucun'], ['manual', 'Manuel…']]} /></div>
       </div>
-      <div className="sect-h">Édition Office</div>
-      <div className="sect">
-        <div className="srow"><div className="lbl">Édition collaborative quand le réseau est disponible<small>Sinon, les documents s'ouvrent toujours en mode local et sont envoyés à la fermeture.</small></div><Toggle checked={state.config.officeCollaborative} onChange={v => set({ officeCollaborative: v })} /></div>
-      </div>
+      {/* macOS: the Office editor comes after the first version (ADR 037). */}
+      {state.platform !== 'darwin' && <>
+        <div className="sect-h">Édition Office</div>
+        <div className="sect">
+          <div className="srow"><div className="lbl">Édition collaborative quand le réseau est disponible<small>Sinon, les documents s'ouvrent toujours en mode local et sont envoyés à la fermeture.</small></div><Toggle checked={state.config.officeCollaborative} onChange={v => set({ officeCollaborative: v })} /></div>
+        </div>
+      </>}
     </>
   );
 }
@@ -237,10 +245,17 @@ function AccountTab({ state, set }: TabProps) {
   useEffect(() => setLabel(view?.label ?? ''), [view?.id, view?.label]);
   const q = state.status?.quota;
   const id = view?.id;
+  const rename = async () => {
+    if (!view || !label.trim() || label.trim() === view.label) return;
+    const r = await twake().action({ type: 'set-account', id: view.id, label }) as { error?: string } | undefined;
+    setMsg(r?.error ?? null);
+    if (r?.error) setLabel(view.label);
+  };
   const remove = async (when: 'now' | 'sent') => {
     setConfirm(null);
+    setMsg('Retrait du compte en cours…'); // some seconds on macOS, that takes the folder out of the Finder
     const r = await twake().action({ type: 'remove-account', id: id!, when }) as { waiting?: boolean } | undefined;
-    if (r?.waiting) setMsg('Le compte sera retiré dès que les modifications en attente auront été envoyées.');
+    setMsg(r?.waiting ? 'Le compte sera retiré dès que les modifications en attente auront été envoyées.' : null);
   };
   return (
     <>
@@ -256,9 +271,9 @@ function AccountTab({ state, set }: TabProps) {
         </div>
         {view && (
           <div className="srow" data-testid="account-label">
-            <div className="lbl">Libellé et couleur<small>Affichés dans le menu, les fenêtres et le nom du dossier proposé.</small></div>
+            <div className="lbl">Libellé et couleur<small>Affichés dans le menu, les fenêtres et le nom du dossier {state.platform === 'darwin' ? 'dans le Finder' : 'proposé'}.</small></div>
             <input className="text-input" style={{ width: 160 }} value={label} maxLength={40} onChange={e => setLabel(e.target.value)}
-              onBlur={() => { if (label.trim() && label.trim() !== view.label) void twake().action({ type: 'set-account', id: view.id, label }); }} data-testid="account-label-input" />
+              onBlur={() => void rename()} data-testid="account-label-input" />
             <span className="acc-colors">{ACCOUNT_COLORS.map(c => <button key={c} className={c === view.color ? 'on' : ''} style={{ background: c }} aria-label={`Couleur ${c}`} onClick={() => void twake().action({ type: 'set-account', id: view.id, color: c })} />)}</span>
           </div>
         )}

@@ -19,6 +19,7 @@
 //! full-text index, ADR 028: `search_rpc.rs`).
 
 use crate::engine::{Shared, Wake};
+use crate::kept::Kept;
 use crate::vfs::item_state;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -30,7 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use twake_core::planner::Resolution;
 use twake_core::settings::Settings;
-use twake_core::store::{Node, Store};
+use twake_core::store::{CacheEntry, Node, Store};
 
 pub fn socket_path(data_dir: &Path) -> PathBuf {
     data_dir.join("twake-sync.sock")
@@ -67,12 +68,13 @@ pub fn serve(path: &Path, shared: Arc<Shared>) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) struct RpcError {
-    pub(crate) code: i64,
-    pub(crate) message: String,
+#[derive(Debug)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
 }
 
-pub(crate) fn err(code: i64, message: impl Into<String>) -> RpcError {
+pub fn err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError {
         code,
         message: message.into(),
@@ -120,7 +122,11 @@ fn handle(conn: UnixStream, shared: &Arc<Shared>, conn_id: u64) -> std::io::Resu
             )?;
             return stream_events(&mut out, &store, shared, &params);
         }
-        let resp = match dispatch(&mut store, shared, conn_id, &method, &params) {
+        let mut event = |params: Value| {
+            let v = json!({"jsonrpc": "2.0", "method": "event", "params": params});
+            write_line(&mut out, &v).is_ok()
+        };
+        let resp = match dispatch(&mut store, shared, conn_id, &method, &params, &mut event) {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err(e) => {
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": e.code, "message": e.message}})
@@ -153,6 +159,7 @@ fn stream_events(
     };
     let mut last_status = String::new();
     let mut last_conflicts = String::new();
+    let mut kept = Kept::default();
     loop {
         for a in store.activity_since(last, 100).unwrap_or_default() {
             last = a.id;
@@ -184,7 +191,7 @@ fn stream_events(
                 last_conflicts = key;
             }
         }
-        let st = status_value(store, shared);
+        let st = status_value(store, shared, &mut kept);
         let key = json!([
             st["state"],
             st["pending_ops"],
@@ -193,7 +200,15 @@ fn stream_events(
             st["paused"],
             st["transfer"],
             st["error_kind"],
-            st["warning_kind"]
+            st["warning_kind"],
+            st["folder"],
+            st["last_sync_at"],
+            st["items"],
+            st["cache_bytes"],
+            st["cache_files"],
+            st["pinned_bytes"],
+            st["pinned_files"],
+            st["pinned_roots"]
         ])
         .to_string();
         if key != last_status {
@@ -208,7 +223,7 @@ fn stream_events(
     }
 }
 
-fn status_value(store: &Store, shared: &Shared) -> Value {
+fn status_value(store: &Store, shared: &Shared, kept: &mut Kept) -> Value {
     let mut st = shared.status.lock().unwrap().clone();
     // Live values (the engine's snapshot may be a few seconds old).
     let paused = shared.paused.load(Ordering::Relaxed);
@@ -247,9 +262,7 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
         } else if shared.net.os_down() {
             o.insert("state".into(), json!("offline"));
         }
-        let (pinned_roots, pinned_files) = store.pinned_counts().unwrap_or((0, 0));
-        o.insert("pinned_roots".into(), json!(pinned_roots));
-        o.insert("pinned_files".into(), json!(pinned_files));
+        o.extend(kept.figures(store));
         if let Some(t) = twake_core::transfer::transfers().snapshot() {
             o.insert("transfer".into(), t);
         } else {
@@ -370,8 +383,9 @@ fn files_query(store: &Store, params: &Value) -> Result<Value, RpcError> {
 /// Frees the space used by an item (`cache.evict {path | id}`, Nautilus « Libérer de
 /// l'espace »): removes its "always available" flag, then its cached contents (files below a
 /// folder). `{all: true}`: every cached content that is not pinned. Contents waiting to be
-/// sent are never in the cache (pending folder).
-fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
+/// sent are never in the cache (pending folder). A file system that keeps the contents itself
+/// does the rest ([`crate::vfs::Vfs::free`]).
+pub fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
     let entries = if params["all"].as_bool() == Some(true) {
         store.clear_keep_fresh(true)?;
         store
@@ -398,14 +412,19 @@ fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, 
         entries
     };
     let (mut files, mut bytes) = (0u64, 0u64);
+    let mut not_ours = Vec::new();
     for (id, path, size) in entries {
-        if let Some(p) = store.cache_remove(&id)? {
-            let _ = std::fs::remove_file(p);
+        let path = store.cache_remove(&id)?.unwrap_or(path);
+        if path.is_empty() {
+            not_ours.push(id);
         } else {
             let _ = std::fs::remove_file(path);
         }
         files += 1;
         bytes += size;
+    }
+    if !not_ours.is_empty() {
+        shared.vfs.free(&not_ours);
     }
     if files > 0 {
         store.log_activity(
@@ -415,6 +434,16 @@ fn cache_evict(store: &Store, shared: &Shared, params: &Value) -> Result<Value, 
     }
     shared.wake(Wake::Api);
     Ok(json!({"evicted_files": files, "evicted_bytes": bytes}))
+}
+
+/// « Toujours conserver sur cet appareil » (`pin`), or no longer (`unpin`).
+pub fn pin(store: &Store, shared: &Shared, n: &Node, on: bool) -> Result<Value, RpcError> {
+    let path = store.path_of(n)?;
+    store.set_pinned(n.ino, on)?;
+    let kind = if on { "pin" } else { "unpin" };
+    store.log_activity(kind, json!({"path": path, "id": n.id}))?;
+    shared.wake(Wake::Api);
+    Ok(json!({"id": n.id, "path": path, "pinned": on}))
 }
 
 /// Details of a conflict for the dialog: the local version (the conflict copy, made from
@@ -496,24 +525,40 @@ fn target_any(store: &Store, shared: &Shared, params: &Value) -> Result<Node, Rp
         .ok_or_else(|| err(-32004, "no such item"))?;
     for part in rel.iter() {
         let name = part.to_str().ok_or_else(|| err(-32004, "no such item"))?;
-        cur = store
-            .lookup_child(&cur.id, name)?
+        cur = shared
+            .vfs
+            .shown_child(store, &cur, name)?
             .ok_or_else(|| err(-32004, "no such item"))?;
     }
     Ok(cur)
+}
+
+/// The reverse: path of `n` in the Twake Drive folder, under the names the system shows. `None` without a folder.
+fn local_path(store: &Store, shared: &Shared, n: &Node) -> Result<Option<PathBuf>, RpcError> {
+    let Some(mut path) = shared.mountpoint.lock().unwrap().clone() else {
+        return Ok(None);
+    };
+    let mut line = store.ancestors(n)?; // the nearest first
+    line.insert(0, n.clone());
+    for part in line.iter().rev() {
+        if part.id != twake_core::ROOT_DIR_ID {
+            path.push(shared.vfs.shown_name(store, part)?);
+        }
+    }
+    Ok(Some(path))
+}
+
+/// Path in the Twake Drive folder of the item designated as for `item.info`, under the names the system shows.
+pub fn shown_at(store: &Store, shared: &Shared, params: &Value) -> Result<PathBuf, RpcError> {
+    let n = target_any(store, shared, params)?;
+    local_path(store, shared, &n)?.ok_or_else(|| err(-32000, "not mounted"))
 }
 
 /// `item.info`: what the office editor (and the Drive window offline, lot 8) needs to know about an item.
 fn item_info(store: &Store, shared: &Shared, params: &Value) -> Result<Value, RpcError> {
     let n = target_any(store, shared, params)?;
     let path = store.path_of(&n)?;
-    let local_path = shared.mountpoint.lock().unwrap().as_ref().map(|mp| {
-        let mut p = mp.clone();
-        for part in path.split('/').filter(|p| !p.is_empty()) {
-            p.push(twake_core::names::local_name(part).as_ref());
-        }
-        p
-    });
+    let local_path = local_path(store, shared, &n)?;
     let state = item_state(store, shared, &n)?;
     let lock = shared.edit_lock(&n.id);
     // Lot 8 (Drive window offline): same fields as a `tree.list` entry, plus `available`.
@@ -574,15 +619,8 @@ fn search_names(store: &Store, shared: &Shared, params: &Value) -> Result<Value,
 
 /// An item of the tree as the launcher shows it (`search.names`, `search.query`).
 pub(crate) fn item_json(store: &Store, shared: &Shared, n: &Node) -> Result<Value, RpcError> {
-    let mp = shared.mountpoint.lock().unwrap().clone();
     let path = store.path_of(n)?;
-    let local_path = mp.as_ref().map(|mp| {
-        let mut p = mp.clone();
-        for part in path.split('/').filter(|p| !p.is_empty()) {
-            p.push(twake_core::names::local_name(part).as_ref());
-        }
-        p
-    });
+    let local_path = local_path(store, shared, n)?;
     let mut v = json!({"id": n.id, "path": path, "local_path": local_path, "name": n.name,
         "type": if n.is_dir() { "directory" } else { "file" }, "size": n.size, "mime": n.mime,
         "mtime": n.mtime, "dir_id": n.parent_id, "state": item_state(store, shared, n)?,
@@ -597,9 +635,10 @@ fn dispatch(
     conn_id: u64,
     method: &str,
     params: &Value,
+    event: &mut dyn FnMut(Value) -> bool,
 ) -> Result<Value, RpcError> {
     Ok(match method {
-        "status" => status_value(store, shared),
+        "status" => status_value(store, shared, &mut Kept::default()),
         "activity" => {
             let limit = params["limit"].as_u64().unwrap_or(50).min(500) as usize;
             let entries = match params["after_id"].as_i64() {
@@ -723,19 +762,22 @@ fn dispatch(
                 .ok_or_else(|| err(-32602, "expected \"choice\": keep_both | mine | server"))?
                 .parse()
                 .map_err(|e: twake_core::Error| err(-32602, e.to_string()))?;
-            if choice == Resolution::Mine {
-                ensure_copy_content(store, shared, id)?;
-            }
+            let downloaded = match choice {
+                Resolution::Mine => ensure_copy_content(store, shared, id)?,
+                _ => None,
+            };
             store.resolve_conflict(id, choice, &shared.pending_dir)?;
+            if let Some(e) = downloaded.filter(|_| shared.vfs.keeps_contents()) {
+                // Nobody else empties the content cache then.
+                store.cache_remove(&e.id)?;
+                let _ = std::fs::remove_file(e.path);
+            }
             shared.wake(Wake::Api);
             json!({"resolved": id})
         }
         "pin" | "unpin" => {
             let n = target_any(store, shared, params)?;
-            store.set_pinned(n.ino, method == "pin")?;
-            store.log_activity(method, json!({"path": store.path_of(&n)?, "id": n.id}))?;
-            shared.wake(Wake::Api);
-            json!({"id": n.id, "path": store.path_of(&n)?, "pinned": method == "pin"})
+            pin(store, shared, &n, method == "pin")?
         }
         "pause" | "resume" => {
             let pause = method == "pause";
@@ -832,7 +874,11 @@ fn dispatch(
         "settings.set" => {
             let s = Settings::update(store, params).map_err(|e| err(-32602, e.to_string()))?;
             s.apply_limits();
-            let (files, bytes) = shared.cache.evict_policy(store, &s)?;
+            let (files, bytes) = if shared.vfs.keeps_contents() {
+                (0, 0) // its own to free, within the same limits
+            } else {
+                shared.cache.evict_policy(store, &s)?
+            };
             shared.wake(Wake::Api);
             if let Some(ix) = shared.index.get() {
                 ix.wake(); // index_enabled, index_limit_bytes
@@ -843,7 +889,7 @@ fn dispatch(
             v
         }
         "" => return Err(err(-32600, "invalid request: no method")),
-        other => return Err(err(-32601, format!("method not found: {other}"))),
+        other => return shared.vfs.call(store, shared, other, params, event),
     })
 }
 
@@ -852,8 +898,12 @@ pub const KEEP_FRESH_S: f64 = 7.0 * 86400.0;
 pub const KEEP_FRESH_MAX_S: f64 = 90.0 * 86400.0;
 
 /// "Keep mine" needs the content of the conflict copy on this device: download it if it
-/// was already uploaded and evicted.
-fn ensure_copy_content(store: &mut Store, shared: &Shared, id: i64) -> Result<(), RpcError> {
+/// was already uploaded and evicted. Returns what was downloaded.
+fn ensure_copy_content(
+    store: &mut Store,
+    shared: &Shared,
+    id: i64,
+) -> Result<Option<CacheEntry>, RpcError> {
     let c = store
         .conflict(id)?
         .ok_or_else(|| err(-32004, "no such conflict"))?;
@@ -861,7 +911,7 @@ fn ensure_copy_content(store: &mut Store, shared: &Shared, id: i64) -> Result<()
         .node_by_ino(c.copy_ino)?
         .ok_or_else(|| err(-32000, "conflict copy is gone"))?;
     if store.local_content_path(&copy)?.is_some() {
-        return Ok(());
+        return Ok(None);
     }
     let client = shared
         .client
@@ -869,7 +919,7 @@ fn ensure_copy_content(store: &mut Store, shared: &Shared, id: i64) -> Result<()
         .ok_or_else(|| err(-32003, "offline"))?;
     let e = shared.cache.download(client, &copy)?;
     store.cache_put(&e)?;
-    Ok(())
+    Ok(Some(e))
 }
 
 /// Minimal client: one request, one response (or, for `subscribe`, events until EOF).

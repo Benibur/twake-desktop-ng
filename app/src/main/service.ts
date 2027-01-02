@@ -3,7 +3,7 @@
 // --instance <space> --data-dir … --cache-dir … mount "<folder>"`, tokens read from the account's item of the secret
 // store) and started after the wizard; "Relancer le service" restarts it. Without a systemd user manager (containers,
 // some distros), the app starts it itself as a detached process (pid file in the account's run directory).
-// Windows: service-windows.ts (Run key + detached process).
+// Windows: service-windows.ts (Run key + detached process). macOS: service-macos.ts (a supervisor that macOS starts).
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -109,12 +109,14 @@ export function serviceArgs(a: ServiceAccount, mountPoint: string, extraArgs: st
 
 export type ServiceMode = 'systemd' | 'spawn';
 
-/** What the app needs from a service manager (Linux: ServiceManager; Windows: WindowsServiceManager). */
+/** What the app needs from a service manager (Linux: ServiceManager; Windows: WindowsServiceManager; macOS:
+ *  MacServiceManager, which leaves the choice of the folder to the system). */
 export interface ManagedService {
   readonly bin: string;
   install(mountPoint: string): Promise<{ mode: string; detail: string }>;
   restart(mountPoint: string): Promise<void>;
-  uninstall(): Promise<void>;
+  /** macOS: the folder where the system left what was not sent, if there is one. */
+  uninstall(): Promise<string | void>;
   state(): Promise<string>;
 }
 

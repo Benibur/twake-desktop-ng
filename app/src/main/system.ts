@@ -8,6 +8,13 @@ import type { DiskInfo, NetCheck, SystemChecks } from '../shared/ipc';
 
 export const OFFICE_EXT = /\.(docx|xlsx|pptx)$/i;
 
+/** What the app opens for the user: Electron's `shell`, or a part of it. */
+export interface Opener {
+  /** As a double click does. Returns an error message, or ''. */
+  openPath: (p: string) => Promise<string>;
+  showItemInFolder: (p: string) => void;
+}
+
 /** Office files to open given on the command line ("Ouvrir avec Twake Desktop NG", --open-file=…): the Linux
  *  desktop entry passes %U (local files may come as file:// URIs, Nautilus), the Windows association
  *  `twake-desktop-ng.exe "%1"` (a plain path; in `second-instance`, Chromium may add its own switches). */

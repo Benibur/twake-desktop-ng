@@ -22,8 +22,13 @@
 //! - **Windows** ([`windows`]): the child runs in an AppContainer with no capability (no
 //!   network, no access to the user's files) and in a job object (memory, CPU time, a single
 //!   process, killed with the service, no UI).
-//! - Other systems (macOS, postponed, ADR 011): no isolation from the network yet, so no
-//!   extraction of untrusted formats (plain text is still indexed by the service itself).
+//! - **macOS** ([`macos`]): the child limits itself (CPU time, no file written, few
+//!   descriptors, no core, lowest CPU priority), then confines itself with the sandbox of the
+//!   system, everything refused: no file can be opened, nothing connected or sent, no process
+//!   started nor signalled, no service of the system asked. Its memory is watched by the
+//!   service, which kills it over the limit.
+//! - Other systems: no isolation, so no extraction of untrusted formats (plain text is still
+//!   indexed by the service itself).
 //!
 //! Plain text (`Format::Text`) is not sent here: it is only decoded, with a bounded read, in
 //! the indexer itself (a process per small text file would cost more than the reading).
@@ -32,6 +37,12 @@
 pub mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::set_io_idle;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::set_io_idle;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix;
 #[cfg(windows)]
 pub mod windows;
 
@@ -128,7 +139,15 @@ pub fn confinement() -> Confinement {
             mechanisms: vec!["appcontainer".into(), "job".into()],
         }
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        Confinement {
+            network: true,
+            filesystem: true,
+            mechanisms: vec!["rlimits".into(), "seatbelt".into()],
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         Confinement {
             network: false,
@@ -204,9 +223,11 @@ impl Sandbox {
     pub fn run(&self, extra: &[String], input: File, stdout_cap: u64) -> Result<Run, String> {
         #[cfg(target_os = "linux")]
         return linux::run(self, extra, input, stdout_cap);
+        #[cfg(target_os = "macos")]
+        return macos::run(self, extra, input, stdout_cap);
         #[cfg(windows)]
         return windows::run(self, extra, input, stdout_cap);
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (extra, input, stdout_cap);
             Err("no network isolation for the extractor on this system".into())
@@ -215,7 +236,7 @@ impl Sandbox {
 }
 
 /// Opens the file handed to the child: a regular file of at most `max` bytes. Never blocks
-/// (a named pipe is refused, not read), never downloads a placeholder (Windows).
+/// (a named pipe is refused, not read), never downloads a placeholder (Windows, macOS).
 fn open_input(path: &Path, max: u64) -> Result<File, String> {
     let f = crate::extract::open_read(path).map_err(|e| format!("open: {e}"))?;
     let meta = f.metadata().map_err(|e| format!("stat: {e}"))?;
@@ -239,11 +260,13 @@ fn read_capped<R: Read + Send + 'static>(mut r: R, cap: u64) -> std::thread::Joi
     })
 }
 
-/// Confinement the child applies to itself, before reading anything (Linux: Landlock). Also
-/// called by the probes of the tests.
+/// Confinement the child applies to itself, before reading anything (Linux: Landlock; macOS:
+/// all of it). Also called by the probes of the tests.
 pub fn confine_self() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     linux::restrict_self()?;
+    #[cfg(target_os = "macos")]
+    macos::restrict_self()?;
     Ok(())
 }
 

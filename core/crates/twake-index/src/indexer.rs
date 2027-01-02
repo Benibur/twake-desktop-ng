@@ -50,6 +50,11 @@ pub trait Contents: Send + Sync {
     fn present(&self, _lc: &LocalContent) -> bool {
         true
     }
+    /// Where to read the content, asked just before its extraction. `None`: it left the device since [`Self::present`]
+    /// (a batch may last minutes), or is not the one of the database.
+    fn locate(&self, lc: &LocalContent) -> Option<PathBuf> {
+        self.present(lc).then(|| PathBuf::from(&lc.path))
+    }
 }
 
 /// The Linux service's contents: its cache and pending uploads ([`Store::local_contents`]),
@@ -161,7 +166,7 @@ pub fn spawn(cfg: Config) -> Result<Handle> {
     std::thread::Builder::new()
         .name("indexer".into())
         .spawn(move || {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             crate::sandbox::set_io_idle();
             let mut w = Worker {
                 cfg,
@@ -459,11 +464,16 @@ impl Worker {
                 index.delete(w, &lc.id);
             }
             Some(f) => {
+                let Some(path) = self.cfg.contents.locate(lc) else {
+                    let key = (lc.id.clone(), lc.md5.clone());
+                    self.absent.insert(key, Instant::now());
+                    return Ok(());
+                };
                 // Written before the extraction (in the batch): a crash of the service during
                 // it is seen at the next start (attempts counted) once the batch was committed;
                 // the extraction runs in a child process anyway, which a bad file only kills.
                 self.state.set(&lc.id, &entry)?;
-                match self.extract(Path::new(&lc.path), f) {
+                match self.extract(&path, f) {
                     Ok(e) if e.text.trim().is_empty() => {
                         entry.outcome = Outcome::Empty;
                         entry.error = None;
@@ -559,7 +569,8 @@ impl Worker {
     }
 }
 
-/// On battery below 20 % (Linux: `/sys/class/power_supply`); never on a desktop.
+/// On battery below 20 % (Linux: `/sys/class/power_supply`), or once macOS warns that the battery is low; never on a
+/// desktop.
 pub fn on_low_battery() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -580,7 +591,16 @@ pub fn on_low_battery() -> bool {
         }
         false
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "IOKit", kind = "framework")]
+        unsafe extern "C" {
+            /// 1: no warning; 2: early; 3: final (`IOKit/ps/IOPowerSources.h`).
+            safe fn IOPSGetBatteryWarningLevel() -> libc::c_int;
+        }
+        IOPSGetBatteryWarningLevel() > 1
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         false
     }

@@ -47,7 +47,8 @@ en parle.
     - [ ] Option « Indexer les fichiers du coffre » (ADR 035), avec le chantier coffre-chiffre.
     - [ ] OCR des images et des PDF scannés (P18), en option téléchargeable : MuPDF sait le faire avec Tesseract
       (fonction `tesseract` de `mupdf-sys`, données de langue téléchargées à la demande).
-    - [ ] macOS : isolement du processus d'extraction (`sandbox_init` ou équivalent), avec le portage macOS (ADR 011).
+    - [x] macOS : isolement du processus d'extraction (`sandbox_init`, ADR 032, 2026-12-26), et index branché dans le
+      service du Mac (issue #15).
     - [ ] Recherche du système (fournisseur de recherche GNOME, Windows Search), écartée de la v1 (P16).
   - Améliorations repérées (mesures sur 4 170 vrais documents, `journal.md` 2026-12-24 et 2026-12-26) :
     - [ ] Préfixe court (« co ») : étendre aux mots les plus fréquents, pas aux 64 premiers par ordre alphabétique

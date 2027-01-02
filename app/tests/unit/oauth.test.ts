@@ -283,7 +283,8 @@ describe('service lifecycle: spawn mode keeps a running service (A.2)', () => {
     fs.writeFileSync(m2.pidFile, String(process.pid));
     const info = JSON.parse(fs.readFileSync(m2.spawnInfoFile, 'utf8'));
     fs.writeFileSync(m2.spawnInfoFile, JSON.stringify({ ...info, pid: process.pid }));
-    expect((m2 as unknown as { spawnedMatches(p: number, m: string): boolean }).spawnedMatches(process.pid, mp2)).toBe(false);
+    // (told by /proc: without it, these files are trusted)
+    expect((m2 as unknown as { spawnedMatches(p: number, m: string): boolean }).spawnedMatches(process.pid, mp2)).toBe(process.platform !== 'linux');
     fs.writeFileSync(m2.pidFile, String(pid3));
     fs.writeFileSync(m2.spawnInfoFile, JSON.stringify(info));
     await new ServiceManager(opts).uninstall();

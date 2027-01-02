@@ -2,7 +2,7 @@
 // and on the "small" dataset of the test stack.
 import type { ActivityEntry, Conflict, PendingOp, SyncStatus } from '../contract';
 
-export const SCENARIOS = ['up_to_date', 'syncing', 'offline', 'conflict', 'error', 'paused', 'starting', 'refused', 'drive_down'] as const;
+export const SCENARIOS = ['up_to_date', 'syncing', 'offline', 'conflict', 'error', 'paused', 'starting', 'refused', 'drive_down', 'to_enable'] as const;
 export type ScenarioName = (typeof SCENARIOS)[number];
 
 const MB = 1024 * 1024;
@@ -41,7 +41,7 @@ export function buildScenario(name: ScenarioName, now: number): ScenarioData {
   const base: SyncStatus = {
     state: 'up_to_date', pending_ops: 0, conflicts: 0, offline: false, paused: false,
     cache_bytes: 6.1 * GB, cache_files: 2044, cache_limit_bytes: 10 * GB, pinned_roots: 2, pinned_files: 1830,
-    pinned_bytes: 4.0 * GB, at: now, last_sync_at: min(2), items: 12480, db_bytes: 18 * MB,
+    pinned_bytes: 4.0 * GB, pinned_total_bytes: 4.0 * GB, at: now, last_sync_at: min(2), items: 12480, db_bytes: 18 * MB,
     quota: { used_bytes: 48.2 * GB, total_bytes: 100 * GB },
   };
   const okActivity: Omit<ActivityEntry, 'id'>[] = [
@@ -151,6 +151,9 @@ export function buildScenario(name: ScenarioName, now: number): ScenarioData {
         activity: [{ at: min(12), kind: 'drive_unavailable', data: { drive: 'Drive Équipe', sharing_id: 'sh-equipe', status: 502 } }, ...okActivity.slice(0, 3)],
         ops: [], conflicts: [],
       };
+    case 'to_enable':
+      // macOS: the user has not allowed the extension of the Finder yet (ADR 037).
+      return { status: { ...base, folder: { path: '/Users/ben/Library/CloudStorage/TwakeDrive-Ben', enabled: false, error: null } }, activity: okActivity, ops: [], conflicts: [] };
     case 'paused':
       return {
         status: { ...base, state: 'paused', paused: true, pending_ops: 2, paused_until: now + 112 * 60 },

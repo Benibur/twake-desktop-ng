@@ -610,15 +610,20 @@ impl Store {
     /// folder, so a child still alive under a locally deleted folder arrived afterwards: the
     /// folders above it come back, its locally deleted siblings keep their deletion
     /// (BUG-FUZZ-10, same rule as BUG-EDGE-4: deleted vs changed on the server, nothing lost).
+    /// macOS deletes the folder alone: what came afterwards is noted as it comes
+    /// ([`Store::replica_unseen`]), and the folder comes back with all it holds.
     fn keep_folders_for_unseen_items(&mut self, stats: &mut PlanStats) -> Result<()> {
-        let inos: Vec<i64> = {
-            let mut st = self.conn.prepare(
-                "SELECT c.ino FROM nodes c JOIN nodes p ON p.id = c.vis_parent \
-                 WHERE c.trashed = 0 AND c.l_trashed IS NULL AND c.l_parent_id IS NULL \
-                   AND c.id NOT LIKE 'tmp-%' AND p.l_trashed = 1 AND p.trashed = 0",
-            )?;
-            st.query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?
+        let inos: Vec<i64> = match self.replica_unseen()? {
+            Some(inos) => inos,
+            None => {
+                let mut st = self.conn.prepare(
+                    "SELECT c.ino FROM nodes c JOIN nodes p ON p.id = c.vis_parent \
+                     WHERE c.trashed = 0 AND c.l_trashed IS NULL AND c.l_parent_id IS NULL \
+                       AND c.id NOT LIKE 'tmp-%' AND p.l_trashed = 1 AND p.trashed = 0",
+                )?;
+                st.query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            }
         };
         for ino in inos {
             let Some(n) = self.node_by_ino(ino as u64)? else {
@@ -639,7 +644,7 @@ impl Store {
             )?;
             stats.redownloads += 1;
         }
-        Ok(())
+        self.replica_seen()
     }
 
     /// Dirty or new items under a directory trashed on the server: the directory is

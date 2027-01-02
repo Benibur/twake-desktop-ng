@@ -137,7 +137,9 @@ got=$(md5b64 "$MNT$DOCX" 2>/dev/null)
 getfattr -n user.twake.state "$MNT$DOCX"
 twake-sync $D sync > /dev/null 2>/out/sync-offline.err && fail "sync succeeded offline" \
   || pass "sync offline fails with: $(tail -c 300 /out/sync-offline.err)"
-sleep 6; grep -m1 "offline" /out/mount.log | sed 's/^/  log: /'
+# The engine must have noticed before the network comes back: a request on its way at the cut can hold it up to 30 s.
+for _ in $(seq 1 90); do grep -q "local changes stay queued" /out/mount.log && break; sleep 0.5; done
+grep -m1 "local changes stay queued" /out/mount.log | sed 's/^/  log: /'
 
 step "back online"
 ip link set eth0 up

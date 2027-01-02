@@ -12,7 +12,8 @@
 # Logs: $TDESK_TEST_OUT (default /tmp/tdesk-test-$USER)/<suite>.log ; suite outputs in <suite>.out/.
 # A summary table (suite, result, duration, log) is printed at the end; exit code = number of failed suites.
 # Never in `all` (by name only): core-revoke (destructive: `bin/stack reset sharing` after), core-bigfile
-# (2 GiB), core-keyring, e2e-temoin, core-fuzz-long (night run), core-soak (30 min). Not here at all: VM suites
+# (2 GiB), core-keyring, e2e-temoin, core-fuzz-long (night run), core-soak (30 min), and the macos-* suites, on a Mac
+# (Rust and Xcode; macos-finder: Docker and the signed development application). Not here at all: VM suites
 # (bin/deploy-vms, bin/deploy-windows --checks, tests/windows/run_tests.py) and the Nautilus suite: see the catalogue.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
@@ -25,7 +26,7 @@ LOCK=/tmp/tdesk-e2e.lock
 # name | group | heavy (needs the lock) | description
 SUITES="
 lint|fast|0|shellcheck of the scripts, Python syntax of the test helpers, JSON and YAML validity
-rust-unit|fast|0|cargo test (twake-core, twake-service, twake-sync) in tdesk-rust:22.04
+rust-unit|fast|0|cargo test (every crate that builds on Linux, twake-vfs-macos included) in tdesk-rust:22.04
 rust-clippy|fast|0|cargo clippy -D warnings (Linux) in tdesk-rust:22.04
 rust-fmt|fast|0|cargo fmt --check (rustfmt) in tdesk-rust:22.04
 app-unit|fast|0|app: tsc typecheck + Vitest unit tests
@@ -49,6 +50,10 @@ core-revoke|extra|1|ONLY=revoke: DESTRUCTIVE for dataset sharing (bin/stack rese
 e2e-temoin|extra|1|bin/e2e temoin: harness self-test
 core-fuzz-long|extra|1|ONLY=fuzz long: night run (~3 h, FUZZ_BUDGET), report <out>/fuzz/report.html (instance robust)
 core-soak|extra|1|EDGE-TR-03 for EDGE_SOAK_S (default 1800 s): fd and memory leaks (instance robust)
+macos-rust|macos|0|on a Mac: cargo fmt, clippy -D warnings, tests of twake-core, twake-index, twake-service and twake-vfs-macos
+macos-swift|macos|0|on a Mac: swift test (File Provider extension, supervisor, dialogue with the service)
+macos-build|macos|0|on a Mac: macos/build.sh without a certificate (the result is checked, and cannot run)
+macos-finder|macos|0|on a Mac: tests/macos/finder.py, the folder in the Finder against a server of its own (header of the file)
 "
 
 field() { echo "$SUITES" | awk -F'|' -v n="$1" -v f="$2" '$1 == n { print $f }'; }
@@ -79,7 +84,7 @@ run_suite() {
         tests/demo/vm-check-package.sh tests/demo/vm-install-package.sh tests/nautilus/start.sh \
         tests/packaging/check-feed.sh tests/packaging/vm-smoke.sh tests/perf/run.sh tests/windows/deploy-dev.sh \
         tests/tools/reservations.sh tests/windows/deploy.sh tests/windows/insession.sh tests/windows/shot.sh \
-        tests/windows/unlock-session.sh tests/windows/winps || return 1
+        tests/windows/unlock-session.sh tests/windows/winps macos/build.sh tests/macos/stack.sh || return 1
       # Syntax only (compile() writes no __pycache__ into the tree).
       python3 -c 'import glob; [compile(open(f, encoding="utf-8").read(), f, "exec") for f in glob.glob("tests/**/*.py", recursive=True) + glob.glob("app/tests/**/*.py", recursive=True)]' || return 1
       git ls-files -z '*.json' | python3 -c "import json,sys; [json.load(open(f)) for f in sys.stdin.read().split('\\0') if f]" || return 1
@@ -91,7 +96,8 @@ run_suite() {
     tools) tests/tools/reservations.sh && python3 -I -m unittest discover -s infra/vm-dashboard/tests ;;
     rust-unit) rust cargo test --locked ;;
     rust-clippy)
-      rust cargo clippy --release --locked -p twake-core -p twake-index -p twake-service -p twake-sync --tests -- -D warnings ;;
+      rust cargo clippy --release --locked -p twake-core -p twake-index -p twake-service -p twake-sync -p twake-vfs-macos \
+        --tests -- -D warnings ;;
     rust-fmt) rust cargo fmt --all -- --check ;;
     app-unit) deps && pnpm --filter twake-desktop-ng-app typecheck && pnpm --filter twake-desktop-ng-app test ;;
     core) core core ;;
@@ -105,6 +111,14 @@ run_suite() {
     e2e-office) bin/e2e office "$OUTDIR/$1.out" ;;
     e2e-apps) bin/e2e apps "$OUTDIR/$1.out" ;;
     e2e-temoin) bin/e2e temoin "$OUTDIR/$1.out" ;;
+    macos-rust)
+      ( cd core || exit 1
+        mac=(-p twake-core -p twake-index -p twake-service -p twake-vfs-macos)
+        cargo fmt "${mac[@]}" -- --check && cargo clippy --locked --all-targets "${mac[@]}" -- -D warnings &&
+          cargo test --locked "${mac[@]}" ) ;;
+    macos-swift) swift test --package-path macos --scratch-path "$OUTDIR/$1.out" ;;
+    macos-build) SIGN_ID=- TEAM=UNSIGNED OUT="$OUTDIR/$1.out" macos/build.sh --no-install ;;
+    macos-finder) python3 -I tests/macos/finder.py ;;
     *) echo "unknown suite: $1" >&2; return 2 ;;
   esac
 }
@@ -137,7 +151,8 @@ for s in "${TODO[@]}"; do
   dt=$(( $(date +%s) - t0 ))
   # Counts from the suites' own summaries, when they print one.
   detail=$(
-    grep -hoE '=== edge: .*===|=== fuzz: .*===|=== [0-9]+ failure\(s\) ===|Tests +[0-9]+ (passed|failed).*' "$log" | tail -3 | tr '\n' ' '
+    grep -hoE '=== (edge|fuzz|finder): .*===|=== [0-9]+ failure\(s\) ===|Tests +[0-9]+ (passed|failed).*|Test run with [0-9]+ tests.*(passed|failed)' "$log" |
+      tail -3 | tr '\n' ' '
     grep -hoE 'test result: [a-zA-Z]+\. [0-9]+ passed; [0-9]+ failed' "$log" |
       awk '{ p += $4; f += $6 } END { if (NR) printf "cargo: %d passed, %d failed", p, f }'
   )

@@ -307,7 +307,8 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
 - **Limites** : la sélection de l'explorateur, les tags, les personnes, le contenu des fichiers et l'assistant ne
   sont pas faits (v1) ; le portail et le raccourci GNOME ne sont vérifiés qu'avec des doubles (faux portail D-Bus,
   faux `gsettings`), pas sur un vrai GNOME/KDE ; la notification de P42 n'est pas vérifiée sur un vrai GNOME (clic
-  appelé par le crochet de test) ; Windows et macOS non essayés (pas de VM utilisée) ; le focus d'une fenêtre ouverte par un processus en
+  appelé par le crochet de test) ; Windows non essayé (pas de VM utilisée) ; sous macOS, la fenêtre, les fichiers récents et
+  l'ouverture dans le Finder sont essayés dans l'application installée, pas la frappe du raccourci ; le focus d'une fenêtre ouverte par un processus en
   arrière-plan peut être refusé par certains gestionnaires de fenêtres (non observé sous openbox).
 
 ## Service de synchronisation (`src/main/service.ts`)
@@ -340,6 +341,38 @@ fenêtre `src/renderer/views/Launcher.tsx` (+ `launcher.css`) ; recherche des no
   « Relancer le service » : pid lu dans son `status` (il peut venir de la clé Run), arrêt, redémarrage ; déconnexion :
   clé supprimée, service arrêté. Journal du service : `<userData>\logs\twake-vfs.log`. Détail :
   `docs/environnement/paquets-windows.md`.
+- **macOS** (`src/main/service-macos.ts`, ADR 037, [`macos/README.md`](../macos/README.md)) : l'application ne lance pas le
+  service. Elle écrit la fiche de chaque compte (`accounts/<id>/account.json`) dans le dossier commun du groupe
+  d'applications ; un superviseur, agent que macOS démarre avec la session (`SMAppService`), lance un service par compte et
+  déclare les dossiers dans le Finder. `MacAgent` l'inscrit, le répare et, si l'utilisateur interdit l'activité en
+  arrière-plan, le lance lui-même le temps de l'application. Le compte est dans le Trousseau.
+
+## Particularités de macOS (`src/main/desktop-macos.ts`)
+
+- Le vrai service ne marche que dans l'application empaquetée et signée ; en développement, l'application prend le service
+  simulé.
+- **Emplacement** : macOS le choisit. L'assistant le montre, puis fait activer l'extension dans les Réglages et attend
+  `status.folder.enabled`.
+- **Ouvrir un fichier du Drive** : par le service (`fp.show`, `macOpener`), jamais par `shell.openPath`, qui gèlerait
+  l'application le temps d'une question de macOS. Si rien ne s'ouvre, un message dit pourquoi : service arrêté, élément
+  disparu, extension pas encore activée, aucune application pour ce fichier. Pour la même raison, la fenêtre Drive hors ligne
+  montre la liste des fichiers mais renvoie au Finder pour leur contenu.
+- **Corbeille du Mac vidée** : une notification explique, une seule fois, que rien n'est effacé chez Twake (`TrashNotice`).
+  L'activité lue à la connexion au service compte aussi : l'application pouvait être fermée à ce moment-là.
+- **Notifications** : à la première, macOS demande à l'utilisateur s'il les accepte et n'affiche pas le message.
+  L'application fait donc poser la question à la fin de l'assistant (`askForNotifications`).
+- **Dossier Applications** : ouverte d'ailleurs, l'application propose de s'y déplacer ou de quitter, car l'agent retient
+  son emplacement.
+- **Dock** : l'icône n'y est que lorsqu'une fenêtre est ouverte. Un clic ouvre l'« Accueil » (P37), ou ramène l'assistant s'il
+  est ouvert.
+- **Menu du Finder** : « Ouvrir dans Twake Drive », « Partager via Twake… » et « Résoudre le conflit… » arrivent par
+  l'évènement `open-url`, une adresse `twake-desktop-ng:…` que le service donne à l'application (`fromFinder`,
+  `src/main/main.ts` ; [`macos/README.md`](../macos/README.md)). Reçue pendant le démarrage, elle attend que les comptes
+  soient prêts, et l'« Accueil » ne s'ouvre pas en plus.
+- **Fenêtres des applications Twake** : elles ont les menus du Mac et mettent l'icône de l'application dans le Dock. Essayées
+  avec Accueil et Drive.
+- **Pas encore** : éditeur Office, « Nouveau document », mise à jour automatique (elle demande la signature Developer ID).
+- Paquet, installation, mise à jour : [`paquets-macos.md`](../docs/environnement/paquets-macos.md).
 
 ## Extension Nautilus (`linux/nautilus/twake_desktop_ng.py`)
 
@@ -364,7 +397,8 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
   sous Windows, un **tube nommé** réservé à l'utilisateur, dont `twake-vfs` écrit le nom dans
   `%LOCALAPPDATA%\TwakeDesktop\twake-sync.pipe` : point d'accès `pipefile:<ce fichier>`, relu à chaque connexion
   (`resolveEndpoint`, `src/service/transport.ts`) ; `net.connect` de Node gère les deux. macOS : le même
-  socket Unix, placé dans le conteneur du groupe d'applications (ADR 037).
+  socket Unix, placé dans le conteneur du groupe d'applications (ADR 037). Le service y ajoute à `status` le champ
+  `folder {path, enabled, error}` et la méthode `fp.show {path | local_path, reveal?}`.
 - JSON-RPC 2.0, **un objet JSON par ligne** dans chaque sens, plusieurs requêtes par connexion.
 - Le client ouvre **deux connexions** : une pour les requêtes, une dédiée à `subscribe` (après `subscribe`, le
   service n'envoie plus que des notifications sur cette connexion). Reconnexion automatique toutes les secondes ;
@@ -376,7 +410,7 @@ sont pour la plupart **implémentés par `twake-sync`** depuis l'intégration (t
 
 | Méthode | Paramètres | Résultat | Utilisée par |
 |---|---|---|---|
-| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error`, `warning`, `starting` (`warning`, P49 : un drive partagé injoignable, le reste à jour → en-tête et pastille **orange**, `drives_unavailable` le nomme) ; `refused_ops`, `drives_refused` (P35) | en-tête, icône, menu |
+| `status` | — | `{state, pending_ops, conflicts, offline, paused, cache_bytes, cache_files, cache_limit_bytes, pinned_roots, pinned_files, pinned_total_bytes (taille de tout ce qui est préchargé, reçu ou non), since_start_s, last_cycle_s, pulled, pushed, fetched, planner, realtime, at, error?}` ; `state` ∈ `up_to_date`, `syncing`, `offline`, `paused`, `error`, `warning`, `starting` (`warning`, P49 : un drive partagé injoignable, le reste à jour → en-tête et pastille **orange**, `drives_unavailable` le nomme) ; `refused_ops`, `drives_refused` (P35) | en-tête, icône, menu |
 | `activity` | `{limit?, after_id?}` | `[{id, at, kind, data}]`, les plus récentes d'abord | onglet « Activité récente », sous-menu |
 | `ops.list` | `{all?}` | `[{id, kind, state, attempts, last_error, not_before, item_path, …}]` | onglet « En attente » |
 | `ops.retry` | `{id?}` | `{retried}` | « Modifications refusées » : « Réessayer » (une, toutes) |
@@ -442,6 +476,10 @@ conflit, éviction du cache, envoi qui progresse avec `--animate`). Méthodes de
   de wine sur le serveur). Mise à jour : `<flux>/<canal>/<canal>.yml`, installation silencieuse à la fermeture ; les
   builds de la CI n'ont pas de jeton : `%APPDATA%\Twake Desktop NG\update-token`. Détail :
   `docs/environnement/paquets-windows.md`.
+- **macOS** : `.dmg` et `.zip` pour Apple Silicon, construits par `bin/build macos` sur un Mac (cible `mac`). « Twake
+  Drive.app » (service, superviseur, extension) est construite et signée à part par `macos/build.sh`, puis prise telle quelle
+  (`TDESK_MACOS_CONTENTS`). Pas de notarisation ni de mise à jour automatique pour l'instant. Détail :
+  [`macos/README.md`](../macos/README.md).
 
 ## Tests
 

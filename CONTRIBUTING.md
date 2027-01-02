@@ -46,6 +46,7 @@ Ne jamais committer de secret (jeton, mot de passe, `.env`, clé) : les secrets 
 | Langage | Règle | Vérifié par |
 |---|---|---|
 | Rust (édition 2024) | `rustfmt` (réglages par défaut), `cargo clippy -D warnings` sans avertissement | `bin/test rust-fmt rust-clippy`, CI `rust` (Linux) et `windows-packages` (clippy Windows) |
+| Swift (`macos/`) | compile avec Swift 5 pour macOS 15, sans dépendance ; ne contient que ce qui parle à macOS, le reste est en Rust (ADR 037) | `bin/test macos-swift macos-build`, CI `macos` |
 | TypeScript | `tsc` strict sans erreur ; React + cozy-ui pour l'interface (ADR 005) | `bin/test app-unit`, CI `app` |
 | Shell | `bash`, `set -euo pipefail`, `shellcheck -S warning` sans avertissement | `bin/test lint`, CI `lint` |
 | Python (aides de test) | bibliothèque standard seulement, lancé avec `python3 -I` | `bin/test lint` (syntaxe) |
@@ -70,6 +71,7 @@ en bout dans un conteneur graphique (`bin/e2e`), et des vérifications dans des 
 | `bin/test core` | moteur de synchronisation contre la stack (`tests/core/run.sh`, groupes et `edge`) | une stack de test (§ 7), FUSE dans Docker |
 | `bin/test e2e` | `bin/e2e app`, `app-real`, `office`, `apps` | stack de test, image `tdesk-e2e` |
 | `bin/test all` | les trois | tout ce qui précède |
+| `bin/test macos-rust macos-swift macos-build` | service, extension et superviseur macOS (à part, jamais dans `all`) | un Mac, Rust, Xcode ; pas de certificat |
 | `bin/test list` | les suites, leur groupe, ce qu'il leur faut | |
 
 Sans stack : `bin/test fast` et `ONLY=tray,panel,prefs,conflicts bin/e2e app` (interface contre le service simulé,
@@ -95,6 +97,7 @@ Règles qui comptent le plus :
 | `e2e-temoin` | autotest du conteneur graphique (sonde la stack publique du mainteneur) | `bin/e2e temoin` |
 | `linux-packages` | paquets deb, rpm, AppImage (sans jeton de mise à jour) | `bin/build image && bin/build linux --no-token` |
 | `windows-packages` | clippy Windows, `twake-vfs.exe`, installateur NSIS non signé | (runner Windows seulement) |
+| `macos` | service, extension et superviseur sur macOS 15 et 26, Vitest, paquet complet (dmg, zip) construit sans certificat ; **ne bloque pas** tant que le portage est en cours | `bin/test macos-rust macos-swift macos-build`, `SIGN_ID=- TEAM=UNSIGNED bin/build macos`, sur un Mac ([`macos/README.md`](macos/README.md)) |
 
 Ne tournent pas en CI (pas de stack ni de VM sur les runners) : `bin/test core`, les suites e2e qui parlent au
 serveur (`wizard`, `flow`, `app-real`, `office`, `apps`), les VM. Le mainteneur les lance sur son serveur.

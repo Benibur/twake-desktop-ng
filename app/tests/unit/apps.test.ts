@@ -11,7 +11,7 @@ import { bufferSource, DriveOffline, fileSource, highlightOf, isWrite, mountFile
   viewOfQuery, withFlags, WRITE_REFUSED } from '../../src/apps/drive-offline';
 import type { Notice, PlainRequest, PlainResponse, ServiceItem, ServiceQuery, ServiceSearchHit, SharingResource } from '../../src/apps/drive-offline';
 import { appFilesOf, contentTypeOf, isAppAsset, readTar } from '../../src/apps/prefetch';
-import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, slugOfHost, spaceHosts } from '../../src/apps/hosts';
+import { appUrl, classifyNavigation, fileRouteOf, isBlockedHost, itemUrl, slugOfHost, spaceHosts } from '../../src/apps/hosts';
 import { matchSelector, runQuery, selectorDirId, UnsupportedQuery } from '../../src/apps/mango';
 
 const S = spaceHosts('https://alice.twake.app');
@@ -48,6 +48,20 @@ describe('hosts', () => {
     expect(fileRouteOf('https://alice-drive.twake.app/#/folder/dir1')).toBeNull();
     expect(isBlockedHost('errors.cozycloud.cc')).toBe(true);
     expect(isBlockedHost('alice.twake.app')).toBe(false);
+  });
+  it('gives the address of an item in Drive, and of its sharing', () => {
+    for (const [item, route] of [
+      [{ id: ROOT_ID, type: 'directory' }, `folder/${ROOT_ID}`],
+      [{ id: 'd1', type: 'directory', dir: ROOT_ID, drive: '' }, 'folder/d1'],
+      [{ id: 'f1', type: 'file', dir: 'd1' }, 'folder/d1/file/f1'],
+      [{ id: 'r1', type: 'directory', drive: 's1' }, 'shareddrive/s1/r1'],
+      [{ id: 'f1', type: 'file', dir: 'r1', drive: 's1' }, 'shareddrive/s1/r1/file/f1'],
+      [{ id: 'f1', type: 'file', dir: '', drive: 's1' }, 'shareddrive/s1/file/f1'], // shared alone
+      [{ id: 'a/b?c#d', type: 'directory' }, 'folder/a%2Fb%3Fc%23d'],
+    ] as const) {
+      expect(itemUrl(S, item)).toBe(`https://alice-drive.twake.app/#/${route}`);
+      expect(itemUrl(S, item, true)).toBe(`https://alice-drive.twake.app/#/${route}/share`);
+    }
   });
 });
 

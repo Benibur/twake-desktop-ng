@@ -45,7 +45,7 @@ pub struct Shared {
     pub cache: Arc<ContentCache>,
     pub client: Option<Arc<Client>>,
     /// Figures for the UI merged into the status: `last_sync_at`, `offline_since`, `quota`,
-    /// `items`, `pinned_bytes` (JSON object, updated by the engine).
+    /// `items` (JSON object, updated by the engine).
     pub figures: Mutex<serde_json::Value>,
     /// Incremented at each pause/resume: a timed pause only resumes its own pause.
     pub pause_gen: std::sync::atomic::AtomicU64,
@@ -251,8 +251,10 @@ impl Engine {
         let settings = twake_core::settings::Settings::load(store)?;
         settings.apply_limits();
         let who = self.who(store);
+        let cached = !self.shared.vfs.keeps_contents();
         let ctx = ops::Ctx {
-            cache: Some(&self.shared.cache),
+            cache: cached.then_some(&*self.shared.cache),
+            remove_sent: !cached,
             parallel: self.parallel,
             inflight: Some(self.shared.inflight.clone()),
             who: who.clone(),
@@ -336,6 +338,8 @@ impl Engine {
             if !self.push {
                 break;
             }
+            // Sending our own changes may take long: what changed on the server shows before.
+            self.shared.vfs.changed(store, &store.take_gone());
             let r = ops::run_pending(self.client(), store, &ctx)?;
             st.pushed += r.done;
             if r.refused > 0 && !shares_checked {
@@ -380,10 +384,12 @@ impl Engine {
                 serde_json::json!({"reason": "metered"}),
             )?;
         }
-        if !metered {
+        if cached && !metered {
             st.fetched = self.hydrate(store)?;
         }
-        self.shared.cache.evict_policy(store, &settings)?;
+        if cached {
+            self.shared.cache.evict_policy(store, &settings)?;
+        }
         Ok(st)
     }
 
@@ -655,15 +661,12 @@ impl Engine {
                         self.shared
                             .set_figure("last_sync_at", serde_json::json!(twake_core_now()));
                         if st.pulled + st.pushed + st.fetched > 0 || first {
-                            // Tree size and pinned bytes: full scans, only when something changed.
+                            // Tree size: a full scan, only when something changed.
                             if let Ok(t) = store.tree_stats() {
                                 self.shared.set_figure(
                                     "items",
                                     serde_json::json!(t.visible_files + t.visible_dirs),
                                 );
-                            }
-                            if let Ok(b) = store.pinned_bytes() {
-                                self.shared.set_figure("pinned_bytes", serde_json::json!(b));
                             }
                         }
                         let pending = store.pending_ops().unwrap_or(0);

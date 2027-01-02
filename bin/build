@@ -20,6 +20,11 @@
 #                              wine in electronuserland/builder:wine. Built from the WORKING TREE (app/node_modules,
 #                              core/target), never with the feed token. The CI job windows-packages stays the reference
 #                              (MSVC, static CRT); this one is for testing a branch that is not pushed.
+#   macos [--version V] [--out DIR]
+#                              « Twake Drive.app » (macos/build.sh) + Electron app -> dmg, zip, SHA256SUMS, build-info.json
+#                              in DIR (default .tdesk-out/packages/macos/<version>). On a Mac only, without a container,
+#                              from the WORKING TREE. SIGN_ID and TEAM: Apple certificate and team (macos/README.md);
+#                              SIGN_ID=- TEAM=UNSIGNED checks the build without any (CI): the result does not work.
 #   x2t [--out DIR] [--jobs N]
 #                              x2t (ONLYOFFICE's converter) compiled to WebAssembly from ONLYOFFICE/core
 #                              (infra/x2t-wasm: pinned versions, patch, toolchain image tdesk-x2t-wasm) ->
@@ -39,7 +44,7 @@
 # electron-builder downloads).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -n "${DOCKER_HOST:-}" ] || [ -n "${CI:-}" ] || . /etc/profile.d/devtools.sh
+[ -n "${DOCKER_HOST:-}" ] || [ -n "${CI:-}" ] || [ "$(uname -s)" = Darwin ] || . /etc/profile.d/devtools.sh
 IMG=tdesk-build:22.04
 TOKEN_ENV="${TDESK_UPDATES_ENV:-$HOME/.config/dev-hub/tdesk-updates.env}"
 FEED=https://updates.tdesk.dev.sonadresse.com
@@ -203,6 +208,51 @@ windows() {
   ls -l "$out"
 }
 
+macos() {
+  local version="${TDESK_VERSION:-}" out="" app_id="${APP_ID:-app.twake.desktop.ng}" made="$PWD/.tdesk-out/macos" sign
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --version) version="$2"; shift 2 ;;
+      --out) out="$2"; shift 2 ;;
+      *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+  done
+  [ "$(uname -s)" = Darwin ] || { echo "macos: on a Mac only" >&2; exit 2; }
+  : "${SIGN_ID:?Apple certificate (security find-identity -v -p codesigning)}" "${TEAM:?Apple team id}"
+  [ -n "$version" ] || version="$(default_version)"
+  check_version "$version"
+  out="${out:-.tdesk-out/packages/macos/$version}"
+  mkdir -p "$out" .tdesk-out/cache; out="$(cd "$out" && pwd)"
+  echo "== app, icons"
+  (cd app && pnpm build >/dev/null && node scripts/make-icons.mjs >/dev/null)
+  echo "== Twake Drive.app (service, supervisor, Finder extension)"
+  APP_ID="$app_id" OUT="$made" VERSION="$version" ICON="$PWD/app/dist/icons/icon.icns" macos/build.sh --package
+  echo "{\"feed\":\"$FEED\"}" > .tdesk-out/cache/update-macos.json   # never the token
+  echo "== electron-builder --mac"
+  # electron-builder wants the name of a certificate without its kind, and dates every signature unless told otherwise.
+  sign=(-c.mac.identity="${SIGN_ID#*: }")
+  case "$SIGN_ID" in
+    "Developer ID"*) ;;
+    -) sign+=(-c.mac.hardenedRuntime=false -c.mac.timestamp=none) ;;
+    *) sign+=(-c.mac.timestamp=none) ;;
+  esac
+  rm -rf app/release
+  (cd app && TDESK_MACOS_CONTENTS="$made/Contents" TDESK_UPDATE_CONFIG="$PWD/../.tdesk-out/cache/update-macos.json" \
+    ELECTRON_BUILDER_CACHE="${ELECTRON_BUILDER_CACHE:-$PWD/../.tdesk-out/cache/electron-builder}" \
+    pnpm exec electron-builder --mac --arm64 --config electron-builder.config.cjs --publish never \
+    -c.appId="$app_id" -c.extraMetadata.version="$version" "${sign[@]}")
+  codesign --verify --strict --deep "app/release/mac-arm64/Twake Desktop NG.app"
+  cp app/release/*.dmg app/release/*.zip "$out/"
+  (cd "$out" && shasum -a 256 -- *.dmg *.zip > SHA256SUMS)
+  VERSION="$version" COMMIT="$(git rev-parse HEAD)" DIRTY="$(git status --porcelain | wc -l)" node -e '
+    const fs = require("fs"), d = process.argv[1];
+    const files = fs.readdirSync(d).filter(f => /\.(dmg|zip)$/.test(f)).map(f => ({ name: f, size: fs.statSync(d + "/" + f).size }));
+    fs.writeFileSync(d + "/build-info.json", JSON.stringify({ version: process.env.VERSION, commit: process.env.COMMIT,
+      dirty: Number(process.env.DIRTY) > 0, feedToken: false, date: new Date().toISOString(), os: "macos", arch: "arm64",
+      electron: require("./app/node_modules/electron/package.json").version, files }, null, 2) + "\n");' "$out"
+  ls -l "$out"
+}
+
 X2T_IMG=tdesk-x2t-wasm:emsdk-4.0.11
 x2t() {
   local out="" jobs version
@@ -253,6 +303,7 @@ case "$cmd" in
   image) image ;;
   linux) linux "$@" ;;
   windows) windows "$@" ;;
+  macos) macos "$@" ;;
   x2t) x2t "$@" ;;
   fonts) fonts "$@" ;;
   version) default_version ;;

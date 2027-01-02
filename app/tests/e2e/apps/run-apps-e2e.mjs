@@ -146,6 +146,25 @@ async function clickText(slug, t, count = 1) {
   await apps('click', slug, r.x, r.y, count);
   return r;
 }
+/** Opens an item of Drive with a double click; `opened` waits for its effect. Drive takes two clicks for a double one when
+ *  Date.now() has grown by less than 400 ms in between (useOnLongPress): a busy computer spends longer on the first, and the
+ *  item is just selected. The clock of the page is therefore stopped until the second click has been handled. */
+async function openItem(t, opened) {
+  const r = await waitFor(() => rectOf('drive', t), 15000);
+  if (!r) return false;
+  await exec('drive', `(() => {
+    const now = Date.now, at = now();
+    let clicks = 0;
+    Date.now = () => at;
+    addEventListener('click', function count() {
+      if (++clicks < 2) return;
+      removeEventListener('click', count, true);
+      setTimeout(() => { Date.now = now; });
+    }, true);
+  })()`);
+  await apps('click', 'drive', r.x, r.y, 2);
+  return opened();
+}
 
 /** Real screen capture of an application window (X11), with the window manager's title bar. */
 async function shot(slug, file) {
@@ -333,11 +352,9 @@ async function scOnline() {
   const w = await win('drive');
   check('Titre de la fenêtre : application et domaine', /Twake Drive — .*-drive\./.test(w.title), w.title);
   check('Bannière de Drive « Installez Twake Drive pour ordinateur » masquée (G.5)', await bannerHidden(), await bannerState());
-  await clickText('drive', 'Documents', 2);
   const docs = DOCS();
-  const inDocs = await showsAll(docs, 20000);
-  if (!inDocs) { await clickText('drive', 'Documents', 1).catch(() => {}); }
-  check('Drive en ligne : dossier Documents ouvert', !!(inDocs || await showsAll(docs, 10000)), docs.join(', '));
+  const inDocs = await openItem('Documents', () => showsAll(docs, 20000));
+  check('Drive en ligne : dossier Documents ouvert', !!inDocs, docs.join(', '));
   await sleep(1500);
   await shot('drive', '12-apps-1-drive-en-ligne.png');
   // Links: another application of the space → its window; anything else → the default browser.
@@ -359,8 +376,7 @@ async function scOnline() {
   // Office document → the editor of Twake Desktop NG, not Drive's web editor.
   const docx = docs.find(n => /\.docx$/.test(n));
   if (docx) {
-    await clickText('drive', docx, 2);
-    const opened = await waitFor(async () => (await hook('state')) && (await app.evaluate(() => globalThis.__tdesk.office?.sessions() ?? [])).length > 0, 20000);
+    const opened = await openItem(docx, () => waitFor(async () => (await hook('state')) && (await app.evaluate(() => globalThis.__tdesk.office?.sessions() ?? [])).length > 0, 20000));
     const sessions = await app.evaluate(() => globalThis.__tdesk.office?.sessions() ?? []);
     check('Document Office ouvert depuis Drive → éditeur de Twake Desktop NG (fichier du montage)', !!opened && sessions.some(s => s.store === 'mount'),
       JSON.stringify(sessions.map(s => ({ name: s.name, store: s.store, mode: s.mode }))));
@@ -426,11 +442,10 @@ async function scOffline() {
   const shown = await showsAll(root, 30000);
   metrics.offlineColdMs = Date.now() - t1;
   check('Hors ligne, rechargement à froid : racine de Drive affichée depuis le service', !!shown, `${root.join(', ')} en ${metrics.offlineColdMs} ms`);
-  const band = await apps('band', 'drive');
-  check('Bandeau « Hors ligne » de Twake Desktop NG au-dessus de Drive', band?.kind === 'offline', band?.text);
-  await clickText('drive', 'Documents', 2).catch(() => {});
-  let inDocs = await showsAll(docs, 15000);
-  if (!inDocs) { await clickText('drive', 'Documents', 1).catch(() => {}); inDocs = await showsAll(docs, 10000); }
+  // A change made offline shows its own band for 5 s (the upload that ends `views`), then this one comes back.
+  const band = await waitFor(async () => { const b = await apps('band', 'drive'); return b?.kind === 'offline' ? b : false; }, 10000);
+  check('Bandeau « Hors ligne » de Twake Desktop NG au-dessus de Drive', !!band, (band || await apps('band', 'drive'))?.text);
+  const inDocs = await openItem('Documents', () => showsAll(docs, 15000));
   check('Hors ligne : dossier Documents ouvert, même contenu que le service (tree.list)', !!inDocs, docs.join(', '));
   await sleep(1200);
   await shot('drive', '12-apps-2-drive-hors-ligne.png');
@@ -438,8 +453,7 @@ async function scOffline() {
   const pdf = docs.find(n => /\.pdf$/.test(n));
   if (pdf) {
     const before = (await apps('state')).stats.drive?.local ?? 0;
-    await clickText('drive', pdf, 2).catch(() => {});
-    const served = await waitFor(() => appLog().some(e => e.event === 'drive-offline-content'), 15000);
+    const served = await openItem(pdf, () => waitFor(() => appLog().some(e => e.event === 'drive-offline-content'), 15000));
     check('Hors ligne : aperçu d\'un PDF disponible sur l\'appareil (contenu lu dans le cache du service)', !!served,
       JSON.stringify(appLog().filter(e => e.event === 'drive-offline-content').slice(-1)[0] ?? {}) + `, réponses locales ${before} → ${(await apps('state')).stats.drive?.local}`);
     await sleep(2500);
@@ -490,6 +504,7 @@ async function createFolderViaUi(name) {
       await sleep(800);
       for (const item of ['Dossier', 'Nouveau dossier']) {
         if (await rectOf('drive', item)) {
+          await menuStill(item);
           await clickText('drive', item, 1);
           await sleep(800);
           await apps('type', 'drive', name);
@@ -531,10 +546,22 @@ async function rowMore(name) {
   return true;
 }
 
+/** Waits until an open menu has finished unfolding. Its entries move until then: on a busy computer, the click went to the
+ *  entry that had taken the place of `label`. */
+async function menuStill(label) {
+  let at = null;
+  await waitFor(async () => {
+    const was = at;
+    at = await rectOf('drive', label);
+    return was && at && was.x === at.x && was.y === at.y
+      && !(await exec('drive', 'document.getAnimations().some(a => a instanceof CSSTransition && a.playState === "running")'));
+  }, 8000, 150);
+}
 /** Clicks the first entry of an open menu among `labels`. */
 async function clickMenu(labels) {
   const label = await waitFor(async () => { for (const l of labels) if (await rectOf('drive', l)) return l; return false; }, 8000);
   if (!label) { fs.writeFileSync(path.join(LOGS, `menu-${Date.now()}.txt`), await text("drive")); await snap("menu"); return `aucune entrée ${labels.join(' / ')}`; }
+  await menuStill(label);
   await clickText('drive', label);
   await sleep(700);
   return `« ${label} »`;
@@ -724,8 +751,7 @@ async function checkServerAfterWrites() {
   // The Drive page (reloaded after the queue was sent): the new folder opens under its server id.
   await exec('drive', `location.hash = '#/folder/${W.id}'; true`);
   const shown = await showsAll(expected, 20000);
-  if (shown) await clickText('drive', WN.newDir, 2).catch(() => {});
-  const url = await waitFor(async () => { const u = (await win('drive')).url; return u.includes(nd?.id) ? u : false; }, 10000);
+  const url = shown && await openItem(WN.newDir, () => waitFor(async () => { const u = (await win('drive')).url; return u.includes(nd?.id) ? u : false; }, 10000));
   check('Drive en ligne après le retour : le nouveau dossier s\'ouvre sous son identifiant serveur (aucun tmp-)', !!shown && !!url && !url.includes('tmp-'),
     (await win('drive')).url.split('#')[1]);
   await shot('drive', '12-apps-9-ecritures-envoyees.png');
@@ -849,8 +875,7 @@ async function scViews() {
     `${thumb ? thumb.src.split('/files/')[1] : 'aucune image'} ; ${JSON.stringify(made[0] ?? {})}`);
   await shot('drive', '12-apps-12-vignette-locale.png');
   const errorsBefore = appLog().filter(e => e.event === 'drive-offline-answer' && e.status >= 500).length;
-  await clickText('drive', VN.empty, 2).catch(() => {});
-  const inEmpty = await waitFor(async () => (await win('drive')).url.includes(V.ids.empty), 10000);
+  const inEmpty = await openItem(VN.empty, () => waitFor(async () => (await win('drive')).url.includes(V.ids.empty), 10000));
   await sleep(2000);
   const et = await text('drive');
   const errs = appLog().filter(e => e.event === 'drive-offline-answer' && e.status >= 500).slice(errorsBefore);
@@ -904,8 +929,7 @@ async function scViews() {
   const del = await hostApi('DELETE', `/files/${V.ids.deleted}`);
   const gone = await hostApi('DELETE', `/files/trash/${V.ids.deleted}`);
   check('Pendant la coupure : fichier supprimé définitivement sur le serveur par un autre appareil', del.status === 200 && gone.status === 204, `${del.status}, ${gone.status}`);
-  await clickText('drive', VN.deleted.replace(/\.txt$/, ''), 2).catch(() => clickText('drive', VN.deleted, 2)).catch(() => {});
-  const opened = await waitFor(() => appLog().some(e => e.event === 'drive-offline-content' && e.id === V.ids.deleted), 15000);
+  const opened = await openItem(VN.deleted, () => waitFor(() => appLog().some(e => e.event === 'drive-offline-content' && e.id === V.ids.deleted), 15000));
   check('Hors ligne : ce fichier s\'ouvre encore depuis l\'appareil (le service ne sait pas encore)', !!opened);
   await apps('key', 'drive', 'Escape').catch(() => {});
   await sleep(800);
@@ -955,8 +979,7 @@ async function scCold() {
   await route(`#/folder/${rpc('item.info', { path: '/Documents' }).id}`, DOCS(), 20000);
   const pdf = DOCS().find(n => /\.pdf$/.test(n));
   if (pdf) {
-    await clickText('drive', pdf, 2).catch(() => {});
-    const served = await waitFor(() => appLog().some(e => e.event === 'drive-offline-content'), 15000);
+    const served = await openItem(pdf, () => waitFor(() => appLog().some(e => e.event === 'drive-offline-content'), 15000));
     await sleep(2500);
     const worker = appLog().filter(e => e.event === 'drive-offline-answer' && /\/static\/resource\//.test(e.path));
     check('… aperçu PDF (lecteur jamais chargé en ligne : fichiers du paquet)', !!served && worker.length > 0 && worker.every(e => e.status === 200),

@@ -20,15 +20,19 @@ import type { AccountPaths } from './accounts';
 import { AutoLogin } from './autologin';
 import { ServiceManager } from './service';
 import type { ManagedService, ServiceMode } from './service';
+import { MacServiceManager, macPaths } from './service-macos';
+import type { MacAgent, MacInstallation } from './service-macos';
 import { WindowsServiceManager } from './service-windows';
 
 export interface RuntimeDeps {
   userData: string;
   home?: string;
-  /** twake-sync (Linux) / twake-vfs.exe (Windows), null when missing. */
+  /** twake-sync (Linux) / twake-vfs.exe (Windows) / twake-vfs-macos, null when missing. */
   syncBin: string | null;
   /** The app installs and starts the real services (no explicit --service). */
   managed: boolean;
+  /** macOS package: what it says of itself, and the supervisor common to all the accounts. */
+  mac?: { installation: MacInstallation; agent: MacAgent };
   /** Explicit service of this account: `mock:<scenario>` or `socket:<path>` (tests, development). */
   serviceSpec?: string;
   serviceMode?: ServiceMode;
@@ -41,7 +45,12 @@ export interface RuntimeDeps {
   changed: (rt: AccountRuntime) => void;
   /** A service event, after the runtime took it into account (notifications, forwarding to the windows). */
   event: (rt: AccountRuntime, ev: ServiceEvent) => void;
+  /** macOS: the Twake Drive folder is not where the configuration says. */
+  placed?: (rt: AccountRuntime, mountPoint: string) => void;
 }
+
+/** macOS: what a service may take to answer. That of a new account reads the list of all the files first. */
+const START_MS = 15_000, FIRST_SYNC_MS = 5 * 60_000;
 
 /** French names for the applications whose manifest name is English. */
 export const APP_NAMES_FR: Record<string, string> = { home: 'Accueil', settings: 'Paramètres', store: 'Store', contacts: 'Contacts', photos: 'Photos', passwords: 'Mots de passe', banks: 'Banques', notes: 'Notes' };
@@ -88,7 +97,7 @@ export class AccountRuntime {
 
   constructor(private cfg: AccountConfig, private readonly d: RuntimeDeps) {
     const home = d.home ?? os.homedir();
-    this.paths = accountPaths(cfg, home, d.userData);
+    this.paths = { ...accountPaths(cfg, home, d.userData), ...(d.mac && macPaths(d.mac.installation.container, cfg.id)) };
     const run: Runner = d.syncBin ? binaryRunner(d.syncBin) : async () => ({ code: 127, stdout: '', stderr: 'twake-sync introuvable (paquet incomplet ?)' });
     this.secrets = new AccountStore(run, cfg.url);
     this.mockSocket = path.join(d.userData, 'run', cfg.legacy ? 'mock-service.sock' : `mock-${cfg.id}.sock`);
@@ -100,7 +109,9 @@ export class AccountRuntime {
       : this.paths.socket;
     this.client = new ServiceClient(new SocketTransport(socket));
     if (d.managed && d.syncBin) {
-      this.service = process.platform === 'win32'
+      this.service = d.mac
+        ? new MacServiceManager({ bin: d.syncBin, container: d.mac.installation.container, agent: d.mac.agent, account: () => this.cfg, log: d.log, probe: () => this.probe() })
+        : process.platform === 'win32'
         ? new WindowsServiceManager({ bin: d.syncBin, userData: d.userData, log: d.log, probe: () => this.probe() })
         : new ServiceManager({
           bin: d.syncBin, userData: d.userData, log: d.log, mode: d.serviceMode,
@@ -114,7 +125,9 @@ export class AccountRuntime {
     this.client.on('connection', connected => {
       this.hub.connected = connected;
       d.log('service-connection', { account: this.id, connected, transport: this.client.transport.describe() });
-      if (connected) void this.refresh(); else d.changed(this);
+      if (connected) return void this.refresh();
+      this.stoppedWhileStarting();
+      d.changed(this);
     });
     this.client.on('event', ev => this.onEvent(ev));
   }
@@ -123,6 +136,8 @@ export class AccountRuntime {
   get config(): AccountConfig { return this.cfg; }
   /** The configuration changed (label, folder, order…): kept by the runtime. */
   update(cfg: AccountConfig) { this.cfg = cfg; }
+  /** macOS: the Twake Drive folder, as the service tells it. */
+  get folder() { return this.hub.status?.folder; }
 
   view(primary: boolean): AccountView {
     const c = this.cfg;
@@ -161,14 +176,21 @@ export class AccountRuntime {
     try {
       const [status, activity, conflicts] = await Promise.all([this.client.call('status'), this.client.call('activity', { limit: 50 }), this.client.call('conflicts.list')]);
       Object.assign(this.hub, { status, activity, conflicts });
+      this.followFolder();
       this.d.changed(this);
     } catch (e) { this.d.log('service-refresh-failed', { account: this.id, error: String(e) }); }
+  }
+
+  private followFolder() {
+    const place = this.folder?.path;
+    if (place && place !== this.cfg.mountPoint) this.d.placed?.(this, place);
   }
 
   private onEvent(ev: ServiceEvent) {
     if (ev.type === 'status') {
       const prev = this.hub.status;
       this.hub.status = ev.status;
+      this.followFolder();
       if (!prev || prev.conflicts !== ev.status.conflicts) void this.client.call('conflicts.list').then(c => { this.hub.conflicts = c; this.d.changed(this); }).catch(() => {});
     } else if (ev.type === 'activity') {
       this.hub.activity = [ev.entry, ...this.hub.activity.filter(a => a.id !== ev.entry.id)].slice(0, 50);
@@ -187,11 +209,28 @@ export class AccountRuntime {
       const r = await this.service.install(mp);
       this.installedMountPoint = mp;
       this.d.log('service-ready', { account: this.id, mode: r.mode, detail: r.detail, mountPoint: mp });
+      if (this.d.mac) this.showStarting();
       return { ok: true, mode: r.mode };
     } catch (e) {
       this.d.log('service-error', { account: this.id, error: String(e) });
       return { ok: false, error: (e as Error).message };
     }
+  }
+
+  /** Until it has had the time to answer, the service is starting, not stopped. Its socket stays when it ends: without one,
+   *  it has never answered yet. */
+  private showStarting() {
+    if (this.hub.status || this.client.connected) return;
+    this.hub.status = { state: 'starting', pending_ops: 0, conflicts: 0, offline: false, paused: false, cache_bytes: 0, cache_files: 0, cache_limit_bytes: 10 * 1024 ** 3 };
+    this.d.changed(this);
+    const known = fs.existsSync(this.paths.socket);
+    setTimeout(() => { if (!this.client.connected) this.stoppedWhileStarting(); }, known ? START_MS : FIRST_SYNC_MS).unref();
+  }
+
+  private stoppedWhileStarting() {
+    if (this.hub.status?.state !== 'starting') return;
+    this.hub.status = null;
+    this.d.changed(this);
   }
 
   installedOn(): string | undefined { return this.installedMountPoint; }

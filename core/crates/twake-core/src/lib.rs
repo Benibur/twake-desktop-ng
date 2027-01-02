@@ -20,6 +20,8 @@
 //! - [`mirror`]: generic local mirror of a server doctype (first: `io.cozy.sharings`, P6 b).
 //! - [`sharings`]: the sharings mirror read for the sync (rights, P35) and the Drive window.
 //! - [`nested`]: shared drives inside another drive or a shared folder (one representation, P50).
+//! - [`replicated_fs`]: change log and trash view for a system that keeps its own copy of the
+//!   tree (macOS File Provider, ADR 037).
 //!
 //! Identity of an item is always its server id, never its path (ADR 003).
 
@@ -39,6 +41,7 @@ pub mod ops;
 pub mod planner;
 pub mod realtime;
 pub mod recovery;
+pub mod replicated_fs;
 pub mod revert;
 pub mod search;
 pub mod secrets;

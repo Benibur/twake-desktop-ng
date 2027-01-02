@@ -191,6 +191,7 @@ class Service:
     def __init__(self):
         self.proc, self.n, self.token = None, 0, TOK
         self.data, self.cache = DATA, CACHE  # another pair for the proxied service (ER-02/03)
+        self.kicked = 0  # when the last `kick` not waited for yet was made
 
     @property
     def sock(self):
@@ -255,17 +256,20 @@ class Service:
             return {}
 
     def settle(self, timeout=30):
-        """Up to date with an empty queue, in a status written after now."""
-        t0 = time.time()
+        """Up to date with an empty queue, in a status written after now. After a `kick`, by a cycle
+        begun after it: the one already running may have read the server before the change."""
+        t0, kicked, self.kicked = time.time(), self.kicked, 0
         while time.time() - t0 < timeout:
             s = self.status()
-            if s.get("state") == "up_to_date" and s.get("pending_ops") == 0 and s.get("at", 0) > t0:
+            if s.get("state") == "up_to_date" and s.get("pending_ops") == 0 and s.get("at", 0) > t0 \
+                    and s["at"] - s["last_cycle_s"] > kicked:
                 return True
             time.sleep(0.25)
         return False
 
     def kick(self):
         """Wake the engine up (pull, plan, push) with a local change that cancels itself."""
+        self.kicked = time.time()
         p = os.path.join(MNT, RUN, f".kick-{time.time_ns()}")
         open(p, "w").close()
         os.unlink(p)
@@ -784,11 +788,12 @@ def mv11(t):
         SVC.kick(); SVC.settle()
         rf(t.p("y.txt"))  # cached: the rename-over takes its content from the cache
         px.delay("PATCH", "/files/" + yid, 3)
+        px.delay("DELETE", "/files/" + yid, 3)  # left behind, y.txt goes to the trash as soon as the move is answered
         os.rename(t.p("y.txt"), t.p("z.txt"))
         t.check(wait_for(lambda: px.injected, 10), "the move of y.txt is in flight")
         os.rename(t.p("z.txt"), t.p("x.txt"))  # editor-like save over x.txt
-        time.sleep(4)  # the move is answered
-        API.put(yid, "Y version 2, autre poste")
+        t.check(wait_for(lambda: len(px.injected) > 1, 20), "the move is answered, the deletion of y.txt is in flight")
+        API.put(yid, "Y version 2, autre poste")  # reaches the server first
         SVC.kick(); SVC.settle(); SVC.kick(); SVC.settle()
         found = {}
         for p, (typ, fid, _) in API.tree(t.id).items():
@@ -1264,7 +1269,8 @@ def cr01(t):
     try:
         wf(t.p("gros.bin"), data)
         time.sleep(4)  # upload under way (about 12 s at 4 Mbit/s)
-        t.check(SVC.status().get("pending_ops", 0) >= 1, "upload under way when killed")
+        # Counted now: status.json dates from the start of the cycle, maybe before the file was written.
+        t.check(SVC.rpc("status").get("pending_ops", 0) >= 1, "upload under way when killed")
         SVC.kill9()
     finally:
         subprocess.run(["tc", "qdisc", "del", "dev", "eth0", "root"], capture_output=True)

@@ -3,9 +3,12 @@
 //   infra/build/Dockerfile), after `pnpm build` and `cargo build`.
 // - Windows (NSIS, per-user): run by the CI job `windows-packages` (windows runner, .github/workflows/ci.yml),
 //   after `pnpm build` and `cargo build -p twake-vfs-windows`. See docs/environnement/paquets-windows.md.
+// - macOS (dmg, zip): run by `bin/build macos` on a Mac, after `pnpm build` and `macos/build.sh --package`.
+//   See macos/README.md.
 // Inputs (environment):
 //   TDESK_TWAKE_SYNC     path of the twake-sync binary to ship (Linux builds)
 //   TDESK_TWAKE_VFS      path of twake-vfs.exe to ship (Windows builds)
+//   TDESK_MACOS_CONTENTS folder « Contents » made by macos/build.sh --package (macOS builds)
 //   TDESK_UPDATE_CONFIG  optional JSON file {feed, token?} copied to resources/update.json (src/main/updater.ts)
 // The version comes from the command line (-c.extraMetadata.version=…), not from package.json.
 const fs = require('node:fs');
@@ -14,8 +17,10 @@ const path = require('node:path');
 const here = (...p) => path.join(__dirname, ...p);
 const twakeSync = process.env.TDESK_TWAKE_SYNC;
 const twakeVfs = process.env.TDESK_TWAKE_VFS;
-if (twakeVfs ? !fs.existsSync(twakeVfs) : (!twakeSync || !fs.existsSync(twakeSync))) {
-  throw new Error('TDESK_TWAKE_SYNC (Linux) or TDESK_TWAKE_VFS (Windows) must point to the service binary');
+const macContents = process.env.TDESK_MACOS_CONTENTS;
+const service = macContents ? path.join(macContents, 'Helpers/Twake Drive.app') : twakeVfs || twakeSync;
+if (!service || !fs.existsSync(service)) {
+  throw new Error('TDESK_TWAKE_SYNC (Linux) or TDESK_TWAKE_VFS (Windows) must point to the service binary, TDESK_MACOS_CONTENTS to what macos/build.sh --package made');
 }
 const updateConfig = process.env.TDESK_UPDATE_CONFIG;
 const unit = here('packaging/linux/twake-sync.service');
@@ -69,7 +74,7 @@ module.exports = {
   nodeGypRebuild: false,
   asar: true,
   extraResources: [
-    ...(twakeVfs ? [{ from: twakeVfs, to: 'bin/twake-vfs.exe' }]
+    ...(macContents ? [] : twakeVfs ? [{ from: twakeVfs, to: 'bin/twake-vfs.exe' }]
       : [{ from: twakeSync, to: 'bin/twake-sync' }, { from: unit, to: 'systemd/twake-sync.service' }, { from: template, to: 'systemd/twake-sync@.service' }]),
     ...(updateConfig ? [{ from: updateConfig, to: 'update.json' }] : []),
     ...(fs.existsSync(path.join(x2t, 'x2t.wasm')) ? [{ from: x2t, to: 'x2t' }] : []),
@@ -153,5 +158,26 @@ module.exports = {
     artifactName: 'twake-desktop-ng-${version}-setup-${arch}.${ext}',
     // Stops twake-vfs.exe before files are replaced; removes the Run key and the sync root on a real uninstall.
     include: 'packaging/windows/installer.nsh',
+  },
+  // macOS (ADR 037): « Twake Drive.app » (service, supervisor, Finder extension) is built and signed by macos/build.sh and
+  // taken in as it is: electron-builder signs around it. The certificate comes from the command line (bin/build macos).
+  // No update by itself before the Developer ID signature (ADR 012).
+  extraFiles: macContents ? [{ from: macContents, to: '.' }] : [],
+  mac: {
+    target: [{ target: 'dmg', arch: ['arm64'] }, { target: 'zip', arch: ['arm64'] }],
+    executableName: 'Twake Desktop NG', // also the name of the .app: what the Finder shows
+    icon: 'dist/icons/icon.icns',
+    category: 'public.app-category.productivity',
+    minimumSystemVersion: '15.0',
+    // The app speaks French only: what macOS adds to its menus and dialogs does too.
+    extendInfo: {
+      CFBundleDevelopmentRegion: 'fr', CFBundleLocalizations: ['fr'],
+      // macOS asks the user only when they forbid the background activity: the service then acts in the name of the app.
+      NSFileProviderDomainUsageDescription: 'Twake Desktop NG ouvre les fichiers de votre Twake Drive dans le Finder.',
+    },
+    signIgnore: ['/Contents/Helpers/'],
+    entitlements: macContents && path.join(macContents, '../electron.entitlements'),
+    entitlementsInherit: macContents && path.join(macContents, '../electron-helpers.entitlements'),
+    notarize: false,
   },
 };

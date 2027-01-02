@@ -46,6 +46,50 @@ fn dns_query(server: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Reaches the service of macOS that downloads for the others: the network without a socket.
+#[cfg(target_os = "macos")]
+fn system_service() -> Result<String, String> {
+    unsafe extern "C" {
+        static bootstrap_port: libc::mach_port_t;
+        fn bootstrap_look_up(
+            from: libc::mach_port_t,
+            name: *const libc::c_char,
+            port: *mut libc::mach_port_t,
+        ) -> libc::c_int;
+    }
+    let mut port = 0;
+    // SAFETY: a valid C string, and a port to fill in.
+    match unsafe {
+        bootstrap_look_up(
+            bootstrap_port,
+            c"com.apple.nsurlsessiond".as_ptr(),
+            &mut port,
+        )
+    } {
+        0 => Ok("reached".into()),
+        e => Err(format!("bootstrap error {e}")),
+    }
+}
+
+/// Reads what macOS tells of the process `pid` to those of the same user.
+#[cfg(target_os = "macos")]
+fn read_process(pid: libc::c_int) -> Result<String, String> {
+    let mut path = [0u8; 4096];
+    // SAFETY: a buffer, and its size.
+    match unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) } {
+        n if n > 0 => Ok(format!("{n} bytes")),
+        _ => Err(std::io::Error::last_os_error().to_string()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn start_process() -> Result<String, String> {
+    std::process::Command::new("/usr/bin/true")
+        .status()
+        .map(|s| s.to_string())
+        .map_err(|e| e.to_string())
+}
+
 /// The child side (does nothing in a normal run).
 #[test]
 fn probe_child() {
@@ -106,6 +150,33 @@ fn probe_child() {
             std::os::unix::net::UnixStream::connect(arg("unix"))
                 .map(|_| "connected".to_owned())
                 .map_err(|e| e.to_string()),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        report("service", system_service());
+        report("read-parent", read_process(arg("ppid").parse().unwrap()));
+        report("exec", start_process());
+        // SAFETY: signal 0 only asks whether the process may be signalled.
+        let r = unsafe { libc::kill(arg("ppid").parse().unwrap(), 0) };
+        report(
+            "signal",
+            match r {
+                0 => Ok("allowed".into()),
+                _ => Err(std::io::Error::last_os_error().to_string()),
+            },
+        );
+        let left: Vec<String> = (3..256)
+            // SAFETY: plain system call, on descriptors that are mostly not open.
+            .filter(|&fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0)
+            .map(|fd| fd.to_string())
+            .collect();
+        report(
+            "inherited",
+            match left.is_empty() {
+                true => Err("none".into()),
+                false => Ok(left.join(" ")),
+            },
         );
     }
     #[cfg(target_os = "linux")]
@@ -180,6 +251,10 @@ fn the_extraction_child_has_no_network_and_no_files() {
     let unix_path = dir.join("s.sock");
     #[cfg(unix)]
     let _unix = std::os::unix::net::UnixListener::bind(&unix_path).unwrap();
+    // A connection not marked yet as this process's own: the child inherits it (`inherited`).
+    #[cfg(target_os = "macos")]
+    // SAFETY: a copy of an open descriptor, closed with the process.
+    assert!(unsafe { libc::dup(std::os::fd::AsRawFd::as_raw_fd(&listener)) } > 2);
     let internet = internet().unwrap_or("");
     let dns = dns().unwrap_or("");
 
@@ -230,8 +305,8 @@ fn the_extraction_child_has_no_network_and_no_files() {
     } else {
         eprintln!("no DNS answer from this machine: the UDP probe is skipped");
     }
-    #[cfg(target_os = "linux")]
-    blocked("udp-bind"); // no socket at all; a Windows container may create one, not use it
+    #[cfg(unix)]
+    blocked("udp-bind"); // a Windows container may bind a socket, not use it
     let conf = sandbox::confinement();
     assert!(conf.network, "{conf:?}");
     if conf.filesystem {
@@ -239,6 +314,16 @@ fn the_extraction_child_has_no_network_and_no_files() {
     }
     #[cfg(unix)]
     blocked("unix");
+    #[cfg(target_os = "macos")]
+    {
+        // Controls: this process, not confined, can.
+        assert_eq!(system_service(), Ok("reached".into()));
+        assert!(read_process(std::os::unix::process::parent_id() as i32).is_ok());
+        assert!(start_process().is_ok());
+        for name in ["service", "read-parent", "exec", "signal", "inherited"] {
+            blocked(name);
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         blocked("ptrace");

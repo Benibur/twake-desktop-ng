@@ -76,7 +76,7 @@ export function StatusHeader({ view, right }: { view: StatusView; right?: React.
 
 export function BannerBox({ banner, onAction }: { banner?: Banner; onAction: (id: NonNullable<Banner['action']>['id']) => void }) {
   if (!banner) return null;
-  const icon = banner.tone === 'info' ? Offline : banner.tone === 'warn' ? PauseGlyph : WarningCircle;
+  const icon = banner.tone === 'info' ? Offline : banner.tone === 'err' ? WarningCircle : banner.action?.id === 'enable-extension' ? Warning : PauseGlyph;
   return (
     <div className={`p-banner ${banner.tone}`} data-testid="banner">
       <Icon icon={icon} size={16} />

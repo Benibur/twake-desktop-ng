@@ -70,6 +70,8 @@ export interface UiConfig {
   autoLoginOffered?: boolean;
   /** GNOME under Wayland: creating the GNOME custom shortcut of the launcher was offered once (notification, P42). */
   launcherGnomeOffered?: boolean;
+  /** macOS: what emptying the Mac's trash does was said once (notification, ADR 037). */
+  trashExplained?: boolean;
 }
 
 /** Automatic sign-in of the Twake applications (ADR 025): `full` = session codes available; `needs-reauth` = the
@@ -118,6 +120,8 @@ export type UiAction = (
   | { type: 'open-path'; path: string } | { type: 'open-url'; url: string } | { type: 'logout' } | { type: 'quit' }
   | { type: 'open-main' } | { type: 'open-home' } | { type: 'open-app'; slug: string }
   | { type: 'open-launcher'; source?: 'main' | 'panel' } | { type: 'reauthorize' }
+  // macOS: where the user allows the extension that shows the Drive in the Finder.
+  | { type: 'open-extension-settings' }
   // Several accounts (ADR 034): the window's account ('all': merged views), the wizard in "add" mode, removal (Q5,
   // Q16: `when: 'sent'` waits for the pending changes), label / colour, order (the first one is the primary account).
   | { type: 'select-account'; id: string } | { type: 'add-account' }

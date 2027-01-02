@@ -45,3 +45,9 @@ d'accès Twake : 7 jours) et ne garder qu'un format (architecture § 2.3 : « ja
   reprend le jeton du coffre à son prochain refus (règle ci-dessus), l'ancien jeton reste valable entre-temps.
 - Le jeton ne sort toujours pas du processus principal : les pages et le navigateur ne reçoivent qu'un code de session
   à usage unique.
+
+## Note du 2026-12-25 (macOS, ADR 037)
+- **Coffre** : Trousseau « session », un élément par compte, même schéma JSON, écrit et lu par `twake-vfs-macos account …` (même code, `twake-core::secrets`). L'extension du Finder et le superviseur n'y touchent pas.
+- **Pourquoi pas le Trousseau « protection des données »** (celui des applications iOS) : il exige un droit que seul un profil de provisionnement Apple donne. Sans lui, macOS refuse (-34018, essayé). Un groupe d'accès partagé n'apporterait rien ici : un seul programme lit le compte.
+- **Ce que macOS garantit** (essayé avec un service signé) : un autre programme ne peut pas lire l'élément. Il peut l'écraser ou l'effacer, sans fenêtre ; le service le signale alors, et se reconnecter répare.
+- **Ce que macOS ne garantit pas** : tout programme de la session peut lancer notre service signé et lui demander le compte (`account show --secrets`). Même niveau que Linux et Windows aujourd'hui ; le durcissement est une condition de la diffusion publique, sur les trois systèmes (`points/macos.md` Q5, `todo.md`).

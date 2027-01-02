@@ -53,7 +53,8 @@ mountpoint -q $MNT && pass "mounted" || { fail "mount"; cat $LOG; exit 1; }
 R="$MNT/$DIR"
 settle 20
 [ "$(xstate "$R/U1.txt")" = online ] && [ "$(xstate "$R/P/p1.txt")" = online ] && pass "state online before any read" || fail "initial states"
-[ "$(rget status state)" = up_to_date ] && pass "rpc status: up_to_date" || fail "status $(rpc status)"
+for _ in $(seq 1 40); do st=$(rget status state); [ "$st" = up_to_date ] && break; sleep 0.25; done  # a new round may have just begun
+[ "$st" = up_to_date ] && pass "rpc status: up_to_date" || fail "status $(rpc status)"
 
 step "pin a folder: eager download of everything below, inherited, state pinned"
 twake-sync $D pin "$R/P" | grep -q '"pinned":true' && pass "twake-sync pin (CLI -> API)" || fail "pin"

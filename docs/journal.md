@@ -1645,6 +1645,35 @@ Préparation du service macOS (lot 10, ADR 037 proposé), sans copier de code. B
   - `edge` : EDGE-MV-10 cherche « 412 » dans le journal et l'a trouvé dans un nom de fichier temporaire ; EDGE-TR-02 (1 000 fichiers effacés) a échoué quand les deux versions chargeaient le même serveur, qui répondait 503. Les deux réussissent une version à la fois.
 - **Pas vérifié** : les paquets, l'application (`bin/e2e app-real`) et la CI de GitHub, rien n'étant poussé.
 
+## 2026-12-25 — Chantier « macos » : service, superviseur et extension dans le Finder
+
+Le squelette de l'ADR 037, puis tout le dossier Twake Drive. Branches `stream/macos-squelette` et `stream/macos-trousseau` ; mode d'emploi et comportement de macOS dans `macos/README.md`.
+
+- **Fait** : `core/crates/twake-vfs-macos` (service d'un compte, méthodes `fp.*`), `macos/Extension` et `macos/Supervisor` (Swift), `macos/Dev` (application d'essai pilotée par un socket), suites `macos-rust`, `macos-swift`, `macos-build` et job CI `macos`. Jetons dans le Trousseau « session » (branche à part, elle attend la relecture de Ben).
+- **Bibliothèque commune** : le trait `Vfs` a grandi. Il dit aussi qui garde les contenus, comment libérer un fichier, sous quel nom un élément est montré, et traite les méthodes propres à un système. `twake-core` gagne `replica` (journal des changements, corbeille, numéros des noms confondus), sans effet sous Linux ni Windows.
+- **Neuf défauts du moteur trouvés au passage**, qui touchent aussi Linux : modification abandonnée ou faite pendant l'envoi de la précédente, enregistrement noté mais jamais mis en file avant un arrêt, suppression envoyée avant les contenus qu'elle emporte, disque plein pris pour une mauvaise réponse du serveur… Chacun a son test. Corrections isolées sur `main` dans `stream/corrections-moteur`.
+- **Durabilité** : `synchronous=FULL` sur macOS seulement, contenus reçus écrits jusqu'au disque avant de répondre. Ce qui a été répondu au Finder survit à un arrêt brutal du Mac. Coût mesuré : 1 892 à 2 141 créations par seconde avant, 1 595 à 1 966 après.
+- **Impasses** : le Trousseau « data protection » est fermé sans profil de provisionnement (-34018) ; renommer un élément dans la corbeille empêche « Remettre » ; attendre une réponse de `NSFileProviderManager` à l'intérieur d'une autre bloque jusqu'au délai de garde.
+
+## 2026-12-26 — Chantier « macos » : l'application
+
+L'application Electron sur le Mac, son paquet, et des essais avec le paquet installé comme le ferait un utilisateur. Branche `stream/macos-app`.
+
+- **Fait** : `MacAgent` et `MacServiceManager` (`app/src/main/service-macos.ts`), activation de l'extension dans l'assistant, barre des menus et Dock, textes propres au Mac, `bin/build macos` (`.dmg` et `.zip`, Apple Silicon).
+- **« Twake Drive.app » dans l'application** : seul moyen d'afficher « Twake Drive » dans le Finder, qui prend le nom de l'application contenant l'extension.
+- **Défauts que seul le paquet installé a montrés** :
+  - aucun dossier sur un Mac où l'application vient d'être installée : macOS ne trouve l'extension que d'une application déjà ouverte à sa place. Mes essais le cachaient en l'enregistrant eux-mêmes ; le superviseur ouvre maintenant « Twake Drive.app » à chaque démarrage ;
+  - « Ouvrir dans le Finder » gelait l'application, le temps que l'utilisateur réponde à une question de macOS. Première correction, lancer un programme de « Twake Drive.app » : plus de question, mais macOS redémarrait l'extension et coupait le téléchargement en cours. Le service ouvre maintenant lui-même les fichiers (`fp.show`, 0,1 s) ; vérifié pendant un téléchargement de 700 Mo ;
+  - cette correction ne marchait que sur ce Mac. Sur un compte connecté à l'instant, avec le paquet sans l'application d'essai, macOS posait encore sa question : le droit d'entrer s'obtient en se servant de l'adresse que macOS donne pour le dossier, et seule l'application d'essai le faisait. Le superviseur le fait maintenant, et l'application d'essai ne le fait plus ;
+  - ouvrir un fichier d'un dossier que personne n'a encore ouvert répondait « does not exist » : règle de macOS pour les programmes lancés par un LaunchAgent, levée par `MaterializeDatalessFiles` ;
+  - la place occupée restait à 0 dans l'application, l'événement `status` n'étant envoyé que lorsque l'état changeait. Avec 100 000 fichiers épinglés, le compte coûtait 65 ms quatre fois par seconde, sous Linux aussi. Même cause pour « Dernière synchronisation il y a… » et le nombre d'éléments suivis, figés tant que l'état ne changeait pas : corrigé pour Linux et le Mac, pas pour `twake-vfs-windows`, qui a sa propre liste ;
+  - reconnecter un compte retiré échouait jusqu'au redémarrage de l'application, sur tous les systèmes depuis le multi-compte ;
+  - la première notification d'une application neuve n'est pas affichée : macOS pose à ce moment-là sa question d'autorisation. L'explication de la corbeille vidée passait donc pour donnée. La question est maintenant posée à la fin de l'assistant.
+- **Défauts trouvés par la relecture du code**, corrigés avec un test chacun : le superviseur continuait après le retrait du dernier compte ; « Démarrage… » s'affichait jusqu'à cinq minutes pour un service arrêté ; une ouverture qui échouait ne disait rien ; la corbeille vidée pendant que l'application était fermée n'était pas expliquée.
+- **Trouvé en écrivant un test manquant** : le lanceur est sourd depuis le multi-compte (PR 18), sur tous les systèmes. `broadcastState` n'envoie l'état qu'aux fenêtres de `windowViews`, où le lanceur n'est pas : il gardait l'état du chargement de sa page. Corrigé (`viewOf`), vérifié sous Linux par la suite `multi` et sur le Mac en retirant puis en reconnectant le dernier compte sans relancer l'application.
+- **Vérifié** : application 217 tests, Rust sur le Mac 209 (dont 48 pour le service), Swift 49 ; Linux (conteneur) `fmt`, `clippy`, 236 tests et les suites `sharing`, `drives`, `conflicts`, `write`, `tree`, `recovery`, `names`, `editlock`, `cache`, `read`, `edge`. « Remettre » par les vrais menus du Finder, 17 vérifications sur 17. Le dossier réel, 100 sur 100. Le paquet sans l'application d'essai, installé depuis son `.dmg` : compte connecté et dossier prêt en 4 secondes, ouverture depuis l'application en 0,1 s. Les commandes du job CI `macos`, jouées dans une copie neuve du dépôt.
+- **Pas vérifié** : macOS 15 et 26, un paquet notarisé, un serveur de production, la CI de GitHub (rien n'est poussé), les paquets Linux et Windows (leur configuration `electron-builder` est identique octet pour octet).
+
 ## 2026-12-24 — Robustesse : BUG-EDGE-11 (droits des dossiers de données)
 
 Chantier « robustesse » (`points/robustesse.md`) : manque ⚠ « droits des dossiers de données » du catalogue. Nouveau domaine `SE` (sécurité) et scénario EDGE-SE-01 (service lancé avec l'umask 022 sur des dossiers neufs). Il a montré dossiers en 755 et fichiers en 644 : base, contenus en attente et cache lisibles par les autres comptes du poste. Correction dans `twake-sync` (`main.rs`, `private_dirs` : umask 077, dossiers existants fermés en 700). PR de sécurité : attend la revue de Ben (décision A). Vérifié : EDGE-SE-01 sur l'instance `robust`, échoue sans la correction. Pas vérifié : Windows (droits déjà testés par `tests/windows/deploy.sh`).
@@ -1699,6 +1728,57 @@ En reprenant BUG-FUZZ-5 : son cas réduit ne reproduit plus rien (4 rejeux, aucu
 - **Reste ouvert** : un fichier ajouté entre la lecture du flux et l'envoi de la suppression (fenêtre de quelques dixièmes de seconde) part encore à la corbeille. Fermer cette fenêtre demanderait de lister le dossier sur le serveur avant de le supprimer ; à faire si le fuzz la retrouve.
 - **EDGE-MV-11** (échec intermittent vu dans la suite complète) : 10 passages sur 10 réussis quand il tourne seul, l'échec ne se reproduit pas hors de la suite. Il reste suivi par les exécutions de nuit.
 
+## 2026-12-26 — Index plein texte : isolement de l'extraction sous macOS
+
+- **Pourquoi maintenant** : l'ADR 032 laissait macOS sans extraction des PDF et des documents Office, faute d'isolement. Le portage macOS (issue #15) en a besoin pour la recherche dans le contenu.
+- **Choix** (ADR 032, partie macOS) : le processus fils s'applique le bac à sable du système (`sandbox_init`), tout refusé, avant de lire. Mesuré avant d'écrire : le profil tout fait `kSBXProfilePureComputation` tue le processus sous macOS 27, un profil d'une ligne marche ; il laissait lire les informations des autres processus (chemin, arguments), refusées en plus ; `RLIMIT_AS` et `RLIMIT_DATA` sont refusés par macOS, la mémoire est donc surveillée par le service.
+- **Code** : `sandbox/macos.rs` (nouveau) ; `sandbox/unix.rs` reprend l'attente du fils écrite pour Linux, commune aux deux ; Linux et Windows sans changement de comportement.
+- **Vérifié** : la sonde sur un Mac M4 Pro sous macOS 27.2 (4 essais), avec ses témoins.
+- **Reste** : brancher l'index dans le service macOS (avec le portage).
+
+## 2026-12-27 — Portage macOS : la recherche dans le contenu
+
+- **Fait** : le service du Mac alimente l'index plein texte et répond à `search.query`, `search.status` et `search.reindex`. Il lit les contenus dans le dossier Twake Drive, là où macOS les garde, et ne fait jamais rien télécharger (`core/README.md`, § « Index plein texte », point macOS).
+- **Changé dans l'indexeur commun** : `Contents::locate`, demandé juste avant l'extraction, dit où lire le contenu, ou qu'il n'est plus là. Un lot peut durer plusieurs minutes et un fichier être libéré entre-temps : il est alors sauté, sans être noté en échec, sous Windows aussi.
+- **L'ADR 037 disait « au passage, pendant le téléchargement ou l'envoi »** : corrigée. Lire dans le dossier évite une copie, et retrouve aussi ce qui avait été téléchargé avant l'index.
+- **Vérifié** dans le vrai dossier du Finder (application signée, macOS 27.2.1, serveur local) : un PDF ouvert est retrouvé par un mot de son texte 11 s après sa lecture, un texte en 10 s ; un fichier jamais ouvert n'est pas téléchargé ; un fichier libéré reste retrouvé et n'est pas téléchargé de nouveau ; une nouvelle version remplace l'ancienne en 41 s (l'indexeur laisse une minute entre deux indexations du même fichier) ; un fichier écrit sur le Mac est retrouvé en 11 s.
+
+## 2026-12-27 — Portage macOS : une suite qui essaie le vrai Finder
+
+- **Fait** : `bin/test macos-finder` (`tests/macos/finder.py`). Elle démarre un petit serveur Twake dans Docker (`tests/macos/stack.sh`, 10 secondes), connecte un compte à elle, puis fait dans le dossier du Finder ce que ferait l'utilisateur : lire, enregistrer (dont à la façon de Word), déplacer, jeter, remettre, étiqueter, chercher. Elle change des choses chez Twake pendant ce temps, coupe le réseau, tue le service, et compare les deux côtés. 16 scénarios en 3 minutes, plus un à demander (100 000 éléments).
+- **Pourquoi pas `bin/stack`** : il lui faut un nom de domaine et son certificat. Ici, tout reste en HTTP sur le Mac.
+- **Trouvé dès le premier passage : un dossier plein jeté sur le Mac revenait aussitôt.** Depuis BUG-FUZZ-10, le planificateur ramène un dossier supprimé ici s'il contient un élément vivant, parce que Linux et Windows marquent chaque enfant supprimé avant le dossier. macOS, lui, supprime le dossier en un seul geste. Aucun essai unitaire ne le voyait : ceux du Mac n'appelaient pas le planificateur à la fin d'un cycle. Ils le font maintenant.
+- **Correction** (`replicated_fs.rs`, `planner.rs`) : sur le Mac, ce que Twake ajoute, déplace ou modifie est noté à son arrivée (table `replica_news`, remplie par déclencheurs), et seul cela ramène le dossier, en entier. Ni nos propres envois, ni une nouvelle révision au même contenu. Rien ne change sous Linux et Windows. Écarté : marquer chaque enfant, comme eux. La corbeille du Mac montrerait alors chaque fichier à part, et jeter un gros dossier demanderait une ligne par fichier.
+- **Pas couvert** : les menus du Finder (dont « Remettre »), les drives partagés, une mise à jour de l'application.
+
+## 2026-12-27 — Moteur : ce qui change pendant qu'une requête est en route
+
+- **Trouvé en relisant le moteur** (Linux et Windows aussi), à partir d'un échec de l'essai « Enregistrer » dans le vrai Finder : un éditeur qui écrit à côté puis renomme par-dessus l'original peut le faire pendant que la création du fichier temporaire est en route. La réponse redonnait alors au document l'identité du fichier temporaire, et sa nouvelle version ne partait jamais. Quatre cas voisins avaient la même cause (BUG-RENAME-1).
+- **Règle** : la réponse d'une requête va à la ligne qui porte, à ce moment-là, l'élément pour lequel elle est partie. BUG-FUZZ-6 ne l'appliquait qu'à trois requêtes, en ignorant la réponse ; elle vaut maintenant pour toutes. Ce que plus aucune ligne ne porte part à la corbeille Twake dans le même passage de la file, avant que le flux ne le ramène.
+- **Aussi** (BUG-RENAME-2) : un fichier renommé par-dessus un autre garde ce qui était attaché à la cible (« toujours disponible », favori, conflit ouvert), et dans un drive partagé le fichier laissé derrière va bien à la corbeille (schéma 11, `ops.remote_drive`).
+- **Essai de BUG-FUZZ-6 adapté** : il vérifiait qu'une seule requête partait. L'élément laissé derrière part maintenant à la corbeille tout de suite, il vérifie les deux.
+- **Vérifié** : dix essais unitaires échouent sans la correction et passent avec. Les suites contre un vrai serveur ont été passées le lendemain (entrée du 28 décembre).
+
+## 2026-12-27 — Portage macOS : enregistrer en renommant par-dessus, fichier oublié, dossier verrouillé
+
+- **Trouvé par la suite du Finder** (scénario `save`) : un éditeur qui écrit à côté puis renomme par-dessus l'original créait un nouveau document chez Twake dès que le fichier neuf avait plus d'une demi-seconde. L'ancien partait à la corbeille, avec son historique et ses partages (BUG-MAC-1). macOS demande dans ce cas de supprimer l'un puis de créer ou de renommer l'autre, sans dire que l'un remplace l'autre.
+- **Règle** : une suppression directe (sans passer par la corbeille) attend 5 secondes avant de partir. Un fichier qui prend entre-temps le même nom dans le même dossier est une nouvelle version du document. Conséquence acceptée : un fichier supprimé puis créé de nouveau sous le même nom dans ce délai est aussi une nouvelle version.
+- **Une suppression dit maintenant quelle version le Mac avait** : si Twake en a reçu une autre entre-temps, elle n'est plus supprimée sans avoir été vue.
+- **Fichier oublié par macOS** (BUG-MAC-2) : un programme renomme un fichier, puis en écrit un autre sous l'ancien nom. macOS donne le document au fichier neuf et, s'il a déjà traité le nouveau nom de l'original, ne le regarde plus jamais : il restait sur le Mac sans arriver chez Twake. Le service le lui fait revoir en reposant sa date. Écarté : relire tout le dossier à chaque renommage.
+- **Dossier que macOS laisse verrouillé** (BUG-MAC-3) : trouvé par hasard, en remplaçant l'application d'essai pendant que des fichiers arrivaient. Plus rien ne circulait, sans message. Le superviseur le voit maintenant et fait recharger l'extension.
+- **Vérifié** dans le vrai dossier (application signée, macOS 27.3.1, serveur local) : l'original renommé puis remplacé 0, 0,3, 1,5 et 3 secondes plus tard, avec ou sans échange de fichiers auparavant, 15 essais sur 15 ; scénarios `save`, `word`, `delete`, `trash` et `trash_twice`.
+- **Reste** : le vrai Word pour Mac n'a pas été essayé (la suite imite sa façon d'enregistrer) ; le superviseur n'a pas encore eu à débloquer un vrai dossier.
+
+## 2026-12-27 — Portage macOS : le menu et les badges du Finder
+
+- **Fait** : cinq entrées au clic droit (« Résoudre le conflit… », « Toujours conserver sur cet appareil » ou « Libérer de l'espace », « Ouvrir dans Twake Drive », « Partager via Twake… ») et trois badges (conflit, en attente d'envoi, toujours conservé). Détail dans [`macos/README.md`](../macos/README.md), § « Le menu et les badges du Finder ».
+- **Deux entrées de plus que sous Linux et Windows** : « Ouvrir dans Twake Drive » et « Partager via Twake… » ouvrent la fenêtre Drive sur l'élément. L'architecture prévoyait la seconde pour tous les systèmes.
+- **Pas de type d'adresse déclaré à macOS** : le service lance l'application en lui donnant l'adresse. Une page web ne peut donc pas s'en servir pour ouvrir nos fenêtres.
+- **Après une mise à jour, macOS garde ce qu'il sait de chaque élément** : les entrées et les badges ne seraient apparus que sur les fichiers modifiés depuis. Le service redit donc, une fois, ce que contiennent les dossiers ouverts sur ce Mac. Écartés : tout redire (110 000 éléments prendraient environ 9 minutes à macOS) ; repartir d'un dossier neuf (les fichiers téléchargés seraient perdus).
+- **Position refusée** (plus de 30 jours sans demande de macOS) : macOS ne relit pas tout, contrairement à ce que nous pensions, il repart de la position courante. Le même mécanisme lui redit ce qu'il montre. Limite acceptée : un fichier jamais téléchargé, supprimé ou déplacé pendant ce temps, reste montré jusqu'à ce qu'on l'ouvre.
+- **Vérifié** dans le vrai Finder (application signée, macOS 27.3.1, serveur local, Drive 1.114.0) : chaque badge et chaque entrée, application ouverte ou fermée, pour un fichier et un dossier, dans le Drive personnel, un drive partagé et un fichier reçu seul ; une mise à jour : 182 éléments redits, aucun téléchargement perdu, un changement en attente envoyé ensuite.
+- **Reste** : les badges utilisent des images fournies par macOS, pas encore vues sous macOS 15 et 26.
+
 ## 2026-12-27 — Worktrees des chantiers créés par Paseo (ADR 038)
 
 - **Constat** : pour un même chantier, Paseo (isolation « worktree ») et `bin/stream new` créaient chacun leur worktree. Cela donnait deux copies, et une session déclarée dans un dossier qui travaillait dans l'autre : le Carnet de dev ne savait plus quelle session prévenir.
@@ -1727,6 +1807,25 @@ Après la clôture du chantier « windows » (PR #20, #44), plusieurs documents 
 - **Cas 6 et 10** : ils passent en journée, même sans les corrections (cas 6) ; leurs échecs de la nuit dépendent du timing. Le cas 6 relève du même faux positif que le cas 2 (le flux apporte une nouvelle version entre la lecture du modèle et la suppression) ; le cas 10 (nom différent entre poste et serveur) ressemble à BUG-FUZZ-11 et passe avec sa correction. Les cas 0 et 1 sont gardés dans `~/.local/state/tdesk-robustesse/cases/`.
 - **EDGE-MV-10** : sa vérification « pas de 412 dans le journal » trouvait « 412 » dans un horodatage (`…54.412638Z`) ; elle cherche maintenant un 412 dans un message.
 - **Encore à analyser** : la hausse de mémoire de `core-soak` (128 à 225 Mo en 30 min).
+
+## 2026-12-28 — Portage macOS : un fichier restauré pendant que la corbeille du Mac se vide
+
+- **Trouvé par la suite du Finder** (scénario `trash`, un échec sur trois passages, le Mac étant chargé) : un fichier jeté, effacé de la corbeille du Mac, puis restauré aussitôt depuis le web repartait à la corbeille de Twake (BUG-MAC-4). macOS demande la suppression quelques secondes après le geste. Si la restauration arrivait avant, le service voyait un fichier à sa place et croyait à une suppression directe.
+- **Règle** : la version que macOS a d'un élément dit s'il était dans la corbeille. S'il n'y est plus, la suppression est refusée et macOS le remet à sa place, comme Apple le prévoit.
+- **Vérifié** dans le vrai Finder, le même geste répété dans huit dossiers en parallèle : les 7 fichiers restaurés étaient perdus avant la correction ; après, les 29 sont revenus en 0,2 à 2,2 secondes, 21 suppressions ayant été refusées.
+
+## 2026-12-28 — Portage macOS : mises à jour pendant que des fichiers arrivent
+
+- **But** : voir le superviseur débloquer un dossier que macOS a laissé verrouillé (BUG-MAC-3). Il n'a pas eu à le faire. L'application a été remplacée six fois pendant que des fichiers arrivaient : la base du dossier s'est verrouillée à chaque fois, macOS a redémarré lui-même son service Fichiers, et le dossier remarchait après 16 à 48 secondes. La réparation du superviseur reste pour le cas où macOS ne le fait pas, vu une fois le 27 décembre.
+- **Trouvé en lisant le journal du superviseur** (BUG-MAC-5) : un service parfois non lancé, ou arrêté aussitôt, puis relancé 2 secondes plus tard. Une connexion refusée était fermée deux fois, et la seconde fermeture pouvait toucher le fichier ou la connexion d'un autre fil. Corrigé.
+
+## 2026-12-28 — Moteur : les suites Linux de la branche du portage, contre un vrai serveur
+
+- **Fait** : seize suites de `tests/core/` (`read`, `write`, `tree`, `conflicts`, `cache`, `sharing`, `names`, `recovery`, `editlock`, `drives`, `edge`, `nm`, `keyring`, `inval`, `bigfile` avec 256 Mo, `revoke`) passées dans Docker sur le Mac, contre un cozy-stack 1.6.78 local, en http. Aucun défaut du moteur. Trois scénarios d'`edge` ont échoué par leur propre faute.
+- **EDGE-MV-11** : depuis BUG-RENAME-1, le fichier laissé derrière part à la corbeille dès la réponse à son déplacement. L'autre poste du scénario écrivait une seconde plus tard, dans un fichier déjà jeté. Le mandataire retient maintenant aussi cette suppression, et l'autre poste écrit pendant ce temps : le serveur refuse la suppression, partie avec l'ancienne révision, et la modification reste.
+- **EDGE-SD-01** (un échec, le Mac étant très chargé) : après `kick`, `settle` acceptait la fin d'un cycle commencé avant, qui avait déjà lu le serveur ; les fichiers sont arrivés 1,3 seconde après la vérification. `settle` attend maintenant un cycle commencé après le dernier `kick`, pour toute la suite.
+- **EDGE-CR-01** (un échec sur six passages) : le scénario lisait le nombre d'envois en attente dans `status.json`, écrit au début d'un cycle ; un fichier arrivé juste après est envoyé par ce cycle sans y être compté. Il attend maintenant que le fichier soit à l'état `syncing`, lu en direct.
+- **Reste** : `bin/test core` sur le serveur, avant la fusion.
 
 ## 2026-12-28 — Robustesse : BUG-SOAK-1, la mémoire du service grimpait avec l'index plein texte
 
@@ -1781,3 +1880,35 @@ Après la clôture du chantier « windows » (PR #20, #44), plusieurs documents 
 - **Vérifié** (Linux, dans Docker sur un Mac) : `cargo test --locked`, 198 réussis et 4 ignorés ; clippy et fmt verts.
 - **Visionneuse** : la ligne « Chantiers » de `docs/index.html` avait perdu deux crochets à la fusion de la #34 puis de la #54, et le script de la page ne se compilait plus. Réparé ici.
 - **Pas relancé** : les suites de bout en bout (`tests/core`), l'application et les paquets.
+
+## 2026-12-30 — Portage macOS : `main` repris, avec les PR encore ouvertes
+
+- **Fait** : la branche du portage contient `main` jusqu'à la #54, les #35, #52, #58 et #59, et la lecture des drives partagés quatre à la fois, reprise sur la #54.
+- **Drive refusé** (décision Q11 de `points/contrib-mmaudet.md`) : la règle vaut aussi pour le service du Mac, qui partage ce code. Un drive refusé ne retient plus les suppressions des autres drives du même propriétaire ; un drive en panne les retient toujours.
+- **Lanceur** : l'ordre `apps.sort` de la #54 et les corrections de l'application vont ensemble.
+- **Vérifié sur un Mac** : Rust, 292 tests réussis et 3 ignorés ; Swift, 56 réussis ; application, 252 réussis et 3 sautés. Aucun échec.
+- **Vérifié sous Linux** (Docker, sur le même Mac) : Rust, 299 tests réussis et 4 ignorés ; clippy et fmt verts.
+- **Les seize suites de `tests/core`**, contre un cozy-stack 1.6.78 local, trois voies à la fois : quinze réussissent entièrement. `edge` : 71 scénarios sur 72, dont EDGE-SD-15. EDGE-ER-02 a dépassé son délai de 30 s pendant que le serveur local était presque arrêté sous la charge. Rejoué sans autre suite en parallèle, son groupe réussit : 32 scénarios sur 32.
+- **Windows** : clippy vert pour `x86_64-pc-windows-gnu`. Rien n'y a été essayé.
+- **Suite du Finder**, sur l'application reconstruite : 147 vérifications sur 147, 17 scénarios, 128 s.
+- **Trouvé et corrigé** (BUG-MAC-6) : sur un Mac très chargé, un document enregistré par remplacement pouvait encore partir à la corbeille Twake, le fichier neuf devenant un autre document. Aucun contenu perdu, mais l'historique et les partages restaient sur l'ancien. La réponse à la suppression avait pris plus que les 5 secondes d'attente. Le service regarde maintenant si un autre fichier est déjà à la place, et attend alors deux minutes.
+  - Reproduit en prenant la base 6 s pendant la suppression, douze essais à la fois, avant et après la correction. Le nom n'a été pris après ce délai que dans une partie des essais : 4 sur 5 donnaient un autre document avant, aucun sur 6 après.
+  - Tests Rust avec la correction : 293 réussis sur le Mac, 300 sous Linux, aucun échec ; clippy et fmt verts.
+  - Suite du Finder avec la correction : un premier passage à 145 sur 147, parce que macOS avait suspendu pour 5 minutes les téléchargements des éléments conservés (§ 4 bis du catalogue) ; le suivant, 147 sur 147.
+  - Mac chargé exprès (charge moyenne de 100) : enregistrements et suppressions rejoués, 50 vérifications sur 50, dont 15 remplacements.
+  - Les seize suites de `tests/core` rejouées avec la correction : toutes réussissent, `edge` avec 72 scénarios sur 72. `bigfile` a été lancée avec un fichier de 1 Go. Avec 256 Mo, l'envoi finit en 1,5 s environ : le test, qui veut trois relevés de la progression, a échoué deux fois sur trois.
+- **Premier essai d'écriture sur un serveur hébergé** : l'espace `mac` de la stack de test de Ben, les scénarios de la suite du Finder sauf les deux qui coupent le réseau, plus les délais et un fichier de 60 Mo : 152 vérifications sur 152, tout retiré ensuite. Connexion dans le navigateur, avec l'accès aux fichiers et la lecture des réglages et des applications : l'assistant demande tous les droits, donc un code envoyé par e-mail, et n'y a pas été essayé.
+- **`bin/e2e` sous Linux** (Docker), contre un cozy-stack local en https : `apps` 128 vérifications sur 128, `app` 194 sur 194. Deux vérifications d'`app` lisaient l'écran ou le journal trop tôt et échouaient par moments, sur `main` aussi : la suite attend maintenant l'état voulu (§ 4 bis du catalogue).
+- **Pas relancé** : les paquets.
+
+## 2027-01-02 — Portage macOS : `main` repris jusqu'à la #60, avant la PR
+
+- **Fait** : la branche du portage contient `main` jusqu'à la #60, avec les cinq PR fusionnées la veille (#35, #52, #58, #59, #60), et la #63, encore ouverte (attentes des essais du moteur).
+- **Trouvé et corrigé** : l'astuce « clic droit, puis Toujours conserver sur cet appareil » (Préférences, arbre des dossiers) restait cachée sur le Mac, alors que le menu du Finder a cette commande depuis le 2026-12-27.
+- **Cinq essais qui échouaient par moments**, surtout sur un poste très chargé, fiabilisés (§ 4 bis du catalogue) : dans `tests/core`, « poll thread saw the network back » (`read`) et « rpc status: up_to_date » (`cache`) ; dans `bin/e2e apps`, l'ouverture d'un élément de Drive par un double-clic, le bandeau « Hors ligne » et les clics dans un menu de Drive. Chacun a été rejoué dans les conditions qui le faisaient échouer : aucun échec avec les nouvelles attentes.
+- **Vérifié sur un Mac** : Rust, 293 tests réussis et 3 ignorés ; Swift, 56 réussis ; application, 271 réussis et 3 sautés. Aucun échec.
+- **Vérifié par la CI**, sur la copie publique de Michel-Marie ([passage du 2027-01-02](https://github.com/mmaudet/twake-desktop-ng/actions/runs/53272052903)) : les neuf tâches réussissent. Rust, 300 tests sous Linux, 293 sur macOS 15 et sur macOS 26 ; Swift, 56 sur chacun ; application, 274 sous Linux, 271 et 3 sautés sur les deux Mac. Les paquets Linux, Windows et macOS (sans certificat) sont construits. Depuis, seuls les essais d'`apps` et des documents ont changé.
+- **Les seize suites de `tests/core`** (Docker, sur le même Mac), contre un cozy-stack 1.6.78 local : quatorze réussissent entièrement, `edge` avec 72 scénarios sur 72. `read` et `cache` ont eu chacune un échec, celui décrit plus haut ; rejouées une fois corrigées, elles réussissent : 23 vérifications sur 23 et 35 sur 35. `bigfile` a été lancée avec un fichier de 1 Go.
+- **`bin/e2e` sous Linux** (Docker), contre un cozy-stack local en https : `apps` 130 vérifications sur 130, `app` 194 sur 194.
+- **Suite du Finder**, sur l'application reconstruite : 147 vérifications sur 147, 17 scénarios, 127 s.
+- **Incident** : pendant ces essais, le disque du Mac s'est rempli et Docker Desktop s'est arrêté. Rien de perdu dans le dépôt. Les essais Rust sous Linux sont depuis laissés à la CI.

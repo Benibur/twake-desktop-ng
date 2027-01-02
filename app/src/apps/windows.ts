@@ -25,6 +25,7 @@
 //  - Signing out (P47): the web session is ended on the server from a Twake page (its application token), then the
 //    partition and the copies are emptied.
 import { BaseWindow, BrowserWindow, clipboard, dialog, Menu, nativeImage, net, session, WebContentsView } from 'electron';
+import type { MenuItemConstructorOptions } from 'electron';
 import { Readable } from 'node:stream';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -86,9 +87,12 @@ export interface AppWindowsDeps {
   /** Request to the space with the device's OAuth token (ADR 015), e.g. `/apps/drive`; never given to a page. */
   apiFetch?: (path: string, init?: RequestInit) => Promise<Response>;
   serviceConnected: () => boolean;
-  mountPoint: () => string;
-  /** Opens a document in the office editor of Twake Desktop NG. */
-  openOffice: (t: { path?: string; id?: string }) => void;
+  /** null (macOS): this app does not go into the folder, it would have to ask the user. */
+  mountPoint: () => string | null;
+  /** Opens a document in the office editor of Twake Desktop NG. Absent (macOS, first version): Drive keeps its own. */
+  openOffice?: (t: { path?: string; id?: string }) => void;
+  /** A window was made. macOS: its menus go to the menu bar, its icon to the Dock. */
+  opened?: (w: BaseWindow, menus: MenuItemConstructorOptions[]) => void;
   openExternal: (url: string) => void;
   /** Automatic sign-in (ADR 025): `url` with a fresh session code, or null when none can be made (narrow token of an
    *  install made before ADR 025, offline…). Absent: never used. */
@@ -211,7 +215,7 @@ class AppWindow {
     this.accState = d.accountBand?.() ?? null;
     this.layout();
     this.base.on('resize', () => this.layout());
-    this.base.setMenu(this.menu());
+    this.base.setMenu(Menu.buildFromTemplate(this.menus())); // no effect on macOS: one menu bar for the whole app (`opened`)
     this.base.setMenuBarVisibility(true);
     const wc = this.view.webContents;
     wc.on('page-title-updated', () => this.updateTitle());
@@ -309,23 +313,29 @@ class AppWindow {
     this.setBand(this.owner.restingBand(this));
   }
 
-  private menu() {
+  menus(): MenuItemConstructorOptions[] {
     const wc = () => this.view.webContents;
-    return Menu.buildFromTemplate([
-      { label: 'Navigation', submenu: [
-        { label: 'Précédent', accelerator: 'Alt+Left', click: () => { if (wc().navigationHistory.canGoBack()) wc().navigationHistory.goBack(); } },
-        { label: 'Suivant', accelerator: 'Alt+Right', click: () => { if (wc().navigationHistory.canGoForward()) wc().navigationHistory.goForward(); } },
-        { label: 'Recharger', accelerator: 'CmdOrCtrl+R', click: () => void this.leave('reload') },
-        { label: 'Accueil de l\'application', click: () => void this.load(this.home) },
-      ] },
+    const mac = process.platform === 'darwin'; // ⌥← and ⌥→ move from word to word in a text field; « Fenêtre » is the app's
+    const navigation: MenuItemConstructorOptions[] = [
+      { label: 'Précédent', accelerator: mac ? 'Command+[' : 'Alt+Left', click: () => { if (wc().navigationHistory.canGoBack()) wc().navigationHistory.goBack(); } },
+      { label: 'Suivant', accelerator: mac ? 'Command+]' : 'Alt+Right', click: () => { if (wc().navigationHistory.canGoForward()) wc().navigationHistory.goForward(); } },
+      { label: 'Recharger', accelerator: 'CmdOrCtrl+R', click: () => void this.leave('reload') },
+      { label: 'Accueil de l\'application', click: () => void this.load(this.home) },
+    ];
+    const address: MenuItemConstructorOptions[] = [
+      { label: 'Ouvrir dans le navigateur', click: () => { const u = wc().getURL(); if (/^https:/.test(u)) this.d.openExternal(u); } },
+      { label: 'Copier l\'adresse', click: () => clipboard.writeText(wc().getURL()) },
+    ];
+    if (mac) return [{ label: 'Navigation', submenu: [...navigation, { type: 'separator' }, ...address] }];
+    return [
+      { label: 'Navigation', submenu: navigation },
       { label: 'Fenêtre', submenu: [
-        { label: 'Ouvrir dans le navigateur', click: () => { const u = wc().getURL(); if (/^https:/.test(u)) this.d.openExternal(u); } },
-        { label: 'Copier l\'adresse', click: () => clipboard.writeText(wc().getURL()) },
+        ...address,
         { type: 'separator' },
         { label: 'Twake Desktop NG', click: () => this.d.openMain() },
         { label: 'Fermer', accelerator: 'CmdOrCtrl+W', click: () => this.base.close() },
       ] },
-    ]);
+    ];
   }
 
   /** Loads an address: the window leaves the "needs the network" page. */
@@ -395,6 +405,9 @@ class AppWindow {
   }
 }
 
+/** Band of the Drive window offline, where this app does not go into the folder (macOS). */
+const IN_FINDER = 'Hors ligne : ouvrez et modifiez vos fichiers dans le Finder. Vos modifications seront envoyées au retour du réseau.';
+
 const safeHost = (u: string) => { try { return new URL(u).protocol === 'https:' ? new URL(u).host : ''; } catch { return ''; } };
 
 export class AppWindows {
@@ -447,13 +460,16 @@ export class AppWindows {
     this.drive = new DriveOffline({
       space: s, driveOrigin: appUrl(s, 'drive').replace(/\/$/, ''),
       cache: new ResponseCache(dir), docs: new DocsIndex(path.join(dir, 'docs.json')),
-      service: this.offlineService(), files: mountFiles(() => this.d.mountPoint()), notice: n => this.notice(n), log: this.d.log,
-      thumbnail: async (p, width) => {
-        // PNG and JPEG decoders of Chromium (every OS); the content is read from the Twake Drive folder.
-        const img = nativeImage.createFromBuffer(await fs.promises.readFile(p));
-        if (img.isEmpty()) return null;
-        return (img.getSize().width > width ? img.resize({ width, quality: 'good' }) : img).toJPEG(80);
-      },
+      service: this.offlineService(), notice: n => this.notice(n), log: this.d.log,
+      ...(this.d.mountPoint() === null ? {} : {
+        files: mountFiles(() => this.d.mountPoint() ?? ''),
+        thumbnail: async (p, width) => {
+          // PNG and JPEG decoders of Chromium (every OS); the content is read from the Twake Drive folder.
+          const img = nativeImage.createFromBuffer(await fs.promises.readFile(p));
+          if (img.isEmpty()) return null;
+          return (img.getSize().width > width ? img.resize({ width, quality: 'good' }) : img).toJPEG(80);
+        },
+      }),
     });
     return this.drive;
   }
@@ -476,6 +492,12 @@ export class AppWindows {
     return app;
   }
 
+  /** Place of an item in the Twake Drive folder; null when this app does not go into it. */
+  private placeOf(it: ServiceItem): string | null {
+    const folder = this.d.mountPoint();
+    return folder === null ? null : it.local_path || path.join(folder, ...it.path.split('/').filter(Boolean));
+  }
+
   private offlineService(): OfflineService {
     const d = this.d;
     return {
@@ -487,11 +509,15 @@ export class AppWindows {
         if (!d.serviceConnected()) return null;
         let it: ServiceItem | null;
         try { it = await d.rpc('item.info', q) as ServiceItem; } catch { return null; }
-        if (it && !it.local_path) it.local_path = path.join(d.mountPoint(), ...it.path.split('/').filter(Boolean));
+        if (it) it.local_path = this.placeOf(it);
         return it;
       },
       // Streamed from the Twake Drive folder (FUSE, Cloud Files), never read whole in memory.
-      content: async it => fileSource(it.local_path || path.join(d.mountPoint(), ...it.path.split('/').filter(Boolean))),
+      content: async it => {
+        const p = this.placeOf(it);
+        if (p === null) throw new Error('left to the Finder');
+        return fileSource(p);
+      },
       query: async (q: ServiceQuery) => {
         if (!d.serviceConnected()) return null;
         // A service without files.query (twake-vfs before it adds it): -32601, the kept answers are used.
@@ -824,7 +850,9 @@ export class AppWindows {
   private notice(n: Notice) {
     const w = this.wins.get('drive');
     if (!w) return;
-    if (n.kind === 'write-refused') {
+    if (this.d.mountPoint() === null) {
+      w.setBand({ kind: 'notice', text: IN_FINDER }, 8000);
+    } else if (n.kind === 'write-refused') {
       w.setBand({ kind: 'notice', text: 'Hors ligne : cette action sera disponible au retour du réseau (créer, importer, renommer, déplacer et supprimer restent possibles).' }, 8000);
     } else if (n.kind === 'written') {
       w.wroteOffline = true;
@@ -842,7 +870,8 @@ export class AppWindows {
         : { kind: 'hidden', text: '' };
     }
     if (w.slug === 'drive' && !w.showsNeedsNetwork) {
-      return { kind: 'offline', text: 'Hors ligne : Twake Drive affiche les fichiers de cet ordinateur. Vos modifications seront envoyées au retour du réseau.' };
+      return { kind: 'offline', text: this.d.mountPoint() === null ? IN_FINDER
+        : 'Hors ligne : Twake Drive affiche les fichiers de cet ordinateur. Vos modifications seront envoyées au retour du réseau.' };
     }
     if (KEPT_APPS.includes(w.slug) && !w.showsNeedsNetwork) {
       return { kind: 'offline', text: `Hors ligne : ${this.d.appName(w.slug)} affiche les dernières informations vues en ligne, en lecture seule. Il se mettra à jour au retour du réseau.` };
@@ -989,6 +1018,7 @@ export class AppWindows {
     }
     const w = new AppWindow(slug, home, this, this.d);
     this.wins.set(slug, w);
+    this.d.opened?.(w.base, w.menus());
     w.base.show();
     w.setBand(this.restingBand(w));
     this.d.log('app-window-open', { slug });
@@ -1065,7 +1095,7 @@ export class AppWindows {
     const s = this.space();
     if (!s) return { action: 'deny' };
     // Ctrl+click on an Office document in Drive: a new tab on the editor route → our editor.
-    if (fileRouteOf(url)?.kind === 'onlyoffice' && slugOfHost(s, safeHost(url)) === 'drive') { this.checkOfficeRoute(w, url, { preventDefault: () => {} } as Electron.Event); return { action: 'deny' }; }
+    if (this.d.openOffice && fileRouteOf(url)?.kind === 'onlyoffice' && slugOfHost(s, safeHost(url)) === 'drive') { this.checkOfficeRoute(w, url, { preventDefault: () => {} } as Electron.Event); return { action: 'deny' }; }
     const t = classifyNavigation(s, w.slug, url);
     const slug = slugOfHost(s, safeHost(url));
     if (slug) this.open(slug, url);
@@ -1082,7 +1112,8 @@ export class AppWindows {
   /** Drive route that opens an Office document (its web editor, or its viewer) → Twake Desktop NG's editor; the
    *  Drive window goes back to where it was. Other files, and other formats (odt…), stay in Drive. */
   checkOfficeRoute(w: AppWindow, url: string, e?: Electron.Event) {
-    if (w.slug !== 'drive') return;
+    const { openOffice } = this.d;
+    if (w.slug !== 'drive' || !openOffice) return;
     const r = fileRouteOf(url);
     if (!r) return;
     const known = this.drive?.docs.get(r.id)?.attributes.name as string | undefined;
@@ -1095,10 +1126,10 @@ export class AppWindows {
       const office = name ? OFFICE_EXT.test(name) : r.kind === 'onlyoffice';
       if (!office) { if (e && r.kind === 'onlyoffice') void w.wc.loadURL(url); return; }
       if (!e && w.wc.navigationHistory.canGoBack()) w.wc.navigationHistory.goBack();
-      const p = item ? (item.local_path || path.join(this.d.mountPoint(), ...item.path.split('/').filter(Boolean))) : null;
+      const p = item ? this.placeOf(item) : null;
       this.stats.officeOpened++;
       this.d.log('app-office-open', { id: r.id, route: r.kind, via: p ? 'mount' : 'api' });
-      this.d.openOffice(p && fs.existsSync(p) ? { path: p } : { id: r.id });
+      openOffice(p && fs.existsSync(p) ? { path: p } : { id: r.id });
     })();
   }
 
