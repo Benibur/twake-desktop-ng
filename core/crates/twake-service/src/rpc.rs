@@ -247,9 +247,11 @@ fn status_value(store: &Store, shared: &Shared) -> Value {
         } else if shared.net.os_down() {
             o.insert("state".into(), json!("offline"));
         }
-        let (pinned_roots, pinned_files) = store.pinned_counts().unwrap_or((0, 0));
+        let (pinned_roots, pinned_files, pinned_total_bytes) =
+            store.pinned_counts().unwrap_or_default();
         o.insert("pinned_roots".into(), json!(pinned_roots));
         o.insert("pinned_files".into(), json!(pinned_files));
+        o.insert("pinned_total_bytes".into(), json!(pinned_total_bytes));
         if let Some(t) = twake_core::transfer::transfers().snapshot() {
             o.insert("transfer".into(), t);
         } else {

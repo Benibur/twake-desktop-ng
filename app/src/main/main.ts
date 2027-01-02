@@ -1046,7 +1046,8 @@ function registerIpc() {
     return configFor(acc);
   });
   ipcMain.handle(IPC.action, (e, a: UiAction) => uiAction(a, e.sender));
-  ipcMain.handle(IPC.disk, e => { const r = rt(windowAccount(e.sender.id)); return diskInfo(r?.config.mountPoint ?? HOME); });
+  // Linux: the folder is a file system of our own, which does not tell its size; its contents are in the cache.
+  ipcMain.handle(IPC.disk, e => { const r = rt(windowAccount(e.sender.id)); return diskInfo((process.platform === 'linux' ? r?.paths.cacheDir : r?.config.mountPoint) ?? HOME); });
   ipcMain.handle(IPC.net, e => netCheck(rt(windowAccount(e.sender.id))?.config.url));
   ipcMain.handle(IPC.apps, e => listApps(windowAccount(e.sender.id)));
   ipcMain.handle(IPC.wizCheck, async (_e, addr: string) => {
