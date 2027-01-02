@@ -63,7 +63,8 @@ jobs:
       - name: Unit tests of the app
         run: pnpm --filter twake-desktop-ng-app test
       - name: Package (dmg, zip), signed without a certificate
-        run: SIGN_ID=- TEAM=UNSIGNED bin/build macos --out "$RUNNER_TEMP/packages"
+        # CSC_FOR_PULL_REQUEST: in a pull request electron-builder signs nothing otherwise, to protect a certificate. None here.
+        run: CSC_FOR_PULL_REQUEST=true SIGN_ID=- TEAM=UNSIGNED bin/build macos --out "$RUNNER_TEMP/packages"
 
   e2e-temoin:
     # Harness self-test: graphical Linux container (Xvfb, FUSE, tray, network cut) driving the
