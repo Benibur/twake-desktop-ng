@@ -349,6 +349,16 @@ impl Store {
                     n,
                     "deleted locally but content inside was modified on the server: folder kept",
                 )?;
+                // An edit made before the deletion is still to send (`local_trash`): rebased below,
+                // it would replace the server version. It goes to the trash on its own, and leaves
+                // nothing to settle (BUG-FUZZ-13).
+                if r_content
+                    && let Some(back) = self.node_by_ino(n.ino)?.filter(|b| b.local_content)
+                    && let Some((copy, _)) =
+                        self.take_server_content(&back, who, stats, obsolete)?
+                {
+                    self.local_trash(copy, 0.0, true)?;
+                }
                 self.log_activity(
                     "redownload",
                     serde_json::json!({"path": path, "id": n.id,
@@ -413,26 +423,18 @@ impl Store {
             return Ok(());
         }
 
-        if n.local_content && r_content {
-            if n.md5 == n.remote.md5 {
-                // Same content on both sides: nothing to transfer.
-                let paths = self.drop_uploads(n.ino)?;
-                obsolete.extend(paths);
-                self.conn.execute(
-                    "UPDATE nodes SET l_md5 = NULL, l_size = NULL, l_mtime = NULL WHERE ino = ?1",
-                    params![ino],
-                )?;
-                stats.same_content += 1;
-            } else if crate::drive_of(&n.feed).is_some() && self.is_read_only(n)? {
-                // A shared drive where we are read-only now (P35): no conflict copy in it
-                // (it would be refused); the server version stays, ours goes to
-                // « Récupérés/<drive> » in the personal drive (ADR 021).
-                self.recover_read_only_edit(n)?;
-                stats.content_conflicts += 1;
-            } else {
-                self.make_conflict_copy(n, who)?;
-                stats.content_conflicts += 1;
-            }
+        if n.local_content
+            && r_content
+            && let Some((copy_ino, copy_name)) =
+                self.take_server_content(n, who, stats, obsolete)?
+        {
+            let cid = self.add_conflict("content", n.ino, copy_ino, &n.name, &copy_name)?;
+            tracing::warn!(path = %path, copy = %copy_name, "content conflict: local version kept as a conflict copy");
+            self.log_activity(
+                "conflict",
+                serde_json::json!({"conflict_id": cid, "path": path, "copy_name": copy_name,
+                    "id": n.id, "reason": "modified on both sides: local version saved as a conflict copy"}),
+            )?;
         }
         if n.local_moved && r_moved {
             let local_name = n.name.clone();
@@ -561,10 +563,43 @@ impl Store {
         Ok(())
     }
 
-    /// Content conflict: the local version becomes a new file next to the original, named
+    /// Content modified on both sides: the item takes the server version. Ours, when it is not
+    /// the same, is kept in a conflict copy, returned with its name.
+    fn take_server_content(
+        &mut self,
+        n: &Node,
+        who: &str,
+        stats: &mut PlanStats,
+        obsolete: &mut Vec<String>,
+    ) -> Result<Option<(u64, String)>> {
+        if n.md5 == n.remote.md5 {
+            // Same content on both sides: nothing to transfer.
+            let paths = self.drop_uploads(n.ino)?;
+            obsolete.extend(paths);
+            self.conn.execute(
+                "UPDATE nodes SET l_md5 = NULL, l_size = NULL, l_mtime = NULL WHERE ino = ?1",
+                params![n.ino as i64],
+            )?;
+            stats.same_content += 1;
+            return Ok(None);
+        }
+        let copy = if crate::drive_of(&n.feed).is_some() && self.is_read_only(n)? {
+            // A shared drive where we are read-only now (P35): no conflict copy in it
+            // (it would be refused); the server version stays, ours goes to
+            // « Récupérés/<drive> » in the personal drive (ADR 021).
+            self.recover_read_only_edit(n)?;
+            None
+        } else {
+            Some(self.make_conflict_copy(n, who)?)
+        };
+        stats.content_conflicts += 1;
+        Ok(copy)
+    }
+
+    /// The local version becomes a new file next to the original, named
     /// "Nom (conflit <who> <date>).ext", and is uploaded at once; the original keeps the
-    /// server version. Recorded in `conflicts` and in the activity log.
-    fn make_conflict_copy(&mut self, n: &Node, who: &str) -> Result<u64> {
+    /// server version. Returns the copy's inode and name.
+    fn make_conflict_copy(&mut self, n: &Node, who: &str) -> Result<(u64, String)> {
         let Some(up) = self.pending_upload(n.ino)? else {
             return Err(Error::Other(format!(
                 "content conflict on {} without local content",
@@ -592,15 +627,7 @@ impl Store {
             params![n.ino as i64, seq],
         )?;
         tx.commit()?;
-        let cid = self.add_conflict("content", n.ino, copy_ino, &n.name, &copy_name)?;
-        let path = self.path_of(n)?;
-        tracing::warn!(path = %path, copy = %copy_name, "content conflict: local version kept as a conflict copy");
-        self.log_activity(
-            "conflict",
-            serde_json::json!({"conflict_id": cid, "path": path, "copy_name": copy_name,
-                "id": n.id, "reason": "modified on both sides: local version saved as a conflict copy"}),
-        )?;
-        Ok(copy_ino)
+        Ok((copy_ino, copy_name))
     }
 
     /// A folder deleted locally (`rm -r`) while the server put an item in it that the computer
@@ -1379,6 +1406,50 @@ mod tests {
         let n = s.resolve("/Docs/a.txt").unwrap().expect("back");
         assert!(n.base.is_none() && n.md5.as_deref() == Some("new"));
         assert!(s.ops(true).unwrap().is_empty());
+    }
+
+    /// BUG-FUZZ-13 (fuzz, seed 20270102): a file edited, then deleted, while it is modified on
+    /// the server. The edit, still to send, was sent over the server version that had just come
+    /// back. It goes to the trash on its own, and leaves the user nothing to settle.
+    #[test]
+    fn edited_then_deleted_locally_vs_remote_modify_keeps_the_server_version() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let ino = edit(&mut s, "f1", "mine", "/p/1");
+        s.local_trash(ino, 0.0, false).unwrap();
+        s.apply_page("personal", &change("2-f", "6-a", "theirs"))
+            .unwrap();
+        let (st, _) = s.plan("Claire").unwrap();
+        assert_eq!(st.redownloads, 1);
+        let n = s.resolve("/Docs/a.txt").unwrap().expect("back");
+        assert!(
+            n.ino == ino && n.base.is_none() && n.md5.as_deref() == Some("theirs"),
+            "the server version, clean: {n:?}"
+        );
+        let ops = s.ops(true).unwrap();
+        let kinds: Vec<_> = ops.iter().map(|o| o.kind.as_str()).collect();
+        assert_eq!(kinds, ["upload", "trash"], "our edit, then its deletion");
+        assert_eq!(ops[0].path, "/p/1");
+        assert!(ops.iter().all(|o| o.ino != ino), "another file: {ops:?}");
+        let docs = s.children("d1").unwrap();
+        assert_eq!(docs.len(), 1, "nothing else to see: {docs:?}");
+        assert!(s.conflicts(true).unwrap().is_empty());
+    }
+
+    /// The same, both edits being the same: nothing to keep besides the server version.
+    #[test]
+    fn edited_then_deleted_locally_vs_the_same_edit_on_the_server() {
+        let mut s = Store::open_in_memory().unwrap();
+        initial(&mut s);
+        let ino = edit(&mut s, "f1", "same", "/p/1");
+        s.local_trash(ino, 0.0, false).unwrap();
+        s.apply_page("personal", &change("2-f", "6-a", "same"))
+            .unwrap();
+        let (_, obsolete) = s.plan("Claire").unwrap();
+        assert_eq!(obsolete, ["/p/1"]);
+        assert!(s.ops(true).unwrap().is_empty());
+        let n = s.resolve("/Docs/a.txt").unwrap().expect("back");
+        assert!(n.base.is_none() && !n.local_content, "clean: {n:?}");
     }
 
     /// BUG-FUZZ-8 (fuzz, seed 99476): a folder renamed, then deleted with its content (`rm -r`)
