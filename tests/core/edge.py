@@ -1023,6 +1023,28 @@ def dl13(t):
     t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
     t.same_tree()
 
+
+@scenario("EDGE-DL-14", "data-loss", "file edited then deleted locally while modified on the server: the server version comes back, the local edit goes to the trash (BUG-FUZZ-13)")
+def dl14(t):
+    wf(t.p("dl14.txt"), "v1"); SVC.settle()
+    fid = xattr(t.p("dl14.txt"), "id")
+    before, conflicts = API.trash_names(), SVC.rpc("status")["conflicts"]
+    SVC.pause()
+    wf(t.p("dl14.txt"), "v2 locale")
+    t.check([o["kind"] for o in SVC.ops()] == ["upload"], "our edit is queued")
+    os.unlink(t.p("dl14.txt"))
+    API.put(fid, "v2 du serveur")
+    SVC.resume(); SVC.settle(); SVC.kick(); SVC.settle()
+    t.check(API.ls(t.rpath) == ["dl14.txt"] and API.content(fid) == b"v2 du serveur",
+            f"server: its version is still there ({API.ls(t.rpath)}, {API.content(fid)})")
+    names = sorted(os.listdir(t.local))
+    t.check(names == ["dl14.txt"] and rf(t.p("dl14.txt")) == "v2 du serveur", f"local: the server version is back ({names})")
+    kept = [n for n in API.trash_names() if n.startswith("dl14 (conflit ") and n not in before]
+    t.check(len(kept) == 1, f"server: our edit is in the trash ({kept})")
+    t.check(SVC.rpc("status")["conflicts"] == conflicts, "no conflict to settle")
+    t.check(not SVC.ops(), f"nothing left in the queue ({SVC.ops()[:2]})")
+    t.same_tree()
+
 # ----------------------------------------------------------------------------- types (risk: types)
 @scenario("EDGE-TY-01", "types", "file replaced locally by a folder of the same name")
 def ty01(t):
